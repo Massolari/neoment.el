@@ -2070,5 +2070,50 @@ The room also saw the older message `$old' while it was tracked."
       (should (equal (hash-table-keys (neoment-room-messages room)) '("$o")))
       (should (equal (neoment-message-content (neoment-room-get-message room "$o")) "v2")))))
 
+(defun neoment-events-test-fetched-edit (edit-content)
+  "Return the message of a fetched event replaced by an edit with EDIT-CONTENT."
+  (neoment-events--event-message-fields
+   `((type . "m.room.message") (event_id . "$orig") (sender . "@bob:s")
+     (origin_server_ts . 5)
+     (content . ((msgtype . "m.text") (body . "old")
+                 (format . "org.matrix.custom.html") (formatted_body . "<b>old</b>")))
+     (unsigned . ((m.relations
+                   . ((m.replace
+                       . ((type . "m.room.message") (event_id . "$e") (sender . "@bob:s")
+                          (origin_server_ts . 6) (content . ,edit-content))))))))))
+
+(ert-deftest neoment-events-fetched-plain-edit-drops-fallback ()
+  (neoment-events-test
+    (let ((msg (neoment-events-test-fetched-edit
+                '((msgtype . "m.text") (body . "* new")
+                  (format . "org.matrix.custom.html") (formatted_body . "* <b>old</b>")
+                  (m.new_content . ((msgtype . "m.text") (body . "new")))
+                  (m.relates_to . ((rel_type . "m.replace") (event_id . "$orig")))))))
+      (should (equal (neoment-message-content msg) "new"))
+      (should-not (neoment-message-formatted-content msg)))))
+
+(ert-deftest neoment-events-fetched-formatted-edit ()
+  (neoment-events-test
+    (let ((msg (neoment-events-test-fetched-edit
+                '((msgtype . "m.text") (body . "* new")
+                  (format . "org.matrix.custom.html") (formatted_body . "* <i>new</i>")
+                  (m.new_content . ((msgtype . "m.text") (body . "new")
+                                    (format . "org.matrix.custom.html")
+                                    (formatted_body . "<i>new</i>")))
+                  (m.relates_to . ((rel_type . "m.replace") (event_id . "$orig")))))))
+      (should (equal (neoment-message-content msg) "new"))
+      (should (equal (neoment-message-formatted-content msg) "<i>new</i>")))))
+
+(ert-deftest neoment-events-fetched-edit-format-from-new-content ()
+  (neoment-events-test
+    (let ((msg (neoment-events-test-fetched-edit
+                '((msgtype . "m.text") (body . "* new")
+                  (format . "org.matrix.custom.html") (formatted_body . "* <i>new</i>")
+                  (m.new_content . ((msgtype . "m.text") (body . "new")
+                                    (formatted_body . "<i>new</i>")))
+                  (m.relates_to . ((rel_type . "m.replace") (event_id . "$orig")))))))
+      (should (equal (neoment-message-content msg) "new"))
+      (should-not (neoment-message-formatted-content msg)))))
+
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

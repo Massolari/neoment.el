@@ -273,12 +273,15 @@ unusable one."
   "Convert the message EVENT into a `neoment-message'.
 Replies are not resolved here."
   (let* ((content (alist-get 'content event))
-         (body (alist-get 'body content))
-         (formatted (and (equal (alist-get 'format content) "org.matrix.custom.html")
-                         (stringp (alist-get 'formatted_body content))
-                         (not (equal (alist-get 'formatted_body content) "* "))
-                         (alist-get 'formatted_body content)))
          (new-content (alist-get 'm.new_content content))
+         ;; An edit's `m.new_content' replaces the text entirely; the outer
+         ;; content only holds its "* " fallback.
+         (source (or new-content content))
+         (body (or (alist-get 'body source) (alist-get 'body content)))
+         (formatted (and (equal (alist-get 'format source) "org.matrix.custom.html")
+                         (stringp (alist-get 'formatted_body source))
+                         (not (equal (alist-get 'formatted_body source) "* "))
+                         (alist-get 'formatted_body source)))
          (relates (alist-get 'm.relates_to content))
          (redacted (neoment-events--redacted-p event))
          (redacted-by (neoment-events--get event 'unsigned 'redacted_because 'sender))
@@ -287,9 +290,6 @@ Replies are not resolved here."
                    (and (equal (alist-get 'type event) "m.sticker") 'image)))
          (thread-count (neoment-events--get event 'unsigned 'm.relations
                                             'm.thread 'count)))
-    (when new-content
-      (setq body (or (alist-get 'body new-content) body)
-            formatted (or (alist-get 'formatted_body new-content) formatted)))
     (when redacted
       (setq body (if (or (null redacted-by)
                          (equal redacted-by (alist-get 'sender event)))

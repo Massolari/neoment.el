@@ -44,7 +44,11 @@
   "Face for section headers.")
 
 (defface neoment-separator '((t :inherit font-lock-keyword-face))
-  "Face for gutters and separators.")
+  "Face for the unread marker line.")
+
+(defface neoment-room-bar '((t :inherit neoment-comment :inverse-video t))
+  "Face of the left fringe in room buffers, drawn as a bar beside the text.
+It inherits the face of the date separator line, so both share a colour.")
 
 (defface neoment-buffer-room '((t :inherit font-lock-keyword-face))
   "Face for rooms open in a buffer.")

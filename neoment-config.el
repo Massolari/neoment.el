@@ -141,7 +141,6 @@ the buffer with \\[revert-buffer] after changing it."
     (dot_circle . "")
     (vertical_bar . "│")
     (vertical_bar_thick . "┃")
-    (tree_branch . "├")
     (image . "\U000F02E9")
     (file . "\U000F0219")
     (audio . "")
@@ -159,7 +158,7 @@ Keys missing from this alist use the value in `neoment-default-icons'."
     (space . "◈") (room . "#") (low_priority . "↓") (reply . "↳")
     (right_arrow . "▶") (down_arrow . "▼") (down_arrow_circle . "↓")
     (bell . "!") (dot . "•") (dot_circle . "◉") (vertical_bar . "│")
-    (vertical_bar_thick . "┃") (tree_branch . "├") (image . "▧")
+    (vertical_bar_thick . "┃") (image . "▧")
     (file . "▤") (audio . "♪") (location . "⌖") (video . "▶"))
   "Plain single-column Unicode icons, usable without a Nerd Font.
 Set `neoment-icons' to this to use them everywhere.")

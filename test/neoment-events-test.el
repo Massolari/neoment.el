@@ -1561,6 +1561,79 @@ the reply relation."
       (should (equal (neoment-message-sender (neoment-message-replying-to reply)) "@me:s"))
       (should-not (neoment-message-mentions reply)))))
 
+(defconst neoment-events-test-fetched-orig
+  '(:ok ((type . "m.room.message") (event_id . "$orig") (sender . "@bob:s")
+         (origin_server_ts . 5) (content . ((msgtype . "m.text") (body . "question")))))
+  "Fetch result of the replied event $orig, sent by @bob:s.")
+
+;; $orig is loaded in the room and quoted by $reply.
+(ert-deftest neoment-events-reply-quote-follows-edit ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-events-test-text "question" :id "$orig" :ts 5 :sender "@bob:s"))
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e" "$orig" "new" 20 "@bob:s"))
+      (should (equal (neoment-message-content quote) "new"))
+      (should (equal (neoment-message-id quote) "$orig"))
+      (should (eq quote (neoment-message-replying-to
+                         (neoment-room-get-message room "$reply")))))))
+
+(ert-deftest neoment-events-reply-quote-follows-redaction ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-events-test-text "question" :id "$orig" :ts 5 :sender "@bob:s"))
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle
+       room (neoment-test-event "m.room.redaction" :id "$x" :ts 20
+                                :content '((redacts . "$orig") (reason . "spam"))))
+      (should (equal (neoment-message-content quote) "[Redacted: spam]"))
+      (should (neoment-message-was-redacted quote))
+      (should-not (neoment-message-attachment quote)))))
+
+;; $orig is known only through the fetched quote.
+(ert-deftest neoment-events-reply-quote-unloaded-target ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e" "$orig" "new" 20 "@bob:s"))
+      (should (equal (neoment-message-content quote) "new"))
+      (should (equal (neoment-message-id quote) "$orig"))
+      ;; An older edit does not override it.
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e0" "$orig" "older" 10 "@bob:s"))
+      (should (equal (neoment-message-content quote) "new"))
+      (neoment-events-handle
+       room (neoment-test-event "m.room.redaction" :id "$x" :ts 30
+                                :content '((redacts . "$orig"))))
+      (should (equal (neoment-message-content quote) "[Redacted]"))
+      (should (neoment-message-was-redacted quote))
+      ;; A later edit does not undo the redaction.
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e2" "$orig" "again" 40 "@bob:s"))
+      (should (equal (neoment-message-content quote) "[Redacted]")))))
+
+(ert-deftest neoment-events-reply-quote-invalid-edit-ignored ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-events-test-text "question" :id "$orig" :ts 5 :sender "@bob:s"))
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e" "$orig" "hacked" 20 "@mallory:s"))
+      (should (equal (neoment-message-content quote) "question")))))
+
+(ert-deftest neoment-events-reply-quote-invalid-edit-ignored-unloaded ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e" "$orig" "hacked" 20 "@mallory:s"))
+      (should (equal (neoment-message-content quote) "question")))))
+
 (ert-deftest neoment-events-display-name-fetch ()
   (let ((neoment--client nil) (requests 0) (changed nil))
     (neoment-test-new-client)

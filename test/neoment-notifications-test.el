@@ -298,7 +298,7 @@ Each event is (ID BODY TS) for a message from Alice, or (redact ID TS)."
         (let ((last (neoment-room-last-message room)))
           (should (neoment-message-was-redacted last))
           (should (equal (neoment-message-content last) "[Redacted]")))))
-    ;; A redacted applied edit never leaks its text.
+    ;; A redacted applied edit never leaks its text: the message reverts.
     (neoment-notif-decision-test
       (neoment-notify-clear-candidates)
       (neoment-room-set-tracked room tracked)
@@ -315,7 +315,8 @@ Each event is (ID BODY TS) for a message from Alice, or (redact ID TS)."
              (neoment-test-event "m.room.redaction" :id "$xe" :ts 30
                                  :content '((redacts . "$e")))))
       (neoment-notify-room-counts-changed room 0 0 1 0)
-      (should (equal sent '(("dev" "New notification"))))
+      ;; The message reverts to its original text.
+      (should (equal sent '(("[dev] Alice" "hi"))))
       (should-not (seq-find (lambda (m) (equal (neoment-message-content m) "secret"))
                             (hash-table-values (neoment-room-messages room)))))
     ;; Only the redacted message: generic text, never the spam.

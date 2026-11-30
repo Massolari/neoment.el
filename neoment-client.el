@@ -79,6 +79,7 @@
   "A message shown in a room timeline."
   id sender content formatted-content timestamp age
   edit-data                             ; plist (:id :timestamp)
+  original                              ; plist (:content :formatted-content :attachment), not persisted
   was-redacted mentions
   replying-to                           ; `neoment-message' or nil
   reactions                             ; alist KEY -> list of (EVENT-ID . SENDER)

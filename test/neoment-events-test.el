@@ -700,7 +700,90 @@
      room (neoment-test-event "m.room.message" :id "$r" :sender "@a:s"
                               :unsigned '((redacted_because . ((type . "m.room.redaction"))))))
     (should (equal (neoment-message-content (neoment-room-get-message room "$r"))
+                   "[Redacted]"))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$r2" :sender "@a:s"
+                              :unsigned '((redacted_because . ((type . "m.room.redaction")
+                                                               (content . ((reason . "spam"))))))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$r2"))
+                   "[Redacted: spam]"))))
+
+(ert-deftest neoment-events-redaction-text ()
+  (neoment-events-test
+    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (should (equal (neoment-events--redaction-text "@a:s" "@a:s" nil) "[Redacted]"))
+    (should (equal (neoment-events--redaction-text "@a:s" "@a:s" "oops")
+                   "[Redacted: oops]"))
+    (should (equal (neoment-events--redaction-text "@a:s" "@mod:s" nil)
+                   "[Redacted by Mod]"))
+    (should (equal (neoment-events--redaction-text "@a:s" "@mod:s" "spam")
+                   "[Redacted by Mod: spam]"))
+    (should (equal (neoment-events--redaction-text "@a:s" "@a:s" "") "[Redacted]"))
+    (should (equal (neoment-events--redaction-text "@a:s" "@mod:s" "")
+                   "[Redacted by Mod]"))
+    ;; An unknown redactor counts as the author.
+    (should (equal (neoment-events--redaction-text "@a:s" nil nil) "[Redacted]"))
+    (should (equal (neoment-events--redaction-text "@a:s" nil "spam")
+                   "[Redacted: spam]"))
+    ;; A non-string reason is ignored.
+    (should (equal (neoment-events--redaction-text "@a:s" "@a:s" 42) "[Redacted]"))))
+
+(ert-deftest neoment-events-server-redacted-with-reason ()
+  (neoment-events-test
+    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$r" :sender "@a:s"
+                              :unsigned '((redacted_because
+                                           . ((sender . "@mod:s")
+                                              (content . ((reason . "spam"))))))))
+    (let ((m (neoment-room-get-message room "$r")))
+      (should (equal (neoment-message-content m) "[Redacted by Mod: spam]"))
+      (should (equal (neoment-message-formatted-content m) "[Redacted by Mod: spam]")))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$o" :sender "@a:s"
+                              :unsigned '((redacted_because
+                                           . ((sender . "@a:s")
+                                              (content . ((reason . "oops"))))))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$o"))
+                   "[Redacted: oops]"))))
+
+(ert-deftest neoment-events-live-redaction-by-moderator ()
+  (neoment-events-test
+    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "a" :id "$a" :ts 1 :sender "@a:s")
+                (neoment-events-test-text "b" :id "$b" :ts 2 :sender "@a:s")
+                (neoment-events-test-text "c" :id "$c" :ts 3 :sender "@a:s")))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.redaction" :id "$x1" :ts 10 :sender "@mod:s"
+                              :content '((redacts . "$a"))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$a"))
+                   "[Redacted by Mod]"))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.redaction" :id "$x2" :ts 11 :sender "@mod:s"
+                              :content '((redacts . "$b") (reason . "spam"))))
+    (let ((m (neoment-room-get-message room "$b")))
+      (should (equal (neoment-message-content m) "[Redacted by Mod: spam]"))
+      (should (equal (neoment-message-formatted-content m) "[Redacted by Mod: spam]")))
+    ;; An empty reason by the author adds no suffix.
+    (neoment-events-handle
+     room (neoment-test-event "m.room.redaction" :id "$x3" :ts 12 :sender "@a:s"
+                              :content '((redacts . "$c") (reason . ""))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$c"))
                    "[Redacted]"))))
+
+(ert-deftest neoment-events-pending-redaction-by-moderator ()
+  (neoment-events-test
+    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-events-handle
+     room (neoment-test-event "m.room.redaction" :id "$x" :ts 1 :sender "@mod:s"
+                              :content '((redacts . "$a") (reason . "spam"))))
+    (should (gethash "$a" (neoment-room-pending-events room)))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "a" :id "$a" :ts 2 :sender "@a:s")))
+    (let ((m (neoment-room-get-message room "$a")))
+      (should (equal (neoment-message-content m) "[Redacted by Mod: spam]"))
+      (should (neoment-message-was-redacted m)))))
 
 (ert-deftest neoment-events-server-redacted-history ()
   (neoment-events-test
@@ -1197,13 +1280,118 @@
     (neoment-events-handle room (neoment-test-event "m.room.redaction" :id "$x4" :ts 6
                                                     :content '((redacts . "$unknown"))))
     (should (gethash "$unknown" (neoment-room-pending-events room)))
-    ;; Redacting an edit removes the edited message.
+    ;; Redacting an edit keeps the edited message.
     (neoment-events-handle-multiple
      room (list (neoment-events-test-text "v1" :id "$m2" :ts 10)
                 (neoment-events-test-edit "$ed" "$m2" "v2" 11)))
     (neoment-events-handle room (neoment-test-event "m.room.redaction" :id "$x5" :ts 12
                                                     :content '((redacts . "$ed"))))
-    (should-not (neoment-room-get-message room "$m2"))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$m2")) "v1"))))
+
+(defun neoment-events-test-redact (room id ts)
+  "Redact event ID in ROOM at TS and return the handler's result."
+  (neoment-events-handle
+   room (neoment-test-event "m.room.redaction" :id (format "$x%s" id) :ts ts
+                            :content `((redacts . ,id)))))
+
+(ert-deftest neoment-events-original-kept-once ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$e1" "$h" "one" 10)
+                (neoment-events-test-edit "$e2" "$h" "two" 20)))
+    (should (equal (plist-get (neoment-message-original
+                               (neoment-room-get-message room "$h"))
+                              :content)
+                   "hello"))))
+
+(ert-deftest neoment-events-redact-only-edit ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$he" "$h" "hi" 10)))
+    (should (neoment-events-test-redact room "$he" 11))
+    (let ((m (neoment-room-get-message room "$h")))
+      (should (equal (neoment-message-content m) "hello"))
+      (should-not (neoment-message-edit-data m))
+      (should (equal (neoment-message-id m) "$h")))))
+
+(ert-deftest neoment-events-redact-newest-of-two-edits ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$e1" "$h" "one" 10)
+                (neoment-events-test-edit "$e2" "$h" "two" 20)))
+    (should (neoment-events-test-redact room "$e2" 21))
+    (let ((m (neoment-room-get-message room "$h")))
+      (should (equal (neoment-message-content m) "one"))
+      (should (equal (neoment-message-edit-data m) '(:id "$h" :timestamp 10)))
+      (should (equal (neoment-message-id m) "$e1")))))
+
+(ert-deftest neoment-events-redact-older-edit ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$e1" "$h" "one" 10)
+                (neoment-events-test-edit "$e2" "$h" "two" 20)))
+    (should-not (neoment-events-test-redact room "$e1" 21))
+    (let ((m (neoment-room-get-message room "$h")))
+      (should (equal (neoment-message-content m) "two"))
+      (should (equal (neoment-message-edit-data m) '(:id "$h" :timestamp 20))))))
+
+(ert-deftest neoment-events-redact-both-edits ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$e1" "$h" "one" 10)
+                (neoment-events-test-edit "$e2" "$h" "two" 20)))
+    (neoment-events-test-redact room "$e2" 21)
+    (neoment-events-test-redact room "$e1" 22)
+    (let ((m (neoment-room-get-message room "$h")))
+      (should (equal (neoment-message-content m) "hello"))
+      (should-not (neoment-message-edit-data m)))))
+
+(ert-deftest neoment-events-redact-edit-restores-attachment ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$i" :ts 1
+                              :content '((msgtype . "m.image") (body . "pic")
+                                         (url . "mxc://s/a"))))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-attachment-edit
+                 "$ie" "$i" "m.image" '((url . "mxc://s/b")) 2)))
+    (should (equal (plist-get (neoment-message-attachment
+                               (neoment-room-get-message room "$i"))
+                              :mxc-url)
+                   "mxc://s/b"))
+    (neoment-events-test-redact room "$ie" 3)
+    (should (equal (plist-get (neoment-message-attachment
+                               (neoment-room-get-message room "$i"))
+                              :mxc-url)
+                   "mxc://s/a"))))
+
+(ert-deftest neoment-events-redact-edit-untracked-room ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$he" "$h" "hi" 10)))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$h")) "hi"))
+    (should (neoment-events-test-redact room "$he" 11))
+    (let ((m (neoment-room-get-message room "$h")))
+      (should m)
+      (should (equal (neoment-message-content m) "hello"))
+      (should-not (neoment-message-edit-data m)))))
+
+(ert-deftest neoment-events-redact-edit-without-original ()
+  ;; A message restored from the cache has edit data but no original.
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$he" "$h" "hi" 10)))
+    (setf (neoment-message-original (neoment-room-get-message room "$h")) nil)
+    (neoment-events-test-redact room "$he" 11)
+    (should (equal (neoment-message-content (neoment-room-get-message room "$h")) "hi"))))
 
 (ert-deftest neoment-events-redact-sticker ()
   (neoment-events-test
@@ -1589,7 +1777,8 @@ the reply relation."
       (neoment-events-handle
        room (neoment-test-event "m.room.redaction" :id "$x" :ts 20
                                 :content '((redacts . "$orig") (reason . "spam"))))
-      (should (equal (neoment-message-content quote) "[Redacted: spam]"))
+      ;; The default sender @alice:s is not the author @bob:s.
+      (should (equal (neoment-message-content quote) "[Redacted by @alice:s: spam]"))
       (should (neoment-message-was-redacted quote))
       (should-not (neoment-message-attachment quote)))))
 
@@ -1609,12 +1798,13 @@ the reply relation."
       (neoment-events-handle
        room (neoment-test-event "m.room.redaction" :id "$x" :ts 30
                                 :content '((redacts . "$orig"))))
-      (should (equal (neoment-message-content quote) "[Redacted]"))
+      ;; The default sender @alice:s is not the author @bob:s.
+      (should (equal (neoment-message-content quote) "[Redacted by @alice:s]"))
       (should (neoment-message-was-redacted quote))
       ;; A later edit does not undo the redaction.
       (neoment-events-handle
        room (neoment-events-test-edit "$e2" "$orig" "again" 40 "@bob:s"))
-      (should (equal (neoment-message-content quote) "[Redacted]")))))
+      (should (equal (neoment-message-content quote) "[Redacted by @alice:s]")))))
 
 (ert-deftest neoment-events-reply-quote-invalid-edit-ignored ()
   (neoment-events-test
@@ -2177,6 +2367,70 @@ The room also saw the older message `$old' while it was tracked."
     (let ((msg (neoment-events-test-fetched-edit neoment-events-test-bodyless-edit)))
       (should (equal (neoment-message-content msg) "old"))
       (should (equal (neoment-message-formatted-content msg) "<b>old</b>")))))
+
+;;;; Transient fetch failures
+
+(defun neoment-events-test-event-callbacks (api-calls)
+  "Return the callbacks of the event fetches in API-CALLS, oldest first."
+  (nreverse (mapcar #'cdr (seq-filter (lambda (c) (string-search "/event/" (car c)))
+                                      api-calls))))
+
+(ert-deftest neoment-events-reply-fetch-timeout-keeps-placeholder ()
+  (neoment-events-test
+    (neoment-events-test-capture-api
+      (let* ((reply (neoment-events-test-handle-reply room "$reply"))
+             (placeholder (neoment-message-replying-to reply)))
+        (funcall (car (neoment-events-test-event-callbacks api-calls))
+                 '(:error (:status nil :error "timeout")))
+        (should (eq (neoment-message-replying-to reply) placeholder))
+        (should (neoment-message-placeholder placeholder))))))
+
+(ert-deftest neoment-events-reply-fetch-retry-fills-all-waiting ()
+  (neoment-events-test
+    (neoment-events-test-capture-api
+      (let* ((first (neoment-events-test-handle-reply room "$r1"))
+             (placeholder (neoment-message-replying-to first)))
+        (funcall (car (neoment-events-test-event-callbacks api-calls))
+                 '(:error (:status 500 :error "boom")))
+        (let ((second (neoment-events-test-handle-reply room "$r2")))
+          (should (= (length (neoment-events-test-event-callbacks api-calls)) 2))
+          (funcall (cadr (neoment-events-test-event-callbacks api-calls))
+                   '(:ok ((type . "m.room.message") (event_id . "$orig")
+                          (sender . "@bob:s") (origin_server_ts . 5)
+                          (content . ((msgtype . "m.text") (body . "hello"))))))
+          (should-not (neoment-message-placeholder placeholder))
+          (dolist (msg (list first second))
+            (should (equal (neoment-message-content (neoment-message-replying-to msg))
+                           "hello"))))))))
+
+(ert-deftest neoment-events-reply-fetch-not-found-drops ()
+  (neoment-events-test
+    (neoment-events-test-capture-api
+      (let ((reply (neoment-events-test-handle-reply room "$reply")))
+        (funcall (car (neoment-events-test-event-callbacks api-calls))
+                 '(:error (:status 404 :errcode "M_NOT_FOUND" :error "no")))
+        (should-not (neoment-message-replying-to reply))
+        (should-not (gethash "!r:s $orig" neoment-events--reply-cache))))))
+
+(ert-deftest neoment-events-display-name-transient-failure-cooldown ()
+  (neoment-events-test
+    (remhash "@bob:s" (neoment-client-display-names neoment--client))
+    (neoment-test-with-http (lambda (_) '(:error (:status nil :error "network")))
+      (neoment-events-fetch-display-name "@bob:s")
+      (should-not (gethash "@bob:s" (neoment-client-display-names neoment--client)))
+      (neoment-events-fetch-display-name "@bob:s")
+      (should (= (length neoment-test--requests) 1))
+      (puthash "@bob:s" (- (float-time) 1) neoment-events--profile-retry-at)
+      (neoment-events-fetch-display-name "@bob:s")
+      (should (= (length neoment-test--requests) 2)))))
+
+(ert-deftest neoment-events-display-name-not-found-is-final ()
+  (neoment-events-test
+    (remhash "@bob:s" (neoment-client-display-names neoment--client))
+    (neoment-test-with-http (lambda (_) '(:error (:status 404 :errcode "M_NOT_FOUND")))
+      (neoment-events-fetch-display-name "@bob:s")
+      (should (gethash "@bob:s" (neoment-client-display-names neoment--client)))
+      (should-not (gethash "@bob:s" neoment-events--profile-retry-at)))))
 
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

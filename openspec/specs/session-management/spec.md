@@ -176,7 +176,7 @@ When a cached room has no `unread_activity` key, as in a cache written by an old
 - **THEN** the restored room has no unread activity and stays read
 
 ### Requirement: Per-account caches cleared on client reset
-Whenever the client is reset (login, logout, session expiry, session restore, or a failed login), the client SHALL forget all cached replied messages and all display-name fetches it marked as in flight. A reply or display-name response requested by the previous client that arrives after the reset MUST NOT add, change or remove any entry of the new client's caches.
+Whenever the client is reset (login, logout, session expiry, session restore, or a failed login), the client SHALL forget all cached replied messages, all display-name fetches it marked as in flight, and all display-name retry times. A reply or display-name response requested by the previous client that arrives after the reset MUST NOT add, change or remove any entry of the new client's caches.
 
 #### Scenario: Reply preview after switching accounts
 - **GIVEN** account A loaded the replied event `$e` in room `!r:s` and its preview is cached
@@ -195,6 +195,10 @@ Whenever the client is reset (login, logout, session expiry, session restore, or
 - **GIVEN** the previous client started fetching the display name of `@u:s`, then the client was reset, and the new client started its own fetch for `@u:s`
 - **WHEN** the previous client's response arrives
 - **THEN** the new client's fetch is still marked in flight, and no second fetch for `@u:s` starts while it is pending
+
+#### Scenario: Retry times cleared
+- **WHEN** a display-name fetch failed transiently and the client is then reset
+- **THEN** the new client fetches that name without waiting for the previous cooldown
 
 ### Requirement: Cached room name
 A cached room's `explicit_name` SHALL be its explicit name, or null when it has none. A name derived from an alias MUST NOT be stored as `explicit_name`. `name` SHALL still be written, holding the explicit name or the room id, so older versions can read the cache. A cached room without the `explicit_name` key (written by an earlier version) SHALL take its explicit name from `name`, unless `name` equals the room id or one of the room's cached aliases.

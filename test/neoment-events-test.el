@@ -2260,5 +2260,69 @@ The room also saw the older message `$old' while it was tracked."
       (should (equal (hash-table-keys (neoment-room-messages room)) '("$o")))
       (should (equal (neoment-message-content (neoment-room-get-message room "$o")) "v2")))))
 
+;;;; Transient fetch failures
+
+(defun neoment-events-test-event-callbacks (api-calls)
+  "Return the callbacks of the event fetches in API-CALLS, oldest first."
+  (nreverse (mapcar #'cdr (seq-filter (lambda (c) (string-search "/event/" (car c)))
+                                      api-calls))))
+
+(ert-deftest neoment-events-reply-fetch-timeout-keeps-placeholder ()
+  (neoment-events-test
+    (neoment-events-test-capture-api
+      (let* ((reply (neoment-events-test-handle-reply room "$reply"))
+             (placeholder (neoment-message-replying-to reply)))
+        (funcall (car (neoment-events-test-event-callbacks api-calls))
+                 '(:error (:status nil :error "timeout")))
+        (should (eq (neoment-message-replying-to reply) placeholder))
+        (should (neoment-message-placeholder placeholder))))))
+
+(ert-deftest neoment-events-reply-fetch-retry-fills-all-waiting ()
+  (neoment-events-test
+    (neoment-events-test-capture-api
+      (let* ((first (neoment-events-test-handle-reply room "$r1"))
+             (placeholder (neoment-message-replying-to first)))
+        (funcall (car (neoment-events-test-event-callbacks api-calls))
+                 '(:error (:status 500 :error "boom")))
+        (let ((second (neoment-events-test-handle-reply room "$r2")))
+          (should (= (length (neoment-events-test-event-callbacks api-calls)) 2))
+          (funcall (cadr (neoment-events-test-event-callbacks api-calls))
+                   '(:ok ((type . "m.room.message") (event_id . "$orig")
+                          (sender . "@bob:s") (origin_server_ts . 5)
+                          (content . ((msgtype . "m.text") (body . "hello"))))))
+          (should-not (neoment-message-placeholder placeholder))
+          (dolist (msg (list first second))
+            (should (equal (neoment-message-content (neoment-message-replying-to msg))
+                           "hello"))))))))
+
+(ert-deftest neoment-events-reply-fetch-not-found-drops ()
+  (neoment-events-test
+    (neoment-events-test-capture-api
+      (let ((reply (neoment-events-test-handle-reply room "$reply")))
+        (funcall (car (neoment-events-test-event-callbacks api-calls))
+                 '(:error (:status 404 :errcode "M_NOT_FOUND" :error "no")))
+        (should-not (neoment-message-replying-to reply))
+        (should-not (gethash "!r:s $orig" neoment-events--reply-cache))))))
+
+(ert-deftest neoment-events-display-name-transient-failure-cooldown ()
+  (neoment-events-test
+    (remhash "@bob:s" (neoment-client-display-names neoment--client))
+    (neoment-test-with-http (lambda (_) '(:error (:status nil :error "network")))
+      (neoment-events-fetch-display-name "@bob:s")
+      (should-not (gethash "@bob:s" (neoment-client-display-names neoment--client)))
+      (neoment-events-fetch-display-name "@bob:s")
+      (should (= (length neoment-test--requests) 1))
+      (puthash "@bob:s" (- (float-time) 1) neoment-events--profile-retry-at)
+      (neoment-events-fetch-display-name "@bob:s")
+      (should (= (length neoment-test--requests) 2)))))
+
+(ert-deftest neoment-events-display-name-not-found-is-final ()
+  (neoment-events-test
+    (remhash "@bob:s" (neoment-client-display-names neoment--client))
+    (neoment-test-with-http (lambda (_) '(:error (:status 404 :errcode "M_NOT_FOUND")))
+      (neoment-events-fetch-display-name "@bob:s")
+      (should (gethash "@bob:s" (neoment-client-display-names neoment--client)))
+      (should-not (gethash "@bob:s" neoment-events--profile-retry-at)))))
+
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

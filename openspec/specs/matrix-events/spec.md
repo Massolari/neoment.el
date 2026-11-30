@@ -121,7 +121,7 @@ An `m.replace` edit MUST be ignored when its `sender` differs from the target me
 - **THEN** the message shows the new content, as before this change
 
 ### Requirement: Replies
-An `m.in_reply_to` relation SHALL set `replying_to` to the replied message (id = `in_reply_to.event_id`). The replied event is fetched asynchronously if not loaded, using its `m.replace` replacement when there is one and its sender matches the replied event's sender. A replacement from another sender MUST be ignored and the original event shown. A reply's mentions SHALL be only its own `m.mentions.user_ids`. A relation with `is_falling_back: true` MUST NOT be treated as a reply.
+An `m.in_reply_to` relation SHALL set `replying_to` to the replied message (id = `in_reply_to.event_id`). The replied event is fetched asynchronously if not loaded, using its `m.replace` replacement when there is one and its sender matches the replied event's sender. A replacement from another sender MUST be ignored and the original event shown. A reply's mentions SHALL be only its own `m.mentions.user_ids`. A relation with `is_falling_back: true` MUST NOT be treated as a reply. A fetch that fails with HTTP 403 or 404 (`M_FORBIDDEN`, `M_NOT_FOUND`) is final and the reply SHALL show no preview. Any other failure SHALL keep the placeholder, and the next reply to the same event SHALL fetch it again.
 
 #### Scenario: Thread fallback
 - **WHEN** a thread message has `m.in_reply_to` with `is_falling_back: true`
@@ -146,6 +146,14 @@ An `m.in_reply_to` relation SHALL set `replying_to` to the replied message (id =
 #### Scenario: Reply to own message without explicit mention
 - **WHEN** `@bob:s` replies to a message sent by `@me:s` and the reply has no `m.mentions`
 - **THEN** the reply's mentions are empty
+
+#### Scenario: Replied event forbidden or missing
+- **WHEN** the fetch of the replied event fails with HTTP 403 or 404
+- **THEN** the reply shows no reply preview
+
+#### Scenario: Transient reply fetch failure
+- **WHEN** the fetch of the replied event fails with a network error and another reply to the same event is processed later
+- **THEN** the event is fetched again, and a success fills every waiting reply
 
 ### Requirement: Attachments
 Messages with msgtype `m.image`, `m.file`, `m.audio` or `m.video`, and `m.sticker` events (as image), all with an mxc `content.url`, SHALL carry an attachment. `m.location` messages SHALL carry one only when `content.geo_uri` is a string starting with `geo:lat,lon` (numeric `lat` and `lon`, optionally followed by `,altitude` or `;parameters`), regardless of `content.url`; any other `geo_uri` gives no attachment. The media download URL is `<hs>/_matrix/client/v1/media/download/<server>/<id>`. Video and location thumbnails come from `info.thumbnail_url`/`thumbnail_info`. A location `geo:lat,lon` maps to `https://maps.google.com/?q=lat,lon`.
@@ -394,11 +402,15 @@ Messages SHALL be sorted by ascending `timestamp`, and on a tie by larger `age` 
 - **THEN** both last activity and unread activity move to it, and the room is unread
 
 ### Requirement: Display names and effective ids
-A member event from outside paginated history SHALL set the user's display name unless a newer member event already set it. A name learned from `joined_members` or from `GET /profile` is current: a later live member event replaces it, but a member event from history SHALL NOT. A history member event MAY set the name when none is known, or when the known name came from an older member event. When no name is known, it is fetched asynchronously from `GET /profile/<user>/displayname` and cached, falling back to the user id. A failed fetch SHALL NOT stop a later member event from supplying the name. A message's effective id for replying and reacting SHALL be `edit_data.id` when edited, otherwise `id`.
+A member event from outside paginated history SHALL set the user's display name unless a newer member event already set it. A name learned from `joined_members` or from `GET /profile` is current: a later live member event replaces it, but a member event from history SHALL NOT. A history member event MAY set the name when none is known, or when the known name came from an older member event. When no name is known, it is fetched asynchronously from `GET /profile/<user>/displayname` and cached, falling back to the user id. A failed fetch SHALL NOT stop a later member event from supplying the name. A fetch that fails with HTTP 403 or 404 is final. Any other failure SHALL store no marker, and the name SHALL be fetched again no sooner than 60 seconds after the failure. A message's effective id for replying and reacting SHALL be `edit_data.id` when edited, otherwise `id`.
 
 #### Scenario: React to edited message
 - **WHEN** the user reacts to a message that was edited
 - **THEN** the reaction targets the original event id
+
+#### Scenario: Transient display-name failure
+- **WHEN** a display-name fetch fails with a network error
+- **THEN** no marker is stored, no new fetch starts within 60 seconds, and one starts afterwards when the name is needed
 
 ### Requirement: Server-redacted messages
 A message event that arrives already redacted (`unsigned.redacted_because`, typically with empty `content`) through sync, history or a single-event fetch SHALL become a message, with the redacted content described in Message content. It SHALL be marked `was_redacted` and carry no attachment, exactly like a message redacted live. When `redacted_because` has no sender, the content is `[Redacted]`.

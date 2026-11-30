@@ -162,6 +162,47 @@ When it is not known yet, return a placeholder and fetch the event."
                (neoment-client-mark-room-changed room-id))))))
       (plist-get (gethash key neoment-events--reply-cache) :message)))))
 
+(defun neoment-events--apply-new-content (message new-content)
+  "Show the replacement content NEW-CONTENT in MESSAGE."
+  (when-let* ((attachment (neoment-events--content-attachment
+                           new-content
+                           (cdr (assoc (alist-get 'msgtype new-content)
+                                       neoment-events-attachment-types)))))
+    (setf (neoment-message-attachment message) attachment))
+  (setf (neoment-message-content message) (alist-get 'body new-content)
+        (neoment-message-formatted-content message)
+        (alist-get 'formatted_body new-content)))
+
+(defun neoment-events--refresh-reply (room event-id &optional source)
+  "Update the cached quote of message EVENT-ID of ROOM after a change.
+The room's message is the source when it is loaded.  Otherwise SOURCE,
+the redaction or the edit event that was just received, is applied to
+the quote with the same validation as for a message.  A quote still
+waiting for its fetch is left alone."
+  (let* ((room-id (neoment-room-id room))
+         (entry (gethash (concat room-id " " event-id) neoment-events--reply-cache))
+         (quote (plist-get entry :message))
+         (message (and quote (neoment-room-get-message room event-id))))
+    (when (and quote (not (neoment-message-placeholder quote)))
+      (cond
+       (message (neoment-events--fill-message quote message))
+       ((null source) nil)
+       ((equal (alist-get 'type source) "m.room.redaction")
+        (neoment-events--apply-redaction quote event-id source))
+       (t
+        (let ((new-content (neoment-events--get source 'content 'm.new_content))
+              (edit-data (neoment-message-edit-data quote))
+              (ts (or (alist-get 'origin_server_ts source) 0)))
+          (when (and new-content
+                     (not (neoment-message-was-redacted quote))
+                     (neoment-events--same-sender-p
+                      (alist-get 'sender source) (neoment-message-sender quote))
+                     (or (null edit-data) (< (plist-get edit-data :timestamp) ts)))
+            (neoment-events--apply-new-content quote new-content)
+            (setf (neoment-message-edit-data quote)
+                  (list :id event-id :timestamp ts))))))
+      (neoment-client-mark-room-changed room-id))))
+
 ;;;; Messages
 
 (defun neoment-events--thumbnail (content)
@@ -411,6 +452,7 @@ yet, so history never increments a server count."
         (cond
          ((null target)
           (neoment-events--add-pending room target-id event)
+          (neoment-events--refresh-reply room target-id event)
           nil)
          ;; Only the original sender may edit, and state is never edited.
          ((or (neoment-message-is-state target)
@@ -425,17 +467,11 @@ yet, so history never increments a server count."
                    event-ts))
           nil)
          (new-content
-          (when-let* ((attachment (neoment-events--content-attachment
-                                   new-content
-                                   (cdr (assoc (alist-get 'msgtype new-content)
-                                               neoment-events-attachment-types)))))
-            (setf (neoment-message-attachment target) attachment))
-          (setf (neoment-message-content target) (alist-get 'body new-content)
-                (neoment-message-formatted-content target)
-                (alist-get 'formatted_body new-content)
-                (neoment-message-edit-data target)
+          (neoment-events--apply-new-content target new-content)
+          (setf (neoment-message-edit-data target)
                 (list :id target-id :timestamp event-ts)
                 (neoment-message-id target) (alist-get 'event_id event))
+          (neoment-events--refresh-reply room target-id)
           t))))
      (t
       (let* ((message (neoment-events-event-to-message event))
@@ -474,23 +510,27 @@ yet, so history never increments a server count."
               (neoment-room-set-unread-activity room event-ts id age))))
         t)))))
 
+(defun neoment-events--apply-redaction (message redacts event)
+  "Replace MESSAGE, the message REDACTS, by the text of redaction EVENT."
+  (let* ((reason (neoment-events--get event 'content 'reason))
+         (text (if (stringp reason)
+                   (format "[Redacted: %s]" reason)
+                 "[Redacted]")))
+    (setf (neoment-message-content message) text
+          (neoment-message-formatted-content message) text
+          (neoment-message-was-redacted message) t
+          (neoment-message-attachment message) nil
+          ;; Drop any applied edit, so the message is not
+          ;; shown as edited and keeps its original id.
+          (neoment-message-edit-data message) nil
+          (neoment-message-id message) redacts)))
+
 (defun neoment-events--redact-message (room redacts event)
   "Replace the message REDACTS of ROOM by the text of redaction EVENT.
 Return the message, or nil when ROOM does not store it."
-  (let ((message (neoment-room-get-message room redacts))
-        (reason (neoment-events--get event 'content 'reason)))
+  (let ((message (neoment-room-get-message room redacts)))
     (when message
-      (let ((text (if (stringp reason)
-                      (format "[Redacted: %s]" reason)
-                    "[Redacted]")))
-        (setf (neoment-message-content message) text
-              (neoment-message-formatted-content message) text
-              (neoment-message-was-redacted message) t
-              (neoment-message-attachment message) nil
-              ;; Drop any applied edit, so the message is not
-              ;; shown as edited and keeps its original id.
-              (neoment-message-edit-data message) nil
-              (neoment-message-id message) redacts)))
+      (neoment-events--apply-redaction message redacts event))
     message))
 
 (defun neoment-events--handle-redaction (room event)
@@ -504,6 +544,7 @@ Return the message, or nil when ROOM does not store it."
     (cond
      ((and (null target) (neoment-room-is-tracked room))
       (neoment-events--add-pending room redacts event)
+      (neoment-events--refresh-reply room redacts event)
       nil)
      ;; An untracked room keeps no raw events, only its last message:
      ;; redact that message when it is the target, or drop it when the
@@ -539,7 +580,8 @@ Return the message, or nil when ROOM does not store it."
                         (alist-get 'sender target) (neoment-message-sender edited)))
                   (remhash edited-id (neoment-room-messages room))
                 (setq changed nil)))
-          (neoment-events--redact-message room redacts event))
+          (neoment-events--redact-message room redacts event)
+          (neoment-events--refresh-reply room redacts event))
         ;; The target event is now empty, so it is not redacted twice.
         (setf (alist-get 'content target) nil)
         changed))

@@ -32,6 +32,13 @@
 
 - [x] 4.1 Rewrite the header-line `looking-at` checks in `test/neoment-actions-test.el` (`.*Bob │ ┃ Alice:`, `.*Me │ mine`, and similar) to check the margin string through the displayed-line helper, keeping what each test asserts: which message the cursor is on. Verify that `n`/`p`, reply-goto and thread tests in that file pass.
 
+## 4b. Review follow-ups
+
+- [x] 4b.1 Set `right-fringe-width` to 0 in `neoment-room-mode` so the remapped `fringe` face does not draw a second bar on the right. Verify with the fringe test (buffer-local value, and `window-fringes` in a GUI frame).
+- [x] 4b.2 Widen the left margin with the text scale through a buffer-local `text-scale-mode-hook`. Verify with a test that scales by one step, checks every window's margin, and resets.
+- [x] 4b.3 Make `n`, `p` and go-to-replied land past the margin anchor. Verify in the navigation and go-to-replied tests.
+- [x] 4b.4 Put `neoment-comment` in front of the sender face in a redacted margin string, and drop the unused `tree_branch` icon.
+
 ## 5. Integration
 
 - [x] 5.1 (Rerun after 2.9 and 2.11.) Run `make compile` (byte-compile with warnings as errors), `make lint` and `make test`. Verify all three succeed with no warnings about the removed `neoment-room-header-width`, `neoment-room--gutter` or `neoment-room--wrap-prefix`.

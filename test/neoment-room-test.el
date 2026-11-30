@@ -178,10 +178,11 @@
             (should (equal (substring-no-properties (margin (funcall msg "@wide:s")))
                            (concat "09:12:44  " (make-string 9 ?Ａ) " ")))))
         ;; Redacted: the margin text is in the comment face.
+        ;; The comment face comes first, so it wins over the name colour.
         (let ((m (margin (funcall msg "@bob:s" :was-redacted t))))
-          (should (memq 'neoment-comment (ensure-list (get-text-property 0 'face m))))
-          (should (memq 'neoment-comment
-                        (ensure-list (get-text-property (string-search "Bob" m) 'face m)))))
+          (should (eq (car (ensure-list (get-text-property 0 'face m))) 'neoment-comment))
+          (should (eq (car (ensure-list (get-text-property (string-search "Bob" m) 'face m)))
+                      'neoment-comment)))
         ;; State: no anchor and no margin.
         (should (equal (neoment-room--header room (funcall msg "@carol:s" :is-state t)) ""))))
     ;; In the rendered text, the state line starts with its content.
@@ -198,7 +199,21 @@
       (should (= (buffer-local-value 'left-margin-width buffer) 29))
       (save-window-excursion
         (set-window-buffer nil buffer)
-        (should (= (car (window-margins)) 29)))
+        (should (= (car (window-margins)) 29))
+        ;; Every window that shows the buffer gets the margin.
+        (let ((other (split-window)))
+          (should (eq (window-buffer other) buffer))
+          (should (= (car (window-margins other)) 29)))
+        ;; Text scaling widens the margin so the time and name still fit.
+        (with-current-buffer buffer
+          (let ((text-scale-mode-step 1.2))
+            (text-scale-set 1)
+            (should (= left-margin-width (ceiling (* 29 1.2))))
+            (dolist (w (get-buffer-window-list buffer nil t))
+              (should (= (car (window-margins w)) (ceiling (* 29 1.2)))))
+            (text-scale-set 0)
+            (should (= left-margin-width 29))
+            (should (= (car (window-margins)) 29)))))
       (kill-buffer buffer))))
 
 (ert-deftest neoment-room-mode-fringe-bar ()
@@ -206,6 +221,8 @@
     (let ((buffer (generate-new-buffer "x")))
       (neoment-room--setup-buffer buffer "!r:s")
       (should (= (buffer-local-value 'left-fringe-width buffer) 1))
+      ;; The right fringe would also take the bar colour, so it is hidden.
+      (should (= (buffer-local-value 'right-fringe-width buffer) 0))
       (should (assq 'fringe (buffer-local-value 'face-remapping-alist buffer)))
       ;; Same colour as the date separator line.
       (should (eq (face-attribute 'neoment-room-bar :inherit) 'neoment-comment))
@@ -216,7 +233,8 @@
       (when (display-graphic-p)
         (save-window-excursion
           (set-window-buffer nil buffer)
-          (should (= (car (window-fringes)) 1))))
+          (should (= (car (window-fringes)) 1))
+          (should (= (cadr (window-fringes)) 0))))
       (kill-buffer buffer))))
 
 (ert-deftest neoment-room-mode-gap-after-bar ()

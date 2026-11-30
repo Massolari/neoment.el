@@ -41,13 +41,16 @@ The anchor is still real text, so `neoment-room--filter-substring` drops it from
 
 `neoment-room-mode` sets `left-margin-width` buffer-locally to `neoment-room-margin-width` (29), a new constant that replaces `neoment-room-header-width`. Emacs applies it whenever the buffer is shown in a window (`set-window-buffer`), in GUI and terminal frames.
 
-- *Alternative: `set-window-margins` from `window-configuration-change-hook`.* This is only needed when the width changes at runtime, and here it is constant. Rejected as extra code.
+Margin widths count the frame's canonical columns, but the margin string is drawn with the buffer's (possibly text-scaled) `default` face. So a buffer-local `text-scale-mode-hook` sets `left-margin-width` to `ceiling(29 × text-scale-mode-step ^ amount)` and applies it with `set-window-margins` to every window showing the buffer; new windows pick it up from the buffer-local value.
+
+- *Alternative: `set-window-margins` from `window-configuration-change-hook`.* Buffer-local `left-margin-width` already covers new windows; only the text-scale case changes the width at runtime. Rejected as extra code.
+- *Alternative: a fixed `:height` on the margin string.* It would not follow the user's zoom, unlike the old in-buffer gutter. Rejected.
 
 29 = 8 (time) + 1 + 19 (name) + 1. The left fringe sits between the margin and the text area by default (`fringes-outside-margins` nil) and carries the bar (next decision). The margin string's trailing space is the gap on the bar's left.
 
 ### Bar in the left fringe
 
-The `│` between sender and content becomes a bar drawn by the left fringe. `neoment-room-mode` sets `left-fringe-width` buffer-locally to 1 (pixel) and remaps the `fringe` face buffer-locally to a new face `neoment-room-bar` with `face-remap-add-relative`. Like the margin width, Emacs applies the fringe width when the buffer is shown in a window. The right fringe is not changed.
+The `│` between sender and content becomes a bar drawn by the left fringe. `neoment-room-mode` sets `left-fringe-width` buffer-locally to 1 (pixel) and remaps the `fringe` face buffer-locally to a new face `neoment-room-bar` with `face-remap-add-relative`. Like the margin width, Emacs applies the fringe width when the buffer is shown in a window. Emacs draws both fringes with the `fringe` face, so the remap would also paint an 8-pixel bar along the right edge; `neoment-room-mode` therefore also sets `right-fringe-width` to 0. Room buffers use `visual-line-mode` and no fringe indicators, so nothing is lost.
 
 The fringe background fills every screen row whatever its height, so the bar is continuous beside soft-wrapped rows and tall inline-image rows. It is not text: copying, character offsets, image column and image width are unaffected, and the renderer needs no per-line code. Terminal frames have no fringe, so they show no bar; that is accepted.
 
@@ -67,7 +70,7 @@ A `line-prefix` or `wrap-prefix` text property would override the buffer-local v
 
 ### Faces of the margin string
 
-The margin string is a separate display string, so the `add-face-text-property` that dims a state or redacted header line does not reach it. `neoment-room--header` builds the margin string and applies `neoment-comment` to it itself when the message is redacted. State messages get no anchor at all, so their margin stays empty.
+The margin string is a separate display string, so the `add-face-text-property` that dims a state or redacted header line does not reach it. `neoment-room--header` builds the margin string and applies `neoment-comment` to it itself when the message is redacted, in front of the sender face so the name is dimmed too. State messages get no anchor at all, so their margin stays empty.
 
 ### Lines without margin text
 
@@ -84,10 +87,12 @@ Rendered strings no longer contain the time and name, so tests get a helper that
 ## Risks / Trade-offs
 
 - [Where the cursor goes on the anchor character is unverified. Point at a header line's start sits on a character that displays in the margin, and Emacs may draw the cursor oddly or let `C-f` look like it does nothing] → The first task is a spike: render one header line, then check cursor display at `bol`, `hl-line`, `C-a`/`C-e`, `n`/`p`, and `current-column` in GUI and `-nw`. If it misbehaves, fall back to overlays with a `before-string` created in `neoment-room-render-buffer` after insert. Spec behavior is the same either way.
+- [Point on the anchor: the spike showed that `C-f` from the anchor moves point without moving the cursor] → `n`, `p` and go-to-replied land one character past the anchor (`neoment-room--skip-anchor`), so the first keystroke after a jump is never lost. `C-a` still lands on the anchor; accepted.
+- [`fringes-outside-margins` set to t draws the bar left of the margin] → Accepted; niche setting.
 - [Another mode that sets the left margin (`olivetti`, `visual-fill-column`, `display-line-numbers` in margin mode) fights over `left-margin-width`] → Accepted. Room buffers already turn off line numbers. Mention it in the proposal impact; no code is needed.
 - [`isearch` for a sender name or a time no longer matches] → Accepted in the proposal. Message actions find messages through text properties, not through visible text.
 - [`hl-line` highlights the text area only, so the margin of the current line is not highlighted] → Accepted as a small visual change.
-- [Thread windows are opened 50 columns wide; with a 29-column margin the text area is 21 columns] → Same usable width as today (50 - 31 = 19, now 21), so no change.
+- [Thread windows are opened 50 columns wide; with a 29-column margin, the 1-pixel fringe and the one-space gap, about 19 text columns remain] → Same usable width as today (50 - 31 = 19), so no change. The 60-column rules wrap there, as before.
 - [Terminal frames have no fringe, so they show no bar] → Accepted.
 - [The fringe bar runs the full window height, below the last message too] → Accepted.
 - [A 1-pixel fringe cannot show fringe indicators] → `visual-line-mode` already turns off continuation arrows, and room buffers use no other indicators. Accepted.

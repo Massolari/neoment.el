@@ -77,24 +77,32 @@ HTTP requests are answered by `neoment-actions-test--http'."
 
 ;;;; 7.1 Lookup and navigation
 
+(defun neoment-actions-test-after-anchor-p ()
+  "Return non-nil when point is just past the margin anchor of its line.
+The anchor is shown in the margin, so the cursor is on the first
+content character and the next `forward-char' moves it."
+  (and (= (point) (1+ (line-beginning-position)))
+       (get-text-property (line-beginning-position) 'neoment-decoration)
+       (not (get-text-property (point) 'neoment-decoration))))
+
 (ert-deftest neoment-actions-navigation ()
   (neoment-actions-test
     (neoment-actions-test-standard)
     (neoment-actions-test-goto "hello")
     (should (equal (neoment-message-id (neoment-room-message-at-point)) "$a"))
     (neoment-room-next-message)
-    (should (bolp))
+    (should (neoment-actions-test-after-anchor-p))
     (should (string-match-p " Bob ┃ Alice:\\'" (neoment-test-display-current-line)))
     (neoment-room-next-message)
-    (should (bolp))
+    (should (neoment-actions-test-after-anchor-p))
     (should (string-match-p " Me mine\\'" (neoment-test-display-current-line)))
     (neoment-room-next-message)
     (should (neoment-test-message-p "No more messages in this direction"))
     (neoment-room-previous-message)
-    (should (bolp))
+    (should (neoment-actions-test-after-anchor-p))
     (should (string-match-p " Bob ┃ Alice:\\'" (neoment-test-display-current-line)))
     (neoment-room-previous-message)
-    (should (bolp))
+    (should (neoment-actions-test-after-anchor-p))
     (should (string-match-p " Alice hello\\'" (neoment-test-display-current-line)))
     ;; Date separator line has no message.
     (goto-char (point-min))
@@ -256,6 +264,7 @@ HTTP requests are answered by `neoment-actions-test--http'."
     (let ((from (point)))
       (neoment-room-goto-replied)
       (should (equal (get-text-property (point) 'neoment-message) "$a"))
+      (should (neoment-actions-test-after-anchor-p))
       (should (neoment-test-message-p "Found replied message"))
       (should (= (mark t) from)))
     (neoment-actions-test-goto "hello")

@@ -176,7 +176,7 @@ face when MESSAGE was redacted."
                                          room (neoment-message-sender message)))
                       " ")))
     (when (neoment-message-was-redacted message)
-      (add-face-text-property 0 (length text) 'neoment-comment t text))
+      (add-face-text-property 0 (length text) 'neoment-comment nil text))
     text))
 
 (defun neoment-room--header (room message)
@@ -880,17 +880,42 @@ DELETE is passed on to `buffer-substring--filter'."
               header-line-format '(:eval (neoment-room--header-line))
               left-margin-width neoment-room-margin-width
               left-fringe-width 1
+              ;; Both fringes use the `fringe' face, which is remapped to
+              ;; the bar colour, so hide the right one.
+              right-fringe-width 0
               ;; A one-space gap between the fringe bar and the text on
               ;; every screen row; not buffer text, so copies skip it.
               line-prefix " "
               wrap-prefix " ")
   (face-remap-add-relative 'fringe 'neoment-room-bar)
+  (add-hook 'text-scale-mode-hook #'neoment-room--scale-margin nil t)
   (neoment-room--sync-invisibility)
   (when (fboundp 'display-line-numbers-mode)
     (display-line-numbers-mode -1))
   (visual-line-mode 1)
   (hl-line-mode 1)
   (add-hook 'kill-buffer-hook #'neoment-room--on-kill nil t))
+
+(defvar text-scale-mode-step)
+(defvar text-scale-mode-amount)
+
+(defun neoment-room--scale-margin ()
+  "Widen the left margin to fit the time and sender at the text scale."
+  (setq left-margin-width
+        (if (bound-and-true-p text-scale-mode)
+            (ceiling (* neoment-room-margin-width
+                        (expt text-scale-mode-step text-scale-mode-amount)))
+          neoment-room-margin-width))
+  (dolist (window (get-buffer-window-list nil nil t))
+    (set-window-margins window left-margin-width (cdr (window-margins window)))))
+
+(defun neoment-room--skip-anchor ()
+  "Move point past the margin anchor when it is on one.
+The anchor is drawn in the margin, so the cursor would not move on the
+first `forward-char' from it."
+  (when (and (get-text-property (point) 'neoment-decoration)
+             (eq (car-safe (car-safe (get-text-property (point) 'display))) 'margin))
+    (forward-char 1)))
 
 (defvar-local neoment-room--event-buffer-p nil
   "Non-nil in a buffer showing the JSON of an event.")
@@ -1204,7 +1229,7 @@ unless SILENT."
                                (equal (plist-get props 'neoment-message) current))))
             (setq target (point))))))
     (if target
-        (goto-char target)
+        (progn (goto-char target) (neoment-room--skip-anchor))
       (neoment-notify--message "No more messages in this direction"))))
 
 (defun neoment-room-next-message ()
@@ -1430,6 +1455,7 @@ unless SILENT."
     (when pos
       (push-mark)
       (goto-char pos)
+      (neoment-room--skip-anchor)
       (neoment-notify--message "Found replied message")
       t)))
 

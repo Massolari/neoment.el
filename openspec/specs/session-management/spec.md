@@ -14,15 +14,11 @@ The client SHALL save credentials in `<user-emacs-directory>/neoment/data.json` 
 - **THEN** `data.json` exists with mode 0600
 
 ### Requirement: Compact room cache
-`cache.json` SHALL hold `sync_token`, `invited_rooms`, and a reduced form of each room: id, name, aliases, tombstone, avatar_url, topic, last_activity, unread_activity, is_direct, is_favorite, is_lowpriority, space_rooms, members, unread counts, joined_member_count, unread, read_receipt, fully_read, and only the last message. `events`, `pending_events`, `typing` and `prev_batch` MUST be empty, and `is_tracked` false.
+`cache.json` SHALL hold `sync_token`, `invited_rooms` (each with its name and alias), and a reduced form of each room: id, name, explicit_name, aliases, tombstone, avatar_url, topic, last_activity, is_direct, is_favorite, is_lowpriority, space_rooms, members, unread counts, joined_member_count, unread, read_receipt, and only the last message. `events`, `pending_events`, `typing` and `prev_batch` MUST be empty, and `is_tracked` false.
 
 #### Scenario: Room with many messages saved
 - **WHEN** a tracked room with 50 loaded messages is saved
 - **THEN** the cached room contains exactly one message and `is_tracked` is false
-
-#### Scenario: Unread activity round trip
-- **WHEN** a room whose unread activity differs from its last activity is saved and restored
-- **THEN** the restored room has the same unread activity and the same unread state
 
 ### Requirement: Cached message key
 The cached message SHALL be keyed by its effective id (the original event id, also for an edited message). Loading the cache SHALL store each message under the effective id of the loaded message, whatever key the file uses, so caches written with an edit's id as key load correctly.
@@ -178,3 +174,39 @@ When a cached room has no `unread_activity` key, as in a cache written by an old
 #### Scenario: Room without unread activity
 - **WHEN** a room with last activity but no unread activity is saved and restored
 - **THEN** the restored room has no unread activity and stays read
+
+### Requirement: Per-account caches cleared on client reset
+Whenever the client is reset (login, logout, session expiry, session restore, or a failed login), the client SHALL forget all cached replied messages and all display-name fetches it marked as in flight. A reply or display-name response requested by the previous client that arrives after the reset MUST NOT add, change or remove any entry of the new client's caches.
+
+#### Scenario: Reply preview after switching accounts
+- **GIVEN** account A loaded the replied event `$e` in room `!r:s` and its preview is cached
+- **WHEN** the user logs out, logs in as account B, and B receives a reply to `$e` in `!r:s`
+- **THEN** the replied event is fetched again with B's session, and the reply shows a placeholder until that fetch returns
+
+#### Scenario: Session expiry clears replies
+- **WHEN** the session expires while reply previews are cached
+- **THEN** no reply preview remains cached after the reset
+
+#### Scenario: Late reply response from the previous client
+- **WHEN** a replied-event fetch started before a reset returns after it
+- **THEN** the reply cache of the new client is unchanged
+
+#### Scenario: Late display-name response does not drop a new fetch
+- **GIVEN** the previous client started fetching the display name of `@u:s`, then the client was reset, and the new client started its own fetch for `@u:s`
+- **WHEN** the previous client's response arrives
+- **THEN** the new client's fetch is still marked in flight, and no second fetch for `@u:s` starts while it is pending
+
+### Requirement: Cached room name
+A cached room's `explicit_name` SHALL be its explicit name, or null when it has none. A name derived from an alias MUST NOT be stored as `explicit_name`. `name` SHALL still be written, holding the explicit name or the room id, so older versions can read the cache. A cached room without the `explicit_name` key (written by an earlier version) SHALL take its explicit name from `name`, unless `name` equals the room id or one of the room's cached aliases.
+
+#### Scenario: Unnamed room survives a restart
+- **WHEN** a room without an explicit name and with alias `#old:s` is saved and loaded again, and then a canonical alias event sets the alias to `#new:s`
+- **THEN** the cached room's `explicit_name` is null, its `name` is the room id, and the loaded room's display name becomes `#new:s`
+
+#### Scenario: Legacy cache with an alias-derived name
+- **WHEN** `cache.json` holds a room with `name` `#old:s`, aliases `["#old:s"]` and no `explicit_name`
+- **THEN** the loaded room has no explicit name, and a later alias change to `#new:s` makes its display name `#new:s`
+
+#### Scenario: Legacy cache with an explicit name
+- **WHEN** `cache.json` holds a room with `name` `Dev`, aliases `["#dev:s"]` and no `explicit_name`
+- **THEN** the loaded room's explicit name is `Dev`

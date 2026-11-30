@@ -18,11 +18,11 @@ Within a room, an event whose `event_id` was already seen SHALL be ignored. Each
 - **THEN** the reaction is attached to the target once the target is processed
 
 ### Requirement: Room account data and state events
-The client SHALL apply the following. The state events (`m.room.name`, `m.room.topic`, `m.room.avatar`, `m.room.tombstone`, `m.space.child`) change state only when they don't come from paginated history.
+The client SHALL apply:
 - `m.fully_read` → `fully_read`
 - `m.marked_unread` → `unread`
 - `m.tag` → favourite / lowpriority
-- `m.room.name` → name
+- `m.room.name` → name (the explicit name; a missing or empty `name` clears it, leaving the room unnamed)
 - `m.room.topic` → topic
 - `m.room.avatar` → `avatar_url`
 - `m.room.tombstone` → `{body or "This room has been upgraded", replacement_room}`
@@ -33,12 +33,28 @@ The client SHALL apply the following. The state events (`m.room.name`, `m.room.t
 - **WHEN** an `m.room.tombstone` has no `body`
 - **THEN** the tombstone body is `This room has been upgraded`
 
+#### Scenario: Empty name falls back to the alias
+- **WHEN** a room with name `dev` and aliases `#dev:s` receives an `m.room.name` with an empty `name`
+- **THEN** the room has no explicit name and its display name is `#dev:s`
+
 ### Requirement: Canonical alias handling
-`m.room.canonical_alias` from outside paginated history SHALL set `aliases = [alias] + alt_aliases` and name the room after the first alias if it has no name. Every canonical alias event, history included, SHALL add a state message: `<sender> set the room aliases to <a, b>`, or `<sender> removed the room aliases` when the alias list is empty.
+`m.room.canonical_alias` SHALL set `aliases = [alias] + alt_aliases`, ignoring empty entries. It MUST NOT change the room's explicit name. It SHALL also add a state message: `<sender> set the room aliases to <a, b>`, or `<sender> removed the room aliases` when the alias list is empty.
 
 #### Scenario: Aliases removed
 - **WHEN** a canonical alias event has no alias and no alt_aliases
 - **THEN** a state message `<sender> removed the room aliases` is added
+
+#### Scenario: Alias changed on an unnamed room
+- **WHEN** a room without an explicit name has alias `#old:s` and a canonical alias event sets the alias to `#new:s`
+- **THEN** its display name is `#new:s`
+
+#### Scenario: Alias removed from an unnamed room
+- **WHEN** a room without an explicit name has alias `#old:s` and a canonical alias event has no alias and no alt_aliases
+- **THEN** its display name no longer is `#old:s` and comes from heroes or members instead
+
+#### Scenario: Alias does not replace an explicit name
+- **WHEN** a room named `dev` receives a canonical alias event with alias `#dev:s`
+- **THEN** its display name stays `dev`
 
 ### Requirement: Read receipts
 `m.receipt` SHALL only take receipts from the current user on the main thread (`thread_id` missing or `"main"`), keeping the one with the highest `ts`. A local receipt SHALL always be replaced by one from the server. A receipt without `ts` SHALL move to its event and keep the previous ts. If `fully_read` is unset, it SHALL be set to the receipt's event.
@@ -105,7 +121,7 @@ An `m.replace` edit MUST be ignored when its `sender` differs from the target me
 - **THEN** the message shows the new content, as before this change
 
 ### Requirement: Replies
-An `m.in_reply_to` relation SHALL set `replying_to` to the replied message (id = `in_reply_to.event_id`). The replied event is fetched asynchronously if not loaded, using its `m.replace` replacement when there is one and its sender matches the replied event's sender. A replacement from another sender MUST be ignored and the original event shown. The replied message's mentions SHALL be added to the reply's mentions. A relation with `is_falling_back: true` MUST NOT be treated as a reply.
+An `m.in_reply_to` relation SHALL set `replying_to` to the replied message (id = `in_reply_to.event_id`). The replied event is fetched asynchronously if not loaded, using its `m.replace` replacement when there is one and its sender matches the replied event's sender. A replacement from another sender MUST be ignored and the original event shown. A reply's mentions SHALL be only its own `m.mentions.user_ids`. A relation with `is_falling_back: true` MUST NOT be treated as a reply.
 
 #### Scenario: Thread fallback
 - **WHEN** a thread message has `m.in_reply_to` with `is_falling_back: true`
@@ -118,6 +134,18 @@ An `m.in_reply_to` relation SHALL set `replying_to` to the replied message (id =
 #### Scenario: Fetched replacement from another sender
 - **WHEN** the fetched replied event is from `@bob:s` with body `question`, and its bundled replacement is from `@mallory:s` with new body `hacked`
 - **THEN** the reply quote shows sender `@bob:s` and content `question`
+
+#### Scenario: Replied message's mentions are not inherited
+- **WHEN** a reply with no `m.mentions` answers a loaded message whose `m.mentions.user_ids` is `["@me:s"]`
+- **THEN** the reply's mentions are empty
+
+#### Scenario: Fetched replied message's mentions are not inherited
+- **WHEN** a reply with `m.mentions.user_ids` `["@carol:s"]` answers an unloaded message, and the fetched event has `m.mentions.user_ids` `["@me:s"]`
+- **THEN** after the fetch the reply's mentions are exactly `["@carol:s"]`
+
+#### Scenario: Reply to own message without explicit mention
+- **WHEN** `@bob:s` replies to a message sent by `@me:s` and the reply has no `m.mentions`
+- **THEN** the reply's mentions are empty
 
 ### Requirement: Attachments
 Messages with msgtype `m.image`, `m.file`, `m.audio` or `m.video`, and `m.sticker` events (as image), all with an mxc `content.url`, SHALL carry an attachment. `m.location` messages SHALL carry one only when `content.geo_uri` is a string starting with `geo:lat,lon` (numeric `lat` and `lon`, optionally followed by `,altitude` or `;parameters`), regardless of `content.url`; any other `geo_uri` gives no attachment. The media download URL is `<hs>/_matrix/client/v1/media/download/<server>/<id>`. Video and location thumbnails come from `info.thumbnail_url`/`thumbnail_info`. A location `geo:lat,lon` maps to `https://maps.google.com/?q=lat,lon`.
@@ -238,15 +266,23 @@ A room SHALL be tracked while its buffer is open. An untracked room keeps only i
 
 ### Requirement: Derived room rules
 The client SHALL derive:
-- **display name**: `name` if it is not the id; otherwise up to 2 other members' names joined by `", "`, plus `" and <n> others"`; otherwise `Empty room`
+- **display name**: the explicit name if the room has one; otherwise the first alias (the canonical alias, else the first `alt_aliases` entry); otherwise the name from `summary` heroes; otherwise up to 2 other members' names joined by `", "`, plus `" and <n> others"`; otherwise `Empty room`
 - **space name**: `<Space>/<Room>`
 - **is space**: `space_rooms` is non-empty
 - **room's space**: the first space that lists it (cached)
 - **membership**: the user is in `members`
 
 #### Scenario: Unnamed room with three other members
-- **WHEN** a room has no name and members Alice, Bob, Carol besides the user
+- **WHEN** a room has no name, no alias and no heroes, and members Alice, Bob, Carol besides the user
 - **THEN** its display name is `Alice, Bob and 1 others`
+
+#### Scenario: Unnamed room with an alias
+- **WHEN** a room has no explicit name, aliases `#dev:s` and `#alt:s`, and heroes Alice and Bob
+- **THEN** its display name is `#dev:s`
+
+#### Scenario: Explicit name wins over alias
+- **WHEN** a room has explicit name `Dev chat` and alias `#dev:s`
+- **THEN** its display name is `Dev chat`
 
 ### Requirement: Unread rule
 A room SHALL be unread when `unread` is set manually, or when it has unread activity and neither the read receipt nor `fully_read` is at or after it. A marker is at or after the unread activity when it points at the same event, or when its event is loaded with a timestamp greater than or equal to the unread activity's. A loaded event's timestamp SHALL be taken from its own event, including for edit events. When the receipt's event is not loaded, the event timestamp recorded with the receipt SHALL be compared, else the receipt's `ts`. A `fully_read` event that is not loaded SHALL NOT count.

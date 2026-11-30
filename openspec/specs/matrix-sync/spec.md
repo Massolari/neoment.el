@@ -62,32 +62,36 @@ A sync response SHALL be processed in this order: clear notification candidates,
 
 ### Requirement: Invited rooms
 For each room in `rooms.invite`, the client SHALL read stripped `invite_state.events`:
-- `m.room.name` → name
-- `m.room.canonical_alias` → name = alias, or the first `alt_aliases` entry
+- `m.room.name` → name, when not empty
+- `m.room.canonical_alias` → alias = the alias, or the first `alt_aliases` entry
 - `m.room.topic` → topic
 - `m.room.avatar` → avatar_url
 - `m.room.member` with `join` → member, using displayname or id
 
 #### Scenario: Invite named by alias
 - **WHEN** an invite has only a canonical alias `#dev:example.org`
-- **THEN** the invited room's name is `#dev:example.org`
+- **THEN** the invited room's display name is `#dev:example.org`
 
 ### Requirement: Joined rooms
-For each room in `rooms.join`, the client SHALL process, in this order: `account_data.events`, `timeline.events`, `state.events`, `summary`, `ephemeral.events`, `unread_notifications`. It SHALL set `joined_member_count` from `summary["m.joined_member_count"]`. When the unread counts change, it SHALL update them and fire the notification trigger with the old and new counts.
+For each room in `rooms.join`, the client SHALL process, in this order: `account_data.events`, `state.events`, `timeline.events`, `summary`, `ephemeral.events`, `unread_notifications`. It SHALL set `joined_member_count` from `summary["m.joined_member_count"]`. When the unread counts change, it SHALL update them and fire the notification trigger with the old and new counts.
 
 #### Scenario: Unread counts change
 - **WHEN** `notification_count` goes from 0 to 2
 - **THEN** the room's count becomes 2 and the desktop-notification trigger gets old=0, new=2
 
 ### Requirement: Room name from heroes
-When a room has no name (name equals id), the client SHALL name it from `summary` heroes:
+When a room has no explicit name and no alias, the client SHALL name it from `summary` heroes:
 - if `#heroes >= joined + invited - 1`, the hero names joined by `", "`
 - otherwise, if `joined + invited > 1`, `"<h1>, <h2> and <n> others"`
 - otherwise `"Empty room"`, or `"Empty room (was <h1> and <n> others)"`, or `"Empty room (was <h1>)"`
 
 #### Scenario: Two heroes, five members
-- **WHEN** heroes are Alice and Bob, with 5 joined and 0 invited
+- **WHEN** an unnamed room without aliases has heroes Alice and Bob, with 5 joined and 0 invited
 - **THEN** the name is `Alice, Bob and 3 others`
+
+#### Scenario: Alias wins over heroes
+- **WHEN** an unnamed room has alias `#dev:s` and heroes Alice and Bob
+- **THEN** the name is `#dev:s`
 
 ### Requirement: Left rooms
 `rooms.leave` SHALL apply only to known (joined or invited) rooms and remove them from the list. Unknown rooms MUST NOT be created. Outside the initial sync, if another user sent the user's last `leave`/`ban` membership event, the client SHALL show the acknowledgement dialog `Room: <name>\n\n<membership text>\n\nPress OK to acknowledge.`
@@ -117,3 +121,29 @@ When a room has no name (name equals id), the client SHALL name it from `summary
 #### Scenario: Presence update
 - **WHEN** a presence event says `@bob:s` is `unavailable`
 - **THEN** the stored presence for `@bob:s` is `unavailable`
+
+### Requirement: Timeline state wins over the state block
+A joined room's `state.events` describes the room before its `timeline.events`. When both carry the same state (same type and state key), the value from `timeline.events` SHALL be the room's current state. State only present in `state.events` SHALL still apply.
+
+#### Scenario: Room renamed inside a limited timeline
+- **WHEN** a limited sync for a joined room has `m.room.name` `Old` (ts 100) in `state.events` and `m.room.name` `New` (ts 2000) in `timeline.events`
+- **THEN** the room's name is `New`
+
+#### Scenario: Member who joined in the timeline stays a member
+- **WHEN** a limited sync has `@bob:s` with membership `leave` in `state.events` and `@bob:s` with membership `join` in `timeline.events`
+- **THEN** `@bob:s` is a member of the room
+
+#### Scenario: State block alone still applies
+- **WHEN** a sync has `m.room.topic` `Hello` in `state.events` and no topic event in `timeline.events`
+- **THEN** the room's topic is `Hello`
+
+### Requirement: Invited room display name
+An invited room's display name SHALL be its name, otherwise its alias, otherwise its other members' names, otherwise `Empty room`. The result MUST NOT depend on the order in which the stripped state events arrive.
+
+#### Scenario: Invite name wins over a later alias
+- **WHEN** an invite's stripped state has `m.room.name` `Dev` followed by `m.room.canonical_alias` `#dev:s`
+- **THEN** the invited room's display name is `Dev`
+
+#### Scenario: Invite alias then name
+- **WHEN** an invite's stripped state has `m.room.canonical_alias` `#dev:s` followed by `m.room.name` `Dev`
+- **THEN** the invited room's display name is `Dev`

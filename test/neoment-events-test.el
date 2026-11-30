@@ -2115,5 +2115,68 @@ The room also saw the older message `$old' while it was tracked."
       (should (equal (neoment-message-content msg) "new"))
       (should-not (neoment-message-formatted-content msg)))))
 
+;; The live handler gives the same result as a fetched replacement.
+(defun neoment-events-test-live-edit (edit-content)
+  "Return the message of a live event edited by an edit with EDIT-CONTENT."
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-events-test-text
+           "old" :id "$orig" :ts 5
+           :extra '((format . "org.matrix.custom.html") (formatted_body . "<b>old</b>"))))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$e" :ts 6 :content edit-content))
+    (neoment-room-get-message room "$orig")))
+
+(ert-deftest neoment-events-live-plain-edit-drops-fallback ()
+  (let ((msg (neoment-events-test-live-edit
+              '((msgtype . "m.text") (body . "* new")
+                (format . "org.matrix.custom.html") (formatted_body . "* <b>old</b>")
+                (m.new_content . ((msgtype . "m.text") (body . "new")))
+                (m.relates_to . ((rel_type . "m.replace") (event_id . "$orig")))))))
+    (should (equal (neoment-message-content msg) "new"))
+    (should-not (neoment-message-formatted-content msg))))
+
+(ert-deftest neoment-events-live-formatted-edit ()
+  (let ((msg (neoment-events-test-live-edit
+              '((msgtype . "m.text") (body . "* new")
+                (format . "org.matrix.custom.html") (formatted_body . "* <i>new</i>")
+                (m.new_content . ((msgtype . "m.text") (body . "new")
+                                  (format . "org.matrix.custom.html")
+                                  (formatted_body . "<i>new</i>")))
+                (m.relates_to . ((rel_type . "m.replace") (event_id . "$orig")))))))
+    (should (equal (neoment-message-content msg) "new"))
+    (should (equal (neoment-message-formatted-content msg) "<i>new</i>"))))
+
+(ert-deftest neoment-events-live-edit-format-from-new-content ()
+  (let ((msg (neoment-events-test-live-edit
+              '((msgtype . "m.text") (body . "* new")
+                (format . "org.matrix.custom.html") (formatted_body . "* <i>new</i>")
+                (m.new_content . ((msgtype . "m.text") (formatted_body . "<i>new</i>")
+                                  (body . "new")))
+                (m.relates_to . ((rel_type . "m.replace") (event_id . "$orig")))))))
+    (should (equal (neoment-message-content msg) "new"))
+    (should-not (neoment-message-formatted-content msg))))
+
+;; An edit whose `m.new_content' has no body is ignored on both paths.
+(defconst neoment-events-test-bodyless-edit
+  '((msgtype . "m.text") (body . "* new")
+    (format . "org.matrix.custom.html") (formatted_body . "* <i>new</i>")
+    (m.new_content . ((msgtype . "m.text") (format . "org.matrix.custom.html")
+                      (formatted_body . "<i>new</i>")))
+    (m.relates_to . ((rel_type . "m.replace") (event_id . "$orig"))))
+  "An edit whose `m.new_content' has no `body'.")
+
+(ert-deftest neoment-events-live-bodyless-edit-ignored ()
+  (let ((msg (neoment-events-test-live-edit neoment-events-test-bodyless-edit)))
+    (should (equal (neoment-message-content msg) "old"))
+    (should (equal (neoment-message-formatted-content msg) "<b>old</b>"))
+    (should-not (neoment-message-edit-data msg))))
+
+(ert-deftest neoment-events-fetched-bodyless-edit-ignored ()
+  (neoment-events-test
+    (let ((msg (neoment-events-test-fetched-edit neoment-events-test-bodyless-edit)))
+      (should (equal (neoment-message-content msg) "old"))
+      (should (equal (neoment-message-formatted-content msg) "<b>old</b>")))))
+
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

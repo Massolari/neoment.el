@@ -11,13 +11,14 @@
 - The format check reads the content that supplies the body.
 
 **Non-Goals:**
-- Changing how `neoment-events--apply-new-content` works. It does not check `format`; aligning it is left out unless trivial.
+- Making other fields (attachment, mentions, thread relation) of a fetched replacement come from `m.new_content`. That is a separate, pre-existing difference.
 
 ## Decisions
 
 - Pick the content once: `source = (or new-content content)`. Compute `body` and `formatted` from `source`, using the existing checks (`format` is `org.matrix.custom.html`, `formatted_body` is a string, it is not `"* "`). This keeps one code path, and the `"* "` check still applies to ordinary messages.
 - Alternative: keep the `or` and only clear `formatted` when `new-content` is present. Rejected, because the format check would still read the outer content.
-- `body` keeps its current fallback to the outer body when `new_content` has none.
+- The format check lives in one helper, `neoment-events--formatted-body`, used by both `event-to-message` and `apply-new-content`, so the live and fetched paths agree.
+- `neoment-events--new-content` returns `m.new_content` only when it has a string `body`. Otherwise the edit is ignored on both paths: the live handler drops it, and a fetched event keeps its original content. There is no fallback to the outer `"* "` body.
 
 ## Risks / Trade-offs
 

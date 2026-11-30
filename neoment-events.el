@@ -97,11 +97,29 @@
 (defvar neoment-events--reply-cache (make-hash-table :test 'equal)
   "Replied messages per \"ROOM EVENT\": plist (:message :waiting).")
 
+(defun neoment-events--new-content (content)
+  "Return the `m.new_content' of the edit CONTENT, or nil.
+It must have a string `body', as a message does; otherwise the edit is
+ignored."
+  (let ((new-content (alist-get 'm.new_content content)))
+    (and (stringp (alist-get 'body new-content)) new-content)))
+
+(defun neoment-events--formatted-body (content)
+  "Return the HTML `formatted_body' of CONTENT, or nil.
+CONTENT's own `format' must be `org.matrix.custom.html', and the edit
+fallback \"* \" is not formatted content."
+  (let ((formatted (alist-get 'formatted_body content)))
+    (and (equal (alist-get 'format content) "org.matrix.custom.html")
+         (stringp formatted)
+         (not (equal formatted "* "))
+         formatted)))
+
 (defun neoment-events--event-message-fields (event)
   "Return the message plist of the fields shown for EVENT."
   (let ((replacement (neoment-events--get event 'unsigned 'm.relations 'm.replace)))
     (neoment-events-event-to-message
      (if (and replacement
+              (neoment-events--new-content (alist-get 'content replacement))
               (not (neoment-events--redacted-p event))
               (neoment-events--same-sender-p (alist-get 'sender replacement)
                                              (alist-get 'sender event)))
@@ -171,7 +189,7 @@ When it is not known yet, return a placeholder and fetch the event."
     (setf (neoment-message-attachment message) attachment))
   (setf (neoment-message-content message) (alist-get 'body new-content)
         (neoment-message-formatted-content message)
-        (alist-get 'formatted_body new-content)))
+        (neoment-events--formatted-body new-content)))
 
 (defun neoment-events--refresh-reply (room event-id &optional source)
   "Update the cached quote of message EVENT-ID of ROOM after a change.
@@ -190,7 +208,7 @@ waiting for its fetch is left alone."
        ((equal (alist-get 'type source) "m.room.redaction")
         (neoment-events--apply-redaction quote event-id source))
        (t
-        (let ((new-content (neoment-events--get source 'content 'm.new_content))
+        (let ((new-content (neoment-events--new-content (alist-get 'content source)))
               (edit-data (neoment-message-edit-data quote))
               (ts (or (alist-get 'origin_server_ts source) 0)))
           (when (and new-content
@@ -273,15 +291,11 @@ unusable one."
   "Convert the message EVENT into a `neoment-message'.
 Replies are not resolved here."
   (let* ((content (alist-get 'content event))
-         (new-content (alist-get 'm.new_content content))
          ;; An edit's `m.new_content' replaces the text entirely; the outer
          ;; content only holds its "* " fallback.
-         (source (or new-content content))
-         (body (or (alist-get 'body source) (alist-get 'body content)))
-         (formatted (and (equal (alist-get 'format source) "org.matrix.custom.html")
-                         (stringp (alist-get 'formatted_body source))
-                         (not (equal (alist-get 'formatted_body source) "* "))
-                         (alist-get 'formatted_body source)))
+         (source (or (neoment-events--new-content content) content))
+         (body (alist-get 'body source))
+         (formatted (neoment-events--formatted-body source))
          (relates (alist-get 'm.relates_to content))
          (redacted (neoment-events--redacted-p event))
          (redacted-by (neoment-events--get event 'unsigned 'redacted_because 'sender))
@@ -448,8 +462,9 @@ yet, so history never increments a server count."
      ((equal (alist-get 'rel_type relates) "m.replace")
       (let* ((target-id (alist-get 'event_id relates))
              (target (neoment-room-get-message room target-id))
-             (new-content (alist-get 'm.new_content content)))
+             (new-content (neoment-events--new-content content)))
         (cond
+         ((null new-content) nil)
          ((null target)
           (neoment-events--add-pending room target-id event)
           (neoment-events--refresh-reply room target-id event)

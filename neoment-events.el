@@ -62,9 +62,17 @@
 (defvar neoment-events--profile-requests (make-hash-table :test 'equal)
   "Users whose display name is being fetched.")
 
+(defconst neoment-events--profile-retry-delay 60
+  "Seconds before a transiently failed display name is fetched again.")
+
+(defvar neoment-events--profile-retry-at (make-hash-table :test 'equal)
+  "Time before which a user's display name is not fetched again.")
+
 (defun neoment-events-fetch-display-name (user-id)
   "Fetch the display name of USER-ID in the background."
-  (unless (gethash user-id neoment-events--profile-requests)
+  (unless (or (gethash user-id neoment-events--profile-requests)
+              (when-let* ((retry-at (gethash user-id neoment-events--profile-retry-at)))
+                (< (float-time) retry-at)))
     (puthash user-id t neoment-events--profile-requests)
     (let ((client neoment--client))
       (neoment-api-request
@@ -75,13 +83,20 @@
          ;; After a reset the marker belongs to the new client.
          (when (eq client neoment--client)
            (remhash user-id neoment-events--profile-requests)
-           (let ((name (neoment-json-get (plist-get result :ok) 'displayname)))
-             ;; Remember failures too, so the name is not fetched again.
-             (unless (neoment-has-display-name user-id)
-               (puthash user-id (cons (and (stringp name) name) 0)
-                        (neoment-client-display-names client)))
-             (when (stringp name)
-               (neoment-client-mark-room-changed nil)))))))))
+           (let ((name (neoment-json-get (plist-get result :ok) 'displayname))
+                 (err (plist-get result :error)))
+             (cond
+              ;; Transient failure: store nothing and retry after a cooldown.
+              ((and err (not (neoment-events--definite-error-p err)))
+               (puthash user-id (+ (float-time) neoment-events--profile-retry-delay)
+                        neoment-events--profile-retry-at))
+              (t
+               ;; Remember definite failures too, so the name is not fetched again.
+               (unless (neoment-has-display-name user-id)
+                 (puthash user-id (cons (and (stringp name) name) 0)
+                          (neoment-client-display-names client)))
+               (when (stringp name)
+                 (neoment-client-mark-room-changed nil)))))))))))
 
 (setq neoment-client-fetch-display-name-function
       #'neoment-events-fetch-display-name)
@@ -120,9 +135,52 @@
         (neoment-message-was-redacted target) (neoment-message-was-redacted source)
         (neoment-message-placeholder target) nil))
 
+(defun neoment-events--definite-error-p (err)
+  "Return non-nil when ERR is a final server answer (403 or 404).
+Network errors, timeouts and other statuses may succeed later."
+  (or (memql (plist-get err :status) '(403 404))
+      (member (plist-get err :errcode) '("M_FORBIDDEN" "M_NOT_FOUND"))))
+
+(defun neoment-events--fetch-reply (room key placeholder)
+  "Fetch the event behind PLACEHOLDER of ROOM cached under KEY and fill it."
+  (let ((room-id (neoment-room-id room))
+        (event-id (neoment-message-id placeholder))
+        (client neoment--client))
+    (neoment-api-request
+     'get (format "/_matrix/client/v3/rooms/%s/event/%s"
+                  (neoment-api-encode room-id) (neoment-api-encode event-id))
+     :callback
+     (lambda (result)
+       (when (eq client neoment--client)
+         (let ((entry (gethash key neoment-events--reply-cache))
+               (data (plist-get result :ok))
+               (fetched nil))
+           (when (and data (or (alist-get 'content data)
+                               (neoment-events--redacted-p data)))
+             (setq fetched (neoment-events--event-message-fields data)))
+           (cond
+            (fetched
+             (neoment-events--fill-message placeholder fetched)
+             (setf (neoment-message-id placeholder) event-id)
+             (when entry (plist-put entry :waiting nil)))
+            ;; A transient failure keeps the placeholder for a later retry.
+            ((and entry (plist-get result :error)
+                  (not (neoment-events--definite-error-p
+                        (plist-get result :error))))
+             (plist-put entry :failed t))
+            (t
+             ;; The replied event is unavailable: show no reply.
+             (remhash key neoment-events--reply-cache)
+             (dolist (waiting (plist-get entry :waiting))
+               (when (eq (neoment-message-replying-to waiting) placeholder)
+                 (setf (neoment-message-replying-to waiting) nil)))
+             (when entry (plist-put entry :waiting nil))))
+           (neoment-client-mark-room-changed room-id)))))))
+
 (defun neoment-events--reply-to (room event-id message)
   "Return the message EVENT-ID of ROOM that MESSAGE replies to.
-When it is not known yet, return a placeholder and fetch the event."
+When it is not known yet, return a placeholder and fetch the event.  A
+placeholder whose fetch failed transiently is fetched again."
   (let* ((room-id (neoment-room-id room))
          (key (concat room-id " " event-id))
          (entry (gethash key neoment-events--reply-cache)))
@@ -130,37 +188,17 @@ When it is not known yet, return a placeholder and fetch the event."
      (entry
       (let ((replied (plist-get entry :message)))
         (when (neoment-message-placeholder replied)
-          (plist-put entry :waiting (cons message (plist-get entry :waiting))))
+          (plist-put entry :waiting (cons message (plist-get entry :waiting)))
+          (when (plist-get entry :failed)
+            (plist-put entry :failed nil)
+            (neoment-events--fetch-reply room key replied)))
         replied))
      (t
-      (let ((placeholder (neoment-message--create :id event-id :placeholder t))
-            (client neoment--client))
+      (let ((placeholder (neoment-message--create :id event-id :placeholder t)))
         (puthash key (list :message placeholder :waiting (list message))
                  neoment-events--reply-cache)
-        (neoment-api-request
-         'get (format "/_matrix/client/v3/rooms/%s/event/%s"
-                      (neoment-api-encode room-id) (neoment-api-encode event-id))
-         :callback
-         (lambda (result)
-           (when (eq client neoment--client)
-             (let ((entry (gethash key neoment-events--reply-cache))
-                   (data (plist-get result :ok))
-                   (fetched nil))
-               (when (and data (or (alist-get 'content data)
-                                   (neoment-events--redacted-p data)))
-                 (setq fetched (neoment-events--event-message-fields data)))
-               (if fetched
-                   (progn
-                     (neoment-events--fill-message placeholder fetched)
-                     (setf (neoment-message-id placeholder) event-id))
-                 ;; The replied event is unavailable: show no reply.
-                 (remhash key neoment-events--reply-cache)
-                 (dolist (waiting (plist-get entry :waiting))
-                   (when (eq (neoment-message-replying-to waiting) placeholder)
-                     (setf (neoment-message-replying-to waiting) nil))))
-               (when entry (plist-put entry :waiting nil))
-               (neoment-client-mark-room-changed room-id))))))
-      (plist-get (gethash key neoment-events--reply-cache) :message)))))
+        (neoment-events--fetch-reply room key placeholder)
+        placeholder)))))
 
 (defun neoment-events--apply-new-content (message new-content)
   "Show the replacement content NEW-CONTENT in MESSAGE."
@@ -816,7 +854,8 @@ call's `neoment-events--batch-ids'."
 (defun neoment-events-reset-caches ()
   "Forget the cached replies and profile requests."
   (clrhash neoment-events--reply-cache)
-  (clrhash neoment-events--profile-requests))
+  (clrhash neoment-events--profile-requests)
+  (clrhash neoment-events--profile-retry-at))
 
 (provide 'neoment-events)
 ;;; neoment-events.el ends here

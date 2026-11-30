@@ -35,8 +35,11 @@
 ## 4b. Review follow-ups
 
 - [x] 4b.1 Set `right-fringe-width` to 0 in `neoment-room-mode` so the remapped `fringe` face does not draw a second bar on the right. Verify with the fringe test (buffer-local value, and `window-fringes` in a GUI frame).
-- [x] 4b.2 Widen the left margin with the text scale through a buffer-local `text-scale-mode-hook`. Verify with a test that scales by one step, checks every window's margin, and resets.
+- [x] 4b.2 Widen the left margin with the text scale through a buffer-local `text-scale-mode-hook` (see 4b.6). Verify with a test that scales by one step, checks every window's margin, and resets.
 - [x] 4b.3 Make `n`, `p` and go-to-replied land past the margin anchor. Verify in the navigation and go-to-replied tests.
+- [x] 4b.5 Show a space, not `\`, in the reserved last column of wrapped rows (buffer-local display table `wrap` slot). Verify the slot in the fringe test.
+- [x] 4b.6 Size the scaled margin from `window-font-width` per window instead of the scale factor. Verify that every window's margin matches and that it stays 29 in a batch/terminal frame.
+- [x] 4b.7 Verify with a test that a re-render after `n` keeps point past the anchor, and skip the anchor only when it is not the last character of the buffer.
 - [x] 4b.4 Put `neoment-comment` in front of the sender face in a redacted margin string, and drop the unused `tree_branch` icon.
 
 ## 5. Integration

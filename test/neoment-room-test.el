@@ -204,13 +204,17 @@
         (let ((other (split-window)))
           (should (eq (window-buffer other) buffer))
           (should (= (car (window-margins other)) 29)))
-        ;; Text scaling widens the margin so the time and name still fit.
+        ;; Text scaling fits the margin to the scaled font in every
+        ;; window.  Glyph sizes do not change in a terminal or batch
+        ;; frame, so the margin stays 29 there.
         (with-current-buffer buffer
           (let ((text-scale-mode-step 1.2))
             (text-scale-set 1)
-            (should (= left-margin-width (ceiling (* 29 1.2))))
             (dolist (w (get-buffer-window-list buffer nil t))
-              (should (= (car (window-margins w)) (ceiling (* 29 1.2)))))
+              (should (= (car (window-margins w)) (neoment-room--margin-columns w))))
+            (should (= left-margin-width (neoment-room--margin-columns (selected-window))))
+            (unless (display-graphic-p)
+              (should (= left-margin-width 29)))
             (text-scale-set 0)
             (should (= left-margin-width 29))
             (should (= (car (window-margins)) 29)))))
@@ -223,6 +227,10 @@
       (should (= (buffer-local-value 'left-fringe-width buffer) 1))
       ;; The right fringe would also take the bar colour, so it is hidden.
       (should (= (buffer-local-value 'right-fringe-width buffer) 0))
+      ;; Without a right fringe, wrapped rows would end in a backslash.
+      (should (eq (display-table-slot (buffer-local-value 'buffer-display-table buffer)
+                                      'wrap)
+                  ?\s))
       (should (assq 'fringe (buffer-local-value 'face-remapping-alist buffer)))
       ;; Same colour as the date separator line.
       (should (eq (face-attribute 'neoment-room-bar :inherit) 'neoment-comment))

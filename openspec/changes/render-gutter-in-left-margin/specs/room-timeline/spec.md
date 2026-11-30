@@ -140,11 +140,15 @@ When `neoment-room-hide-markup` is non-nil (the default), these SHALL be invisib
 ## ADDED Requirements
 
 ### Requirement: Margin follows text scale
-When the text of a room or thread buffer is scaled, its left margin SHALL widen in proportion, so the time and sender name still fit, in every window that shows it.
+When the text of a room or thread buffer is scaled, the left margin of every window that shows it SHALL be wide enough for 29 columns of the buffer's scaled default font, so the time and sender name still fit. Where glyph sizes do not change (terminal frames), the margin SHALL stay 29 columns.
 
 #### Scenario: Text scaled up
 - **WHEN** the user scales the room buffer's text by a factor of 1.2 (`C-x C-+`)
-- **THEN** the left margin of every window showing it is `ceiling(29 × 1.2)` columns, and back to 29 when the scale is reset
+- **THEN** the left margin of every window showing it fits the 29-column time and name in the scaled font, with nothing clipped, and is back to 29 columns when the scale is reset
+
+#### Scenario: Text scaled in a terminal
+- **WHEN** the user presses `C-x C-+` in a room buffer in `emacs -nw`
+- **THEN** the left margin stays 29 columns
 
 ### Requirement: Point after a message jump
 Commands that move to a message (`n`, `p`, go to replied message) SHALL leave point on the first content character of its header line, past the margin anchor, so the next `C-f` moves the cursor.
@@ -166,7 +170,7 @@ Every screen row of the text area, including soft-wrapped rows and image rows, S
 - **THEN** the wrapped row and the image row also start with the one-space gap
 
 ### Requirement: Fringe bar
-In graphical frames, the left fringe of room and thread windows SHALL be 1 pixel wide and drawn in the `neoment-room-bar` face, forming a bar between the margin and the text area. By default the bar SHALL have the colour of the date separator line (`neoment-comment`). The right fringe SHALL be 0 pixels wide, since it would otherwise be drawn in the same face. In terminal frames there is no bar.
+In graphical frames, the left fringe of room and thread windows SHALL be 1 pixel wide and drawn in the `neoment-room-bar` face, forming a bar between the margin and the text area. By default the bar SHALL have the colour of the date separator line (`neoment-comment`). The right fringe SHALL be 0 pixels wide, since it would otherwise be drawn in the same face, and soft-wrapped rows SHALL NOT end in a `\` continuation glyph. In terminal frames there is no bar.
 
 #### Scenario: Bar beside a wrapped line and an image
 - **WHEN** a room buffer with a soft-wrapped line and an inline image is shown in a GUI window

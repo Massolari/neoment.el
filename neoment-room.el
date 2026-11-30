@@ -883,6 +883,11 @@ DELETE is passed on to `buffer-substring--filter'."
               ;; Both fringes use the `fringe' face, which is remapped to
               ;; the bar colour, so hide the right one.
               right-fringe-width 0
+              ;; Without a right fringe, Emacs marks wrapped rows with a
+              ;; backslash in the last column; show a space there instead.
+              buffer-display-table (let ((table (make-display-table)))
+                                     (set-display-table-slot table 'wrap ?\s)
+                                     table)
               ;; A one-space gap between the fringe bar and the text on
               ;; every screen row; not buffer text, so copies skip it.
               line-prefix " "
@@ -896,24 +901,37 @@ DELETE is passed on to `buffer-substring--filter'."
   (hl-line-mode 1)
   (add-hook 'kill-buffer-hook #'neoment-room--on-kill nil t))
 
-(defvar text-scale-mode-step)
-(defvar text-scale-mode-amount)
+(defun neoment-room--margin-columns (window)
+  "Return the left margin width WINDOW needs for the time and sender.
+Margin widths count the frame's canonical columns, but the margin text
+uses the buffer's default face, which text scaling may have enlarged.
+Must be called with WINDOW's buffer current, so its face remapping
+applies."
+  (ceiling (* neoment-room-margin-width (window-font-width window))
+           (frame-char-width (window-frame window))))
 
 (defun neoment-room--scale-margin ()
-  "Widen the left margin to fit the time and sender at the text scale."
-  (setq left-margin-width
-        (if (bound-and-true-p text-scale-mode)
-            (ceiling (* neoment-room-margin-width
-                        (expt text-scale-mode-step text-scale-mode-amount)))
-          neoment-room-margin-width))
-  (dolist (window (get-buffer-window-list nil nil t))
-    (set-window-margins window left-margin-width (cdr (window-margins window)))))
+  "Fit the left margin of every window showing the buffer to its font.
+The buffer-local width, used by windows shown later, follows the
+selected window, or the first window showing the buffer."
+  (let ((windows (get-buffer-window-list nil nil t)))
+    (dolist (window windows)
+      (set-window-margins window (neoment-room--margin-columns window)
+                          (cdr (window-margins window))))
+    (setq left-margin-width
+          (let ((window (if (memq (selected-window) windows)
+                            (selected-window)
+                          (car windows))))
+            (if window
+                (neoment-room--margin-columns window)
+              neoment-room-margin-width)))))
 
 (defun neoment-room--skip-anchor ()
   "Move point past the margin anchor when it is on one.
 The anchor is drawn in the margin, so the cursor would not move on the
 first `forward-char' from it."
-  (when (and (get-text-property (point) 'neoment-decoration)
+  (when (and (< (1+ (point)) (point-max))
+             (get-text-property (point) 'neoment-decoration)
              (eq (car-safe (car-safe (get-text-property (point) 'display))) 'margin))
     (forward-char 1)))
 

@@ -96,6 +96,10 @@ content character and the next `forward-char' moves it."
     (neoment-room-next-message)
     (should (neoment-actions-test-after-anchor-p))
     (should (string-match-p " Me mine\\'" (neoment-test-display-current-line)))
+    ;; A re-render keeps point past the anchor.
+    (neoment-room-render-buffer)
+    (should (neoment-actions-test-after-anchor-p))
+    (should (string-match-p " Me mine\\'" (neoment-test-display-current-line)))
     (neoment-room-next-message)
     (should (neoment-test-message-p "No more messages in this direction"))
     (neoment-room-previous-message)

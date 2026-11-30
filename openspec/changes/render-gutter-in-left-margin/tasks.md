@@ -40,6 +40,7 @@
 - [x] 4b.5 Show a space, not `\`, in the reserved last column of wrapped rows (buffer-local display table `wrap` slot). Verify the slot in the fringe test.
 - [x] 4b.6 Size the scaled margin from `window-font-width` per window instead of the scale factor. Verify that every window's margin matches and that it stays 29 in a batch/terminal frame.
 - [x] 4b.7 Verify with a test that a re-render after `n` keeps point past the anchor, and skip the anchor only when it is not the last character of the buffer.
+- [x] 4b.8 Copy `standard-display-table` for the room display table, refit the margin from a buffer-local `window-buffer-change-functions` when the buffer is scaled, and make the scale test fake a wider font. Verify in the left-margin and fringe tests.
 - [x] 4b.4 Put `neoment-comment` in front of the sender face in a redacted margin string, and drop the unused `tree_branch` icon.
 
 ## 5. Integration

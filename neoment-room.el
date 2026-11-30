@@ -885,7 +885,9 @@ DELETE is passed on to `buffer-substring--filter'."
               right-fringe-width 0
               ;; Without a right fringe, Emacs marks wrapped rows with a
               ;; backslash in the last column; show a space there instead.
-              buffer-display-table (let ((table (make-display-table)))
+              buffer-display-table (let ((table (if standard-display-table
+                                                    (copy-sequence standard-display-table)
+                                                  (make-display-table))))
                                      (set-display-table-slot table 'wrap ?\s)
                                      table)
               ;; A one-space gap between the fringe bar and the text on
@@ -894,6 +896,7 @@ DELETE is passed on to `buffer-substring--filter'."
               wrap-prefix " ")
   (face-remap-add-relative 'fringe 'neoment-room-bar)
   (add-hook 'text-scale-mode-hook #'neoment-room--scale-margin nil t)
+  (add-hook 'window-buffer-change-functions #'neoment-room--window-shown nil t)
   (neoment-room--sync-invisibility)
   (when (fboundp 'display-line-numbers-mode)
     (display-line-numbers-mode -1))
@@ -904,9 +907,8 @@ DELETE is passed on to `buffer-substring--filter'."
 (defun neoment-room--margin-columns (window)
   "Return the left margin width WINDOW needs for the time and sender.
 Margin widths count the frame's canonical columns, but the margin text
-uses the buffer's default face, which text scaling may have enlarged.
-Must be called with WINDOW's buffer current, so its face remapping
-applies."
+uses the default face of WINDOW's buffer, with that buffer's face
+remapping, which text scaling may have enlarged."
   (ceiling (* neoment-room-margin-width (window-font-width window))
            (frame-char-width (window-frame window))))
 
@@ -925,6 +927,14 @@ selected window, or the first window showing the buffer."
             (if window
                 (neoment-room--margin-columns window)
               neoment-room-margin-width)))))
+
+(defun neoment-room--window-shown (window)
+  "Fit the margin of WINDOW, which now shows a scaled room buffer.
+The buffer may have been scaled while not shown, or in a frame with
+another font."
+  (with-current-buffer (window-buffer window)
+    (when (bound-and-true-p text-scale-mode)
+      (neoment-room--scale-margin))))
 
 (defun neoment-room--skip-anchor ()
   "Move point past the margin anchor when it is on one.

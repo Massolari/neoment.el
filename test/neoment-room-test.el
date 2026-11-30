@@ -205,19 +205,36 @@
           (should (eq (window-buffer other) buffer))
           (should (= (car (window-margins other)) 29)))
         ;; Text scaling fits the margin to the scaled font in every
-        ;; window.  Glyph sizes do not change in a terminal or batch
-        ;; frame, so the margin stays 29 there.
+        ;; window.  Batch frames have 1-column glyphs, so fake a font
+        ;; 1.2 times as wide as the frame's columns.
         (with-current-buffer buffer
-          (let ((text-scale-mode-step 1.2))
+          (cl-letf (((symbol-function 'window-font-width) (lambda (&rest _) 12))
+                    ((symbol-function 'frame-char-width) (lambda (&rest _) 10)))
             (text-scale-set 1)
             (dolist (w (get-buffer-window-list buffer nil t))
-              (should (= (car (window-margins w)) (neoment-room--margin-columns w))))
-            (should (= left-margin-width (neoment-room--margin-columns (selected-window))))
-            (unless (display-graphic-p)
-              (should (= left-margin-width 29)))
-            (text-scale-set 0)
-            (should (= left-margin-width 29))
-            (should (= (car (window-margins)) 29)))))
+              (should (= (car (window-margins w)) 35)))
+            (should (= left-margin-width 35)))
+          (text-scale-set 0)
+          (should (= (car (window-margins)) 29))
+          ;; Unchanged glyph sizes (terminal frames) keep 29 columns.
+          (text-scale-set 1)
+          (should (= left-margin-width 29))
+          (should (= (car (window-margins)) 29))
+          (text-scale-set 0)))
+      ;; Scaled while not shown: the window that later shows it is fitted.
+      (with-current-buffer buffer
+        (cl-letf (((symbol-function 'window-font-width) (lambda (&rest _) 12))
+                  ((symbol-function 'frame-char-width) (lambda (&rest _) 10)))
+          (text-scale-set 1)
+          (should (= left-margin-width 29))
+          (save-window-excursion
+            (set-window-buffer nil buffer)
+            (should (memq #'neoment-room--window-shown window-buffer-change-functions))
+            (neoment-room--window-shown (selected-window))
+            (should (= (car (window-margins)) 35))
+            (should (= left-margin-width 35))))
+        (text-scale-set 0)
+        (should (= left-margin-width 29)))
       (kill-buffer buffer))))
 
 (ert-deftest neoment-room-mode-fringe-bar ()
@@ -228,6 +245,16 @@
       ;; The right fringe would also take the bar colour, so it is hidden.
       (should (= (buffer-local-value 'right-fringe-width buffer) 0))
       ;; Without a right fringe, wrapped rows would end in a backslash.
+      ;; The user's standard display table is kept.
+      (let ((standard-display-table (make-display-table)))
+        (set-display-table-slot standard-display-table 'vertical-border ?│)
+        (let ((other (generate-new-buffer "y")))
+          (neoment-room--setup-buffer other "!r:s")
+          (let ((table (buffer-local-value 'buffer-display-table other)))
+            (should (eq (display-table-slot table 'vertical-border) ?│))
+            (should (eq (display-table-slot table 'wrap) ?\s))
+            (should-not (eq table standard-display-table)))
+          (kill-buffer other)))
       (should (eq (display-table-slot (buffer-local-value 'buffer-display-table buffer)
                                       'wrap)
                   ?\s))

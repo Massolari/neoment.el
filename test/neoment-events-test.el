@@ -700,7 +700,13 @@
      room (neoment-test-event "m.room.message" :id "$r" :sender "@a:s"
                               :unsigned '((redacted_because . ((type . "m.room.redaction"))))))
     (should (equal (neoment-message-content (neoment-room-get-message room "$r"))
-                   "[Redacted]"))))
+                   "[Redacted]"))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$r2" :sender "@a:s"
+                              :unsigned '((redacted_because . ((type . "m.room.redaction")
+                                                               (content . ((reason . "spam"))))))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$r2"))
+                   "[Redacted: spam]"))))
 
 (ert-deftest neoment-events-redaction-text ()
   (neoment-events-test
@@ -765,6 +771,19 @@
                               :content '((redacts . "$c") (reason . ""))))
     (should (equal (neoment-message-content (neoment-room-get-message room "$c"))
                    "[Redacted]"))))
+
+(ert-deftest neoment-events-pending-redaction-by-moderator ()
+  (neoment-events-test
+    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-events-handle
+     room (neoment-test-event "m.room.redaction" :id "$x" :ts 1 :sender "@mod:s"
+                              :content '((redacts . "$a") (reason . "spam"))))
+    (should (gethash "$a" (neoment-room-pending-events room)))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "a" :id "$a" :ts 2 :sender "@a:s")))
+    (let ((m (neoment-room-get-message room "$a")))
+      (should (equal (neoment-message-content m) "[Redacted by Mod: spam]"))
+      (should (neoment-message-was-redacted m)))))
 
 (ert-deftest neoment-events-server-redacted-history ()
   (neoment-events-test

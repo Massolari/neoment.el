@@ -32,6 +32,25 @@ The text shown for a redacted message SHALL follow one rule, whether the redacti
 - **WHEN** a message's `redacted_because.sender` differs from the author
 - **THEN** its content is `[Redacted by <moderator name>]`
 
+### Requirement: Server-redacted messages
+A message event that arrives already redacted (`unsigned.redacted_because`, typically with empty `content`) through sync, history or a single-event fetch SHALL become a message, with the redacted content described in Message content. It SHALL be marked `was_redacted` and carry no attachment, exactly like a message redacted live. When `redacted_because` has no sender, the redaction is treated as made by the author (see Redaction text).
+
+#### Scenario: Already redacted on the server
+- **WHEN** an `m.room.message` arrives through sync or history with empty `content` and `unsigned.redacted_because.sender` = `@mod:s`, sent by `@a:s`
+- **THEN** a message is added with content `[Redacted by <@mod:s display name>]` and `was_redacted` set
+
+#### Scenario: Redacted by its author on the server
+- **WHEN** an `m.room.message` from `@a:s` arrives with empty `content` and `unsigned.redacted_because.sender` = `@a:s`
+- **THEN** a message is added with content `[Redacted]` and `was_redacted` set
+
+#### Scenario: Unknown redactor with reason
+- **WHEN** an `m.room.message` arrives with empty `content` and `unsigned.redacted_because` has no sender and reason `spam`
+- **THEN** a message is added with content `[Redacted: spam]` and `was_redacted` set
+
+#### Scenario: Empty content without redaction
+- **WHEN** an `m.room.message` arrives with no `content.body` and no `unsigned.redacted_because`
+- **THEN** no message is added
+
 ### Requirement: Redactions
 In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In an untracked room, it SHALL never be pending (see Untracked rooms keep no pending events). A target that is already redacted is ignored. Redacting an edit event SHALL remove the edited message entry only when that edit was applied: the edit's sender matches the message's sender, and the message is neither a state message nor redacted. Otherwise the message MUST be left unchanged. Redacting a normal message SHALL set its content to the redaction text (see Redaction text) and `was_redacted`, and clear any applied edit (`edit_data` and the edit's id). An `m.sticker` target SHALL be redacted exactly like an `m.room.message` target, and lose its attachment. Redacting a reaction SHALL remove it, and delete the key when its list becomes empty.
 

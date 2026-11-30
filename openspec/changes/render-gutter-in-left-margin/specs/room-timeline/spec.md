@@ -22,7 +22,7 @@ A room buffer SHALL be named `*neoment-room: <Space/Name>*`. The name SHALL NOT 
 - **THEN** its text is exactly `Loading...`, starting at column 0 of the text area
 
 ### Requirement: Room buffer display
-The room buffer SHALL use visual line wrapping, no line numbers and a highlighted current line. Room and thread buffers SHALL have a 29-column left margin in every window that shows them. Wrapped continuation lines SHALL start at column 0 of the text area, with no prefix. The header line SHALL be `<room name>`, plus ` - <topic>` when there is a topic. Thread buffers SHALL show `🧵 Thread in <name>`.
+The room buffer SHALL use visual line wrapping, no line numbers and a highlighted current line. Room and thread buffers SHALL have a 29-column left margin in every window that shows them. Wrapped continuation lines SHALL start at column 0 of the text area, with no other prefix. The header line SHALL be `<room name>`, plus ` - <topic>` when there is a topic. Thread buffers SHALL show `🧵 Thread in <name>`.
 
 #### Scenario: Header with topic
 - **WHEN** the room "dev" has topic "Daily chat"
@@ -34,7 +34,7 @@ The room buffer SHALL use visual line wrapping, no line numbers and a highlighte
 
 #### Scenario: Soft-wrapped line
 - **WHEN** a message line is longer than the window's text area
-- **THEN** its wrapped part starts at column 0 of the text area and the margin beside it is empty
+- **THEN** its wrapped part starts after the gap, at column 0 of the text area, and the margin beside it is empty
 
 ### Requirement: Message header line
 For the first line of each non-state message, the left margin SHALL show `HH:MM:SS`, a space, the sender name right-aligned and truncated to 19 columns (bold, with a per-room colour from a cycle of 20 faces assigned in order of first appearance), and a space. That is 29 columns in total. Time and sender SHALL NOT be buffer text. Content SHALL start at column 0 of the text area. Later lines SHALL have an empty margin. Lines that are only whitespace SHALL become empty.
@@ -139,8 +139,20 @@ When `neoment-room-hide-markup` is non-nil (the default), these SHALL be invisib
 
 ## ADDED Requirements
 
+### Requirement: Gap after the bar
+Every screen row of the text area, including soft-wrapped rows and image rows, SHALL start with a gap the width of one literal space (`" "`). The gap SHALL NOT be buffer text. In this spec, "column 0 of the text area" means the first column after that gap.
+
+#### Scenario: Gap between bar and text
+- **WHEN** Alice's `hi` is shown
+- **THEN** a gap one space wide separates the bar (or, in a terminal, the margin) from `h`
+- **AND** copying that line puts `hi` in the kill ring
+
+#### Scenario: Gap on wrapped and image rows
+- **WHEN** a soft-wrapped line and an inline image are shown
+- **THEN** the wrapped row and the image row also start with the one-space gap
+
 ### Requirement: Fringe bar
-In graphical frames, the left fringe of room and thread windows SHALL be 2 pixels wide and drawn in the `neoment-room-bar` face, forming a bar between the margin and the text area. In terminal frames there is no bar.
+In graphical frames, the left fringe of room and thread windows SHALL be 1 pixel wide and drawn in the `neoment-room-bar` face, forming a bar between the margin and the text area. By default the bar SHALL have the colour of the date separator line (`neoment-comment`). In terminal frames there is no bar.
 
 #### Scenario: Bar beside a wrapped line and an image
 - **WHEN** a room buffer with a soft-wrapped line and an inline image is shown in a GUI window
@@ -148,4 +160,4 @@ In graphical frames, the left fringe of room and thread windows SHALL be 2 pixel
 
 #### Scenario: Terminal frame
 - **WHEN** a room buffer is shown in `emacs -nw`
-- **THEN** no bar is shown and the text area starts right after the margin
+- **THEN** no bar is shown, and the one-space gap follows the margin directly

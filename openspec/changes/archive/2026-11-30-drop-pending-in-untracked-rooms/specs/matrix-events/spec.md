@@ -66,7 +66,7 @@ In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In 
 ## ADDED Requirements
 
 ### Requirement: Untracked rooms keep no pending events
-An untracked room SHALL never add to `pending_events`. An edit, reaction or redaction whose target is not the kept last message SHALL be dropped, and the room SHALL NOT be marked as changed. Its target cannot arrive until the buffer is opened, and opening the buffer reloads history, which delivers the relation again. Relations that target the kept message SHALL still apply.
+An untracked room SHALL never add to `pending_events`. An edit, reaction or redaction whose target is neither the kept last message nor its applied edit SHALL be dropped, and the room SHALL NOT be marked as changed. Its target cannot arrive until the buffer is opened, and opening the buffer reloads history, which delivers the relation again. Relations that target the kept message SHALL still apply.
 
 #### Scenario: Untracked room drops relations to messages it does not keep
 - **WHEN** an untracked room whose kept message is `$last` receives an edit, a reaction and a redaction, each targeting the older message `$old`

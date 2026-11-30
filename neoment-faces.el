@@ -46,6 +46,9 @@
 (defface neoment-separator '((t :inherit font-lock-keyword-face))
   "Face for gutters and separators.")
 
+(defface neoment-room-bar '((t :inherit neoment-separator :inverse-video t))
+  "Face of the left fringe in room buffers, drawn as a bar beside the text.")
+
 (defface neoment-buffer-room '((t :inherit font-lock-keyword-face))
   "Face for rooms open in a buffer.")
 

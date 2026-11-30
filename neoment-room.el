@@ -878,7 +878,9 @@ DELETE is passed on to `buffer-substring--filter'."
               filter-buffer-substring-function #'neoment-room--filter-substring
               revert-buffer-function (lambda (&rest _) (neoment-room-render-buffer))
               header-line-format '(:eval (neoment-room--header-line))
-              left-margin-width neoment-room-margin-width)
+              left-margin-width neoment-room-margin-width
+              left-fringe-width 2)
+  (face-remap-add-relative 'fringe 'neoment-room-bar)
   (neoment-room--sync-invisibility)
   (when (fboundp 'display-line-numbers-mode)
     (display-line-numbers-mode -1))

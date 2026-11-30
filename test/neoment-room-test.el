@@ -201,6 +201,19 @@
         (should (= (car (window-margins)) 29)))
       (kill-buffer buffer))))
 
+(ert-deftest neoment-room-mode-fringe-bar ()
+  (neoment-room-test
+    (let ((buffer (generate-new-buffer "x")))
+      (neoment-room--setup-buffer buffer "!r:s")
+      (should (= (buffer-local-value 'left-fringe-width buffer) 2))
+      (should (assq 'fringe (buffer-local-value 'face-remapping-alist buffer)))
+      ;; Batch frames have no fringes; check the width only in a GUI frame.
+      (when (display-graphic-p)
+        (save-window-excursion
+          (set-window-buffer nil buffer)
+          (should (= (car (window-fringes)) 2))))
+      (kill-buffer buffer))))
+
 (defun neoment-room-test-check-pad-name (name)
   "Check `neoment-room--pad-name' on NAME and return the visible part.
 The result must be 19 columns wide, and its visible part a prefix of

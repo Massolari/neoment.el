@@ -269,6 +269,17 @@ unusable one."
   "Return non-nil when EVENT arrived redacted (`unsigned.redacted_because')."
   (and (neoment-events--get event 'unsigned 'redacted_because) t))
 
+(defun neoment-events--redaction-text (author redactor reason)
+  "Return the text for a message by AUTHOR redacted by REDACTOR for REASON.
+A nil REDACTOR counts as AUTHOR.  \" by <name>\" is added when REDACTOR
+is not AUTHOR, and \": REASON\" when REASON is a non-empty string."
+  (concat "[Redacted"
+          (and redactor (not (equal redactor author))
+               (concat " by " (neoment-display-name redactor)))
+          (and (stringp reason) (not (string-empty-p reason))
+               (concat ": " reason))
+          "]"))
+
 (defun neoment-events-event-to-message (event)
   "Convert the message EVENT into a `neoment-message'.
 Replies are not resolved here."
@@ -281,7 +292,7 @@ Replies are not resolved here."
          (new-content (alist-get 'm.new_content content))
          (relates (alist-get 'm.relates_to content))
          (redacted (neoment-events--redacted-p event))
-         (redacted-by (neoment-events--get event 'unsigned 'redacted_because 'sender))
+         (redacted-because (neoment-events--get event 'unsigned 'redacted_because))
          (type (or (cdr (assoc (alist-get 'msgtype content)
                                neoment-events-attachment-types))
                    (and (equal (alist-get 'type event) "m.sticker") 'image)))
@@ -291,10 +302,10 @@ Replies are not resolved here."
       (setq body (or (alist-get 'body new-content) body)
             formatted (or (alist-get 'formatted_body new-content) formatted)))
     (when redacted
-      (setq body (if (or (null redacted-by)
-                         (equal redacted-by (alist-get 'sender event)))
-                     "[Redacted]"
-                   (format "[Redacted by %s]" (neoment-display-name redacted-by)))
+      (setq body (neoment-events--redaction-text
+                  (alist-get 'sender event)
+                  (alist-get 'sender redacted-because)
+                  (neoment-events--get redacted-because 'content 'reason))
             formatted body))
     (neoment-message--create
      :id (alist-get 'event_id event)
@@ -512,10 +523,10 @@ yet, so history never increments a server count."
 
 (defun neoment-events--apply-redaction (message redacts event)
   "Replace MESSAGE, the message REDACTS, by the text of redaction EVENT."
-  (let* ((reason (neoment-events--get event 'content 'reason))
-         (text (if (stringp reason)
-                   (format "[Redacted: %s]" reason)
-                 "[Redacted]")))
+  (let ((text (neoment-events--redaction-text
+               (neoment-message-sender message)
+               (alist-get 'sender event)
+               (neoment-events--get event 'content 'reason))))
     (setf (neoment-message-content message) text
           (neoment-message-formatted-content message) text
           (neoment-message-was-redacted message) t

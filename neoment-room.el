@@ -909,8 +909,9 @@ DELETE is passed on to `buffer-substring--filter'."
 Margin widths count the frame's canonical columns, but the margin text
 uses the default face of WINDOW's buffer, with that buffer's face
 remapping, which text scaling may have enlarged."
-  (ceiling (* neoment-room-margin-width (window-font-width window))
-           (frame-char-width (window-frame window))))
+  (with-current-buffer (window-buffer window)
+    (ceiling (* neoment-room-margin-width (window-font-width window))
+             (frame-char-width (window-frame window)))))
 
 (defun neoment-room--scale-margin ()
   "Fit the left margin of every window showing the buffer to its font.

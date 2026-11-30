@@ -217,10 +217,11 @@
           (text-scale-set 0)
           (should (= (car (window-margins)) 29))
           ;; Unchanged glyph sizes (terminal frames) keep 29 columns.
-          (text-scale-set 1)
-          (should (= left-margin-width 29))
-          (should (= (car (window-margins)) 29))
-          (text-scale-set 0)))
+          (unless (display-graphic-p)
+            (text-scale-set 1)
+            (should (= left-margin-width 29))
+            (should (= (car (window-margins)) 29))
+            (text-scale-set 0))))
       ;; Scaled while not shown: the window that later shows it is fitted.
       (with-current-buffer buffer
         (cl-letf (((symbol-function 'window-font-width) (lambda (&rest _) 12))

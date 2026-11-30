@@ -205,13 +205,37 @@
   (neoment-room-test
     (let ((buffer (generate-new-buffer "x")))
       (neoment-room--setup-buffer buffer "!r:s")
-      (should (= (buffer-local-value 'left-fringe-width buffer) 2))
+      (should (= (buffer-local-value 'left-fringe-width buffer) 1))
       (should (assq 'fringe (buffer-local-value 'face-remapping-alist buffer)))
+      ;; Same colour as the date separator line.
+      (should (eq (face-attribute 'neoment-room-bar :inherit) 'neoment-comment))
+      (should (eq (get-text-property 0 'face (neoment-room--date-separator
+                                               (neoment-room-test-ts 9 0 0)))
+                  'neoment-comment))
       ;; Batch frames have no fringes; check the width only in a GUI frame.
       (when (display-graphic-p)
         (save-window-excursion
           (set-window-buffer nil buffer)
-          (should (= (car (window-fringes)) 2))))
+          (should (= (car (window-fringes)) 1))))
+      (kill-buffer buffer))))
+
+(ert-deftest neoment-room-mode-gap-after-bar ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "hi" (neoment-room-test-ts 9 12 44))
+    (neoment-room-test-msg room "$b" "@bob:s" "one\ntwo" (neoment-room-test-ts 9 13 0))
+    ;; No line carries its own prefix, which would override the gap.
+    (let ((text (neoment-room-render "!r:s")))
+      (should-not (text-property-not-all 0 (length text) 'line-prefix nil text))
+      (should-not (text-property-not-all 0 (length text) 'wrap-prefix nil text)))
+    (let ((buffer (neoment-room-test-buffer)))
+      (with-current-buffer buffer
+        (should (equal line-prefix " "))
+        (should (equal wrap-prefix " "))
+        (goto-char (point-min))
+        (search-forward "hi")
+        (should (equal (filter-buffer-substring (line-beginning-position)
+                                                (line-end-position))
+                       "hi")))
       (kill-buffer buffer))))
 
 (defun neoment-room-test-check-pad-name (name)

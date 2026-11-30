@@ -879,7 +879,11 @@ DELETE is passed on to `buffer-substring--filter'."
               revert-buffer-function (lambda (&rest _) (neoment-room-render-buffer))
               header-line-format '(:eval (neoment-room--header-line))
               left-margin-width neoment-room-margin-width
-              left-fringe-width 2)
+              left-fringe-width 1
+              ;; A one-space gap between the fringe bar and the text on
+              ;; every screen row; not buffer text, so copies skip it.
+              line-prefix " "
+              wrap-prefix " ")
   (face-remap-add-relative 'fringe 'neoment-room-bar)
   (neoment-room--sync-invisibility)
   (when (fboundp 'display-line-numbers-mode)

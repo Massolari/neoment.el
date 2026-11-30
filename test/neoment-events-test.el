@@ -700,7 +700,90 @@
      room (neoment-test-event "m.room.message" :id "$r" :sender "@a:s"
                               :unsigned '((redacted_because . ((type . "m.room.redaction"))))))
     (should (equal (neoment-message-content (neoment-room-get-message room "$r"))
+                   "[Redacted]"))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$r2" :sender "@a:s"
+                              :unsigned '((redacted_because . ((type . "m.room.redaction")
+                                                               (content . ((reason . "spam"))))))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$r2"))
+                   "[Redacted: spam]"))))
+
+(ert-deftest neoment-events-redaction-text ()
+  (neoment-events-test
+    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (should (equal (neoment-events--redaction-text "@a:s" "@a:s" nil) "[Redacted]"))
+    (should (equal (neoment-events--redaction-text "@a:s" "@a:s" "oops")
+                   "[Redacted: oops]"))
+    (should (equal (neoment-events--redaction-text "@a:s" "@mod:s" nil)
+                   "[Redacted by Mod]"))
+    (should (equal (neoment-events--redaction-text "@a:s" "@mod:s" "spam")
+                   "[Redacted by Mod: spam]"))
+    (should (equal (neoment-events--redaction-text "@a:s" "@a:s" "") "[Redacted]"))
+    (should (equal (neoment-events--redaction-text "@a:s" "@mod:s" "")
+                   "[Redacted by Mod]"))
+    ;; An unknown redactor counts as the author.
+    (should (equal (neoment-events--redaction-text "@a:s" nil nil) "[Redacted]"))
+    (should (equal (neoment-events--redaction-text "@a:s" nil "spam")
+                   "[Redacted: spam]"))
+    ;; A non-string reason is ignored.
+    (should (equal (neoment-events--redaction-text "@a:s" "@a:s" 42) "[Redacted]"))))
+
+(ert-deftest neoment-events-server-redacted-with-reason ()
+  (neoment-events-test
+    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$r" :sender "@a:s"
+                              :unsigned '((redacted_because
+                                           . ((sender . "@mod:s")
+                                              (content . ((reason . "spam"))))))))
+    (let ((m (neoment-room-get-message room "$r")))
+      (should (equal (neoment-message-content m) "[Redacted by Mod: spam]"))
+      (should (equal (neoment-message-formatted-content m) "[Redacted by Mod: spam]")))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$o" :sender "@a:s"
+                              :unsigned '((redacted_because
+                                           . ((sender . "@a:s")
+                                              (content . ((reason . "oops"))))))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$o"))
+                   "[Redacted: oops]"))))
+
+(ert-deftest neoment-events-live-redaction-by-moderator ()
+  (neoment-events-test
+    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "a" :id "$a" :ts 1 :sender "@a:s")
+                (neoment-events-test-text "b" :id "$b" :ts 2 :sender "@a:s")
+                (neoment-events-test-text "c" :id "$c" :ts 3 :sender "@a:s")))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.redaction" :id "$x1" :ts 10 :sender "@mod:s"
+                              :content '((redacts . "$a"))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$a"))
+                   "[Redacted by Mod]"))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.redaction" :id "$x2" :ts 11 :sender "@mod:s"
+                              :content '((redacts . "$b") (reason . "spam"))))
+    (let ((m (neoment-room-get-message room "$b")))
+      (should (equal (neoment-message-content m) "[Redacted by Mod: spam]"))
+      (should (equal (neoment-message-formatted-content m) "[Redacted by Mod: spam]")))
+    ;; An empty reason by the author adds no suffix.
+    (neoment-events-handle
+     room (neoment-test-event "m.room.redaction" :id "$x3" :ts 12 :sender "@a:s"
+                              :content '((redacts . "$c") (reason . ""))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$c"))
                    "[Redacted]"))))
+
+(ert-deftest neoment-events-pending-redaction-by-moderator ()
+  (neoment-events-test
+    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-events-handle
+     room (neoment-test-event "m.room.redaction" :id "$x" :ts 1 :sender "@mod:s"
+                              :content '((redacts . "$a") (reason . "spam"))))
+    (should (gethash "$a" (neoment-room-pending-events room)))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "a" :id "$a" :ts 2 :sender "@a:s")))
+    (let ((m (neoment-room-get-message room "$a")))
+      (should (equal (neoment-message-content m) "[Redacted by Mod: spam]"))
+      (should (neoment-message-was-redacted m)))))
 
 (ert-deftest neoment-events-server-redacted-history ()
   (neoment-events-test
@@ -1694,7 +1777,8 @@ the reply relation."
       (neoment-events-handle
        room (neoment-test-event "m.room.redaction" :id "$x" :ts 20
                                 :content '((redacts . "$orig") (reason . "spam"))))
-      (should (equal (neoment-message-content quote) "[Redacted: spam]"))
+      ;; The default sender @alice:s is not the author @bob:s.
+      (should (equal (neoment-message-content quote) "[Redacted by @alice:s: spam]"))
       (should (neoment-message-was-redacted quote))
       (should-not (neoment-message-attachment quote)))))
 
@@ -1714,12 +1798,13 @@ the reply relation."
       (neoment-events-handle
        room (neoment-test-event "m.room.redaction" :id "$x" :ts 30
                                 :content '((redacts . "$orig"))))
-      (should (equal (neoment-message-content quote) "[Redacted]"))
+      ;; The default sender @alice:s is not the author @bob:s.
+      (should (equal (neoment-message-content quote) "[Redacted by @alice:s]"))
       (should (neoment-message-was-redacted quote))
       ;; A later edit does not undo the redaction.
       (neoment-events-handle
        room (neoment-events-test-edit "$e2" "$orig" "again" 40 "@bob:s"))
-      (should (equal (neoment-message-content quote) "[Redacted]")))))
+      (should (equal (neoment-message-content quote) "[Redacted by @alice:s]")))))
 
 (ert-deftest neoment-events-reply-quote-invalid-edit-ignored ()
   (neoment-events-test

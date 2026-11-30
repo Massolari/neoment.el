@@ -426,6 +426,77 @@ It holds the messages stored in the current batch that carry a positive
 binds it.  Such a count already includes the replies delivered in the
 same batch.")
 
+(defun neoment-events--apply-edit (message new-content original-id timestamp edit-id)
+  "Show NEW-CONTENT, the edit EDIT-ID sent at TIMESTAMP, on MESSAGE.
+ORIGINAL-ID is the id of the edited event.  The first edit keeps the
+version it replaces in the `original' slot, for `neoment-events--revert-edit'."
+  ;; A message restored from the cache already shows an edit that it did
+  ;; not keep the original of: it has none to record.
+  (unless (or (neoment-message-original message)
+              (neoment-message-edit-data message))
+    (setf (neoment-message-original message)
+          (list :content (neoment-message-content message)
+                :formatted-content (neoment-message-formatted-content message)
+                :attachment (neoment-message-attachment message))))
+  (when-let* ((attachment (neoment-events--content-attachment
+                           new-content
+                           (cdr (assoc (alist-get 'msgtype new-content)
+                                       neoment-events-attachment-types)))))
+    (setf (neoment-message-attachment message) attachment))
+  (setf (neoment-message-content message) (alist-get 'body new-content)
+        (neoment-message-formatted-content message)
+        (alist-get 'formatted_body new-content)
+        (neoment-message-edit-data message)
+        (list :id original-id :timestamp timestamp)
+        (neoment-message-id message) edit-id))
+
+(defun neoment-events--remaining-edit (room message redacted-id)
+  "Return the newest valid edit event of MESSAGE in ROOM, except REDACTED-ID.
+Redacted events have no content, so they are never valid."
+  (let ((original-id (plist-get (neoment-message-edit-data message) :id))
+        best)
+    (maphash
+     (lambda (id event)
+       (let* ((content (alist-get 'content event))
+              (relates (alist-get 'm.relates_to content)))
+         (when (and (not (equal id redacted-id))
+                    (equal (alist-get 'type event) "m.room.message")
+                    (equal (alist-get 'rel_type relates) "m.replace")
+                    (equal (alist-get 'event_id relates) original-id)
+                    (alist-get 'm.new_content content)
+                    (neoment-events--same-sender-p
+                     (alist-get 'sender event) (neoment-message-sender message))
+                    (or (null best)
+                        (> (or (alist-get 'origin_server_ts event) 0)
+                           (or (alist-get 'origin_server_ts best) 0))))
+           (setq best event))))
+     (neoment-room-events room))
+    best))
+
+(defun neoment-events--revert-edit (room message redacted-id)
+  "Revert MESSAGE of ROOM after its applied edit REDACTED-ID was redacted.
+Show the newest remaining valid edit, else the original version.  Leave
+MESSAGE unchanged when neither exists.  Return non-nil when it changed."
+  (let ((edit (neoment-events--remaining-edit room message redacted-id))
+        (original (neoment-message-original message)))
+    (cond
+     (edit
+      (neoment-events--apply-edit
+       message (alist-get 'm.new_content (alist-get 'content edit))
+       (plist-get (neoment-message-edit-data message) :id)
+       (or (alist-get 'origin_server_ts edit) 0)
+       (alist-get 'event_id edit))
+      t)
+     (original
+      (setf (neoment-message-id message)
+            (plist-get (neoment-message-edit-data message) :id)
+            (neoment-message-edit-data message) nil
+            (neoment-message-content message) (plist-get original :content)
+            (neoment-message-formatted-content message)
+            (plist-get original :formatted-content)
+            (neoment-message-attachment message) (plist-get original :attachment))
+      t))))
+
 (defun neoment-events--handle-message (room event is-history)
   "Handle the message EVENT of ROOM.
 IS-HISTORY is non-nil for paginated history.  Return non-nil when the
@@ -467,10 +538,8 @@ yet, so history never increments a server count."
                    event-ts))
           nil)
          (new-content
-          (neoment-events--apply-new-content target new-content)
-          (setf (neoment-message-edit-data target)
-                (list :id target-id :timestamp event-ts)
-                (neoment-message-id target) (alist-get 'event_id event))
+          (neoment-events--apply-edit target new-content target-id event-ts
+                                      (alist-get 'event_id event))
           (neoment-events--refresh-reply room target-id)
           t))))
      (t
@@ -558,9 +627,7 @@ Return the message, or nil when ROOM does not store it."
           (neoment-events--redact-message room redacts event)
           t)
          (t
-          (remhash (neoment-message-effective-id message)
-                   (neoment-room-messages room))
-          t))))
+          (neoment-events--revert-edit room message redacts)))))
      ((null (alist-get 'content target)) nil)
      ((member (alist-get 'type target) '("m.room.message" "m.sticker"))
       (let ((relates (neoment-events--get target 'content 'm.relates_to))
@@ -569,19 +636,23 @@ Return the message, or nil when ROOM does not store it."
                  (alist-get 'event_id relates))
             (let* ((edited-id (alist-get 'event_id relates))
                    (edited (neoment-room-get-message room edited-id)))
-              ;; Only an edit that was actually applied removes the
-              ;; message: one from the message's own sender, never of a
-              ;; state message, and never of a redacted message (whose
-              ;; redaction placeholder must stay).
-              (if (and edited
-                       (not (neoment-message-is-state edited))
-                       (not (neoment-message-was-redacted edited))
-                       (neoment-events--same-sender-p
-                        (alist-get 'sender target) (neoment-message-sender edited)))
-                  (remhash edited-id (neoment-room-messages room))
-                (setq changed nil)))
-          (neoment-events--redact-message room redacts event)
-          (neoment-events--refresh-reply room redacts event))
+              ;; Only the applied edit reverts the message: one from the
+              ;; message's own sender, never of a state message, and never
+              ;; of a redacted message (whose redaction placeholder must
+              ;; stay).  Redacting any other edit changes nothing shown.
+              (setq changed
+                    (and edited
+                         (not (neoment-message-is-state edited))
+                         (not (neoment-message-was-redacted edited))
+                         (neoment-events--same-sender-p
+                          (alist-get 'sender target) (neoment-message-sender edited))
+                         (equal (neoment-message-id edited) redacts)
+                         (neoment-events--revert-edit room edited redacts)))
+              (when changed
+                (neoment-events--refresh-reply room edited-id)))
+          (progn
+            (neoment-events--redact-message room redacts event)
+            (neoment-events--refresh-reply room redacts event)))
         ;; The target event is now empty, so it is not redacted twice.
         (setf (alist-get 'content target) nil)
         changed))

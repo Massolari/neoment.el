@@ -1197,13 +1197,118 @@
     (neoment-events-handle room (neoment-test-event "m.room.redaction" :id "$x4" :ts 6
                                                     :content '((redacts . "$unknown"))))
     (should (gethash "$unknown" (neoment-room-pending-events room)))
-    ;; Redacting an edit removes the edited message.
+    ;; Redacting an edit keeps the edited message.
     (neoment-events-handle-multiple
      room (list (neoment-events-test-text "v1" :id "$m2" :ts 10)
                 (neoment-events-test-edit "$ed" "$m2" "v2" 11)))
     (neoment-events-handle room (neoment-test-event "m.room.redaction" :id "$x5" :ts 12
                                                     :content '((redacts . "$ed"))))
-    (should-not (neoment-room-get-message room "$m2"))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$m2")) "v1"))))
+
+(defun neoment-events-test-redact (room id ts)
+  "Redact event ID in ROOM at TS and return the handler's result."
+  (neoment-events-handle
+   room (neoment-test-event "m.room.redaction" :id (format "$x%s" id) :ts ts
+                            :content `((redacts . ,id)))))
+
+(ert-deftest neoment-events-original-kept-once ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$e1" "$h" "one" 10)
+                (neoment-events-test-edit "$e2" "$h" "two" 20)))
+    (should (equal (plist-get (neoment-message-original
+                               (neoment-room-get-message room "$h"))
+                              :content)
+                   "hello"))))
+
+(ert-deftest neoment-events-redact-only-edit ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$he" "$h" "hi" 10)))
+    (should (neoment-events-test-redact room "$he" 11))
+    (let ((m (neoment-room-get-message room "$h")))
+      (should (equal (neoment-message-content m) "hello"))
+      (should-not (neoment-message-edit-data m))
+      (should (equal (neoment-message-id m) "$h")))))
+
+(ert-deftest neoment-events-redact-newest-of-two-edits ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$e1" "$h" "one" 10)
+                (neoment-events-test-edit "$e2" "$h" "two" 20)))
+    (should (neoment-events-test-redact room "$e2" 21))
+    (let ((m (neoment-room-get-message room "$h")))
+      (should (equal (neoment-message-content m) "one"))
+      (should (equal (neoment-message-edit-data m) '(:id "$h" :timestamp 10)))
+      (should (equal (neoment-message-id m) "$e1")))))
+
+(ert-deftest neoment-events-redact-older-edit ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$e1" "$h" "one" 10)
+                (neoment-events-test-edit "$e2" "$h" "two" 20)))
+    (should-not (neoment-events-test-redact room "$e1" 21))
+    (let ((m (neoment-room-get-message room "$h")))
+      (should (equal (neoment-message-content m) "two"))
+      (should (equal (neoment-message-edit-data m) '(:id "$h" :timestamp 20))))))
+
+(ert-deftest neoment-events-redact-both-edits ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$e1" "$h" "one" 10)
+                (neoment-events-test-edit "$e2" "$h" "two" 20)))
+    (neoment-events-test-redact room "$e2" 21)
+    (neoment-events-test-redact room "$e1" 22)
+    (let ((m (neoment-room-get-message room "$h")))
+      (should (equal (neoment-message-content m) "hello"))
+      (should-not (neoment-message-edit-data m)))))
+
+(ert-deftest neoment-events-redact-edit-restores-attachment ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$i" :ts 1
+                              :content '((msgtype . "m.image") (body . "pic")
+                                         (url . "mxc://s/a"))))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-attachment-edit
+                 "$ie" "$i" "m.image" '((url . "mxc://s/b")) 2)))
+    (should (equal (plist-get (neoment-message-attachment
+                               (neoment-room-get-message room "$i"))
+                              :mxc-url)
+                   "mxc://s/b"))
+    (neoment-events-test-redact room "$ie" 3)
+    (should (equal (plist-get (neoment-message-attachment
+                               (neoment-room-get-message room "$i"))
+                              :mxc-url)
+                   "mxc://s/a"))))
+
+(ert-deftest neoment-events-redact-edit-untracked-room ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$he" "$h" "hi" 10)))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$h")) "hi"))
+    (should (neoment-events-test-redact room "$he" 11))
+    (let ((m (neoment-room-get-message room "$h")))
+      (should m)
+      (should (equal (neoment-message-content m) "hello"))
+      (should-not (neoment-message-edit-data m)))))
+
+(ert-deftest neoment-events-redact-edit-without-original ()
+  ;; A message restored from the cache has edit data but no original.
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
+                (neoment-events-test-edit "$he" "$h" "hi" 10)))
+    (setf (neoment-message-original (neoment-room-get-message room "$h")) nil)
+    (neoment-events-test-redact room "$he" 11)
+    (should (equal (neoment-message-content (neoment-room-get-message room "$h")) "hi"))))
 
 (ert-deftest neoment-events-redact-sticker ()
   (neoment-events-test

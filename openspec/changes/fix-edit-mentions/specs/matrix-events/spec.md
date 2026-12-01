@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Message content
-`m.room.message` and `m.sticker` events without `content.body` SHALL be ignored, unless they carry `unsigned.redacted_because` (see Server-redacted messages). The message content is `body`. `formatted_content` is `formatted_body` when the format is `org.matrix.custom.html` and it is not `"* "`. When `m.new_content` is present with a string `body`, it replaces both: the content is its `body`, and `formatted_content` is its own `formatted_body` only when its own `format` is `org.matrix.custom.html`. The outer `body`, `format` and `formatted_body`, which hold the edit's `"* "` fallback, MUST NOT be used. An edit whose `m.new_content` has no string `body` is ignored. This applies whether the edit was received live or came as the replacement of a fetched event. Mentions come from `m.mentions.user_ids`; when `m.new_content` replaces the content, mentions come from `m.new_content.m.mentions.user_ids` instead (empty when absent), and the attachment comes from `m.new_content`, with its own `msgtype`, when that gives a usable one, otherwise from the outer content. A redacted event (`unsigned.redacted_because`) shows `[Redacted]`, or `[Redacted by <name>]` when the redactor is not the author.
+`m.room.message` and `m.sticker` events without `content.body` SHALL be ignored, unless they carry `unsigned.redacted_because` (see Server-redacted messages). The message content is `body`. `formatted_content` is `formatted_body` when the format is `org.matrix.custom.html` and it is not `"* "`. When the event is an edit (`m.relates_to.rel_type` is `m.replace`) and `m.new_content` is present with a string `body`, it replaces both: the content is its `body`, and `formatted_content` is its own `formatted_body` only when its own `format` is `org.matrix.custom.html`. The outer `body`, `format` and `formatted_body`, which hold the edit's `"* "` fallback, MUST NOT be used. An edit whose `m.new_content` has no string `body` is ignored. This applies whether the edit was received live or came as the replacement of a fetched event; a bundled replacement without an `m.replace` relation is ignored and the fetched event is shown as is. An `m.new_content` on an event that is not an `m.replace` MUST be ignored. Mentions come from `m.mentions.user_ids`, only when it is a list, keeping only its string elements (no mentions otherwise); when `m.new_content` replaces the content, mentions come from `m.new_content.m.mentions.user_ids` instead (empty when absent), and the attachment comes from `m.new_content`, with its own `msgtype`, when that gives a usable one, otherwise from the outer content. A redacted event (`unsigned.redacted_because`) shows `[Redacted]`, or `[Redacted by <name>]` when the redactor is not the author.
 
 #### Scenario: Redacted by moderator
 - **WHEN** a message's `redacted_because.sender` differs from the author
@@ -28,6 +28,18 @@
 #### Scenario: Fetched replacement with new mentions and attachment
 - **WHEN** a reply answers an unloaded image message from `@bob:s` with `m.mentions.user_ids` `["@carol:s"]`, and the fetched event's bundled replacement from `@bob:s` has top-level `m.mentions.user_ids` `["@dan:s"]` and an `m.new_content` of msgtype `m.image` with url `mxc://s/new` and `m.mentions.user_ids` `["@carol:s", "@dan:s"]`
 - **THEN** the reply quote's mentions are `["@carol:s", "@dan:s"]` and its attachment's `mxc_url` is `mxc://s/new`
+
+#### Scenario: Malformed mentions
+- **WHEN** a message, a live edit's `m.new_content` or a fetched replacement's `m.new_content` has `m.mentions.user_ids` `5`, `true`, `false`, `"@me:s"` or `["@me:s", 5, null, "@bob:s"]`
+- **THEN** the event is handled without error, and the mentions are empty, or `["@me:s", "@bob:s"]` for the list
+
+#### Scenario: Stray m.new_content ignored
+- **WHEN** an image message with body `pic`, url `mxc://s/img` and mentions `["@bob:s"]` has no `m.replace` relation but an `m.new_content` with body `other`, url `mxc://s/other` and mentions `["@carol:s"]`
+- **THEN** the message's content is `pic`, its mentions are `["@bob:s"]` and its attachment's `mxc_url` is `mxc://s/img`
+
+#### Scenario: Bundled replacement without an m.replace relation
+- **WHEN** a fetched replied event with body `question` has a bundled replacement whose content has an `m.new_content` but no `m.relates_to`
+- **THEN** the reply quote shows `question` with the event's own mentions
 
 #### Scenario: Fetched replacement without a usable attachment
 - **WHEN** a fetched replied event's valid bundled replacement has a top-level image url `mxc://s/img` and an `m.new_content` of msgtype `m.image` with no usable url
@@ -89,7 +101,7 @@ An `m.replace` relation SHALL change the target's content to `m.new_content`, se
 - **THEN** the message's attachment's `mxc_url` is `mxc://s/img2`
 
 ### Requirement: Redactions
-In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In an untracked room, it SHALL never be pending (see Untracked rooms keep no pending events). A target that is already redacted is ignored. Redacting an edit event that was applied (the edit's sender matches the message's sender, and the message is neither a state message nor redacted) SHALL keep the message and revert it to its previous version: the newest remaining valid edit that is not redacted, otherwise the original content, formatted content, attachment and mentions. Otherwise the message MUST be left unchanged. Redacting a normal message SHALL set content `[Redacted]` (or `[Redacted: <reason>]`) and `was_redacted`, and clear any applied edit (`edit_data` and the edit's id). An `m.sticker` target SHALL be redacted exactly like an `m.room.message` target, and lose its attachment. Redacting a reaction SHALL remove it, and delete the key when its list becomes empty.
+In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In an untracked room, it SHALL never be pending (see Untracked rooms keep no pending events). A target that is already redacted is ignored. Redacting an edit event that was applied (the edit's sender matches the message's sender, and the message is neither a state message nor redacted) SHALL keep the message and revert it to its previous version: the newest remaining valid edit that is not redacted, otherwise the original content, formatted content, attachment and mentions. Otherwise the message MUST be left unchanged. Redacting a normal message SHALL set content `[Redacted]` (or `[Redacted: <reason>]`) and `was_redacted`, clear its attachment and mentions, as for a message that arrives redacted, and clear any applied edit (`edit_data` and the edit's id). An `m.sticker` target SHALL be redacted exactly like an `m.room.message` target, and lose its attachment. Redacting a reaction SHALL remove it, and delete the key when its list becomes empty.
 
 #### Scenario: Redact last reaction
 - **WHEN** the only 👍 reaction on a message is redacted
@@ -150,3 +162,7 @@ In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In 
 #### Scenario: Redact the newest edit restores the previous edit's mentions
 - **WHEN** message `$h` is edited by `$e1` (ts 10, mentions `["@bob:s"]`) and `$e2` (ts 20, mentions `["@me:s"]`), and then `$e2` is redacted
 - **THEN** `$h`'s mentions are `["@bob:s"]`
+
+#### Scenario: Redaction clears mentions
+- **WHEN** message `$h` with `m.mentions.user_ids` `["@bob:s"]` is redacted
+- **THEN** `$h` has `was_redacted` set and no mentions

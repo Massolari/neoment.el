@@ -13,9 +13,15 @@
 
 - [x] 3.1 In `neoment-events-event-to-message`, when `neoment-events--new-content` returns content, take mentions from its `m.mentions.user_ids` and the attachment from `neoment-events--content-attachment` on it with its own `msgtype` mapped through `neoment-events-attachment-types`, falling back to the top-level attachment when that is nil (redacted events still get none). Add tests via `neoment-events-test-reply-fetch` for the two "Fetched replacement" scenarios. Verify with `make test`.
 
-## 4. Integration checks
+## 4. Review fixes
 
-- [x] 4.1 Run `make test`, `make compile` and `make lint`; all pass with no warnings.
+- [x] 4.1 Add `neoment-events--mentions`, returning a fresh list of the string elements of `m.mentions.user_ids` when it is a list (nil otherwise), and use it in `neoment-events--apply-new-content` and `neoment-events-event-to-message`. Test malformed `user_ids` (number, `t`, `:false`, string, list with non-strings) on a plain message, a live edit and a fetched replacement.
+- [x] 4.2 Add `neoment-events--replacement-content`, which returns `m.new_content` only when `m.relates_to.rel_type` is `m.replace`, and use it in `neoment-events-event-to-message` and `neoment-events--event-message-fields`. Test a stray `m.new_content` on a plain and a thread message, and a bundled replacement without the relation.
+- [x] 4.3 Clear `mentions` in `neoment-events--apply-redaction`. Test that a live redaction clears mentions.
+
+## 5. Integration checks
+
+- [x] 5.1 Run `make test`, `make compile` and `make lint`; all pass with no warnings.
 
 ## Workflow follow-up
 

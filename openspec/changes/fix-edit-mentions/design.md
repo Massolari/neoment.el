@@ -35,6 +35,12 @@ Since this change was first proposed, main made `apply-edit` delegate to `apply-
 
 **Caption and `url` edit scenarios stay in the spec, without new tests.** Main already handles them, and `neoment-events-edit-attachment-keep-and-location` (caption edit keeps the image) and `neoment-events-edit-replaces-attachment` (url change) cover them. The scenarios stay so the spec fully describes issue #30; the earlier regression-test task is dropped. Decided without asking the user.
 
+**Mentions are read through one validating helper.** `neoment-events--mentions` returns a fresh list of the string elements of `m.mentions.user_ids`, and nil when it is not a list. Both `apply-new-content` and `event-to-message` use it. Without it, a malformed value (a number, `t`, `:false`) signals in `copy-sequence` and the sync batch is retried forever, and a string is stored as a string (and saved as a char vector by storage). Found in review.
+
+**`m.new_content` counts only on an `m.replace`.** `neoment-events--replacement-content` returns it only when `m.relates_to.rel_type` is `m.replace`. `event-to-message` uses it, so a stray `m.new_content` on a plain or thread message no longer overrides its body, mentions and attachment. `event-message-fields` uses it too, so a bundled replacement without the relation falls back to the fetched event instead of showing its `"* "` fallback. Found in review.
+
+**A live redaction clears mentions.** `neoment-events--apply-redaction` sets `mentions` to nil with the content, formatted content and attachment, so a message redacted live matches one that arrives redacted. Found in review.
+
 ## Risks / Trade-offs
 
 - [A client that sends an edit without `m.new_content.m.mentions` but meant to keep mentions] → It loses them. This follows the Matrix spec (`m.new_content` is the full new content) and matches what Element does.

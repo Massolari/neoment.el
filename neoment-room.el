@@ -1149,7 +1149,12 @@ CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
                  (if (and (null chunk) (alist-get 'end data))
                      (neoment-room-load-history room-id callback)
                    (when chunk
-                     (neoment-events-handle-multiple room (append chunk state) t))
+                     ;; The state of the page comes first: it adds no
+                     ;; timeline messages, but its member events name
+                     ;; the senders of the chunk's state messages.
+                     (let ((neoment-events--state-block t))
+                       (neoment-events-handle-multiple room state t))
+                     (neoment-events-handle-multiple room chunk t))
                    (when callback (funcall callback (list :ok nil))))))))))))))
 
 (defun neoment-room-load-more (room-id &optional buffer)

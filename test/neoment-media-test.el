@@ -133,6 +133,26 @@ Downloads write \"data\" to the requested output file."
         (should (equal (neoment-media-image-size w nil 5000 1.0) '(960 . 1000)))
         (should (equal (neoment-media-image-size w 300 700 1.0) '(300 . 700)))))))
 
+(ert-deftest neoment-media-video-thumbnail-without-size ()
+  ;; A video whose thumbnail has no thumbnail_info is shown at the window limits.
+  (neoment-media-test
+    (let* ((attachment (neoment-events--attachment
+                        '((msgtype . "m.video") (url . "mxc://s/v")
+                          (info . ((thumbnail_url . "mxc://s/t"))))
+                        'video))
+           (message (neoment-message--create :id "$v" :sender "@a:s" :content "v.mp4"
+                                             :timestamp 1000 :attachment attachment))
+           (thumb (neoment-media--image-attachment message)))
+      (should (equal (plist-get thumb :mxc-url) "mxc://s/t"))
+      (save-window-excursion
+        (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 100))
+                  ((symbol-function 'window-pixel-height) (lambda (&rest _) 1000))
+                  ((symbol-function 'frame-char-width) (lambda (&rest _) 10)))
+          (should (equal (neoment-media-image-size
+                          (selected-window) (plist-get thumb :width)
+                          (plist-get thumb :height) 0.2)
+                         '(960 . 200))))))))
+
 (ert-deftest neoment-media-image-fraction ()
   (with-temp-buffer
     (should (= (neoment-media--image-fraction "$a") 0.2))

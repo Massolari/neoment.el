@@ -75,7 +75,7 @@ A message SHALL be sent as `PUT /rooms/<r>/send/m.room.message/<txn>` with a uni
 - **THEN** the link text in `formatted_body` is `A&lt;/a&gt;&lt;img src=x&gt;`, and no `<img>` element is produced
 
 ### Requirement: Reply and thread relations
-A reply SHALL add `m.relates_to.m.in_reply_to.event_id = <effective id>`. A thread message SHALL set `m.relates_to = {rel_type:"m.thread", event_id:<root>, is_falling_back:true}`. When it is a reply it SHALL instead set `m.in_reply_to` and omit `is_falling_back`. A reply SHALL add the replied message's sender to `m.mentions.user_ids` (after any body mentions, without duplicates), unless that sender is the current user. An edit of a reply SHALL keep that sender in `m.new_content.m.mentions` when the replied message is loaded, and SHALL NOT add it to the top-level `m.mentions`.
+A reply SHALL add `m.relates_to.m.in_reply_to.event_id = <effective id>`. A thread message SHALL set `m.relates_to = {rel_type:"m.thread", event_id:<root>, is_falling_back:true}`. When it is a reply it SHALL instead set `m.in_reply_to` and omit `is_falling_back`. A reply SHALL add the replied message's sender to `m.mentions.user_ids` (after any body mentions, without duplicates), unless that sender is the current user. An edit of a reply SHALL keep that sender in `m.new_content.m.mentions` when the replied message is loaded. It SHALL be in the top-level `m.mentions` only when the edited version did not mention it (see Edit event).
 
 #### Scenario: Reply to edited message
 - **WHEN** replying to a message that was edited
@@ -106,15 +106,50 @@ A reply SHALL add `m.relates_to.m.in_reply_to.event_id = <effective id>`. A thre
 - **THEN** `m.relates_to` has `m.in_reply_to` and no `is_falling_back`, and `m.mentions.user_ids` is `["@bob:s"]`
 
 #### Scenario: Edit of a reply
-- **WHEN** the user edits their reply to a loaded message from `@bob:s`
-- **THEN** `m.new_content.m.mentions.user_ids` is `["@bob:s"]` and the top-level content has no `m.mentions`
+- **WHEN** the user edits their reply, whose mentions are `["@bob:s"]`, to a loaded message from `@bob:s`
+- **THEN** `m.new_content.m.mentions.user_ids` is `["@bob:s"]` and the top-level `m.mentions.user_ids` is `[]`
+
+#### Scenario: Edit of a reply that did not mention its sender
+- **WHEN** the user edits their reply, whose mentions are empty, to a loaded message from `@bob:s`
+- **THEN** `m.new_content.m.mentions.user_ids` is `["@bob:s"]` and the top-level `m.mentions.user_ids` is `["@bob:s"]`
 
 ### Requirement: Edit event
-An edit SHALL send `{msgtype:"m.text", body:"* "+body, "m.new_content":<the text message content>, "m.relates_to":{rel_type:"m.replace", event_id:<edit_data.id or id>}}`.
+An edit SHALL send `{msgtype:"m.text", body:"* "+body, "m.new_content":<the text content>, "m.mentions":{user_ids:<new>}, "m.relates_to":{rel_type:"m.replace", event_id:<edit_data.id or id>}}`. `m.new_content` SHALL have no `m.relates_to`, even from a thread, and always the full `m.mentions` of the new text, `[]` when none. The top-level `m.mentions` SHALL always be present; `<new>` lists, in order, those users absent from the edited message's mentions (none unless a list).
 
 #### Scenario: Edit body
 - **WHEN** the user edits a message to `fixed`
 - **THEN** the event body is `* fixed` and `m.new_content.body` is `fixed`
+
+#### Scenario: Edit adds a mention
+- **WHEN** the user edits a message with no mentions from `hi` to `hi @alice:s` (known display name)
+- **THEN** the top-level `m.mentions.user_ids` is `["@alice:s"]` and `m.new_content.m.mentions.user_ids` is `["@alice:s"]`
+
+#### Scenario: Edit keeps existing mentions
+- **WHEN** the user edits a message whose mentions are `["@alice:s"]` to `hello @alice:s`
+- **THEN** the top-level `m.mentions.user_ids` is `[]` and `m.new_content.m.mentions.user_ids` is `["@alice:s"]`
+
+#### Scenario: Edit without mentions
+- **WHEN** the user edits a message with no mentions to `fixed`
+- **THEN** the top-level `m.mentions.user_ids` is `[]` and `m.new_content.m.mentions.user_ids` is `[]`, both serialized as JSON arrays
+
+#### Scenario: Malformed edited-message mentions
+- **WHEN** the edited message's mentions are not a list (for example a string) and the user edits it to `hi @alice:s`
+- **THEN** the edit is sent with the top-level `m.mentions.user_ids` `["@alice:s"]`
+
+#### Scenario: Edit from a thread
+- **WHEN** the user edits a message from a thread buffer with root `$root`
+- **THEN** `m.new_content` has no `m.relates_to`, and the top-level `m.relates_to` is `{rel_type:"m.replace", event_id:<edited id>}`
+
+### Requirement: Stored mentions after a sent edit
+When the server accepts an edit, the edited message's stored mentions SHALL become those of its `m.new_content`, so a further edit sent before the first comes back through sync does not mention the same users again. A failed edit SHALL leave them unchanged.
+
+#### Scenario: Two quick edits
+- **WHEN** the user edits a message with no mentions to `hi @alice:s` (known display name), the server accepts it, and the user edits it again to `hey @alice:s` before the first edit comes back through sync
+- **THEN** the first edit's top-level `m.mentions.user_ids` is `["@alice:s"]` and the second's is `[]`
+
+#### Scenario: Failed edit
+- **WHEN** the server rejects an edit that adds `@alice:s` to a message whose mentions are `["@bob:s"]`
+- **THEN** the message's stored mentions stay `["@bob:s"]`
 
 ### Requirement: Attachment message
 With an attachment, `msgtype` SHALL come from the mimetype (`image/*` → `m.image`, `video/*` → `m.video`, `audio/*` → `m.audio`, otherwise `m.file`). It includes `filename`, `url` (mxc) and `info {mimetype, size}`. The typed text is the body (caption).

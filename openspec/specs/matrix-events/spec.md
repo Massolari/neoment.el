@@ -38,7 +38,7 @@ The client SHALL apply:
 - **THEN** the room has no explicit name and its display name is `#dev:s`
 
 ### Requirement: Canonical alias handling
-`m.room.canonical_alias` SHALL set `aliases = [alias] + alt_aliases`, ignoring empty entries. It MUST NOT change the room's explicit name. It SHALL also add a state message: `<sender> set the room aliases to <a, b>`, or `<sender> removed the room aliases` when the alias list is empty.
+`m.room.canonical_alias` SHALL set `aliases = [alias] + alt_aliases`, each shown on one trimmed line, ignoring blank entries. It MUST NOT change the room's explicit name. When it comes from a timeline, it SHALL also add a state message: `<sender> set the room aliases to <a, b>`, or `<sender> removed the room aliases` when the alias list is empty.
 
 #### Scenario: Aliases removed
 - **WHEN** a canonical alias event has no alias and no alt_aliases
@@ -68,7 +68,7 @@ The client SHALL apply:
 - **THEN** the server receipt is kept
 
 ### Requirement: Message content
-`m.room.message` and `m.sticker` events without `content.body` SHALL be ignored, unless they carry `unsigned.redacted_because` (see Server-redacted messages). The message content is `body`. `formatted_content` is `formatted_body` when the format is `org.matrix.custom.html` and it is not `"* "`. When `m.new_content` is present with a string `body`, it replaces both: the content is its `body`, and `formatted_content` is its own `formatted_body` only when its own `format` is `org.matrix.custom.html`. The outer `body`, `format` and `formatted_body`, which hold the edit's `"* "` fallback, MUST NOT be used. An edit whose `m.new_content` has no string `body` is ignored. This applies whether the edit was received live or came as the replacement of a fetched event. Mentions come from `m.mentions.user_ids`. A redacted event (`unsigned.redacted_because`) shows `[Redacted]`, or `[Redacted by <name>]` when the redactor is not the author.
+`m.room.message` and `m.sticker` events without `content.body` SHALL be ignored, unless they carry `unsigned.redacted_because` (see Server-redacted messages). The message content is `body`. `formatted_content` is `formatted_body` when the format is `org.matrix.custom.html` and it is not `"* "`. When the event is an edit (`m.relates_to.rel_type` is `m.replace`) and `m.new_content` is present with a string `body`, it replaces both: the content is its `body`, and `formatted_content` is its own `formatted_body` only when its own `format` is `org.matrix.custom.html`. The outer `body`, `format` and `formatted_body`, which hold the edit's `"* "` fallback, MUST NOT be used. An edit whose `m.new_content` has no string `body` is ignored. This applies whether the edit was received live or came as the replacement of a fetched event; a bundled replacement without an `m.replace` relation is ignored and the fetched event is shown as is. An `m.new_content` on an event that is not an `m.replace` MUST be ignored. Mentions come from `m.mentions.user_ids`, only when it is a list, keeping only its string elements (no mentions otherwise); when `m.new_content` replaces the content, mentions come from `m.new_content.m.mentions.user_ids` instead (empty when absent), and the attachment comes from `m.new_content`, with its own `msgtype`, when that gives a usable one, otherwise from the outer content. A redacted event (`unsigned.redacted_because`) shows `[Redacted]`, or `[Redacted by <name>]` when the redactor is not the author.
 
 #### Scenario: Redacted by moderator
 - **WHEN** a message's `redacted_because.sender` differs from the author
@@ -90,8 +90,28 @@ The client SHALL apply:
 - **WHEN** an edit's `m.new_content` has no `body`
 - **THEN** the edit is ignored and the message keeps its content and formatted content
 
+#### Scenario: Fetched replacement with new mentions and attachment
+- **WHEN** a reply answers an unloaded image message from `@bob:s` with `m.mentions.user_ids` `["@carol:s"]`, and the fetched event's bundled replacement from `@bob:s` has top-level `m.mentions.user_ids` `["@dan:s"]` and an `m.new_content` of msgtype `m.image` with url `mxc://s/new` and `m.mentions.user_ids` `["@carol:s", "@dan:s"]`
+- **THEN** the reply quote's mentions are `["@carol:s", "@dan:s"]` and its attachment's `mxc_url` is `mxc://s/new`
+
+#### Scenario: Malformed mentions
+- **WHEN** a message, a live edit's `m.new_content` or a fetched replacement's `m.new_content` has `m.mentions.user_ids` `5`, `true`, `false`, `"@me:s"` or `["@me:s", 5, null, "@bob:s"]`
+- **THEN** the event is handled without error, and the mentions are empty, or `["@me:s", "@bob:s"]` for the list
+
+#### Scenario: Stray m.new_content ignored
+- **WHEN** an image message with body `pic`, url `mxc://s/img` and mentions `["@bob:s"]` has no `m.replace` relation but an `m.new_content` with body `other`, url `mxc://s/other` and mentions `["@carol:s"]`
+- **THEN** the message's content is `pic`, its mentions are `["@bob:s"]` and its attachment's `mxc_url` is `mxc://s/img`
+
+#### Scenario: Bundled replacement without an m.replace relation
+- **WHEN** a fetched replied event with body `question` has a bundled replacement whose content has an `m.new_content` but no `m.relates_to`
+- **THEN** the reply quote shows `question` with the event's own mentions
+
+#### Scenario: Fetched replacement without a usable attachment
+- **WHEN** a fetched replied event's valid bundled replacement has a top-level image url `mxc://s/img` and an `m.new_content` of msgtype `m.image` with no usable url
+- **THEN** the reply quote keeps the attachment with `mxc_url` `mxc://s/img`
+
 ### Requirement: Edits
-An `m.replace` relation SHALL change the target's content to `m.new_content`, set `edit_data = {id: target, timestamp}` and change the message's id to the edit event id, keeping the original key. This happens only if the edit is newer than the last one applied. In a tracked room, edits to unknown targets SHALL be pending. In an untracked room, they SHALL be dropped (see Untracked rooms keep no pending events). Edits embedded in `unsigned["m.relations"]["m.replace"]` SHALL be processed too. A room SHALL always store a message under its effective id (the original event id), never under the id of an edit. An edit whose target has `was_redacted` set MUST be ignored, whatever order the events arrive in.
+An `m.replace` relation SHALL change the target's content to `m.new_content`, set its mentions to `m.new_content.m.mentions.user_ids` (empty when absent; the edit's top-level `m.mentions` is never used), set `edit_data = {id: target, timestamp}` and change the message's id to the edit event id, keeping the original key. This happens only if the edit is newer than the last one applied. In a tracked room, edits to unknown targets SHALL be pending. In an untracked room, they SHALL be dropped (see Untracked rooms keep no pending events). Edits embedded in `unsigned["m.relations"]["m.replace"]` SHALL be processed too. A room SHALL always store a message under its effective id (the original event id), never under the id of an edit. An edit whose target has `was_redacted` set MUST be ignored, whatever order the events arrive in.
 
 #### Scenario: Older edit ignored
 - **WHEN** an edit with ts 100 arrives after an edit with ts 200 was applied
@@ -112,6 +132,38 @@ An `m.replace` relation SHALL change the target's content to `m.new_content`, se
 #### Scenario: Edit of an event redacted on arrival
 - **WHEN** event `$s` arrives with `unsigned.redacted_because` and then an edit of `$s` arrives
 - **THEN** `$s` has `was_redacted` set, it keeps its redaction text and its id stays `$s`
+
+#### Scenario: Edit adds a mention
+- **WHEN** `@alice:s` sent a message with no `m.mentions`, and then edits it with an `m.new_content` whose `m.mentions.user_ids` is `["@me:s"]`
+- **THEN** the message's mentions are `["@me:s"]`
+
+#### Scenario: Edit removes mentions
+- **WHEN** a message with `m.mentions.user_ids` `["@me:s"]` is edited by its sender with an `m.new_content` that has no `m.mentions`
+- **THEN** the message's mentions are empty
+
+#### Scenario: Edit mentions come from the new content
+- **WHEN** a message with `m.mentions.user_ids` `["@bob:s"]` is edited with a top-level `m.mentions.user_ids` `["@carol:s"]` and an `m.new_content` whose `m.mentions.user_ids` is `["@bob:s", "@carol:s"]`
+- **THEN** the message's mentions are `["@bob:s", "@carol:s"]`
+
+#### Scenario: Pending and embedded edits apply mentions
+- **WHEN** an edit with `m.new_content.m.mentions.user_ids` `["@me:s"]` arrives before its target, or embedded in the target's `unsigned["m.relations"]["m.replace"]`
+- **THEN** once the target is known its mentions are `["@me:s"]`
+
+#### Scenario: Older edit does not change mentions
+- **WHEN** an edit with ts 200 and mentions `["@bob:s"]` was applied, and then an edit with ts 100 and mentions `["@carol:s"]` arrives
+- **THEN** the message's mentions stay `["@bob:s"]`
+
+#### Scenario: Reply quote follows an edit's mentions
+- **WHEN** a reply quote shows message `$orig` (loaded or not), and its sender edits `$orig` with `m.new_content.m.mentions.user_ids` `["@me:s"]`
+- **THEN** the quote's mentions are `["@me:s"]`
+
+#### Scenario: Caption edit of a media message
+- **WHEN** an image message with body `pic` and url `mxc://s/img` is edited by its sender with an `m.new_content` of msgtype `m.image`, body `sunset` and url `mxc://s/img`
+- **THEN** the message's content is `sunset` and its attachment's `mxc_url` is `mxc://s/img`
+
+#### Scenario: Url edit of a media message
+- **WHEN** an image message with url `mxc://s/img` is edited by its sender with an `m.new_content` of msgtype `m.image` and url `mxc://s/img2`
+- **THEN** the message's attachment's `mxc_url` is `mxc://s/img2`
 
 ### Requirement: Edit validation
 An `m.replace` edit MUST be ignored when its `sender` differs from the target message's sender, or when the target is a state message. An ignored edit leaves the target's content, id and `edit_data` unchanged. Pending edits and edits embedded in `unsigned["m.relations"]["m.replace"]` SHALL be checked the same way once the target is known, and a rejected pending edit SHALL stop waiting for its target.
@@ -222,14 +274,14 @@ Messages with msgtype `m.image`, `m.file`, `m.audio` or `m.video`, and `m.sticke
 - **THEN** the count is 2
 
 ### Requirement: Membership events and text
-`m.room.member` `join` from outside paginated history SHALL add a member, and `leave`/`ban` SHALL remove one. A `join` or `invite` SHALL update the target's display name in that room, following the display name rule: a string `displayname` sets it, and a missing or non-string `displayname` clears it. `leave`, `ban` and `knock` SHALL leave the room name unchanged. Every membership event, history included, SHALL generate a state message `Membership: <target> <action>` using these actions:
+`m.room.member` `join` from outside paginated history SHALL add a member, and `leave`/`ban` SHALL remove one. A `join` or `invite` SHALL update the target's display name in that room, following the display name rule: a string `displayname` sets it, and a missing or non-string `displayname` clears it. `leave`, `ban` and `knock` SHALL leave the room name unchanged. Every membership event from a timeline, history `chunk` included, except an unchanged join (see Unchanged join), SHALL generate a state message `Membership: <target> <action>` using these actions:
 - join, changed display name, changed avatar
 - left, invite revoked / rejected, removed by, unbanned by, knock denied / retracted
 - invited / re-invited / knock accepted
 - banned / kicked and banned
 - knocking / re-knocking
 
-Other memberships produce no message. `<target>` and any `by <sender>` SHALL use the display names in the event's room, after the event's own name update.
+Other memberships produce no message. Membership events from a state block produce no message (see State blocks add no timeline messages). `<target>` and any `by <sender>` SHALL use the display names in the event's room, after the event's own name update.
 
 #### Scenario: Kick
 - **WHEN** a `leave` has prev `join` and the sender differs from the target
@@ -247,8 +299,32 @@ Other memberships produce no message. `<target>` and any `by <sender>` SHALL use
 - **WHEN** `@bob:s` has display name `Bob` in room `!r:s` and a `leave` without `displayname` arrives for `@bob:s` in `!r:s`
 - **THEN** the text is `Membership: Bob left the room`, and the display name of `@bob:s` in `!r:s` is still `Bob`
 
+#### Scenario: Join without previous content
+- **WHEN** a `join` has no `unsigned.prev_content`
+- **THEN** the text is `Membership: <target> joined the room`
+
+### Requirement: Unchanged join
+A `join` whose previous membership is `join` and whose `displayname` and `avatar_url` both equal the previous ones (absent counts as equal to absent) SHALL produce no state message. Its display name in the room SHALL still be updated following the display name rule, and a live one SHALL still keep the target a member. When that update changes the display name stored for the room, the room SHALL be reported as changed so the new name is rendered.
+
+#### Scenario: Profile re-sent without visible change
+- **WHEN** a `join` for `@t:s` has prev `join` with the same displayname `T` and the same avatar_url
+- **THEN** no membership message is added to the timeline, and `@t:s` is still a member
+
+#### Scenario: Unchanged join still records the display name
+- **WHEN** the display name of `@t:s` in room `!r:s` is unknown and a live `join` for `@t:s` in `!r:s` arrives with prev `join`, both with displayname `T` and no avatar_url
+- **THEN** no membership message is added, and the display name of `@t:s` in `!r:s` is `T`
+- **AND** the room is reported as changed
+
+#### Scenario: Unchanged join with an already known name
+- **WHEN** the display name of `@t:s` in room `!r:s` is already `T` and a `join` in `!r:s` for `@t:s` arrives with prev `join`, both with displayname `T`
+- **THEN** no membership message is added and the room is not reported as changed
+
+#### Scenario: Unchanged join in paginated history
+- **WHEN** a `join` for `@t:s` with prev `join`, both with displayname `T`, comes from paginated history
+- **THEN** it fills in the room display name of `@t:s` when neither a room nor a global profile name is known, but never replaces a room name stored with timestamp 0 (from `joined_members`)
+
 ### Requirement: Redactions
-In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In an untracked room, it SHALL never be pending (see Untracked rooms keep no pending events). A target that is already redacted is ignored. Redacting an edit event that was applied (the edit's sender matches the message's sender, and the message is neither a state message nor redacted) SHALL keep the message and revert it to its previous version: the newest remaining valid edit that is not redacted, otherwise the original content, formatted content and attachment. Otherwise the message MUST be left unchanged. Redacting a normal message SHALL set content `[Redacted]` (or `[Redacted: <reason>]`) and `was_redacted`, and clear any applied edit (`edit_data` and the edit's id). An `m.sticker` target SHALL be redacted exactly like an `m.room.message` target, and lose its attachment. Redacting a reaction SHALL remove it, and delete the key when its list becomes empty.
+In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In an untracked room, it SHALL never be pending (see Untracked rooms keep no pending events). A target that is already redacted is ignored. Redacting an edit event that was applied (the edit's sender matches the message's sender, and the message is neither a state message nor redacted) SHALL keep the message and revert it to its previous version: the newest remaining valid edit that is not redacted, otherwise the original content, formatted content, attachment and mentions. Otherwise the message MUST be left unchanged. Redacting a normal message SHALL set content `[Redacted]` (or `[Redacted: <reason>]`) and `was_redacted`, clear its attachment and mentions, as for a message that arrives redacted, and clear any applied edit (`edit_data` and the edit's id). An `m.sticker` target SHALL be redacted exactly like an `m.room.message` target, and lose its attachment. Redacting a reaction SHALL remove it, and delete the key when its list becomes empty.
 
 #### Scenario: Redact last reaction
 - **WHEN** the only 👍 reaction on a message is redacted
@@ -287,8 +363,8 @@ In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In 
 - **THEN** `$h` shows `hello` and has no `edit_data`
 
 #### Scenario: Redact an edit that changed an attachment
-- **WHEN** image message `$i` with url `mxc://a` is edited to url `mxc://b` by `$ie`, and then `$ie` is redacted
-- **THEN** `$i` has the attachment with url `mxc://a`
+- **WHEN** image message `$i` with url `mxc://s/a` is edited to url `mxc://s/b` by `$ie`, and then `$ie` is redacted
+- **THEN** `$i` has the attachment with url `mxc://s/a`
 
 #### Scenario: Redact an edit in a room that is not open
 - **WHEN** an untracked room's last message `$h` was edited by `$he`, and then `$he` is redacted
@@ -302,12 +378,28 @@ In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In 
 - **WHEN** a redaction of unknown `$st` arrives, and then sticker `$st` arrives
 - **THEN** `$st` shows `[Redacted]`, has `was_redacted` set and has no attachment
 
+#### Scenario: Redact an edit that changed mentions
+- **WHEN** message `$h` with `m.mentions.user_ids` `["@bob:s"]` is edited by `$he` to mentions `["@me:s"]`, and then `$he` is redacted
+- **THEN** `$h`'s mentions are `["@bob:s"]`
+
+#### Scenario: Redact the newest edit restores the previous edit's mentions
+- **WHEN** message `$h` is edited by `$e1` (ts 10, mentions `["@bob:s"]`) and `$e2` (ts 20, mentions `["@me:s"]`), and then `$e2` is redacted
+- **THEN** `$h`'s mentions are `["@bob:s"]`
+
+#### Scenario: Redaction clears mentions
+- **WHEN** message `$h` with `m.mentions.user_ids` `["@bob:s"]` is redacted
+- **THEN** `$h` has `was_redacted` set and no mentions
+
 ### Requirement: Reactions
-`m.reaction` with `m.annotation` SHALL add `{event_id, sender}` under `reactions[key]` of the target message. If the target is unknown, the reaction SHALL become pending in a tracked room and be dropped in an untracked room (see Untracked rooms keep no pending events).
+`m.reaction` with `m.annotation` SHALL add `{event_id, sender}` under `reactions[key]` of the target message. If the target is unknown, the reaction SHALL become pending in a tracked room and be dropped in an untracked room (see Untracked rooms keep no pending events). A reaction whose `event_id` is already listed under that key SHALL NOT be added again, and the room SHALL NOT be marked as changed.
 
 #### Scenario: Two users react
 - **WHEN** two users react 👍 to a message
 - **THEN** `reactions["👍"]` has two entries
+
+#### Scenario: Reaction re-delivered after the buffer is closed
+- **WHEN** the reaction `$r` to the last message `$last` was applied while the buffer was open, the buffer is closed, and `$r` is delivered again
+- **THEN** `reactions` of `$last` still lists `$r` once
 
 ### Requirement: Room tracking
 A room SHALL be tracked while its buffer is open. An untracked room keeps only its last non-state message and drops events. Opening a buffer SHALL start tracking, clear messages and reload history. Closing it SHALL stop tracking, keep only the last message, and clear `events`, `pending_events` and `prev_batch`. The kept message SHALL stay stored under its effective id, so relations that target it still apply after the buffer is closed.
@@ -338,6 +430,78 @@ An untracked room SHALL never add to `pending_events`. An edit, reaction or reda
 #### Scenario: Opening the room after dropped relations
 - **WHEN** an untracked room dropped a reaction to `$old`, and the buffer is then opened and history delivers `$old` and that reaction
 - **THEN** `$old` has the reaction exactly once
+
+### Requirement: Untracked rooms remember recent event ids
+An untracked room keeps no raw events, so to ignore duplicates it SHALL remember the ids of the 256 most recent events it handled, dropping the oldest first. That memory SHALL be cleared when the room starts being tracked, so history loaded on open is not ignored. When the room stops being tracked, it SHALL start with the ids of the newest events (by `origin_server_ts`) handled while tracked.
+
+#### Scenario: Duplicate event in an untracked room
+- **WHEN** an untracked room whose kept message is `$last` receives the reaction `$r` to `$last` in two syncs
+- **THEN** `$last` lists `$r` once, and the second delivery does not mark the room as changed
+
+#### Scenario: Untracked room forgets old ids
+- **WHEN** an untracked room handled more than 256 events after `$e`
+- **THEN** it no longer needs to remember `$e`, and memory per room stays bounded
+
+#### Scenario: Message re-delivered after the buffer is closed
+- **WHEN** the message `$m` was handled while the buffer was open, the buffer is closed, and `$m` is delivered again
+- **THEN** the second delivery is ignored: it does not mark the room as changed and does not add `$m` as a notification candidate again
+
+#### Scenario: Opening a buffer does not ignore history
+- **WHEN** an untracked room handled the event `$e`, and the buffer is then opened and history delivers `$e`
+- **THEN** `$e` is processed and shown in the room
+
+### Requirement: Relations without a target id are ignored
+An `m.room.redaction` whose target id (top-level `redacts`, otherwise `content.redacts`) is missing or is not a non-empty string SHALL be ignored. The same SHALL hold for an `m.replace` edit or an `m.annotation` reaction whose `m.relates_to.event_id` is missing or is not a non-empty string. An ignored relation MUST NOT be added to `pending_events`, MUST NOT change any message, cached reply quote or notification candidate, and the room SHALL NOT be marked as changed.
+
+#### Scenario: Redaction without redacts in a tracked room
+- **WHEN** a tracked room receives an `m.room.redaction` with no top-level `redacts` and no `content.redacts`
+- **THEN** `pending_events` stays empty, no message changes, and the room is not marked as changed
+
+#### Scenario: Redaction with a non-string redacts
+- **WHEN** a tracked room receives an `m.room.redaction` whose `content.redacts` is a number
+- **THEN** no error is signaled, `pending_events` stays empty, and the room is not marked as changed
+
+#### Scenario: Top-level redacts still wins
+- **WHEN** a tracked room has message `$m` and receives an `m.room.redaction` with top-level `redacts` `$m` and no `content.redacts`
+- **THEN** `$m` shows `[Redacted]` and has `was_redacted` set
+
+#### Scenario: Edit without a target id
+- **WHEN** a tracked room receives an `m.replace` edit whose `m.relates_to` has no `event_id`
+- **THEN** `pending_events` stays empty and the room is not marked as changed
+
+#### Scenario: Reaction without a target id
+- **WHEN** a tracked room receives an `m.annotation` reaction whose `m.relates_to` has no `event_id`
+- **THEN** `pending_events` stays empty and the room is not marked as changed
+
+### Requirement: Invalid reply and edit target ids change nothing
+A message whose `m.relates_to.m.in_reply_to.event_id` is not a non-empty string SHALL be shown without a quote: no reply quote is cached and no event is fetched for it. A redaction of a stored `m.replace` edit whose `event_id` is missing or is not a non-empty string SHALL change nothing and report no change.
+
+#### Scenario: Reply with an invalid in_reply_to id
+- **WHEN** a tracked room receives a message whose `m.in_reply_to.event_id` is a number or an empty string
+- **THEN** no error is signaled, the message is shown without a quote, and no event is fetched
+
+#### Scenario: Redaction of an edit without a valid target
+- **WHEN** a tracked room has stored an `m.replace` edit whose `event_id` is missing or invalid and receives a redaction of that edit
+- **THEN** the redaction reports no change and no message is reverted or redacted
+
+### Requirement: Untracked rooms do not resolve replies
+The Replies requirement applies only to tracked rooms: a reply processed in an untracked room SHALL have no `replying_to`. It MUST NOT send `GET /rooms/<r>/event/<id>` and MUST NOT add to the reply cache, even when the replied event was fetched or failed before. The message itself SHALL still be stored, update the room list preview and be a notification candidate as any other message. Opening the buffer reloads history as a tracked room, which resolves the reply.
+
+#### Scenario: Reply in an untracked room
+- **WHEN** an untracked room receives a reply `$reply` to the unloaded event `$orig`
+- **THEN** no request to `/rooms/<r>/event/$orig` is sent, the reply cache has no entry for `$orig`, and the stored `$reply` has no `replying_to`
+
+#### Scenario: Untracked reply still updates the preview and notifies
+- **WHEN** an untracked room receives a reply from another user with body `answer`
+- **THEN** the room's last message is that reply with content `answer`, and it is a notification candidate
+
+#### Scenario: Reply quote after opening the room
+- **WHEN** an untracked room received a reply `$reply` to `$orig`, and the room is then tracked and history delivers `$reply` again
+- **THEN** `$reply` has a placeholder reply to `$orig` and `GET /rooms/<r>/event/$orig` is sent
+
+#### Scenario: Earlier failed fetch is not retried while untracked
+- **WHEN** a fetch of `$orig` failed transiently while the room was tracked, the buffer is closed, and a new reply to `$orig` arrives
+- **THEN** no new request for `$orig` is sent
 
 ### Requirement: Derived room rules
 The client SHALL derive:
@@ -521,7 +685,7 @@ When the asynchronously fetched replied event carries `unsigned.redacted_because
 - **THEN** the reply has no `replying_to`
 
 ### Requirement: Paginated history keeps current state
-State events from a paginated history page (both `chunk` and `state` of `GET /rooms/<r>/messages`) SHALL NOT change the room's current state: `name`, `topic`, `avatar_url`, `tombstone`, `aliases`, `members` or `space_rooms`. They SHALL still add their timeline state messages (membership text, canonical alias text). A display name from history SHALL never replace a newer one. Events from `/sync` and `GET /rooms/<r>/state` are applied as before.
+State events from a paginated history page (both `chunk` and `state` of `GET /rooms/<r>/messages`) SHALL NOT change the room's current state: `name`, `topic`, `avatar_url`, `tombstone`, `aliases`, `members` or `space_rooms`. Events in `chunk` SHALL still add their timeline state messages (room state text, canonical alias text, membership text); events in `state` SHALL add none. A display name from history SHALL never replace a newer one. Events from `/sync` and `GET /rooms/<r>/state` are applied as before.
 
 #### Scenario: Older name in history
 - **WHEN** a sync sets the room name to `New` and a history page then delivers an older `m.room.name` with name `Old`
@@ -607,3 +771,232 @@ A message with `msgtype` `m.location` and a `geo_uri` of the form `geo:lat,lon` 
 #### Scenario: Message edited into a location
 - **WHEN** a text message is edited by its sender with an `m.new_content` of `msgtype` `m.location` and `geo_uri` `geo:1.5,2.5`
 - **THEN** the message has the location attachment
+
+### Requirement: Room state timeline text
+`m.room.name`, `m.room.topic`, `m.room.avatar` and `m.room.tombstone` events from a timeline SHALL add a state message in the alias text style, where `<sender>` is the sender's display name: `<sender> set the room name to <name>`, `<sender> set the room topic to <topic>` (both on one trimmed line), `<sender> changed the room avatar`, `<sender> upgraded the room`. A missing or blank name or topic, or a missing or empty avatar `url`, SHALL give `<sender> removed the room name|topic|avatar`.
+
+#### Scenario: Room renamed
+- **WHEN** Alice sends an `m.room.name` with name `Dev` in a sync timeline of a tracked room
+- **THEN** the timeline has the state message `Alice set the room name to Dev`, and the room name is `Dev`
+
+#### Scenario: Room name removed
+- **WHEN** Alice sends an `m.room.name` with an empty `name`
+- **THEN** the state message is `Alice removed the room name`
+
+#### Scenario: Multi-line topic
+- **WHEN** Alice sends an `m.room.topic` with topic `Line one\nLine two`
+- **THEN** the state message is `Alice set the room topic to Line one Line two`, and the room topic keeps its newline
+
+#### Scenario: Multi-line name
+- **WHEN** Alice sends an `m.room.name` with name `Dev\nTeam`
+- **THEN** the state message is `Alice set the room name to Dev Team`
+
+#### Scenario: Topic removed
+- **WHEN** Alice sends an `m.room.topic` with an empty `topic`
+- **THEN** the state message is `Alice removed the room topic`
+
+#### Scenario: Blank topic
+- **WHEN** Alice sends an `m.room.topic` with topic `\n`, and later one with topic `Hello\n`
+- **THEN** the state messages are `Alice removed the room topic` and then `Alice set the room topic to Hello`
+
+#### Scenario: Avatar changed and removed
+- **WHEN** Alice sends an `m.room.avatar` with url `mxc://s/a`, and later one without `url`
+- **THEN** the state messages are `Alice changed the room avatar` and then `Alice removed the room avatar`
+
+#### Scenario: Room upgraded
+- **WHEN** Alice sends an `m.room.tombstone` with replacement room `!new:s`
+- **THEN** the state message is `Alice upgraded the room`, and the tombstone lines still show the body and `!new:s`
+
+#### Scenario: Room state text in history
+- **WHEN** the room is named `New` and a history page `chunk` delivers an older `m.room.name` with name `Old` from Alice
+- **THEN** the state message `Alice set the room name to Old` is in the timeline, and the room name is still `New`
+
+#### Scenario: Untracked room keeps no room state text
+- **WHEN** an untracked room receives an `m.room.topic` in a sync timeline
+- **THEN** the topic is updated, and the room's stored messages and last message are unchanged
+
+### Requirement: State blocks add no timeline messages
+State events from a state block — `state.events` of `/sync`, `state` of `GET /rooms/<r>/messages`, and the response of `GET /rooms/<r>/state` — SHALL update the room as their rules say but MUST NOT add any state message (name, topic, avatar, tombstone, alias or membership text). Such an event MUST NOT be recorded as seen, so it still adds its message if it later arrives in a timeline or history `chunk`.
+
+#### Scenario: Old join in a limited sync's state block
+- **WHEN** a tracked room gets a limited sync whose `state.events` holds `@bob:s`'s `join` from ts 100 and whose timeline holds a message from `@bob:s`
+- **THEN** `@bob:s` is a member and the timeline has no `Membership: … joined the room` message
+
+#### Scenario: Room name in the state block
+- **WHEN** a tracked room gets a sync whose `state.events` holds an `m.room.name` with name `Dev`
+- **THEN** the room name is `Dev` and no state message is added
+
+#### Scenario: State block event later in history
+- **WHEN** an `m.room.canonical_alias` `$a` arrived in a sync's `state.events`, and a later history page `chunk` delivers `$a`
+- **THEN** the state message `<sender> set the room aliases to …` is in the timeline
+
+#### Scenario: State of a history page
+- **WHEN** a history page has an `m.room.member` `join` for `@carol:s` in its `state` and not in its `chunk`
+- **THEN** no `Membership:` message for `@carol:s` is added
+
+### Requirement: Redacted room state text
+An `m.room.name`, `m.room.topic` or `m.room.avatar` event that arrived redacted (`unsigned.redacted_because`) SHALL show the redacted message text instead of its room state text: `[Redacted]`, with ` by <redactor>` and `: <reason>` as for messages. A later redaction of such an event SHALL replace its state message with that text.
+
+#### Scenario: Topic event arrived redacted
+- **WHEN** an `m.room.topic` from Alice arrives with empty content and `unsigned.redacted_because` from Bob with reason `spam`
+- **THEN** the state message is `[Redacted by Bob: spam]`, not `Alice removed the room topic`
+
+#### Scenario: Topic event redacted live
+- **WHEN** the timeline has `Alice set the room topic to Hi` for `$t`, and Alice then redacts `$t`
+- **THEN** the state message of `$t` becomes `[Redacted]`
+
+### Requirement: State block events and their dependants
+A history page's `state` SHALL be applied before its `chunk`, so the chunk's state messages use the display names from the page's member events. A redaction of an event seen only in a state block SHALL be dropped rather than kept pending. Pending events released by a state-block event SHALL be handled as timeline events.
+
+#### Scenario: State of a history page names the chunk's senders
+- **WHEN** a history page's `state` holds the `join` of `@erin:s` with displayname `Erin`, and its `chunk` holds her `m.room.name` with name `X`
+- **THEN** the state message is `Erin set the room name to X`
+
+#### Scenario: Redaction of a state block event
+- **WHEN** an `m.room.name` `$n` arrived only in a state block, and a redaction of `$n` then arrives
+- **THEN** the redaction is not kept pending, and `$n` still adds its state message if a later history `chunk` delivers it
+
+#### Scenario: Pending event released by a state block event
+- **WHEN** a redaction of `$n` is pending, and `$n` then arrives in a state block
+- **THEN** the redaction is handled as a timeline event and recorded as seen
+
+### Requirement: Reply quotes follow edits and redactions
+A reply's quote SHALL show the replied message's current version. When a received edit or redaction changes the replied message, every reply quoting it SHALL show the change, whether or not the replied message is loaded in the room. An edit SHALL change a quote only under the same rules as for a message (Edits, Edit validation): same sender, newer than the applied edit, and never on a redacted quote. A redacted quote SHALL show the redaction text and no attachment.
+
+#### Scenario: Quote follows an edit of a loaded message
+- **WHEN** `$orig` from `@bob:s` is loaded, `$reply` quotes it, and `@bob:s` edits `$orig` to `new`
+- **THEN** the quote in `$reply` shows `new` and keeps the id `$orig`
+
+#### Scenario: Quote follows a redaction of a loaded message
+- **WHEN** `$orig` from `@bob:s` is loaded, `$reply` quotes it, and `@alice:s` redacts `$orig` with reason `spam`
+- **THEN** the quote in `$reply` shows `[Redacted by @alice:s: spam]`, is marked `was_redacted`, and has no attachment
+
+#### Scenario: Quote of an unloaded message follows an edit and a redaction
+- **WHEN** `$orig` is known only through the fetched quote, `@bob:s` edits it to `new`, and `@alice:s` then redacts it
+- **THEN** the quote first shows `new`, then shows `[Redacted by @alice:s]`, and a later edit does not change it
+
+#### Scenario: Redacting the edit shown by a quote of an unloaded message
+- **WHEN** `$orig` with content `question` is known only through the fetched quote, `@bob:s` edits it to `new` with `$e`, and a redaction of `$e` arrives, in a tracked or an untracked room
+- **THEN** the quote shows `question` again and keeps the id `$orig`, and the room is marked as changed
+
+#### Scenario: Redacting another edit does not change the quote
+- **WHEN** the quote of an unloaded `$orig` shows the edit `$e` and a redaction of another edit of `$orig` arrives
+- **THEN** the quote still shows the content of `$e`
+
+#### Scenario: Quote filled from the room follows its edit after the room drops it
+- **WHEN** the quote of `$orig` was filled from the room's `$orig` showing the edit `$e2`, the room is untracked and no longer keeps `$orig`, and a redaction of `$e2` arrives
+- **THEN** the quote shows the original content of `$orig`
+
+#### Scenario: Invalid edit does not change the quote
+- **WHEN** `$reply` quotes `$orig` from `@bob:s` and `@mallory:s` sends an edit of `$orig`
+- **THEN** the quote still shows the original content
+
+### Requirement: Reply quotes follow the room's message
+When the replied message is added to the room after a reply quoted it, including from paginated history or after the room's buffer is opened again, every reply quoting it SHALL show that message's content, formatted content, attachment and redaction state. A message that arrives already redacted or with a bundled edit SHALL update the quote the same way.
+
+#### Scenario: Reopened room delivers the replied message already redacted
+- **WHEN** `$reply` quotes `$orig` with content `question`, the buffer is closed and opened again, and history delivers `$orig` with empty content and `unsigned.redacted_because`
+- **THEN** the quote shows the redaction text of `$orig` and is marked `was_redacted`
+
+#### Scenario: History delivers the replied message with a bundled edit
+- **WHEN** `$reply` quotes `$orig` with content `question`, the buffer is closed and opened again, and history then delivers `$orig` from `@bob:s` with a bundled `m.replace` `$e` from `@bob:s` whose new body is `new`
+- **THEN** the quote shows `new`, and after the buffer is closed again, a redaction of `$e` makes it show `question`
+
+### Requirement: A loaded message fills a pending quote
+A quote still waiting for its fetch, or whose fetch failed, SHALL be filled from the replied message when the room stores it, and SHALL no longer be marked as failed. A fetch answered after that SHALL NOT change the quote.
+
+#### Scenario: A quote whose fetch failed is filled when the message loads
+- **WHEN** the fetch of `$orig` for the quote in `$reply` failed transiently, and `$orig` from `@bob:s` with content `question` is then added to the room
+- **THEN** the quote shows `question` from `@bob:s`, is no longer a placeholder, and is no longer marked as failed
+
+#### Scenario: A late fetch does not override the loaded message
+- **WHEN** the fetch of `$orig` is still in flight, `$orig` is loaded with the applied edit `new`, and the fetch then answers with content `question`
+- **THEN** the quote still shows `new`
+
+### Requirement: Untracked rooms still update reply quotes
+In an untracked room, an edit or redaction that is dropped because its target is not kept SHALL still update every reply quote of that target (see Reply quotes follow edits and redactions). Nothing SHALL be added to `pending_events`. The room SHALL be marked as changed only when a quote changed. This refines Untracked rooms keep no pending events.
+
+#### Scenario: Untracked room redacts a quoted message
+- **WHEN** `$reply` quotes `$old`, the buffer is closed, and a redaction of `$old` arrives
+- **THEN** the quote shows the redaction text and is marked `was_redacted`, `pending_events` stays empty, and the room is marked as changed
+
+#### Scenario: Untracked room redacts the applied edit of a quoted message
+- **WHEN** the buffer is closed, the room keeps `$old` from `@bob:s` as its last message with the applied edit `$edit` (body `new`), `$reply` quotes `$old` and shows `new`, and a redaction of `$edit` arrives
+- **THEN** `$old` shows its original content, the quote of `$old` in `$reply` shows that original content too, `pending_events` stays empty, and the room is marked as changed
+
+#### Scenario: Untracked room edits a quoted message
+- **WHEN** `$reply` quotes `$old` from `@bob:s`, the buffer is closed, and `@bob:s` edits `$old` to `new`
+- **THEN** the quote shows `new` and `pending_events` stays empty
+
+### Requirement: mxc URI recognition
+A string SHALL count as an mxc URI only when it is exactly `mxc://<server>/<media-id>` where `<server>` is a Matrix server name (DNS name or IPv4 address not made of dots alone, or `[IPv6]`, with an optional port) and `<media-id>` is one or more ASCII letters, digits, `_` or `-`. Every mxc check SHALL use this rule; anything else SHALL be treated as not mxc.
+
+#### Scenario: Valid mxc URI
+- **WHEN** a URL is `mxc://s/abc`
+- **THEN** it counts as an mxc URI and its download URL is `<hs>/_matrix/client/v1/media/download/s/abc`
+
+#### Scenario: Malformed mxc URIs are rejected
+- **WHEN** a URL is `mxc://s/`, `mxc://s/?x`, `mxc://s/#a`, `mxc://s/abc?x`, `mxc://s/a/b`, `mxc:///abc`, `https://s/abc` or a non-string
+- **THEN** it does not count as an mxc URI and has no download URL
+
+#### Scenario: Whitespace and control characters are rejected
+- **WHEN** a URL contains a newline, carriage return or space in its server or media id, e.g. `mxc://s/a\nHost: evil` or `mxc://s/a b`
+- **THEN** it does not count as an mxc URI and has no download URL
+
+#### Scenario: Non-ASCII and percent signs are rejected
+- **WHEN** a URL is `mxc://s/é`, `mxc://é.example/abc` or `mxc://s/a%2Fb`
+- **THEN** it does not count as an mxc URI and has no download URL
+
+#### Scenario: Dot segments are rejected
+- **WHEN** a URL is `mxc://../..`, `mxc://./x`, `mxc://../x` or `mxc://s/..`
+- **THEN** it does not count as an mxc URI and has no download URL
+
+#### Scenario: Thumbnail with a malformed mxc URL
+- **WHEN** an `m.video` message has a valid `url` and `info.thumbnail_info`, and `info.thumbnail_url` is `mxc://s/?x`
+- **THEN** the attachment has no thumbnail, rather than a thumbnail with no url
+
+#### Scenario: Attachment with a malformed mxc URL
+- **WHEN** an `m.image` message has `url` `mxc://s/#a`
+- **THEN** it has no attachment
+
+### Requirement: mxc download URL
+Given a homeserver, every string that counts as an mxc URI SHALL map to `<hs>/_matrix/client/v1/media/download/<server>/<media-id>`, with `<server>` and `<media-id>` percent-encoded. Without a homeserver argument or a client, the conversion SHALL return no URL rather than signal an error.
+
+#### Scenario: Server with a port or an IPv6 literal
+- **WHEN** a URL is `mxc://s.example:8448/abc` or `mxc://[::1]:8448/abc`
+- **THEN** it counts as an mxc URI and its download URL is `<hs>/_matrix/client/v1/media/download/s.example%3A8448/abc` or `<hs>/_matrix/client/v1/media/download/%5B%3A%3A1%5D%3A8448/abc`
+
+#### Scenario: No homeserver and no client
+- **WHEN** `mxc://s/abc` is converted without a homeserver argument and there is no client
+- **THEN** no download URL is returned and no error is signalled
+
+### Requirement: Attachment thumbnails
+A video or location attachment SHALL carry a thumbnail whenever `info.thumbnail_url` is an mxc URI; when `info` is not an object there is no thumbnail. `info.thumbnail_info` is optional: when it is an object, its `w` and `h` give the thumbnail width and height when they are positive integers, and its string `mimetype` the mimetype. Any other value of these fields, or of `thumbnail_info` itself, leaves them unknown. None of these cases SHALL cause an error.
+
+#### Scenario: Video thumbnail without thumbnail_info
+- **WHEN** an `m.video` message with url `mxc://s/v` has `info.thumbnail_url` `mxc://s/t` and no `info.thumbnail_info`
+- **THEN** its attachment has a thumbnail with url `<hs>/_matrix/client/v1/media/download/s/t`, and no width, height or mimetype
+
+#### Scenario: Location thumbnail without thumbnail_info
+- **WHEN** an `m.location` message with `geo_uri` `geo:1,2` has `info.thumbnail_url` `mxc://s/t` and no `info.thumbnail_info`
+- **THEN** its attachment has a thumbnail with mxc url `mxc://s/t`
+
+#### Scenario: Thumbnail size from thumbnail_info
+- **WHEN** an `m.video` message has `info.thumbnail_url` `mxc://s/t` and `info.thumbnail_info` `{"w": 1, "h": 2, "mimetype": "image/jpeg"}`
+- **THEN** its thumbnail has width 1, height 2 and mimetype `image/jpeg`
+
+#### Scenario: Malformed thumbnail_info
+- **WHEN** an `m.video` message has `info.thumbnail_url` `mxc://s/t` and `info.thumbnail_info` is `"x"`, or is an object with `w` `"1"` and `h` `null`
+- **THEN** it has a thumbnail with no width or height, and processing the event signals no error
+
+#### Scenario: Thumbnail size that is not a positive integer
+- **WHEN** an `m.video` message has `info.thumbnail_url` `mxc://s/t` and `info.thumbnail_info` with `w` and `h` both `0`, both `-5` or both `1.5`
+- **THEN** it has a thumbnail with no width or height
+
+#### Scenario: info that is not an object
+- **WHEN** an `m.location` message has `info` `"x"`, `5` or `true`
+- **THEN** its attachment has no thumbnail, and processing the event signals no error
+
+#### Scenario: No thumbnail without an mxc thumbnail_url
+- **WHEN** an `m.video` message has `info.thumbnail_info` but `info.thumbnail_url` is absent or not an mxc URI
+- **THEN** its attachment has no thumbnail

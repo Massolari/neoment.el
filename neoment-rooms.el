@@ -793,11 +793,13 @@ Show a message and return nil when there is none, unless SILENT."
                 (format "Failed to refresh state: %s"
                         (neoment-http-error-message (plist-get result :error))))
              (let ((before (neoment-rooms--state-snapshot room)))
-               (neoment-events-handle-multiple
-                room (seq-filter (lambda (e)
-                                   (member (alist-get 'type e)
-                                           neoment-rooms--refreshed-state-types))
-                                 (plist-get result :ok)))
+               ;; The fetched state adds no timeline messages.
+               (let ((neoment-events--state-block t))
+                 (neoment-events-handle-multiple
+                  room (seq-filter (lambda (e)
+                                     (member (alist-get 'type e)
+                                             neoment-rooms--refreshed-state-types))
+                                   (plist-get result :ok))))
                (if (equal before (neoment-rooms--state-snapshot room))
                    (neoment-notify--message (format "No new state for %s" name))
                  (neoment-notify--message (format "State updated for %s" name))

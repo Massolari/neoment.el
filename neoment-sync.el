@@ -128,8 +128,10 @@ The status starts over when the client changes."
           (when (neoment-events-handle room event) (setq changed t)))
         ;; The state block is the room state at the start of the
         ;; timeline, so apply it first and let timeline state win.
-        (when (neoment-events-handle-multiple
-               room (neoment-json-get data 'state 'events))
+        ;; Its events add no timeline messages.
+        (when (let ((neoment-events--state-block t))
+                (neoment-events-handle-multiple
+                 room (neoment-json-get data 'state 'events)))
           (setq changed t))
         (let ((neoment-events--timeline-limited
                (eq (neoment-json-get data 'timeline 'limited) t)))

@@ -482,6 +482,13 @@ again together with its target."
   "Non-nil while applying a sync timeline that has a gap before it.
 Other users' thread replies then count as unread activity.")
 
+(defvar neoment-events--state-block nil
+  "Non-nil while applying the events of a state block.
+A state block is the `state.events' of a sync, the `state' of a history
+page or the fetched room state.  Its events update the room but add no
+state message, and are not recorded as seen, so the same event still
+adds its message when it later arrives in a timeline.")
+
 (defvar neoment-events--batch-ids nil
   "Hash set of ids of thread roots with a server count, or nil.
 It holds the messages stored in the current batch that carry a positive
@@ -783,19 +790,55 @@ The canonical alias comes first, followed by the alternative aliases."
   "Handle the `m.room.canonical_alias' EVENT of ROOM.
 IS-HISTORY is non-nil for paginated history.  The state message is then
 still added, but the aliases of ROOM are left unchanged.  The explicit
-name of ROOM is never changed: the display name derives the alias."
+name of ROOM is never changed: the display name derives the alias.
+No state message is added for an event of a state block."
   (let* ((content (alist-get 'content event))
          (aliases (neoment-events--aliases content))
          (sender (neoment-display-name (alist-get 'sender event))))
     (unless is-history
       (setf (neoment-room-aliases room) aliases))
-    (neoment-room-add-message
-     room (neoment-events--state-message
-           event (if aliases
-                     (format "%s set the room aliases to %s"
-                             sender (string-join aliases ", "))
-                   (format "%s removed the room aliases" sender))))
+    (neoment-events--add-state-message
+     room event (if aliases
+                    (format "%s set the room aliases to %s"
+                            sender (string-join aliases ", "))
+                  (format "%s removed the room aliases" sender)))
     t))
+
+(defun neoment-events--add-state-message (room event text)
+  "Add the state message TEXT of EVENT to ROOM.
+Nothing is added for an event of a state block."
+  (unless neoment-events--state-block
+    (neoment-room-add-message room (neoment-events--state-message event text))))
+
+(defun neoment-events--non-empty-string (value)
+  "Return VALUE when it is a non-empty string, else nil."
+  (and (stringp value) (not (string-empty-p value)) value))
+
+(defun neoment-events--room-state-text (event)
+  "Return the state message text of the room state EVENT, or nil.
+EVENT is an `m.room.name', `m.room.topic', `m.room.avatar' or
+`m.room.tombstone' event."
+  (let ((sender (neoment-display-name (alist-get 'sender event)))
+        (content (alist-get 'content event)))
+    (pcase (alist-get 'type event)
+      ("m.room.name"
+       (if-let* ((name (neoment-events--non-empty-string
+                        (alist-get 'name content))))
+           (format "%s set the room name to %s" sender name)
+         (format "%s removed the room name" sender)))
+      ("m.room.topic"
+       (if-let* ((topic (neoment-events--non-empty-string
+                         (alist-get 'topic content))))
+           ;; The renderer greys only the first line of a state message.
+           (format "%s set the room topic to %s" sender
+                   (replace-regexp-in-string "[\n\r]+" " " topic))
+         (format "%s removed the room topic" sender)))
+      ("m.room.avatar"
+       (if (neoment-events--non-empty-string (alist-get 'url content))
+           (format "%s changed the room avatar" sender)
+         (format "%s removed the room avatar" sender)))
+      ("m.room.tombstone"
+       (format "%s upgraded the room" sender)))))
 
 (defun neoment-events-handle (room event &optional is-history)
   "Apply EVENT to ROOM.
@@ -806,9 +849,11 @@ when the room changed in a way that needs a re-render."
   (let ((id (alist-get 'event_id event))
         (type (alist-get 'type event))
         (content (alist-get 'content event)))
-    (if (and id (gethash id (neoment-room-events room)))
+    (if (and id (not neoment-events--state-block)
+             (gethash id (neoment-room-events room)))
         nil
-      (when (and id (neoment-room-is-tracked room))
+      (when (and id (not neoment-events--state-block)
+                 (neoment-room-is-tracked room))
         (puthash id event (neoment-room-events room)))
       (pcase type
         ("m.fully_read"
@@ -833,16 +878,22 @@ when the room changed in a way that needs a re-render."
                    (if (and (stringp name) (not (string-empty-p name)))
                        name
                      (neoment-room-id room)))))
+         (neoment-events--add-state-message
+          room event (neoment-events--room-state-text event))
          t)
         ("m.room.canonical_alias"
          (neoment-events--handle-canonical-alias room event is-history))
         ("m.room.topic"
          (unless is-history
            (setf (neoment-room-topic room) (or (alist-get 'topic content) "")))
+         (neoment-events--add-state-message
+          room event (neoment-events--room-state-text event))
          t)
         ("m.room.avatar"
          (unless is-history
            (setf (neoment-room-avatar-url room) (alist-get 'url content)))
+         (neoment-events--add-state-message
+          room event (neoment-events--room-state-text event))
          t)
         ("m.room.tombstone"
          (unless is-history
@@ -850,6 +901,8 @@ when the room changed in a way that needs a re-render."
                  (list :body (or (alist-get 'body content)
                                  "This room has been upgraded")
                        :replacement-room (alist-get 'replacement_room content))))
+         (neoment-events--add-state-message
+          room event (neoment-events--room-state-text event))
          t)
         ("m.room.member"
          (let ((message (neoment-events-member-message event is-history))
@@ -860,7 +913,10 @@ when the room changed in a way that needs a re-render."
                ("join" (puthash target t (neoment-room-members room)))
                ((or "leave" "ban") (remhash target (neoment-room-members room)))))
            (when message
-             (neoment-room-add-message room message)
+             ;; The message is still built: it also updates the
+             ;; display name.
+             (unless neoment-events--state-block
+               (neoment-room-add-message room message))
              t)))
         ("m.room.redaction" (neoment-events--handle-redaction room event))
         ("m.space.child"

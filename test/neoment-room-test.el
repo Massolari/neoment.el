@@ -962,6 +962,25 @@ That is its margin string, then its text without invisible characters."
         (neoment-room-load-more "!r:s")
         (should (neoment-test-message-p "Error loading more messages: boom"))))))
 
+(ert-deftest neoment-room-history-state-adds-no-message ()
+  (neoment-room-test
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    (neoment-test-with-http
+        (lambda (_)
+          '(:ok ((chunk ((type . "m.room.member") (event_id . "$bob") (sender . "@bob:s")
+                         (state_key . "@bob:s") (origin_server_ts . 5)
+                         (content . ((membership . "join")))))
+                 (state ((type . "m.room.member") (event_id . "$carol") (sender . "@carol:s")
+                         (state_key . "@carol:s") (origin_server_ts . 4)
+                         (content . ((membership . "join")))))
+                 (end . "e1"))))
+      (neoment-room-load-history "!r:s"))
+    (should (string-prefix-p "Membership: "
+                             (neoment-message-content (neoment-room-get-message room "$bob"))))
+    (should-not (neoment-room-get-message room "$carol"))
+    (should-not (seq-find (lambda (m) (string-search "carol" (neoment-message-content m)))
+                          (hash-table-values (neoment-room-messages room))))))
+
 (ert-deftest neoment-room-open-and-kill ()
   (neoment-room-test
     (neoment-room-test-msg room "$1" "@alice:s" "old" 1)

@@ -38,11 +38,15 @@ Edit mode SHALL prefill the message `content` (non-empty lines) with point at th
 - **THEN** the compose buffer contains those two lines and point is at the end
 
 ### Requirement: Mention completion
-After `@`, `completion-at-point` SHALL offer the room's members except the user, matched case-insensitively against user id or display name. It inserts the user id, annotated with the display name.
+After `@`, `completion-at-point` SHALL offer the room's members except the user, matched case-insensitively against user id or display name. It inserts the user id, annotated with the display name. The display name SHALL be the member's display name in the compose buffer's room.
 
 #### Scenario: Complete by display name
 - **WHEN** the user types `@ali` and Alice is `@alice:s`
 - **THEN** `@alice:s` is offered with annotation `Alice`
+
+#### Scenario: Complete by the room's name
+- **WHEN** `@alice:s` is `Ally` in the compose buffer's room and `Alice` in another room with a newer member event, and the user types `@all`
+- **THEN** `@alice:s` is offered with annotation `Ally`
 
 ### Requirement: Send and cancel keys
 `C-c C-c` SHALL send and `C-c C-k` SHALL cancel. Sending joins lines with `\n`, does nothing if the text is empty and there is no attachment, and otherwise sends and closes. Errors show `Error sending message: <e>`.
@@ -52,7 +56,7 @@ After `@`, `completion-at-point` SHALL offer the room's members except the user,
 - **THEN** nothing is sent and the buffer stays open
 
 ### Requirement: Text message event
-A message SHALL be sent as `PUT /rooms/<r>/send/m.room.message/<txn>` with a unique per-client txn prefix. The content is `{msgtype:"m.text", body:<raw markdown>, format:"org.matrix.custom.html", formatted_body:<html>, "m.mentions":{user_ids}}`. In the HTML, `@user:server` (regex `@[a-zA-Z0-9_-]+:[^\s]+`) SHALL become a `matrix.to` link with the display name, and be listed in `m.mentions`, only when the display name is known (differs from the id).
+A message SHALL be sent as `PUT /rooms/<r>/send/m.room.message/<txn>` with a unique per-client txn prefix. The content is `{msgtype:"m.text", body:<raw markdown>, format:"org.matrix.custom.html", formatted_body:<html>, "m.mentions":{user_ids}}`. In the HTML, `@user:server` (regex `@[a-zA-Z0-9_-]+:[^\s]+`) SHALL become a `matrix.to` link with the display name, and be listed in `m.mentions`, only when the display name is known (differs from the id). The display name in the link SHALL be HTML-escaped. The display name is the mentioned user's display name in the room the message is sent to.
 
 #### Scenario: Known mention
 - **WHEN** the body is `hi @alice:s` and Alice's display name is known
@@ -61,6 +65,14 @@ A message SHALL be sent as `PUT /rooms/<r>/send/m.room.message/<txn>` with a uni
 #### Scenario: Unknown mention
 - **WHEN** the mentioned user's display name is unknown
 - **THEN** the id stays plain text and is not in `m.mentions`
+
+#### Scenario: Mention uses the room's name
+- **WHEN** the body is `hi @alice:s`, sent to `!r:s` where `@alice:s` is `Ally`, and `@alice:s` is `Alice` in another room
+- **THEN** `formatted_body` links `https://matrix.to/#/@alice:s` with text `Ally`
+
+#### Scenario: Mention name is escaped
+- **WHEN** the body is `hi @alice:s` and Alice's display name is `A</a><img src=x>`
+- **THEN** the link text in `formatted_body` is `A&lt;/a&gt;&lt;img src=x&gt;`, and no `<img>` element is produced
 
 ### Requirement: Reply and thread relations
 A reply SHALL add `m.relates_to.m.in_reply_to.event_id = <effective id>`. A thread message SHALL set `m.relates_to = {rel_type:"m.thread", event_id:<root>, is_falling_back:true}`. When it is a reply it SHALL instead set `m.in_reply_to` and omit `is_falling_back`. A reply SHALL add the replied message's sender to `m.mentions.user_ids` (after any body mentions, without duplicates), unless that sender is the current user. An edit of a reply SHALL keep that sender in `m.new_content.m.mentions` when the replied message is loaded. It SHALL be in the top-level `m.mentions` only when the edited version did not mention it (see Edit event).

@@ -189,17 +189,19 @@ INITIAL is non-nil for the first sync.  Return the removed room ids."
                             (neoment-json-get data 'timeline 'events) user)
                            (neoment-sync--removal-event
                             (neoment-json-get data 'state 'events) user)))
-                (name (neoment-room-display-name room-id)))
-            (neoment-remove-room room-id)
-            (push room-id removed)
+                (name (neoment-room-display-name room-id))
+                message)
+            ;; Build the text while the room still holds its names.
             (when (and (not initial) event
                        (not (equal (alist-get 'sender event) user)))
-              (let ((message (neoment-events-member-message event)))
-                (when message
-                  (neoment--defer
-                   neoment-sync-acknowledge-function
-                   (format "Room: %s\n\n%s\n\nPress OK to acknowledge."
-                           name (neoment-message-content message))))))))))
+              (setq message (neoment-events-member-message room-id event)))
+            (neoment-remove-room room-id)
+            (push room-id removed)
+            (when message
+              (neoment--defer
+               neoment-sync-acknowledge-function
+               (format "Room: %s\n\n%s\n\nPress OK to acknowledge."
+                       name (neoment-message-content message))))))))
     removed))
 
 (defun neoment-sync--process-account-data (events)

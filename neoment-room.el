@@ -171,7 +171,8 @@ face when MESSAGE was redacted."
                                           neoment-room-time-zone)
                       " "
                       (propertize (neoment-room--pad-name
-                                   (neoment-display-name (neoment-message-sender message)))
+                                   (neoment-display-name (neoment-message-sender message)
+                                                         (neoment-room-id room)))
                                   'face (neoment-room--sender-face
                                          room (neoment-message-sender message)))
                       " ")))
@@ -655,7 +656,9 @@ THREAD-ROOT-ID is the thread of the buffer, if any."
       (when replied
         (if (neoment-message-placeholder replied)
             (push (concat bar " …") content-lines)
-          (push (concat bar " " (neoment-display-name (neoment-message-sender replied)) ":")
+          (push (concat bar " " (neoment-display-name (neoment-message-sender replied)
+                                                       (neoment-room-id room))
+                        ":")
                 content-lines)
           (dolist (line (split-string (neoment-room--style-body
                                        (neoment-room--body-text replied))
@@ -758,7 +761,10 @@ With THREAD-ROOT-ID, render that thread instead."
     (let ((typing (neoment-room-typing room)))
       (when typing
         (push (cons (propertize (concat "Typing: "
-                                        (mapconcat #'neoment-display-name typing ", "))
+                                        (mapconcat (lambda (id)
+                                                     (neoment-display-name
+                                                      id (neoment-room-id room)))
+                                                   typing ", "))
                                 'face 'neoment-comment)
                     '(neoment-decoration t))
               lines)))
@@ -1182,20 +1188,25 @@ CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
 
 (defun neoment-room--fetch-members (room-id)
   "Fetch the joined members of ROOM-ID and re-render its buffers."
-  (neoment-api-request
-   'get (neoment-api-room-path room-id "joined_members")
-   :callback
-   (lambda (result)
-     (let ((room (neoment-has-room room-id)))
-       (when (and room (plist-get result :ok))
-         (dolist (pair (alist-get 'joined (plist-get result :ok)))
-           (let ((user (symbol-name (car pair)))
-                 (name (alist-get 'display_name (cdr pair))))
-             (puthash user t (neoment-room-members room))
-             (when (stringp name)
-               (unless (neoment-has-display-name user)
-                 (neoment-set-display-name user name 0)))))
-         (neoment-room-refresh room-id))))))
+  (let ((started (neoment--now-ms)))
+    (neoment-api-request
+     'get (neoment-api-room-path room-id "joined_members")
+     :callback
+     (lambda (result)
+       (let ((room (neoment-has-room room-id)))
+         (when (and room (plist-get result :ok))
+           (dolist (pair (alist-get 'joined (plist-get result :ok)))
+             (let* ((user (symbol-name (car pair)))
+                    (name (alist-get 'display_name (cdr pair)))
+                    (names (neoment-room-member-names room))
+                    (old (gethash user names)))
+               (puthash user t (neoment-room-members room))
+               ;; The response is current for the room: it replaces any
+               ;; name, history ones included, but not one from a live
+               ;; event that arrived while the request was in flight.
+               (unless (and old (> (or (cdr old) 0) started))
+                 (puthash user (cons (and (stringp name) name) 0) names))))
+           (neoment-room-refresh room-id)))))))
 
 (defun neoment-room--setup-buffer (buffer room-id &optional thread-root-id initial)
   "Prepare BUFFER for ROOM-ID (or its THREAD-ROOT-ID) with INITIAL text."
@@ -1321,7 +1332,8 @@ unless SILENT."
                          (generate-new-buffer
                           (neoment-room-thread-buffer-name
                            room-id (neoment-display-name
-                                    (and root (neoment-message-sender root))))))))
+                                    (and root (neoment-message-sender root))
+                                    room-id))))))
         (unless existing
           (neoment-room--setup-buffer
            buffer room-id root-id

@@ -58,30 +58,32 @@
    ((string-prefix-p "audio/" mimetype) "m.audio")
    (t "m.file")))
 
-(defun neoment-compose--html-with-mentions (body)
-  "Return (HTML . MENTIONS) for the markdown BODY.
-Mentions of users with a known display name become links."
+(defun neoment-compose--html-with-mentions (body &optional room-id)
+  "Return (HTML . MENTIONS) for the markdown BODY sent to ROOM-ID.
+Mentions of users with a known display name in ROOM-ID become links."
   (let ((mentions nil))
     (cons (neoment-markdown--gsub
            neoment-markdown-mention-regexp (neoment-markdown-to-html body)
            (lambda (g)
              (let* ((user (nth 0 g))
-                    (name (and (neoment-has-display-name user)
-                               (neoment-display-name user))))
+                    (name (and (neoment-has-display-name user room-id)
+                               (neoment-display-name user room-id))))
                (if (or (null name) (equal name user))
                    user
                  (cl-pushnew user mentions :test #'equal)
-                 (format "<a href=\"https://matrix.to/#/%s\">%s</a>" user name)))))
+                 (format "<a href=\"https://matrix.to/#/%s\">%s</a>"
+                         user (neoment-markdown--escape name))))))
           (nreverse mentions))))
 
-(cl-defun neoment-compose-message-content (body &key reply-to reply-sender
+(cl-defun neoment-compose-message-content (body &key room-id reply-to reply-sender
                                                 thread-root-id replace
                                                 replaced-mentions attachment)
   "Return the `m.room.message' content for the markdown BODY.
-REPLY-TO is the event id replied to and REPLY-SENDER the user id of its
-sender, THREAD-ROOT-ID the thread, REPLACE the event id being edited,
-REPLACED-MENTIONS the user ids mentioned by the version being edited
-and ATTACHMENT a plist.
+ROOM-ID is the room the message is sent to, whose display names the
+mention links use.  REPLY-TO is the event id replied to and
+REPLY-SENDER the user id of its sender, THREAD-ROOT-ID the thread,
+REPLACE the event id being edited, REPLACED-MENTIONS the user ids
+mentioned by the version being edited and ATTACHMENT a plist.
 `m.mentions' lists the body mentions, then REPLY-SENDER unless it is
 already listed or is the current user.  With REPLACE, that full list,
 possibly empty, goes in `m.new_content', which has no `m.relates_to',
@@ -89,7 +91,7 @@ and the top-level `m.mentions' always lists the mentions absent from
 REPLACED-MENTIONS, possibly none.  REPLACED-MENTIONS is ignored unless
 it is a list.  A thread message is marked `is_falling_back' only
 when it is not a real reply."
-  (let* ((html (neoment-compose--html-with-mentions body))
+  (let* ((html (neoment-compose--html-with-mentions body room-id))
          (mentions (cdr html))
          (content `((msgtype . "m.text")
                     (body . ,body)
@@ -144,7 +146,8 @@ On success the room's fully read marker moves to the new event, so
 the user's own message never shows as new.  CALLBACK, if non-nil,
 receives the result and the sent content."
   (let ((content (neoment-compose-message-content
-                  body :reply-to reply-to :reply-sender reply-sender
+                  body :room-id room-id
+                  :reply-to reply-to :reply-sender reply-sender
                   :thread-root-id thread-root-id :replace replace
                   :replaced-mentions replaced-mentions :attachment attachment)))
     (neoment-api-send-event
@@ -178,6 +181,7 @@ receives the result and the sent content."
   (when (looking-back "@[^[:space:]@]*" (line-beginning-position))
     (let* ((start (match-beginning 0))
            (end (point))
+           (room-id neoment--room-id)
            (candidates (neoment-compose--mention-candidates
                         (buffer-substring-no-properties start end))))
       (list start end
@@ -186,7 +190,7 @@ receives the result and the sent content."
                   '(metadata (category . neoment-user))
                 (complete-with-action action candidates "" pred)))
             :annotation-function
-            (lambda (id) (concat " " (neoment-display-name id)))
+            (lambda (id) (concat " " (neoment-display-name id room-id)))
             :exclusive 'no))))
 
 ;;;; Mode
@@ -229,7 +233,8 @@ THREAD-ROOT-ID, RELATION and ATTACHMENT are as in `neoment-compose-open'."
          (name (pcase (plist-get relation :type)
                  ('reply (concat "Replying to "
                                  (neoment-display-name
-                                  (neoment-message-sender (plist-get relation :message)))))
+                                  (neoment-message-sender (plist-get relation :message))
+                                  room-id)))
                  ('replace (concat "Editing message on " room))
                  (_ (if thread-root-id
                         (concat "Sending to thread in " room)

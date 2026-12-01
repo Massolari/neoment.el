@@ -184,7 +184,8 @@ NEW-NOTIFICATIONS and NEW-HIGHLIGHTS the counts after it."
         (if msg
             (neoment-notify--send
              (neoment-notify--title
-              room-name (neoment-display-name (neoment-message-sender msg)))
+              room-name (neoment-display-name (neoment-message-sender msg)
+                                              room-id))
              (or (neoment-message-content msg) ""))
           (neoment-notify--send room-name "New notification"))))))
 

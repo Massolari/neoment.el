@@ -317,7 +317,7 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
 
 (ert-deftest neoment-rooms-previews ()
   (neoment-rooms-test
-    (neoment-set-display-name "@alice:s" "Alice Wonderland Long" 1)
+    (neoment-test-set-member-name "!r:s" "@alice:s" "Alice Wonderland Long")
     (neoment-rooms-test-room "!r:s" "dev" :ago 1 :message (make-string 60 ?x))
     (let ((preview (cl-flet ((line () (nth 1 (member (concat "  " (neoment-icon 'room) "  dev 1m")
                                                      (neoment-rooms-test-lines)))))
@@ -339,6 +339,17 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
            (pos (string-search "    │ " text)))
       (should (get-text-property pos 'neoment-preview text))
       (should-not (get-text-property pos 'neoment-room text)))))
+
+;; A preview's sender is named as in its room (#35).
+(ert-deftest neoment-rooms-preview-sender-room-name ()
+  (neoment-rooms-test
+    (let ((a (neoment-rooms-test-room "!a:s" "A" :ago 1 :message "x"))
+          (b (neoment-rooms-test-room "!b:s" "B" :ago 2 :message "y"))
+          (neoment-rooms-display-last-message 'sender_message))
+      (neoment-test-set-member-name "!a:s" "@alice:s" "Alice A")
+      (neoment-test-set-member-name "!b:s" "@alice:s" "Alice B" 5)
+      (should (string-search "Alice A" (car (neoment-rooms--preview-lines a 0))))
+      (should (string-search "Alice B" (car (neoment-rooms--preview-lines b 0)))))))
 
 ;;;; 4.4 Spaces and folding
 

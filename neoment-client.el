@@ -54,7 +54,7 @@ insertion order, oldest first."
   sync-token
   (rooms (make-hash-table :test 'equal))
   (invited-rooms (make-hash-table :test 'equal))
-  (display-names (make-hash-table :test 'equal)) ; user -> (NAME . TS)
+  (display-names (make-hash-table :test 'equal)) ; user -> (NAME . TS), profile only
   (presence (make-hash-table :test 'equal))      ; user -> plist
   desired-presence
   push-rules
@@ -65,6 +65,7 @@ insertion order, oldest first."
   "A joined room."
   id name aliases (topic "") tombstone
   (members (make-hash-table :test 'equal))
+  (member-names (make-hash-table :test 'equal)) ; user -> (NAME . TS), NAME nil = cleared
   (events (make-hash-table :test 'equal))
   (pending-events (make-hash-table :test 'equal))
   (state-ids (make-hash-table :test 'equal)) ; ids seen only in state blocks
@@ -337,33 +338,84 @@ Unread activity is the newest main-timeline message from another user."
 
 ;;;; Display names and presence
 
-(defun neoment-set-display-name (user-id name timestamp)
-  "Record NAME as the display name of USER-ID at TIMESTAMP.
-Older names never replace newer ones."
-  (let* ((table (neoment-client-display-names neoment--client))
-         (old (gethash user-id table)))
+(defun neoment--set-name-if-newer (table user-id name timestamp)
+  "Store (NAME . TIMESTAMP) for USER-ID in TABLE unless a newer entry exists.
+A NAME that is not a string is stored as nil.  Older entries never
+replace newer ones; a nil TIMESTAMP counts as 0."
+  (let ((old (gethash user-id table)))
     (when (or (null old) (>= (or timestamp 0) (or (cdr old) 0)))
-      (puthash user-id (cons name (or timestamp 0)) table))))
+      (puthash user-id (cons (and (stringp name) name) (or timestamp 0)) table))))
 
-(defun neoment-has-display-name (user-id)
-  "Return non-nil when the display name of USER-ID is known."
+(defun neoment-set-display-name (user-id name timestamp)
+  "Record NAME as the global profile display name of USER-ID at TIMESTAMP.
+Older names never replace newer ones.  Names from member events are
+kept per room, see `neoment-room-set-member-name'."
+  (neoment--set-name-if-newer (neoment-client-display-names neoment--client)
+                              user-id name timestamp))
+
+(defun neoment-forget-display-name (user-id)
+  "Forget the global profile display name of USER-ID.
+The next lookup that needs it fetches it again."
+  (when neoment--client
+    (remhash user-id (neoment-client-display-names neoment--client))))
+
+(defun neoment-room-set-member-name (room user-id name timestamp)
+  "Record NAME as the display name of USER-ID in ROOM at TIMESTAMP.
+A NAME that is not a string clears the room name.  Older entries never
+replace newer ones."
+  (neoment--set-name-if-newer (neoment-room-member-names room)
+                              user-id name timestamp))
+
+(defun neoment-room-history-may-set-member-name-p (room user-id timestamp)
+  "Return non-nil when a history name of USER-ID at TIMESTAMP may be stored.
+History may fill in a name unknown in ROOM when no global profile name
+of USER-ID is known either: an old history name must not hide a current
+profile name.  History may also replace (or clear) a room name from an
+older member event.  An entry stored with timestamp 0 came from
+`joined_members' and is current, so history never replaces it."
+  (let ((old (gethash user-id (neoment-room-member-names room))))
+    (if (null old)
+        (not (car (gethash user-id (neoment-client-display-names neoment--client))))
+      (and (> (or (cdr old) 0) 0)
+           (>= (or timestamp 0) (cdr old))))))
+
+(defun neoment--room-member-name (user-id room-id)
+  "Return the display name string of USER-ID in ROOM-ID, or nil.
+ROOM-ID may be a joined or an invited room."
+  (when (and neoment--client user-id room-id)
+    (let ((room (neoment-has-room room-id)))
+      (if room
+          (let ((name (car (gethash user-id (neoment-room-member-names room)))))
+            (and (stringp name) name))
+        (when-let* ((invited (neoment-has-invited-room room-id))
+                    (name (cdr (assoc user-id
+                                      (neoment-invited-room-members invited)))))
+          ;; Invited members without a name are stored under their id.
+          (and (stringp name) (not (equal name user-id)) name))))))
+
+(defun neoment-has-display-name (user-id &optional room-id)
+  "Return non-nil when the display name of USER-ID is known.
+With ROOM-ID, the name in that room counts too."
   (and neoment--client
-       (car (gethash user-id (neoment-client-display-names neoment--client)))
+       (or (neoment--room-member-name user-id room-id)
+           (car (gethash user-id (neoment-client-display-names neoment--client))))
        t))
 
-(defun neoment-display-name (user-id)
+(defun neoment-display-name (user-id &optional room-id)
   "Return the display name of USER-ID, or USER-ID itself.
-An unknown name is fetched in the background."
-  (let ((entry (and neoment--client user-id
-                    (gethash user-id
-                             (neoment-client-display-names neoment--client)))))
-    (cond
-     ((car entry))
-     (t
-      (when (and user-id neoment-client-fetch-display-name-function
-                 (not entry))
-        (funcall neoment-client-fetch-display-name-function user-id))
-      user-id))))
+With ROOM-ID, the name in that room comes first, then the global profile
+name.  An unknown profile name is fetched in the background."
+  (or (neoment--room-member-name user-id room-id)
+      (let ((entry (and neoment--client user-id
+                        (gethash user-id
+                                 (neoment-client-display-names neoment--client)))))
+        (cond
+         ((car entry))
+         (t
+          (when (and user-id neoment-client-fetch-display-name-function
+                     (not entry))
+            (funcall neoment-client-fetch-display-name-function user-id))
+          user-id)))))
 
 (defun neoment-set-presence (user-id presence)
   "Record PRESENCE (a plist) for USER-ID."
@@ -395,13 +447,14 @@ An unknown name is fetched in the background."
       (setq name (format "%s and %d others" name (- n 2))))
     name))
 
-(defun neoment--name-from-heroes (summary)
-  "Return a room name built from the heroes SUMMARY, or nil."
+(defun neoment--name-from-heroes (summary &optional room-id)
+  "Return a room name built from the heroes SUMMARY, or nil.
+Hero names are looked up in ROOM-ID."
   (let* ((heroes (plist-get summary :heroes))
          (joined (or (plist-get summary :joined) 0))
          (invited (or (plist-get summary :invited) 0))
          (total (+ joined invited))
-         (names (mapcar #'neoment-display-name heroes)))
+         (names (mapcar (lambda (id) (neoment-display-name id room-id)) heroes)))
     ;; The empty room case is checked first: with one member or less,
     ;; any number of heroes would otherwise satisfy the first rule.
     (cond
@@ -439,9 +492,9 @@ An unknown name is fetched in the background."
       (neoment-room-name room))
      ((car (neoment-room-aliases room)))
      ((and (neoment-room-summary room)
-           (neoment--name-from-heroes (neoment-room-summary room))))
+           (neoment--name-from-heroes (neoment-room-summary room) room-id)))
      (t
-      (let ((names (mapcar #'neoment-display-name
+      (let ((names (mapcar (lambda (id) (neoment-display-name id room-id))
                            (seq-remove (lambda (id) (equal id user))
                                        (neoment-room-members-list room)))))
         (if names (neoment--display-name-from-members names) "Empty room"))))))
@@ -542,8 +595,9 @@ When ROOM has no fully read marker, use the receipt's event."
 
 (defun neoment-room-other-members (room)
   "Return an alist (ID . NAME) of the members of ROOM except the user."
-  (let ((user (neoment-user-id)))
-    (mapcar (lambda (id) (cons id (neoment-display-name id)))
+  (let ((user (neoment-user-id))
+        (room-id (neoment-room-id room)))
+    (mapcar (lambda (id) (cons id (neoment-display-name id room-id)))
             (seq-remove (lambda (id) (equal id user))
                         (neoment-room-members-list room)))))
 

@@ -851,10 +851,11 @@ Downloads write \"data\" to the requested output file."
 ;;;; 8.6 Popups
 
 (ert-deftest neoment-media-popup-text ()
-  (let ((neoment--client nil))
+  (let ((neoment--client nil)
+        (neoment--room-id "!r:s"))
     (neoment-test-new-client)
-    (neoment-set-display-name "@a:s" "Alice" 1)
-    (neoment-set-display-name "@b:s" "Bob" 1)
+    (neoment-test-set-member-name "!r:s" "@a:s" "Alice")
+    (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
     (let ((text (neoment-media-popup-text
                  (list 'neoment-reaction '(:key "😄" :senders ("@a:s" "@b:s"))))))
       (should (equal (substring-no-properties text)
@@ -876,6 +877,20 @@ Downloads write \"data\" to the requested output file."
         (cl-letf (((symbol-function 'message) (lambda (_fmt text) (setq shown text))))
           (neoment-media--show-popup (current-buffer) 1))
         (should (equal (substring-no-properties shown) "custom\n\nAlice"))))))
+
+;; Reaction senders are named as in the room of the buffer (issue #35).
+(ert-deftest neoment-media-popup-text-uses-room-name ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-test-set-member-name "!a:s" "@b:s" "Bob A")
+    (neoment-test-set-member-name "!b:s" "@b:s" "Bob B" 5)
+    (dolist (case '(("!a:s" . "Bob A") ("!b:s" . "Bob B")))
+      (with-temp-buffer
+        (setq neoment--room-id (car case))
+        (should (equal (substring-no-properties
+                        (neoment-media-popup-text
+                         (list 'neoment-reaction '(:key "x" :senders ("@b:s")))))
+                       (concat "x\n\n" (cdr case))))))))
 
 ;;;; Link URL at point
 

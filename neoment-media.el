@@ -640,7 +640,8 @@ Return nil on success, or the error message."
   "Buffer of the posframe popup.")
 
 (defun neoment-media-popup-text (props)
-  "Return the popup text for the text PROPS at point, or nil."
+  "Return the popup text for the text PROPS at point, or nil.
+Reaction senders are named as in the current buffer's room."
   (let ((reaction (plist-get props 'neoment-reaction))
         (emoticon (plist-get props 'neoment-emoticon)))
     (cond
@@ -649,7 +650,9 @@ Return nil on success, or the error message."
       (let ((key (plist-get reaction :key)))
         (concat (propertize (or (neoment-emoji-label key) key) 'face 'bold)
                 "\n\n"
-                (mapconcat #'neoment-display-name (plist-get reaction :senders) "\n"))))
+                (let ((room-id neoment--room-id))
+                  (mapconcat (lambda (id) (neoment-display-name id room-id))
+                             (plist-get reaction :senders) "\n")))))
      (emoticon
       (propertize (plist-get emoticon :title) 'face 'bold)))))
 

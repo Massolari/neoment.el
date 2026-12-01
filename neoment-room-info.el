@@ -66,11 +66,13 @@
             hint)))
 
 (defun neoment-room-info--members (room)
-  "Return (ID . NAME-OR-NIL) for the members of ROOM, sorted by name."
-  (let ((members (mapcar (lambda (id)
-                           (cons id (and (neoment-has-display-name id)
-                                         (neoment-display-name id))))
-                         (if (neoment-room-p room) (neoment-room-members-list room) nil))))
+  "Return (ID . NAME-OR-NIL) for the members of ROOM, sorted by name.
+Names are the display names in ROOM."
+  (let* ((room-id (and (neoment-room-p room) (neoment-room-id room)))
+         (members (mapcar (lambda (id)
+                            (cons id (and (neoment-has-display-name id room-id)
+                                          (neoment-display-name id room-id))))
+                          (if (neoment-room-p room) (neoment-room-members-list room) nil))))
     (sort members (lambda (a b)
                     (string< (downcase (or (cdr a) (car a)))
                              (downcase (or (cdr b) (car b))))))))

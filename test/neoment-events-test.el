@@ -1519,6 +1519,14 @@
       (should (string-suffix-p "changed avatar picture"
                                (text "join" "@t:s" '((membership . "join") (avatar_url . "mxc://a"))
                                      '((avatar_url . "mxc://b")))))
+      ;; Unchanged join -> join produces no message (issue #36).
+      (should-not (neoment-events-member-message
+                   (neoment-events-test-member
+                    "join" "@t:s" "@t:s"
+                    '((membership . "join") (displayname . "T") (avatar_url . "mxc://a"))
+                    '((displayname . "T") (avatar_url . "mxc://a")))))
+      (should-not (neoment-events-member-message
+                   (neoment-events-test-member "join" "@t:s" "@t:s" '((membership . "join")))))
       (should (string-suffix-p " left the room" (text "leave" "@t:s")))
       (should (string-suffix-p "had their invite to the room revoked by Mod"
                                (text "leave" "@mod:s" '((membership . "invite")))))
@@ -1554,6 +1562,20 @@
     (should (equal (neoment-display-name "@a:s") "A"))
     (neoment-events-handle room (neoment-events-test-member "leave" "@a:s" "@a:s"))
     (should-not (neoment-room-is-member-p "!r:s" "@a:s"))))
+
+(ert-deftest neoment-events-member-noop-join ()
+  (neoment-events-test
+    (puthash "@t:s" t (neoment-room-members room))
+    (should (equal (neoment-display-name "@t:s") "@t:s"))
+    (let ((before (hash-table-count (neoment-room-messages room))))
+      (should-not (neoment-events-handle
+                   room (neoment-events-test-member
+                         "join" "@t:s" "@t:s"
+                         '((membership . "join") (displayname . "T"))
+                         '((displayname . "T")))))
+      (should (= (hash-table-count (neoment-room-messages room)) before)))
+    (should (neoment-room-is-member-p "!r:s" "@t:s"))
+    (should (equal (neoment-display-name "@t:s") "T"))))
 
 ;;;; 3.6 Receipts
 

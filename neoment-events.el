@@ -408,23 +408,27 @@ display name never replaces a current one."
          (target (alist-get 'state_key event))
          (by-other (not (equal sender target)))
          (s (neoment-display-name sender))
+         (name (alist-get 'displayname content))
+         (prev-name (alist-get 'displayname prev))
+         ;; A join over a join with the same name and avatar changes
+         ;; nothing visible: no message, but its name is still stored.
+         (noop-join (and (equal membership "join")
+                         (equal prev-membership "join")
+                         (equal name prev-name)
+                         (equal (alist-get 'avatar_url content)
+                                (alist-get 'avatar_url prev))))
          (action
           (pcase membership
             ("join"
-             (let ((name (alist-get 'displayname content))
-                   (prev-name (alist-get 'displayname prev)))
-               (cond
-                ((not (equal prev-membership "join")) "joined the room")
-                ((not (equal name prev-name))
-                 (if name
-                     (concat "changed display name"
-                             (if prev-name (concat " from " prev-name) "")
-                             " to " name)
-                   "removed their display name"))
-                ((not (equal (alist-get 'avatar_url content)
-                             (alist-get 'avatar_url prev)))
-                 "changed avatar picture")
-                (t "joined the room"))))
+             (cond
+              ((not (equal prev-membership "join")) "joined the room")
+              ((not (equal name prev-name))
+               (if name
+                   (concat "changed display name"
+                           (if prev-name (concat " from " prev-name) "")
+                           " to " name)
+                 "removed their display name"))
+              ((not noop-join) "changed avatar picture")))
             ("leave"
              (pcase prev-membership
                ("invite" (if by-other
@@ -449,13 +453,14 @@ display name never replaces a current one."
              (if (equal prev-membership "invite")
                  "is re-knocking on the room"
                "is knocking on the room")))))
+    (when (and (or action noop-join)
+               (stringp name)
+               (or (not is-history)
+                   (neoment-events--history-may-set-name-p
+                    target (alist-get 'origin_server_ts event))))
+      (neoment-set-display-name target name
+                                (or (alist-get 'origin_server_ts event) 0)))
     (when action
-      (when (and (stringp (alist-get 'displayname content))
-                 (or (not is-history)
-                     (neoment-events--history-may-set-name-p
-                      target (alist-get 'origin_server_ts event))))
-        (neoment-set-display-name target (alist-get 'displayname content)
-                                  (or (alist-get 'origin_server_ts event) 0)))
       (neoment-events--state-message
        event (format "Membership: %s %s" (neoment-display-name target) action)))))
 

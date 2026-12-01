@@ -228,20 +228,34 @@
                      '((rel_type . "m.thread") (event_id . "$root")
                        (m.in_reply_to . ((event_id . "$r")))))))))
 
-(defun neoment-compose-test-edit (replied)
-  "Edit the user's own reply to REPLIED; return the sent content."
+;;;; Edit mentions
+
+(defun neoment-compose-test-edit (replied &optional mentions text)
+  "Edit the user's own reply to REPLIED, mentioning MENTIONS, into TEXT.
+TEXT defaults to \"fixed\".  Return the sent content."
   (neoment-compose-test-send
-   "fixed" :relation
+   (or text "fixed") :relation
    (list :type 'replace
          :message (neoment-message--create :id "$m" :sender "@me:s" :content "x"
+                                           :mentions mentions
                                            :replying-to replied))))
 
-;; Editing a reply keeps the replied-to sender in `m.new_content' only.
+;; Editing a reply keeps the replied-to sender in `m.new_content'; it is
+;; not newly mentioned when the reply already mentioned it.
 (ert-deftest neoment-compose-edit-reply-keeps-sender-mention ()
   (neoment-compose-test
     (let ((content (neoment-compose-test-edit
+                    (neoment-message--create :id "$orig" :sender "@bob:s" :content "q")
+                    '("@bob:s"))))
+      (should (equal (alist-get 'm.mentions content) '((user_ids . []))))
+      (should (equal (alist-get 'm.mentions (alist-get 'm.new_content content))
+                     '((user_ids . ["@bob:s"])))))))
+
+(ert-deftest neoment-compose-edit-reply-without-sender-mention ()
+  (neoment-compose-test
+    (let ((content (neoment-compose-test-edit
                     (neoment-message--create :id "$orig" :sender "@bob:s" :content "q"))))
-      (should-not (alist-get 'm.mentions content))
+      (should (equal (alist-get 'm.mentions content) '((user_ids . ["@bob:s"]))))
       (should (equal (alist-get 'm.mentions (alist-get 'm.new_content content))
                      '((user_ids . ["@bob:s"])))))))
 
@@ -249,8 +263,47 @@
   (neoment-compose-test
     (dolist (replied (list nil (neoment-message--create :id "$orig" :placeholder t)))
       (let ((content (neoment-compose-test-edit replied)))
-        (should-not (alist-get 'm.mentions content))
+        (should (equal (alist-get 'm.mentions content) '((user_ids . []))))
         (should-not (alist-get 'm.mentions (alist-get 'm.new_content content)))))))
+
+(ert-deftest neoment-compose-edit-adds-mention ()
+  (neoment-compose-test
+    (let ((content (neoment-compose-test-edit nil nil "hi @alice:s")))
+      (should (equal (alist-get 'm.mentions content) '((user_ids . ["@alice:s"]))))
+      (should (equal (alist-get 'm.mentions (alist-get 'm.new_content content))
+                     '((user_ids . ["@alice:s"])))))))
+
+(ert-deftest neoment-compose-edit-keeps-existing-mentions ()
+  (neoment-compose-test
+    (let ((content (neoment-compose-test-edit nil '("@alice:s") "hello @alice:s")))
+      (should (equal (alist-get 'm.mentions content) '((user_ids . []))))
+      (should (equal (alist-get 'm.mentions (alist-get 'm.new_content content))
+                     '((user_ids . ["@alice:s"])))))))
+
+;; Only the newly mentioned users, in the order of `m.new_content'.
+(ert-deftest neoment-compose-edit-new-mentions-keep-order ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content "@bob:s @alice:s" :replace "$m"
+                                              :replaced-mentions '("@me:s"))))
+      (should (equal (alist-get 'm.mentions c) '((user_ids . ["@bob:s" "@alice:s"])))))
+    (let ((c (neoment-compose-message-content "@bob:s @alice:s" :replace "$m"
+                                              :replaced-mentions '("@bob:s"))))
+      (should (equal (alist-get 'm.mentions c) '((user_ids . ["@alice:s"])))))
+    ;; An empty list still serialises as an array.
+    (should (string-search
+             "\"m.mentions\":{\"user_ids\":[]}"
+             (neoment-json-encode (neoment-compose-message-content "x" :replace "$m"))))))
+
+(ert-deftest neoment-compose-edit-from-thread ()
+  (neoment-compose-test
+    (let ((content (neoment-compose-test-send
+                    "fixed" :thread-root-id "$root"
+                    :relation (list :type 'replace
+                                    :message (neoment-message--create
+                                              :id "$m" :sender "@me:s" :content "x")))))
+      (should-not (alist-get 'm.relates_to (alist-get 'm.new_content content)))
+      (should (equal (alist-get 'm.relates_to content)
+                     '((rel_type . "m.replace") (event_id . "$m")))))))
 
 (provide 'neoment-compose-test)
 ;;; neoment-compose-test.el ends here

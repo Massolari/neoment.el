@@ -74,14 +74,18 @@ Mentions of users with a known display name become links."
           (nreverse mentions))))
 
 (cl-defun neoment-compose-message-content (body &key reply-to reply-sender
-                                                thread-root-id replace attachment)
+                                                thread-root-id replace
+                                                replaced-mentions attachment)
   "Return the `m.room.message' content for the markdown BODY.
 REPLY-TO is the event id replied to and REPLY-SENDER the user id of its
-sender, THREAD-ROOT-ID the thread, REPLACE the event id being edited
+sender, THREAD-ROOT-ID the thread, REPLACE the event id being edited,
+REPLACED-MENTIONS the user ids mentioned by the version being edited
 and ATTACHMENT a plist.
 `m.mentions' lists the body mentions, then REPLY-SENDER unless it is
-already listed or is the current user.  With REPLACE, `m.mentions'
-goes only in `m.new_content'.  A thread message is marked `is_falling_back' only
+already listed or is the current user.  With REPLACE, that full list
+goes in `m.new_content', which has no `m.relates_to', and the top-level
+`m.mentions' always lists the mentions absent from REPLACED-MENTIONS,
+possibly none.  A thread message is marked `is_falling_back' only
 when it is not a real reply."
   (let* ((html (neoment-compose--html-with-mentions body))
          (mentions (cdr html))
@@ -95,19 +99,27 @@ when it is not a real reply."
       (setq mentions (append mentions (list reply-sender))))
     (when mentions
       (setq content (append content `((m.mentions . ((user_ids . ,(vconcat mentions))))))))
-    (let ((relates nil))
-      (when thread-root-id
-        (setq relates `((rel_type . "m.thread") (event_id . ,thread-root-id)
-                        ,@(unless reply-to '((is_falling_back . t))))))
-      (when reply-to
-        (setq relates (append relates `((m.in_reply_to . ((event_id . ,reply-to)))))))
-      (when relates
-        (setq content (append content `((m.relates_to . ,relates))))))
+    ;; Receivers ignore `m.relates_to' in `m.new_content', so an edit
+    ;; only has the `m.replace' relation below.
+    (unless replace
+      (let ((relates nil))
+        (when thread-root-id
+          (setq relates `((rel_type . "m.thread") (event_id . ,thread-root-id)
+                          ,@(unless reply-to '((is_falling_back . t))))))
+        (when reply-to
+          (setq relates (append relates `((m.in_reply_to . ((event_id . ,reply-to)))))))
+        (when relates
+          (setq content (append content `((m.relates_to . ,relates)))))))
     (when replace
-      (setq content `((msgtype . "m.text")
-                      (body . ,(concat "* " body))
-                      (m.new_content . ,content)
-                      (m.relates_to . ((rel_type . "m.replace") (event_id . ,replace))))))
+      ;; The top-level `m.mentions' lists only the newly mentioned users,
+      ;; and is always present so servers skip the legacy push rules.
+      (let ((new (cl-remove-if (lambda (user) (member user replaced-mentions))
+                               mentions)))
+        (setq content `((msgtype . "m.text")
+                        (body . ,(concat "* " body))
+                        (m.new_content . ,content)
+                        (m.mentions . ((user_ids . ,(vconcat new))))
+                        (m.relates_to . ((rel_type . "m.replace") (event_id . ,replace)))))))
     (when attachment
       ;; Copy first: the pairs above may be shared backquote constants.
       (setq content (copy-alist content))
@@ -121,11 +133,11 @@ when it is not a real reply."
     content))
 
 (cl-defun neoment-compose-send (room-id body &key reply-to reply-sender
-                                        thread-root-id replace attachment
-                                        callback)
+                                        thread-root-id replace replaced-mentions
+                                        attachment callback)
   "Send BODY to ROOM-ID, see `neoment-compose-message-content'.
-REPLY-TO, REPLY-SENDER, THREAD-ROOT-ID, REPLACE and ATTACHMENT are
-passed to it unchanged.
+REPLY-TO, REPLY-SENDER, THREAD-ROOT-ID, REPLACE, REPLACED-MENTIONS and
+ATTACHMENT are passed to it unchanged.
 On success the room's fully read marker moves to the new event, so
 the user's own message never shows as new.  CALLBACK, if non-nil,
 receives the result."
@@ -134,7 +146,9 @@ receives the result."
    (neoment-compose-message-content body :reply-to reply-to
                                     :reply-sender reply-sender
                                     :thread-root-id thread-root-id
-                                    :replace replace :attachment attachment)
+                                    :replace replace
+                                    :replaced-mentions replaced-mentions
+                                    :attachment attachment)
    (lambda (result)
      (if (plist-get result :error)
          (neoment-notify--error
@@ -293,6 +307,10 @@ Nothing happens when the message is empty and there is no attachment."
                                         (neoment-message-sender replied))))
          :replace (and (eq (plist-get relation :type) 'replace)
                        (neoment-message-effective-id message))
+         ;; The mentions of the version shown, so an edit pings only
+         ;; the users it adds.
+         :replaced-mentions (and (eq (plist-get relation :type) 'replace)
+                                 (neoment-message-mentions message))
          :thread-root-id neoment-compose--thread-root-id
          :attachment attachment))
       (neoment-compose--close))))

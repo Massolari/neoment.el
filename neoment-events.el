@@ -461,12 +461,18 @@ display name never replaces a current one."
 
 ;;;; Pending events
 
+(defun neoment-events--event-id-p (id)
+  "Return non-nil when ID is usable as an event id: a non-empty string."
+  (and (stringp id) (not (string-empty-p id))))
+
 (defun neoment-events--add-pending (room target-id event)
   "Keep EVENT of ROOM until the event TARGET-ID arrives.
 An untracked room keeps no pending events: it does not keep the
 target, and loading history when the room is opened delivers EVENT
-again together with its target."
-  (when (neoment-room-is-tracked room)
+again together with its target.  An invalid TARGET-ID never arrives,
+so EVENT is then not kept."
+  (when (and (neoment-events--event-id-p target-id)
+             (neoment-room-is-tracked room))
     (let ((id (alist-get 'event_id event))
           (pending (neoment-room-pending-events room)))
       (remhash id (neoment-room-events room))
@@ -579,8 +585,9 @@ yet, so history never increments a server count."
         (cond
          ((null new-content) nil)
          ((null target)
-          (neoment-events--add-pending room target-id event)
-          (neoment-events--refresh-reply room target-id event)
+          (when (neoment-events--event-id-p target-id)
+            (neoment-events--add-pending room target-id event)
+            (neoment-events--refresh-reply room target-id event))
           nil)
          ;; Only the original sender may edit, and state is never edited.
          ((or (neoment-message-is-state target)
@@ -660,14 +667,19 @@ Return the message, or nil when ROOM does not store it."
     message))
 
 (defun neoment-events--handle-redaction (room event)
-  "Handle the redaction EVENT of ROOM.  Return non-nil when it changed."
-  (let* ((redacts (or (alist-get 'redacts event)
-                      (neoment-events--get event 'content 'redacts)))
-         (target (gethash redacts (neoment-room-events room))))
+  "Handle the redaction EVENT of ROOM.  Return non-nil when it changed.
+The target is the first valid id among the top-level `redacts' and
+`content.redacts'.  A redaction without one is ignored."
+  (let* ((redacts (seq-find #'neoment-events--event-id-p
+                            (list (alist-get 'redacts event)
+                                  (neoment-events--get event 'content 'redacts))))
+         (target (and redacts (gethash redacts (neoment-room-events room)))))
     ;; Never notify with a redacted message, even in an untracked room
     ;; whose raw events are not kept.
-    (neoment-notify-forget-candidate room redacts)
+    (when redacts
+      (neoment-notify-forget-candidate room redacts))
     (cond
+     ((null redacts) nil)
      ((and (null target) (neoment-room-is-tracked room))
       (neoment-events--add-pending room redacts event)
       (neoment-events--refresh-reply room redacts event)

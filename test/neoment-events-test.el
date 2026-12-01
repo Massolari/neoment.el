@@ -1288,6 +1288,76 @@
                                                     :content '((redacts . "$ed"))))
     (should (equal (neoment-message-content (neoment-room-get-message room "$m2")) "v1"))))
 
+;;;; Relations without a target id
+
+(defmacro neoment-events-test-ignored (&rest body)
+  "Run BODY in `neoment-events-test' with `changed' collecting room changes."
+  (declare (indent 0))
+  `(neoment-events-test
+     (let* ((changed nil)
+            (neoment-client-room-changed-functions
+             (list (lambda (id) (push id changed)))))
+       ,@body
+       (should (zerop (hash-table-count (neoment-room-pending-events room))))
+       (should-not changed))))
+
+(ert-deftest neoment-events-redaction-without-redacts-ignored ()
+  (neoment-events-test-ignored
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hi" :id "$m" :ts 1)))
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                                :content '((reason . "spam"))))))
+    (let ((m (neoment-room-get-message room "$m")))
+      (should (equal (neoment-message-content m) "hi"))
+      (should-not (neoment-message-was-redacted m)))))
+
+(ert-deftest neoment-events-redaction-non-string-redacts-ignored ()
+  (neoment-events-test-ignored
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                                :content '((redacts . 42))))))
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-test-event "m.room.redaction" :id "$y" :ts 3
+                                                :content '((redacts . ""))))))))
+
+(ert-deftest neoment-events-redaction-top-level-redacts ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hi" :id "$m" :ts 1)))
+    (should (neoment-events-handle
+             room (append (neoment-test-event "m.room.redaction" :id "$x" :ts 2)
+                          '((redacts . "$m")))))
+    (let ((m (neoment-room-get-message room "$m")))
+      (should (equal (neoment-message-content m) "[Redacted]"))
+      (should (neoment-message-was-redacted m)))))
+
+(ert-deftest neoment-events-redaction-invalid-top-level-uses-content ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hi" :id "$m" :ts 1)))
+    (should (neoment-events-handle
+             room (append (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                              :content '((redacts . "$m")))
+                          '((redacts . 7)))))
+    (should (neoment-message-was-redacted (neoment-room-get-message room "$m")))))
+
+(ert-deftest neoment-events-edit-without-target-ignored ()
+  (neoment-events-test-ignored
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-events-test-text
+                             "* v2" :id "$e" :ts 2
+                             :extra '((m.new_content . ((msgtype . "m.text") (body . "v2")))
+                                      (m.relates_to . ((rel_type . "m.replace"))))))))))
+
+(ert-deftest neoment-events-reaction-without-target-ignored ()
+  (neoment-events-test-ignored
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-test-event
+                             "m.reaction" :id "$re" :ts 2 :sender "@bob:s"
+                             :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                         (key . "👍"))))))))))
+
 (defun neoment-events-test-redact (room id ts)
   "Redact event ID in ROOM at TS and return the handler's result."
   (neoment-events-handle

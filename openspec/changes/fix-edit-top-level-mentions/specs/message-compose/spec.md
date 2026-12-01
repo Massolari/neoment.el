@@ -42,7 +42,7 @@ A reply SHALL add `m.relates_to.m.in_reply_to.event_id = <effective id>`. A thre
 - **THEN** `m.new_content.m.mentions.user_ids` is `["@bob:s"]` and the top-level `m.mentions.user_ids` is `["@bob:s"]`
 
 ### Requirement: Edit event
-An edit SHALL send `{msgtype:"m.text", body:"* "+body, "m.new_content":<the text message content>, "m.mentions":{user_ids:<new>}, "m.relates_to":{rel_type:"m.replace", event_id:<edit_data.id or id>}}`. `m.new_content` holds the full `m.mentions` of the new text and no `m.relates_to`, even when sent from a thread. The top-level `m.mentions` SHALL always be present; `<new>` lists, in order, the users of `m.new_content.m.mentions` absent from the edited message's mentions, and may be `[]`.
+An edit SHALL send `{msgtype:"m.text", body:"* "+body, "m.new_content":<the text content>, "m.mentions":{user_ids:<new>}, "m.relates_to":{rel_type:"m.replace", event_id:<edit_data.id or id>}}`. `m.new_content` SHALL have no `m.relates_to`, even from a thread, and always the full `m.mentions` of the new text, `[]` when none. The top-level `m.mentions` SHALL always be present; `<new>` lists, in order, those users absent from the edited message's mentions (none unless a list).
 
 #### Scenario: Edit body
 - **WHEN** the user edits a message to `fixed`
@@ -58,8 +58,25 @@ An edit SHALL send `{msgtype:"m.text", body:"* "+body, "m.new_content":<the text
 
 #### Scenario: Edit without mentions
 - **WHEN** the user edits a message with no mentions to `fixed`
-- **THEN** the top-level `m.mentions.user_ids` is `[]` and `m.new_content` has no `m.mentions`
+- **THEN** the top-level `m.mentions.user_ids` is `[]` and `m.new_content.m.mentions.user_ids` is `[]`, both serialized as JSON arrays
+
+#### Scenario: Malformed edited-message mentions
+- **WHEN** the edited message's mentions are not a list (for example a string) and the user edits it to `hi @alice:s`
+- **THEN** the edit is sent with the top-level `m.mentions.user_ids` `["@alice:s"]`
 
 #### Scenario: Edit from a thread
 - **WHEN** the user edits a message from a thread buffer with root `$root`
 - **THEN** `m.new_content` has no `m.relates_to`, and the top-level `m.relates_to` is `{rel_type:"m.replace", event_id:<edited id>}`
+
+## ADDED Requirements
+
+### Requirement: Stored mentions after a sent edit
+When the server accepts an edit, the edited message's stored mentions SHALL become those of its `m.new_content`, so a further edit sent before the first comes back through sync does not mention the same users again. A failed edit SHALL leave them unchanged.
+
+#### Scenario: Two quick edits
+- **WHEN** the user edits a message with no mentions to `hi @alice:s` (known display name), the server accepts it, and the user edits it again to `hey @alice:s` before the first edit comes back through sync
+- **THEN** the first edit's top-level `m.mentions.user_ids` is `["@alice:s"]` and the second's is `[]`
+
+#### Scenario: Failed edit
+- **WHEN** the server rejects an edit that adds `@alice:s` to a message whose mentions are `["@bob:s"]`
+- **THEN** the message's stored mentions stay `["@bob:s"]`

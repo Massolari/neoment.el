@@ -45,7 +45,9 @@ After #30, `(neoment-message-mentions message)` for the room's live message is t
  (m.relates_to . ((rel_type . "m.replace") (event_id . REPLACE))))
 ```
 
-The difference keeps the order of the new mentions (`seq-remove` / `cl-remove-if` with `member`), so the top-level order follows `m.new_content`. `user_ids` is always a vector, `[]` when empty, which serializes to `[]`.
+The difference keeps the order of the new mentions (`seq-difference`, compared with `equal`), so the top-level order follows `m.new_content`. `user_ids` is always a vector, `[]` when empty, which serializes to `[]`. `m.new_content` also always carries `m.mentions`, `[]` when empty, matching the always-present top level: an edit then states explicitly that the new version mentions nobody. A new (non-edit) message without mentions still omits `m.mentions`.
+
+`replaced-mentions` is used only when it is a list. `neoment-events--mentions` (#30) already validates what is stored, so this is a defensive guard against malformed data reaching `seq-difference`.
 
 - *Alternative: pass the whole message and let the content function read it.* Rejected: the function is pure over plain data today, and its tests build content without message structs.
 - *Alternative: omit the top-level `m.mentions` when the difference is empty.* Rejected: the spec and the issue want it present, so servers do not fall back to the legacy body-matching push rules and re-notify users.
@@ -64,6 +66,13 @@ The subtraction uses the edited message's current `neoment-message-mentions`, wh
 ### 4. Reply-sender handling unchanged
 
 The reply sender is still added to the new mention set before the subtraction, as in #57. It appears at the top level only when the edited version did not already mention it. A Neoment reply always mentions its sender unless the sender is the user, so in practice it lands only in `m.new_content`.
+
+### 5. Update the stored mentions when the server accepts an edit
+
+The stored mentions only change when the edit comes back through sync. Two quick edits (adding `@alice:s`, then fixing a typo before sync returns) would both subtract the old mentions and ping Alice twice. So `neoment-compose-send` passes the sent content to its callback as a second argument, and `neoment-compose-send-and-close`, for an edit, sets the edited message's `neoment-message-mentions` to the `m.new_content.m.mentions.user_ids` of the sent content once the send succeeds. When the edit later arrives through sync, `neoment-events--apply-new-content` sets the same value.
+
+- *Alternative: update the mentions as soon as the edit is sent.* Rejected: a failed send would leave mentions that the shown version does not have, and a retry would not ping the added users.
+- Two edits sent before the first send's response returns can still both ping. That window is one HTTP round trip, much shorter than a sync, and is accepted.
 
 ## Risks / Trade-offs
 

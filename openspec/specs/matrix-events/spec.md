@@ -279,8 +279,8 @@ In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In 
 - **THEN** `$h` shows `hello` and has no `edit_data`
 
 #### Scenario: Redact an edit that changed an attachment
-- **WHEN** image message `$i` with url `mxc://a` is edited to url `mxc://b` by `$ie`, and then `$ie` is redacted
-- **THEN** `$i` has the attachment with url `mxc://a`
+- **WHEN** image message `$i` with url `mxc://s/a` is edited to url `mxc://s/b` by `$ie`, and then `$ie` is redacted
+- **THEN** `$i` has the attachment with url `mxc://s/a`
 
 #### Scenario: Redact an edit in a room that is not open
 - **WHEN** an untracked room's last message `$h` was edited by `$he`, and then `$he` is redacted

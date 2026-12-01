@@ -2412,6 +2412,63 @@ The room also saw the older message `$old' while it was tracked."
         (should-not (neoment-message-replying-to reply))
         (should-not (gethash "!r:s $orig" neoment-events--reply-cache))))))
 
+;;;; Replies in untracked rooms
+
+(defun neoment-events-test-orig-requests ()
+  "Return how many fetches of $orig in !r:s were sent."
+  (cl-count neoment-events-test-orig-url (neoment-test-request-urls) :test #'equal))
+
+(ert-deftest neoment-events-untracked-reply-not-fetched ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (let ((reply (neoment-events-test-handle-reply room "$reply")))
+      (should reply)
+      (should (zerop (neoment-events-test-orig-requests)))
+      (should-not (gethash "!r:s $orig" neoment-events--reply-cache))
+      (should-not (neoment-message-replying-to reply)))))
+
+(ert-deftest neoment-events-untracked-reply-preview-and-notify ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (neoment-events-handle
+     room (neoment-events-test-text
+           "answer" :id "$reply" :ts 10 :sender "@bob:s"
+           :extra '((m.relates_to . ((m.in_reply_to . ((event_id . "$orig"))))))))
+    (let ((last (neoment-room-last-message room)))
+      (should (equal (neoment-message-id last) "$reply"))
+      (should (equal (neoment-message-content last) "answer"))
+      (should (memq last (gethash "!r:s" neoment-notify--candidates))))))
+
+(ert-deftest neoment-events-untracked-reply-resolved-after-opening ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (let ((event (neoment-events-test-text
+                  "answer" :id "$reply" :ts 10
+                  :extra '((m.relates_to . ((m.in_reply_to . ((event_id . "$orig")))))))))
+      (neoment-events-handle room event)
+      (neoment-room-set-tracked room t)
+      (neoment-events-handle room event t)
+      (let ((replied (neoment-message-replying-to
+                      (neoment-room-get-message room "$reply"))))
+        (should (neoment-message-placeholder replied))
+        (should (equal (neoment-message-id replied) "$orig"))
+        (should (= (neoment-events-test-orig-requests) 1))))))
+
+(ert-deftest neoment-events-untracked-reply-no-retry-of-failed-fetch ()
+  (neoment-events-test
+    (neoment-events-test-capture-api
+      (neoment-events-test-handle-reply room "$reply")
+      (funcall (car (neoment-events-test-event-callbacks api-calls))
+               '(:error (:status nil :error "timeout")))
+      (neoment-room-set-tracked room nil)
+      (neoment-events-handle
+       room (neoment-events-test-text
+             "again" :id "$reply2" :ts 20
+             :extra '((m.relates_to . ((m.in_reply_to . ((event_id . "$orig"))))))))
+      (should-not (neoment-message-replying-to
+                   (neoment-room-get-message room "$reply2")))
+      (should (= (length (neoment-events-test-event-callbacks api-calls)) 1)))))
+
 (ert-deftest neoment-events-display-name-transient-failure-cooldown ()
   (neoment-events-test
     (remhash "@bob:s" (neoment-client-display-names neoment--client))

@@ -602,7 +602,10 @@ yet, so history never increments a server count."
      (t
       (let* ((message (neoment-events-event-to-message event))
              (in-reply-to (neoment-events--get relates 'm.in_reply_to 'event_id)))
+        ;; An untracked room resolves no reply: opening its buffer
+        ;; reloads history as tracked, which resolves it then.
         (when (and in-reply-to
+                   (neoment-room-is-tracked room)
                    (not (eq (alist-get 'is_falling_back relates) t)))
           (setf (neoment-message-replying-to message)
                 (neoment-events--reply-to room in-reply-to message)))

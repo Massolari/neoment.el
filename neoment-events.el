@@ -112,11 +112,29 @@
 (defvar neoment-events--reply-cache (make-hash-table :test 'equal)
   "Replied messages per \"ROOM EVENT\": plist (:message :waiting).")
 
+(defun neoment-events--new-content (content)
+  "Return the `m.new_content' of the edit CONTENT, or nil.
+It must have a string `body', as a message does; otherwise the edit is
+ignored."
+  (let ((new-content (alist-get 'm.new_content content)))
+    (and (stringp (alist-get 'body new-content)) new-content)))
+
+(defun neoment-events--formatted-body (content)
+  "Return the HTML `formatted_body' of CONTENT, or nil.
+CONTENT's own `format' must be `org.matrix.custom.html', and the edit
+fallback \"* \" is not formatted content."
+  (let ((formatted (alist-get 'formatted_body content)))
+    (and (equal (alist-get 'format content) "org.matrix.custom.html")
+         (stringp formatted)
+         (not (equal formatted "* "))
+         formatted)))
+
 (defun neoment-events--event-message-fields (event)
   "Return the message plist of the fields shown for EVENT."
   (let ((replacement (neoment-events--get event 'unsigned 'm.relations 'm.replace)))
     (neoment-events-event-to-message
      (if (and replacement
+              (neoment-events--new-content (alist-get 'content replacement))
               (not (neoment-events--redacted-p event))
               (neoment-events--same-sender-p (alist-get 'sender replacement)
                                              (alist-get 'sender event)))
@@ -209,7 +227,7 @@ placeholder whose fetch failed transiently is fetched again."
     (setf (neoment-message-attachment message) attachment))
   (setf (neoment-message-content message) (alist-get 'body new-content)
         (neoment-message-formatted-content message)
-        (alist-get 'formatted_body new-content)))
+        (neoment-events--formatted-body new-content)))
 
 (defun neoment-events--refresh-reply (room event-id &optional source)
   "Update the cached quote of message EVENT-ID of ROOM after a change.
@@ -228,7 +246,7 @@ waiting for its fetch is left alone."
        ((equal (alist-get 'type source) "m.room.redaction")
         (neoment-events--apply-redaction quote event-id source))
        (t
-        (let ((new-content (neoment-events--get source 'content 'm.new_content))
+        (let ((new-content (neoment-events--new-content (alist-get 'content source)))
               (edit-data (neoment-message-edit-data quote))
               (ts (or (alist-get 'origin_server_ts source) 0)))
           (when (and new-content
@@ -322,12 +340,11 @@ is not AUTHOR, and \": REASON\" when REASON is a non-empty string."
   "Convert the message EVENT into a `neoment-message'.
 Replies are not resolved here."
   (let* ((content (alist-get 'content event))
-         (body (alist-get 'body content))
-         (formatted (and (equal (alist-get 'format content) "org.matrix.custom.html")
-                         (stringp (alist-get 'formatted_body content))
-                         (not (equal (alist-get 'formatted_body content) "* "))
-                         (alist-get 'formatted_body content)))
-         (new-content (alist-get 'm.new_content content))
+         ;; An edit's `m.new_content' replaces the text entirely; the outer
+         ;; content only holds its "* " fallback.
+         (source (or (neoment-events--new-content content) content))
+         (body (alist-get 'body source))
+         (formatted (neoment-events--formatted-body source))
          (relates (alist-get 'm.relates_to content))
          (redacted (neoment-events--redacted-p event))
          (redacted-because (neoment-events--get event 'unsigned 'redacted_because))
@@ -336,9 +353,6 @@ Replies are not resolved here."
                    (and (equal (alist-get 'type event) "m.sticker") 'image)))
          (thread-count (neoment-events--get event 'unsigned 'm.relations
                                             'm.thread 'count)))
-    (when new-content
-      (setq body (or (alist-get 'body new-content) body)
-            formatted (or (alist-get 'formatted_body new-content) formatted)))
     (when redacted
       (setq body (neoment-events--redaction-text
                   (alist-get 'sender event)
@@ -487,15 +501,8 @@ version it replaces in the `original' slot, for `neoment-events--revert-edit'."
           (list :content (neoment-message-content message)
                 :formatted-content (neoment-message-formatted-content message)
                 :attachment (neoment-message-attachment message))))
-  (when-let* ((attachment (neoment-events--content-attachment
-                           new-content
-                           (cdr (assoc (alist-get 'msgtype new-content)
-                                       neoment-events-attachment-types)))))
-    (setf (neoment-message-attachment message) attachment))
-  (setf (neoment-message-content message) (alist-get 'body new-content)
-        (neoment-message-formatted-content message)
-        (alist-get 'formatted_body new-content)
-        (neoment-message-edit-data message)
+  (neoment-events--apply-new-content message new-content)
+  (setf (neoment-message-edit-data message)
         (list :id original-id :timestamp timestamp)
         (neoment-message-id message) edit-id))
 
@@ -512,7 +519,7 @@ Redacted events have no content, so they are never valid."
                     (equal (alist-get 'type event) "m.room.message")
                     (equal (alist-get 'rel_type relates) "m.replace")
                     (equal (alist-get 'event_id relates) original-id)
-                    (alist-get 'm.new_content content)
+                    (neoment-events--new-content content)
                     (neoment-events--same-sender-p
                      (alist-get 'sender event) (neoment-message-sender message))
                     (or (null best)
@@ -531,7 +538,7 @@ MESSAGE unchanged when neither exists.  Return non-nil when it changed."
     (cond
      (edit
       (neoment-events--apply-edit
-       message (alist-get 'm.new_content (alist-get 'content edit))
+       message (neoment-events--new-content (alist-get 'content edit))
        (plist-get (neoment-message-edit-data message) :id)
        (or (alist-get 'origin_server_ts edit) 0)
        (alist-get 'event_id edit))
@@ -568,8 +575,9 @@ yet, so history never increments a server count."
      ((equal (alist-get 'rel_type relates) "m.replace")
       (let* ((target-id (alist-get 'event_id relates))
              (target (neoment-room-get-message room target-id))
-             (new-content (alist-get 'm.new_content content)))
+             (new-content (neoment-events--new-content content)))
         (cond
+         ((null new-content) nil)
          ((null target)
           (neoment-events--add-pending room target-id event)
           (neoment-events--refresh-reply room target-id event)

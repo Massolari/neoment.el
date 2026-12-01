@@ -91,7 +91,7 @@ insertion order, oldest first."
                                (:copier copy-neoment-message))
   "A message shown in a room timeline."
   id sender content formatted-content timestamp age
-  edit-data                             ; plist (:id :timestamp)
+  edit-data                             ; plist (:id :timestamp), and :edit-id on quotes
   original                              ; plist (:content :formatted-content :attachment), not persisted
   was-redacted mentions
   replying-to                           ; `neoment-message' or nil

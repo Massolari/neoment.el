@@ -396,6 +396,11 @@ the profile and is current, so history never replaces it."
         (and (> (or (cdr old) 0) 0)
              (>= (or timestamp 0) (cdr old))))))
 
+(defun neoment-events--stored-name (user-id)
+  "Return the stored display name of USER-ID, or nil when unknown."
+  (and neoment--client user-id
+       (car (gethash user-id (neoment-client-display-names neoment--client)))))
+
 (defun neoment-events-member-message (event &optional is-history)
   "Return the membership state message of the `m.room.member' EVENT, or nil.
 When IS-HISTORY is non-nil, EVENT comes from paginated history and its
@@ -410,13 +415,6 @@ display name never replaces a current one."
          (s (neoment-display-name sender))
          (name (alist-get 'displayname content))
          (prev-name (alist-get 'displayname prev))
-         ;; A join over a join with the same name and avatar changes
-         ;; nothing visible: no message, but its name is still stored.
-         (noop-join (and (equal membership "join")
-                         (equal prev-membership "join")
-                         (equal name prev-name)
-                         (equal (alist-get 'avatar_url content)
-                                (alist-get 'avatar_url prev))))
          (action
           (pcase membership
             ("join"
@@ -428,7 +426,12 @@ display name never replaces a current one."
                            (if prev-name (concat " from " prev-name) "")
                            " to " name)
                  "removed their display name"))
-              ((not noop-join) "changed avatar picture")))
+              ((not (equal (alist-get 'avatar_url content)
+                           (alist-get 'avatar_url prev)))
+               "changed avatar picture")
+              ;; Same name and avatar: nothing visible changed, so no
+              ;; message, but the name is still stored below.
+              (t nil)))
             ("leave"
              (pcase prev-membership
                ("invite" (if by-other
@@ -453,7 +456,7 @@ display name never replaces a current one."
              (if (equal prev-membership "invite")
                  "is re-knocking on the room"
                "is knocking on the room")))))
-    (when (and (or action noop-join)
+    (when (and (or action (equal membership "join"))
                (stringp name)
                (or (not is-history)
                    (neoment-events--history-may-set-name-p
@@ -857,16 +860,20 @@ when the room changed in a way that needs a re-render."
                        :replacement-room (alist-get 'replacement_room content))))
          t)
         ("m.room.member"
-         (let ((message (neoment-events-member-message event is-history))
-               (membership (alist-get 'membership content))
-               (target (alist-get 'state_key event)))
+         (let* ((target (alist-get 'state_key event))
+                (old-name (neoment-events--stored-name target))
+                (message (neoment-events-member-message event is-history))
+                (membership (alist-get 'membership content)))
            (unless is-history
              (pcase membership
                ("join" (puthash target t (neoment-room-members room)))
                ((or "leave" "ban") (remhash target (neoment-room-members room)))))
            (when message
-             (neoment-room-add-message room message)
-             t)))
+             (neoment-room-add-message room message))
+           ;; A hidden join adds no message but may still teach a name
+           ;; that the rendered timeline shows.
+           (or (and message t)
+               (not (equal old-name (neoment-events--stored-name target))))))
         ("m.room.redaction" (neoment-events--handle-redaction room event))
         ("m.space.child"
          (when (and content (not is-history))

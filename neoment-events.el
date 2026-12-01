@@ -141,6 +141,18 @@ ignored."
   (let ((new-content (alist-get 'm.new_content content)))
     (and (stringp (alist-get 'body new-content)) new-content)))
 
+(defun neoment-events--replacement-content (content)
+  "Return the `m.new_content' of CONTENT when it is an `m.replace' edit.
+A stray `m.new_content' on an event that is not an edit gives nil."
+  (and (equal (neoment-events--get content 'm.relates_to 'rel_type) "m.replace")
+       (neoment-events--new-content content)))
+
+(defun neoment-events--mentions (content)
+  "Return a fresh list of the user ids in CONTENT's `m.mentions'.
+Only a `user_ids' list counts, and only its string elements are kept."
+  (let ((ids (neoment-events--get content 'm.mentions 'user_ids)))
+    (and (proper-list-p ids) (seq-filter #'stringp ids))))
+
 (defun neoment-events--formatted-body (content)
   "Return the HTML `formatted_body' of CONTENT, or nil.
 CONTENT's own `format' must be `org.matrix.custom.html', and the edit
@@ -156,7 +168,7 @@ fallback \"* \" is not formatted content."
   (let ((replacement (neoment-events--get event 'unsigned 'm.relations 'm.replace)))
     (neoment-events-event-to-message
      (if (and replacement
-              (neoment-events--new-content (alist-get 'content replacement))
+              (neoment-events--replacement-content (alist-get 'content replacement))
               (not (neoment-events--redacted-p event))
               (neoment-events--same-sender-p (alist-get 'sender replacement)
                                              (alist-get 'sender event)))
@@ -262,9 +274,13 @@ when EVENT-ID is not a valid event id."
                            (cdr (assoc (alist-get 'msgtype new-content)
                                        neoment-events-attachment-types)))))
     (setf (neoment-message-attachment message) attachment))
+  ;; `m.new_content' is the whole new content: no `m.mentions' there means
+  ;; no mentions.  The edit's top-level `m.mentions' only lists newly
+  ;; mentioned users, so it is never read.
   (setf (neoment-message-content message) (alist-get 'body new-content)
         (neoment-message-formatted-content message)
-        (neoment-events--formatted-body new-content)))
+        (neoment-events--formatted-body new-content)
+        (neoment-message-mentions message) (neoment-events--mentions new-content)))
 
 (defun neoment-events--refresh-reply (room event-id &optional source)
   "Update the cached quote of message EVENT-ID of ROOM after a change.
@@ -442,12 +458,14 @@ is not AUTHOR, and \": REASON\" when REASON is a non-empty string."
   "Convert the message EVENT into a `neoment-message'.
 Replies are not resolved here."
   (let* ((content (alist-get 'content event))
+         (relates (alist-get 'm.relates_to content))
          ;; An edit's `m.new_content' replaces the text entirely; the outer
-         ;; content only holds its "* " fallback.
-         (source (or (neoment-events--new-content content) content))
+         ;; content only holds its "* " fallback.  A stray `m.new_content'
+         ;; on an event that is not an `m.replace' is ignored.
+         (new-content (neoment-events--replacement-content content))
+         (source (or new-content content))
          (body (alist-get 'body source))
          (formatted (neoment-events--formatted-body source))
-         (relates (alist-get 'm.relates_to content))
          (redacted (neoment-events--redacted-p event))
          (redacted-because (neoment-events--get event 'unsigned 'redacted_because))
          (type (or (cdr (assoc (alist-get 'msgtype content)
@@ -469,9 +487,16 @@ Replies are not resolved here."
      :timestamp (alist-get 'origin_server_ts event)
      :was-redacted redacted
      :age (neoment-events--get event 'unsigned 'age)
-     :mentions (copy-sequence (neoment-events--get content 'm.mentions 'user_ids))
+     :mentions (neoment-events--mentions source)
+     ;; An unusable attachment in `m.new_content' keeps the outer one, as a
+     ;; live edit keeps the old attachment.
      :attachment (and (not redacted)
-                      (neoment-events--content-attachment content type))
+                      (or (and new-content
+                               (neoment-events--content-attachment
+                                new-content
+                                (cdr (assoc (alist-get 'msgtype new-content)
+                                            neoment-events-attachment-types))))
+                          (neoment-events--content-attachment content type)))
      :thread-root-id (and (equal (alist-get 'rel_type relates) "m.thread")
                           (alist-get 'event_id relates))
      :thread-replies-count (and (neoment-events--get event 'unsigned 'm.relations
@@ -621,7 +646,8 @@ same batch.")
     (setf (neoment-message-original message)
           (list :content (neoment-message-content message)
                 :formatted-content (neoment-message-formatted-content message)
-                :attachment (neoment-message-attachment message)))))
+                :attachment (neoment-message-attachment message)
+                :mentions (neoment-message-mentions message)))))
 
 (defun neoment-events--restore-original (message)
   "Show the version of MESSAGE kept in its `original' slot, unedited."
@@ -630,7 +656,8 @@ same batch.")
           (neoment-message-content message) (plist-get original :content)
           (neoment-message-formatted-content message)
           (plist-get original :formatted-content)
-          (neoment-message-attachment message) (plist-get original :attachment))))
+          (neoment-message-attachment message) (plist-get original :attachment)
+          (neoment-message-mentions message) (plist-get original :mentions))))
 
 (defun neoment-events--apply-edit (message new-content original-id timestamp edit-id)
   "Show NEW-CONTENT, the edit EDIT-ID sent at TIMESTAMP, on MESSAGE.
@@ -785,6 +812,8 @@ yet, so history never increments a server count."
           (neoment-message-formatted-content message) text
           (neoment-message-was-redacted message) t
           (neoment-message-attachment message) nil
+          ;; A message that arrives redacted has no mentions either.
+          (neoment-message-mentions message) nil
           ;; Drop any applied edit, so the message is not
           ;; shown as edited and keeps its original id.
           (neoment-message-edit-data message) nil

@@ -225,9 +225,14 @@ placeholder whose fetch failed transiently is fetched again."
                            (cdr (assoc (alist-get 'msgtype new-content)
                                        neoment-events-attachment-types)))))
     (setf (neoment-message-attachment message) attachment))
+  ;; `m.new_content' is the whole new content: no `m.mentions' there means
+  ;; no mentions.  The edit's top-level `m.mentions' only lists newly
+  ;; mentioned users, so it is never read.
   (setf (neoment-message-content message) (alist-get 'body new-content)
         (neoment-message-formatted-content message)
-        (neoment-events--formatted-body new-content)))
+        (neoment-events--formatted-body new-content)
+        (neoment-message-mentions message)
+        (copy-sequence (neoment-events--get new-content 'm.mentions 'user_ids))))
 
 (defun neoment-events--refresh-reply (room event-id &optional source)
   "Update the cached quote of message EVENT-ID of ROOM after a change.
@@ -342,7 +347,8 @@ Replies are not resolved here."
   (let* ((content (alist-get 'content event))
          ;; An edit's `m.new_content' replaces the text entirely; the outer
          ;; content only holds its "* " fallback.
-         (source (or (neoment-events--new-content content) content))
+         (new-content (neoment-events--new-content content))
+         (source (or new-content content))
          (body (alist-get 'body source))
          (formatted (neoment-events--formatted-body source))
          (relates (alist-get 'm.relates_to content))
@@ -367,9 +373,16 @@ Replies are not resolved here."
      :timestamp (alist-get 'origin_server_ts event)
      :was-redacted redacted
      :age (neoment-events--get event 'unsigned 'age)
-     :mentions (copy-sequence (neoment-events--get content 'm.mentions 'user_ids))
+     :mentions (copy-sequence (neoment-events--get source 'm.mentions 'user_ids))
+     ;; An unusable attachment in `m.new_content' keeps the outer one, as a
+     ;; live edit keeps the old attachment.
      :attachment (and (not redacted)
-                      (neoment-events--content-attachment content type))
+                      (or (and new-content
+                               (neoment-events--content-attachment
+                                new-content
+                                (cdr (assoc (alist-get 'msgtype new-content)
+                                            neoment-events-attachment-types))))
+                          (neoment-events--content-attachment content type)))
      :thread-root-id (and (equal (alist-get 'rel_type relates) "m.thread")
                           (alist-get 'event_id relates))
      :thread-replies-count (and (neoment-events--get event 'unsigned 'm.relations
@@ -500,7 +513,8 @@ version it replaces in the `original' slot, for `neoment-events--revert-edit'."
     (setf (neoment-message-original message)
           (list :content (neoment-message-content message)
                 :formatted-content (neoment-message-formatted-content message)
-                :attachment (neoment-message-attachment message))))
+                :attachment (neoment-message-attachment message)
+                :mentions (neoment-message-mentions message))))
   (neoment-events--apply-new-content message new-content)
   (setf (neoment-message-edit-data message)
         (list :id original-id :timestamp timestamp)
@@ -550,7 +564,8 @@ MESSAGE unchanged when neither exists.  Return non-nil when it changed."
             (neoment-message-content message) (plist-get original :content)
             (neoment-message-formatted-content message)
             (plist-get original :formatted-content)
-            (neoment-message-attachment message) (plist-get original :attachment))
+            (neoment-message-attachment message) (plist-get original :attachment)
+            (neoment-message-mentions message) (plist-get original :mentions))
       t))))
 
 (defun neoment-events--handle-message (room event is-history)

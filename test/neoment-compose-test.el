@@ -133,6 +133,15 @@
       (should (equal (alist-get 'formatted_body json)
                      "hi <a href=\"https://matrix.to/#/@alice:s\">Ally</a>")))))
 
+(ert-deftest neoment-compose-mention-escapes-name ()
+  ;; A display name is text: it can't inject HTML (#35 review).
+  (neoment-compose-test
+    (neoment-test-set-member-name "!r:s" "@alice:s" "A</a><img src=x>&")
+    (let ((c (neoment-compose-message-content "hi @alice:s" :room-id "!r:s")))
+      (should (equal (alist-get 'formatted_body c)
+                     (concat "hi <a href=\"https://matrix.to/#/@alice:s\">"
+                             "A&lt;/a&gt;&lt;img src=x&gt;&amp;</a>"))))))
+
 (ert-deftest neoment-compose-payloads ()
   (neoment-compose-test
     ;; Known mention.

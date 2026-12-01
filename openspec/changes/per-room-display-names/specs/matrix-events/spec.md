@@ -29,7 +29,7 @@ Other memberships produce no message. `<target>` and any `by <sender>` SHALL use
 - **THEN** the text is `Membership: Bob left the room`, and the display name of `@bob:s` in `!r:s` is still `Bob`
 
 ### Requirement: Display names and effective ids
-Display names SHALL be kept per room. A member event from outside paginated history SHALL set the user's display name in its room unless a newer member event already set it there. A name learned from `joined_members` is current for that room: it replaces any name the room had, a later live member event replaces it, but a member event from history SHALL NOT. A history member event MAY set the room name when none is known in that room, or when the known one came from an older member event. A cleared name follows the same ordering as a set one. The display name of a user in a room is the room name when set; otherwise the global profile name; otherwise the user id. When no global profile name is known, it is fetched asynchronously from `GET /profile/<user>/displayname` and cached client-wide. A failed fetch SHALL NOT stop a later member event from supplying the room name. A fetch that fails with HTTP 403 or 404 is final. Any other failure SHALL store no marker, and the name SHALL be fetched again no sooner than 60 seconds after the failure. Outside a room context the display name is the global profile name, otherwise the user id. A message's effective id for replying and reacting SHALL be `edit_data.id` when edited, otherwise `id`.
+Display names SHALL be kept per room. A member event from outside paginated history SHALL set the user's display name in its room unless a newer member event already set it there. A name learned from `joined_members` is current for that room: it replaces any name the room had, except one set by a live member event processed after the request started; a later live member event replaces it, but a member event from history SHALL NOT. A history member event MAY set the room name when the known one came from an older member event, or when none is known in that room and no global profile name is known for the user. A cleared name follows the same ordering as a set one. The display name of a user in a room is the room name when set; otherwise the global profile name; otherwise the user id. A member event from outside paginated history SHALL keep the global profile names fresh: for the user's own id it SHALL set the global name (newer wins), and for another user it SHALL forget a cached global name that differs from the event's name, so it is fetched again. When no global profile name is known, it is fetched asynchronously from `GET /profile/<user>/displayname` and cached client-wide. A failed fetch SHALL NOT stop a later member event from supplying the room name. A fetch that fails with HTTP 403 or 404 is final. Any other failure SHALL store no marker, and the name SHALL be fetched again no sooner than 60 seconds after the failure. Outside a room context the display name is the global profile name, otherwise the user id. A message's effective id for replying and reacting SHALL be `edit_data.id` when edited, otherwise `id`.
 
 #### Scenario: React to edited message
 - **WHEN** the user reacts to a message that was edited
@@ -54,6 +54,22 @@ Display names SHALL be kept per room. A member event from outside paginated hist
 #### Scenario: joined_members replaces a history name
 - **WHEN** a history page set the name `Bob1` for `@bob:s` in `!r:s`, and `GET /rooms/!r:s/joined_members` then returns `@bob:s` with `display_name` `Bob2`
 - **THEN** the display name of `@bob:s` in `!r:s` is `Bob2`
+
+#### Scenario: joined_members keeps a live rename in flight
+- **WHEN** `GET /rooms/!r:s/joined_members` is in flight, a sync then delivers a `join` for `@bob:s` with displayname `Bob2`, and the response returns `@bob:s` with `display_name` `Bob1`
+- **THEN** the display name of `@bob:s` in `!r:s` is `Bob2`
+
+#### Scenario: Profile name beats a history name in an empty room
+- **WHEN** the profile name of `@bob:s` is `Bob2`, `!r:s` has no name for `@bob:s`, and a history page delivers a `join` for `@bob:s` with displayname `Bob1`
+- **THEN** the display name of `@bob:s` is `Bob2`, in `!r:s` too
+
+#### Scenario: Own rename from another client
+- **WHEN** the user's profile name `Old Me` is cached and a sync delivers a `join` for the user's own id with displayname `New Me`
+- **THEN** the user's display name outside a room context (the room-list header) is `New Me`
+
+#### Scenario: Removal forgets a stale profile name
+- **WHEN** the profile name `Bob` of `@bob:s` is cached, and a sync delivers a `join` for `@bob:s` in `!r:s` with prev displayname `Bob` and no `displayname`
+- **THEN** the display name of `@bob:s` in `!r:s` is `@bob:s` until a new profile fetch returns a name, and the profile is fetched again
 
 #### Scenario: Older removal in history
 - **WHEN** `@bob:s` has display name `Bob2` in `!r:s` from a sync at ts 2000, and a history page delivers a `join` for `@bob:s` at ts 100 without `displayname`

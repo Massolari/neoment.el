@@ -1024,6 +1024,27 @@ That is its margin string, then its text without invisible characters."
       (neoment-room--fetch-members "!r:s"))
     (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob2"))))
 
+;; A live rename that arrives while joined_members is in flight is
+;; newer than the response and is kept (#35 review).
+(ert-deftest neoment-room-joined-members-keeps-live-rename-in-flight ()
+  (neoment-room-test
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.member" :ts 100 :sender "@bob:s"
+                                 :state-key "@bob:s"
+                                 :content '((membership . "join") (displayname . "Bob1"))))
+    (let (callback)
+      (neoment-test-with-http (lambda (_) 'pending)
+        (neoment-room--fetch-members "!r:s")
+        (setq callback (plist-get (car (last neoment-test--requests)) :callback)))
+      (neoment-events-handle room (neoment-test-event
+                                   "m.room.member" :ts (+ (neoment--now-ms) 1000)
+                                   :sender "@bob:s" :state-key "@bob:s"
+                                   :content '((membership . "join") (displayname . "Bob2"))))
+      (funcall callback '(:ok ((joined (@bob:s (display_name . "Bob1"))
+                                       (@new:s (display_name . "Newbie")))))))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob2"))
+    (should (equal (neoment-display-name "@new:s" "!r:s") "Newbie"))))
+
 ;; The timeline margin uses the sender's name in the room (#35).
 (ert-deftest neoment-room-timeline-uses-room-name ()
   (neoment-room-test

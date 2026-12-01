@@ -1183,21 +1183,25 @@ CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
 
 (defun neoment-room--fetch-members (room-id)
   "Fetch the joined members of ROOM-ID and re-render its buffers."
-  (neoment-api-request
-   'get (neoment-api-room-path room-id "joined_members")
-   :callback
-   (lambda (result)
-     (let ((room (neoment-has-room room-id)))
-       (when (and room (plist-get result :ok))
-         (dolist (pair (alist-get 'joined (plist-get result :ok)))
-           (let ((user (symbol-name (car pair)))
-                 (name (alist-get 'display_name (cdr pair))))
-             (puthash user t (neoment-room-members room))
-             ;; The response is current for the room: it replaces any
-             ;; name, history ones included.
-             (puthash user (cons (and (stringp name) name) 0)
-                      (neoment-room-member-names room))))
-         (neoment-room-refresh room-id))))))
+  (let ((started (neoment--now-ms)))
+    (neoment-api-request
+     'get (neoment-api-room-path room-id "joined_members")
+     :callback
+     (lambda (result)
+       (let ((room (neoment-has-room room-id)))
+         (when (and room (plist-get result :ok))
+           (dolist (pair (alist-get 'joined (plist-get result :ok)))
+             (let* ((user (symbol-name (car pair)))
+                    (name (alist-get 'display_name (cdr pair)))
+                    (names (neoment-room-member-names room))
+                    (old (gethash user names)))
+               (puthash user t (neoment-room-members room))
+               ;; The response is current for the room: it replaces any
+               ;; name, history ones included, but not one from a live
+               ;; event that arrived while the request was in flight.
+               (unless (and old (> (or (cdr old) 0) started))
+                 (puthash user (cons (and (stringp name) name) 0) names))))
+           (neoment-room-refresh room-id)))))))
 
 (defun neoment-room--setup-buffer (buffer room-id &optional thread-root-id initial)
   "Prepare BUFFER for ROOM-ID (or its THREAD-ROOT-ID) with INITIAL text."

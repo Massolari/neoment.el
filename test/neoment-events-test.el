@@ -568,7 +568,22 @@
                                     :content '((membership . "join") (displayname . "Bob1"))))
      t)
     (should (equal (neoment-display-name "@bob:s") "Bob2"))
-    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob1"))))
+    ;; With no room name yet, the old history name doesn't hide the
+    ;; known profile name in the room either.
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob2"))))
+
+(ert-deftest neoment-events-history-fills-room-name-over-older-event ()
+  ;; History may still replace a room name from an older member event,
+  ;; even when a profile name is known.
+  (neoment-events-test
+    (neoment-events-test-profile "@bob:s" '(:ok ((displayname . "Bob Global"))))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-join "@bob:s" "Bob1" 100)) t)
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob Global"))
+    (neoment-room-set-member-name room "@bob:s" "Bob1" 100)
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-join "@bob:s" "Bob2" 200)) t)
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob2"))))
 
 (ert-deftest neoment-events-sync-replaces-fetched-display-name ()
   ;; A live member event is current state, even when its server
@@ -1617,7 +1632,7 @@ PREV-NAME, when non-nil, is the previous join's display name."
       (should (equal (neoment-display-name "@bob:s" "!a:s") "Bob A"))
       (should (equal (neoment-display-name "@bob:s" "!b:s") "Bob B"))
       (should (neoment-has-display-name "@bob:s" "!a:s"))
-      ;; Member events never write the global table.
+      ;; Another user's member events never write the global table.
       (should-not (car (gethash "@bob:s" (neoment-client-display-names neoment--client)))))))
 
 (ert-deftest neoment-events-profile-name-fallback ()
@@ -1683,6 +1698,47 @@ PREV-NAME, when non-nil, is the previous join's display name."
     (should (equal (neoment-message-content (neoment-room-get-message room "$rm"))
                    "Membership: @bob:s removed their display name"))
     (should (equal (neoment-display-name "@bob:s" "!r:s") "@bob:s"))))
+
+(ert-deftest neoment-events-own-rename-updates-profile-name ()
+  ;; A rename from another client reaches the header, which uses the
+  ;; global name (#35 review).
+  (neoment-events-test
+    (neoment-events-test-profile "@me:s" '(:ok ((displayname . "Old Me"))))
+    (should (equal (neoment-display-name "@me:s") "Old Me"))
+    (neoment-events-handle room (neoment-events-test-join "@me:s" "New Me" 100 "Old Me"))
+    (should (equal (neoment-display-name "@me:s") "New Me"))
+    ;; History never changes it.
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-join "@me:s" "Ancient Me" 50)) t)
+    (should (equal (neoment-display-name "@me:s") "New Me"))
+    ;; Nor does an older live event.
+    (neoment-events-handle room (neoment-events-test-join "@me:s" "Older Me" 60))
+    (should (equal (neoment-display-name "@me:s") "New Me"))))
+
+(ert-deftest neoment-events-removed-name-forgets-cached-profile ()
+  ;; A live removal must not fall back to the cached, now stale, profile
+  ;; name: it is fetched again (#35 review).
+  (neoment-events-test
+    (neoment-events-test-profile "@bob:s" '(:ok ((displayname . "Bob"))))
+    (neoment-events-handle room (neoment-events-test-join "@bob:s" "Bob" 100))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob"))
+    (neoment-events-handle room (neoment-events-test-join "@bob:s" nil 200 "Bob"))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "@bob:s"))
+    ;; The profile is fetched again.
+    (should (seq-find (lambda (url) (string-search "/profile/" url))
+                      (neoment-test-request-urls)))))
+
+(ert-deftest neoment-events-rename-forgets-cached-profile ()
+  (neoment-events-test
+    (neoment-events-test-profile "@bob:s" '(:ok ((displayname . "Bob"))))
+    (neoment-events-handle room (neoment-events-test-join "@bob:s" "Robert" 100 "Bob"))
+    (should-not (gethash "@bob:s" (neoment-client-display-names neoment--client)))
+    ;; The same name keeps it, and history never forgets it.
+    (neoment-events-test-profile "@bob:s" '(:ok ((displayname . "Robert"))))
+    (neoment-events-handle room (neoment-events-test-join "@bob:s" "Robert" 200))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-join "@bob:s" "Bobby" 50)) t)
+    (should (equal (neoment-display-name "@bob:s") "Robert"))))
 
 (ert-deftest neoment-events-leave-keeps-room-name ()
   (neoment-events-test

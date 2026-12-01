@@ -70,7 +70,8 @@ Mentions of users with a known display name in ROOM-ID become links."
                (if (or (null name) (equal name user))
                    user
                  (cl-pushnew user mentions :test #'equal)
-                 (format "<a href=\"https://matrix.to/#/%s\">%s</a>" user name)))))
+                 (format "<a href=\"https://matrix.to/#/%s\">%s</a>"
+                         user (neoment-markdown--escape name))))))
           (nreverse mentions))))
 
 (cl-defun neoment-compose-message-content (body &key room-id reply-to reply-sender

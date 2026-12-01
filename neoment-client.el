@@ -282,33 +282,46 @@ Unread activity is the newest main-timeline message from another user."
 
 ;;;; Display names and presence
 
+(defun neoment--set-name-if-newer (table user-id name timestamp)
+  "Store (NAME . TIMESTAMP) for USER-ID in TABLE unless a newer entry exists.
+A NAME that is not a string is stored as nil.  Older entries never
+replace newer ones; a nil TIMESTAMP counts as 0."
+  (let ((old (gethash user-id table)))
+    (when (or (null old) (>= (or timestamp 0) (or (cdr old) 0)))
+      (puthash user-id (cons (and (stringp name) name) (or timestamp 0)) table))))
+
 (defun neoment-set-display-name (user-id name timestamp)
   "Record NAME as the global profile display name of USER-ID at TIMESTAMP.
 Older names never replace newer ones.  Names from member events are
 kept per room, see `neoment-room-set-member-name'."
-  (let* ((table (neoment-client-display-names neoment--client))
-         (old (gethash user-id table)))
-    (when (or (null old) (>= (or timestamp 0) (or (cdr old) 0)))
-      (puthash user-id (cons name (or timestamp 0)) table))))
+  (neoment--set-name-if-newer (neoment-client-display-names neoment--client)
+                              user-id name timestamp))
+
+(defun neoment-forget-display-name (user-id)
+  "Forget the global profile display name of USER-ID.
+The next lookup that needs it fetches it again."
+  (when neoment--client
+    (remhash user-id (neoment-client-display-names neoment--client))))
 
 (defun neoment-room-set-member-name (room user-id name timestamp)
   "Record NAME as the display name of USER-ID in ROOM at TIMESTAMP.
 A NAME that is not a string clears the room name.  Older entries never
 replace newer ones."
-  (let* ((table (neoment-room-member-names room))
-         (old (gethash user-id table)))
-    (when (or (null old) (>= (or timestamp 0) (or (cdr old) 0)))
-      (puthash user-id (cons (and (stringp name) name) (or timestamp 0)) table))))
+  (neoment--set-name-if-newer (neoment-room-member-names room)
+                              user-id name timestamp))
 
 (defun neoment-room-history-may-set-member-name-p (room user-id timestamp)
   "Return non-nil when a history name of USER-ID at TIMESTAMP may be stored.
-History may fill in a name unknown in ROOM, or replace (or clear) one
-from an older member event.  An entry stored with timestamp 0 came from
+History may fill in a name unknown in ROOM when no global profile name
+of USER-ID is known either: an old history name must not hide a current
+profile name.  History may also replace (or clear) a room name from an
+older member event.  An entry stored with timestamp 0 came from
 `joined_members' and is current, so history never replaces it."
   (let ((old (gethash user-id (neoment-room-member-names room))))
-    (or (null old)
-        (and (> (or (cdr old) 0) 0)
-             (>= (or timestamp 0) (cdr old))))))
+    (if (null old)
+        (not (car (gethash user-id (neoment-client-display-names neoment--client))))
+      (and (> (or (cdr old) 0) 0)
+           (>= (or timestamp 0) (cdr old))))))
 
 (defun neoment--room-member-name (user-id room-id)
   "Return the display name string of USER-ID in ROOM-ID, or nil.

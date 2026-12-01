@@ -35,6 +35,15 @@ Closes #35. See design.md for the decisions referenced below.
 - [x] 5.2 Re-grep `neoment-display-name` and `neoment-has-display-name`. Verify that every remaining call without a room id is room-less on purpose (only the room-list user line), and note it in the PR description.
 - [x] 5.3 Run `make compile lint test`. Verify there are no new warnings and all tests pass.
 
+## 6. Review fixes
+
+- [x] 6.1 A live member event for the user's own id stores the name in the global table, newer wins (design 2). Verify with the ERT case "Own rename from another client" (history and older live events don't change it).
+- [x] 6.2 A live member event with a name that differs from another user's cached profile name forgets that entry, so it is fetched again (design 2). Verify with ERT cases for "Removal forgets a stale profile name" (profile cached before the removal) and a rename.
+- [x] 6.3 History fills an empty room entry only when no global profile name is known (design 6). Update `neoment-events-history-keeps-fetched-display-name` and verify that history still replaces an older event's room name.
+- [x] 6.4 `neoment-room--fetch-members` skips entries set by a live event after the request started (design 7). Verify with the ERT case "joined_members keeps a live rename in flight".
+- [x] 6.5 Escape the display name in the mention link (design 9). Verify with an ERT case for a name containing `</a><img src=x>`.
+- [x] 6.6 Factor the newer-wins rule into `neoment--set-name-if-newer` used by both setters (design 2). Verify with `make test`.
+
 ## Workflow follow-up
 
 - The PR description includes "Closes #35".

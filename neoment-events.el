@@ -451,16 +451,27 @@ updates the room's names first."
   "Update ROOM's display name of the target of the `m.room.member' EVENT.
 Only `join' and `invite' carry the target's name: a string `displayname'
 sets it, anything else clears it.  When IS-HISTORY is non-nil, the name
-never replaces a current one."
-  (let ((target (alist-get 'state_key event))
-        (content (alist-get 'content event))
-        (ts (or (alist-get 'origin_server_ts event) 0)))
+never replaces a current one.  A live event also keeps the global
+profile names current: the user's own name is stored there, and
+another user's cached profile name that differs is forgotten so it is
+fetched again."
+  (let* ((target (alist-get 'state_key event))
+         (content (alist-get 'content event))
+         (name (alist-get 'displayname content))
+         (name (and (stringp name) name))
+         (ts (or (alist-get 'origin_server_ts event) 0)))
     (when (and (stringp target)
-               (member (alist-get 'membership content) '("join" "invite"))
-               (or (not is-history)
-                   (neoment-room-history-may-set-member-name-p room target ts)))
-      (neoment-room-set-member-name room target (alist-get 'displayname content)
-                                    ts))))
+               (member (alist-get 'membership content) '("join" "invite")))
+      (when (or (not is-history)
+                (neoment-room-history-may-set-member-name-p room target ts))
+        (neoment-room-set-member-name room target name ts))
+      (unless is-history
+        (if (equal target (neoment-user-id))
+            (neoment-set-display-name target name ts)
+          (let ((global (gethash target (neoment-client-display-names
+                                         neoment--client))))
+            (when (and global (not (equal (car global) name)))
+              (neoment-forget-display-name target))))))))
 
 ;;;; Pending events
 

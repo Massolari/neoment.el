@@ -4,6 +4,9 @@
 - [x] 1.2 Add an ERT case for the "Thumbnail with a malformed mxc URL" scenario: an `m.video` with valid `url`, `thumbnail_info` and `thumbnail_url` `mxc://s/?x` yields an attachment whose `:thumbnail` is nil. Verify it fails on the old code and passes on the new one.
 - [x] 1.3 Add an ERT case for "Attachment with a malformed mxc URL": an `m.image` with `url` `mxc://s/#a` has no attachment.
 
+- [x] 1.4 Restrict `neoment-events--mxc-regexp` to the Matrix spec grammar and percent-encode the parts, per design decision 4. Verify with ERT cases: `mxc://s.example:8448/abc`, `mxc://[::1]:8448/abc` accepted with encoded download URLs; newline, CR, space, non-ASCII, `%`, `mxc://../..`, `mxc://./x`, `mxc://s/..` rejected by both helpers.
+- [x] 1.5 Make `neoment-events-mxc-to-url` return nil with no homeserver and no client, per design decision 5. Verify with an ERT case binding `neoment--client` to nil.
+
 ## 2. Checks
 
 - [x] 2.1 Run `make test` and verify all existing tests still pass (existing fixtures use `mxc://s/<id>`, which stays valid).

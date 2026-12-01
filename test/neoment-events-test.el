@@ -857,23 +857,47 @@
     (should-not (neoment-events-mxc-p url))
     (should-not (neoment-events-mxc-to-url url "https://hs.example"))))
 
+;; Only the Matrix spec grammar reaches the authenticated request URL.
+(ert-deftest neoment-events-mxc-uri-grammar ()
+  (pcase-dolist (`(,mxc . ,path)
+                 '(("mxc://s.example:8448/abc" . "s.example%3A8448/abc")
+                   ("mxc://[::1]:8448/abc" . "%5B%3A%3A1%5D%3A8448/abc")
+                   ("mxc://[2001:db8::1]/abc" . "%5B2001%3Adb8%3A%3A1%5D/abc")
+                   ("mxc://1.2.3.4/a_b-C9" . "1.2.3.4/a_b-C9")))
+    (should (neoment-events-mxc-p mxc))
+    (should (equal (neoment-events-mxc-to-url mxc "https://hs.example")
+                   (concat "https://hs.example/_matrix/client/v1/media/download/"
+                           path))))
+  (dolist (url '("mxc://s/a\nHost: evil" "mxc://s\r\nX: y/abc" "mxc://s/a b"
+                 "mxc://s x/abc" "mxc://s/\u00e9" "mxc://\u00e9.example/abc"
+                 "mxc://s/a%2Fb" "mxc://s%2F/abc" "mxc://../.." "mxc://./x"
+                 "mxc://../x" "mxc://s/.." "mxc://s/." "mxc://s/a.b"
+                 "mxc://s:/abc" "mxc://s:123456/abc" "mxc://[]/abc"
+                 "mxc://[::1/abc" "mxc://s/abc\n"))
+    (should-not (neoment-events-mxc-p url))
+    (should-not (neoment-events-mxc-to-url url "https://hs.example"))))
+
+(ert-deftest neoment-events-mxc-to-url-without-client ()
+  (let ((neoment--client nil))
+    (should (neoment-events-mxc-p "mxc://s/abc"))
+    (should-not (neoment-events-mxc-to-url "mxc://s/abc"))))
+
 (ert-deftest neoment-events-malformed-mxc-attachment ()
   (neoment-events-test
-    (cl-flet ((att (msgtype content)
-                (let ((id (format "$%s" (random 1000000))))
-                  (neoment-events-handle
-                   room (neoment-test-event "m.room.message" :id id
-                                            :content (append `((msgtype . ,msgtype) (body . "b"))
-                                                             content)))
-                  (neoment-message-attachment (neoment-room-get-message room id)))))
+    (cl-flet ((att (id msgtype content)
+                (neoment-events-handle
+                 room (neoment-test-event "m.room.message" :id id
+                                          :content (append `((msgtype . ,msgtype) (body . "b"))
+                                                           content)))
+                (neoment-message-attachment (neoment-room-get-message room id))))
       ;; A malformed thumbnail_url gives no thumbnail, not one without a url.
-      (let ((video (att "m.video" '((url . "mxc://s/v")
-                                    (info . ((thumbnail_url . "mxc://s/?x")
-                                             (thumbnail_info . ((w . 1) (h . 2)))))))))
+      (let ((video (att "$v" "m.video" '((url . "mxc://s/v")
+                                         (info . ((thumbnail_url . "mxc://s/?x")
+                                                  (thumbnail_info . ((w . 1) (h . 2)))))))))
         (should (plist-get video :url))
         (should-not (plist-get video :thumbnail)))
       ;; A malformed url gives no attachment.
-      (should-not (att "m.image" '((url . "mxc://s/#a")))))))
+      (should-not (att "$i" "m.image" '((url . "mxc://s/#a")))))))
 
 (ert-deftest neoment-events-threads ()
   (neoment-events-test

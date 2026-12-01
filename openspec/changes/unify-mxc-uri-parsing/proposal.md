@@ -4,9 +4,10 @@
 
 ## What Changes
 
-- Define a single notion of a valid `mxc://` URI: `mxc://<server>/<media-id>`, where both parts are non-empty and contain no `/`, `?` or `#`, and nothing follows the media id.
+- Define a single notion of a valid `mxc://` URI: exactly `mxc://<server>/<media-id>` following the Matrix spec grammar. `<server>` is a DNS name or IPv4 address (not made of dots alone) or a bracketed IPv6 literal, with an optional port; `<media-id>` is `[A-Za-z0-9_-]+`. The server and media id are percent-encoded into the download URL.
+- `neoment-events-mxc-to-url` returns nil, instead of signalling an error, when no homeserver is given and there is no client.
 - Every place that checks or converts an mxc URL (attachments, thumbnails, edits, forwarding, emoticons, custom reactions, room avatars, media downloads) uses that one definition, so any URL accepted as mxc always yields a download URL.
-- URLs with an empty media id, a query, a fragment or extra path segments are no longer treated as mxc. Today some of them were accepted; after this change they give no attachment/thumbnail/emoticon and are not fetched.
+- URLs with an empty media id, a query, a fragment, extra path segments, whitespace or control characters, non-ASCII, `%`, or dot-segment servers (`mxc://../..`) are no longer treated as mxc. Today some of them were accepted and placed unescaped into an authenticated request URL (risking header injection or a request to another endpoint with the access token); after this change they give no attachment/thumbnail/emoticon and are not fetched.
 
 ## Capabilities
 

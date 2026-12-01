@@ -39,6 +39,10 @@ In an untracked room, an edit or redaction that is dropped because its target is
 - **WHEN** `$reply` quotes `$old`, the buffer is closed, and a redaction of `$old` arrives
 - **THEN** the quote shows the redaction text and is marked `was_redacted`, `pending_events` stays empty, and the room is marked as changed
 
+#### Scenario: Untracked room redacts the applied edit of a quoted message
+- **WHEN** the buffer is closed, the room keeps `$old` from `@bob:s` as its last message with the applied edit `$edit` (body `new`), `$reply` quotes `$old` and shows `new`, and a redaction of `$edit` arrives
+- **THEN** `$old` shows its original content, the quote of `$old` in `$reply` shows that original content too, `pending_events` stays empty, and the room is marked as changed
+
 #### Scenario: Untracked room edits a quoted message
 - **WHEN** `$reply` quotes `$old` from `@bob:s`, the buffer is closed, and `@bob:s` edits `$old` to `new`
 - **THEN** the quote shows `new` and `pending_events` stays empty

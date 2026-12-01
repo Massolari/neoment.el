@@ -11,7 +11,7 @@ So after closing and reopening a room, a reply can still show the text of a mess
 
 ## What Changes
 
-- A redaction of a quoted message received in an untracked room updates the cached quote, the same way an edit already does. The room still keeps no pending events.
+- A redaction of a quoted message received in an untracked room updates the cached quote, the same way an edit already does. When the redaction targets the applied edit of the room's kept message, the quote is refreshed from the reverted message. The room still keeps no pending events.
 - When the replied message is added to a room (live, from history, or after reopening the buffer), any cached quote of it is refilled from that message. This covers messages that arrive already redacted or with a bundled edit.
 - The behavior that e5a14d9 added (quotes follow live edits and redactions, validated like messages) is written into the `matrix-events` spec, which does not describe it yet.
 

@@ -826,8 +826,12 @@
       (let ((video (att "m.video" '((url . "mxc://s/v")
                                     (info . ((thumbnail_url . "mxc://s/t")
                                              (thumbnail_info . ((w . 1) (h . 2) (mimetype . "image/jpeg")))))))))
-        (should (equal (plist-get (plist-get video :thumbnail) :url)
-                       "https://hs.example/_matrix/client/v1/media/download/s/t")))
+        (let ((thumb (plist-get video :thumbnail)))
+          (should (equal (plist-get thumb :url)
+                         "https://hs.example/_matrix/client/v1/media/download/s/t"))
+          (should (= (plist-get thumb :width) 1))
+          (should (= (plist-get thumb :height) 2))
+          (should (equal (plist-get thumb :mimetype) "image/jpeg"))))
       (let ((loc (att "m.location" '((geo_uri . "geo:-23.5,46.6")))))
         (should (eq (plist-get loc :type) 'location))
         (should (equal (plist-get loc :url) "https://maps.google.com/?q=-23.5,46.6")))
@@ -846,6 +850,45 @@
       (let ((other (att "m.image" '((url . "https://evil.example/x.png")))))
         (should-not (plist-get other :url))
         (should-not (plist-get other :mxc-url))))))
+
+(ert-deftest neoment-events-attachment-thumbnails ()
+  (neoment-events-test
+    (cl-flet ((thumb (msgtype content)
+                (let ((id (format "$%s" (random 1000000))))
+                  (neoment-events-handle
+                   room (neoment-test-event "m.room.message" :id id
+                                            :content (append `((msgtype . ,msgtype) (body . "b"))
+                                                             content)))
+                  (plist-get (neoment-message-attachment (neoment-room-get-message room id))
+                             :thumbnail))))
+      ;; Video thumbnail without thumbnail_info.
+      (let ((th (thumb "m.video" '((url . "mxc://s/v")
+                                   (info . ((thumbnail_url . "mxc://s/t")))))))
+        (should th)
+        (should (equal (plist-get th :url)
+                       "https://hs.example/_matrix/client/v1/media/download/s/t"))
+        (should (equal (plist-get th :mxc-url) "mxc://s/t"))
+        (should-not (plist-get th :width))
+        (should-not (plist-get th :height))
+        (should-not (plist-get th :mimetype)))
+      ;; Location thumbnail without thumbnail_info.
+      (let ((th (thumb "m.location" '((geo_uri . "geo:1,2")
+                                      (info . ((thumbnail_url . "mxc://s/t")))))))
+        (should (equal (plist-get th :mxc-url) "mxc://s/t")))
+      ;; Malformed thumbnail_info: not an object, or with bad w/h types.
+      (dolist (ti '("x" 5 ((w . "1") (h . nil) (mimetype . 3))))
+        (let ((th (thumb "m.video" `((url . "mxc://s/v")
+                                     (info . ((thumbnail_url . "mxc://s/t")
+                                              (thumbnail_info . ,ti)))))))
+          (should (equal (plist-get th :mxc-url) "mxc://s/t"))
+          (should-not (plist-get th :width))
+          (should-not (plist-get th :height))
+          (should-not (plist-get th :mimetype))))
+      ;; No thumbnail without an mxc thumbnail_url.
+      (dolist (url '(nil "https://s/t" 5 "mxc://"))
+        (should-not (thumb "m.video" `((url . "mxc://s/v")
+                                       (info . ((thumbnail_url . ,url)
+                                                (thumbnail_info . ((w . 1) (h . 2))))))))))))
 
 (ert-deftest neoment-events-threads ()
   (neoment-events-test

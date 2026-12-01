@@ -262,16 +262,24 @@ waiting for its fetch is left alone."
 ;;;; Messages
 
 (defun neoment-events--thumbnail (content)
-  "Return the thumbnail plist of CONTENT, or nil."
-  (let ((info (alist-get 'info content)))
-    (when (and (alist-get 'thumbnail_info info)
-               (neoment-events-mxc-p (alist-get 'thumbnail_url info)))
-      (let ((thumb (alist-get 'thumbnail_info info)))
+  "Return the thumbnail plist of CONTENT, or nil.
+Only an mxc `info.thumbnail_url' is needed.  `info.thumbnail_info' is
+optional: it is read only when it is an object, and its `w', `h' and
+`mimetype' are kept only when they are numbers and a string; otherwise
+they are nil."
+  (let* ((info (alist-get 'info content))
+         (mxc (alist-get 'thumbnail_url info)))
+    (when (neoment-events-mxc-p mxc)
+      (let* ((thumb (alist-get 'thumbnail_info info))
+             (thumb (and (consp thumb) thumb))
+             (w (alist-get 'w thumb))
+             (h (alist-get 'h thumb))
+             (mimetype (alist-get 'mimetype thumb)))
         (list :type 'image :filename "thumbnail"
-              :url (neoment-events-mxc-to-url (alist-get 'thumbnail_url info))
-              :mxc-url (alist-get 'thumbnail_url info)
-              :height (alist-get 'h thumb) :width (alist-get 'w thumb)
-              :mimetype (alist-get 'mimetype thumb))))))
+              :url (neoment-events-mxc-to-url mxc)
+              :mxc-url mxc
+              :height (and (numberp h) h) :width (and (numberp w) w)
+              :mimetype (and (stringp mimetype) mimetype))))))
 
 (defun neoment-events--geo-url (geo)
   "Return the map URL for the `geo:lat,lon' URI GEO, or nil.

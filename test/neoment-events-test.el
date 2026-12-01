@@ -44,9 +44,9 @@
     (should (equal (neoment-room-display-name "!r:s") "Empty room"))
     (dolist (m '("@me:s" "@alice:s" "@bob:s" "@carol:s"))
       (puthash m t (neoment-room-members room)))
-    (neoment-set-display-name "@alice:s" "Alice" 1)
-    (neoment-set-display-name "@bob:s" "Bob" 1)
-    (neoment-set-display-name "@carol:s" "Carol" 1)
+    (neoment-test-set-member-name "!r:s" "@alice:s" "Alice")
+    (neoment-test-set-member-name "!r:s" "@bob:s" "Bob")
+    (neoment-test-set-member-name "!r:s" "@carol:s" "Carol")
     (should (equal (neoment-room-display-name "!r:s") "Alice, Bob and 1 others"))
     (remhash "@carol:s" (neoment-room-members room))
     (should (equal (neoment-room-display-name "!r:s") "Alice, Bob"))
@@ -385,7 +385,7 @@
 
 (ert-deftest neoment-events-canonical-alias ()
   (neoment-events-test
-    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-test-set-member-name "!r:s" "@alice:s" "Alice")
     (neoment-events-handle room (neoment-test-event
                                  "m.room.canonical_alias" :id "$c1" :ts 1
                                  :content '((alias . "#a:s") (alt_aliases "#b:s"))))
@@ -420,7 +420,7 @@
   (neoment-events-test
     (dolist (m '("@me:s" "@alice:s"))
       (puthash m t (neoment-room-members room)))
-    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-test-set-member-name "!r:s" "@alice:s" "Alice")
     (neoment-events-handle room (neoment-test-event "m.room.canonical_alias" :ts 1
                                                     :state-key ""
                                                     :content '((alias . "#old:s"))))
@@ -497,7 +497,7 @@
 
 (ert-deftest neoment-events-history-keeps-aliases ()
   (neoment-events-test
-    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-test-set-member-name "!r:s" "@alice:s" "Alice")
     (neoment-events-handle room (neoment-test-event "m.room.canonical_alias" :ts 2000
                                                     :state-key ""
                                                     :content '((alias . "#new:s"))))
@@ -552,11 +552,11 @@
                                     :state-key "@bob:s"
                                     :content '((membership . "join") (displayname . "Bob1"))))
      t)
-    (should (equal (neoment-display-name "@bob:s") "Bob2"))))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob2"))))
 
 (ert-deftest neoment-events-history-keeps-fetched-display-name ()
-  ;; A name fetched from the profile is current, so an old name from
-  ;; history doesn't replace it.
+  ;; A name fetched from the profile is global: an old name from
+  ;; history doesn't replace it, but is the name in its room (#35).
   (neoment-events-test
     (remhash "@bob:s" (neoment-client-display-names neoment--client))
     (neoment-test-with-http (lambda (_) '(:ok ((displayname . "Bob2"))))
@@ -567,7 +567,8 @@
                                     :state-key "@bob:s"
                                     :content '((membership . "join") (displayname . "Bob1"))))
      t)
-    (should (equal (neoment-display-name "@bob:s") "Bob2"))))
+    (should (equal (neoment-display-name "@bob:s") "Bob2"))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob1"))))
 
 (ert-deftest neoment-events-sync-replaces-fetched-display-name ()
   ;; A live member event is current state, even when its server
@@ -579,12 +580,12 @@
     (neoment-events-handle
      room (neoment-test-event "m.room.member" :ts 100 :sender "@bob:s" :state-key "@bob:s"
                               :content '((membership . "join") (displayname . "Bob Room"))))
-    (should (equal (neoment-display-name "@bob:s") "Bob Room"))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob Room"))
     (neoment-events-handle
      room (neoment-test-event "m.room.member" :ts (- (neoment--now-ms) 60000)
                               :sender "@bob:s" :state-key "@bob:s"
                               :content '((membership . "join") (displayname . "Robert"))))
-    (should (equal (neoment-display-name "@bob:s") "Robert"))))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Robert"))))
 
 (ert-deftest neoment-events-history-replaces-older-event-name ()
   ;; A name from an older event can still be replaced by history.
@@ -594,7 +595,7 @@
                                     :state-key "@bob:s"
                                     :content '((membership . "join") (displayname . "Bob5"))))
      t)
-    (should (equal (neoment-display-name "@bob:s") "Bob5"))))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob5"))))
 
 (ert-deftest neoment-events-failed-fetch-lets-member-event-name ()
   (neoment-events-test
@@ -606,7 +607,7 @@
                                     :state-key "@dan:s"
                                     :content '((membership . "join") (displayname . "Dan"))))
      t)
-    (should (equal (neoment-display-name "@dan:s") "Dan"))))
+    (should (equal (neoment-display-name "@dan:s" "!r:s") "Dan"))))
 
 (ert-deftest neoment-events-sync-applies-state-after-history ()
   (neoment-events-test
@@ -637,7 +638,7 @@
                                     :extra '((format . "org.matrix.custom.html")
                                              (formatted_body . "* "))))
     (should-not (neoment-message-formatted-content (neoment-room-get-message room "$2")))
-    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-test-set-member-name "!r:s" "@mod:s" "Mod")
     (neoment-events-handle
      room (neoment-events-test-text "gone" :id "$3"
                                     :unsigned '((redacted_because . ((sender . "@mod:s"))))))
@@ -663,7 +664,7 @@
 
 (ert-deftest neoment-events-server-redacted-messages ()
   (neoment-events-test
-    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-test-set-member-name "!r:s" "@mod:s" "Mod")
     ;; Redacted by a moderator: empty content, still shown.
     (should (neoment-events-handle
              room (neoment-test-event "m.room.message" :id "$a" :sender "@a:s"
@@ -710,27 +711,27 @@
 
 (ert-deftest neoment-events-redaction-text ()
   (neoment-events-test
-    (neoment-set-display-name "@mod:s" "Mod" 1)
-    (should (equal (neoment-events--redaction-text "@a:s" "@a:s" nil) "[Redacted]"))
-    (should (equal (neoment-events--redaction-text "@a:s" "@a:s" "oops")
+    (neoment-test-set-member-name "!r:s" "@mod:s" "Mod")
+    (should (equal (neoment-events--redaction-text "!r:s" "@a:s" "@a:s" nil) "[Redacted]"))
+    (should (equal (neoment-events--redaction-text "!r:s" "@a:s" "@a:s" "oops")
                    "[Redacted: oops]"))
-    (should (equal (neoment-events--redaction-text "@a:s" "@mod:s" nil)
+    (should (equal (neoment-events--redaction-text "!r:s" "@a:s" "@mod:s" nil)
                    "[Redacted by Mod]"))
-    (should (equal (neoment-events--redaction-text "@a:s" "@mod:s" "spam")
+    (should (equal (neoment-events--redaction-text "!r:s" "@a:s" "@mod:s" "spam")
                    "[Redacted by Mod: spam]"))
-    (should (equal (neoment-events--redaction-text "@a:s" "@a:s" "") "[Redacted]"))
-    (should (equal (neoment-events--redaction-text "@a:s" "@mod:s" "")
+    (should (equal (neoment-events--redaction-text "!r:s" "@a:s" "@a:s" "") "[Redacted]"))
+    (should (equal (neoment-events--redaction-text "!r:s" "@a:s" "@mod:s" "")
                    "[Redacted by Mod]"))
     ;; An unknown redactor counts as the author.
-    (should (equal (neoment-events--redaction-text "@a:s" nil nil) "[Redacted]"))
-    (should (equal (neoment-events--redaction-text "@a:s" nil "spam")
+    (should (equal (neoment-events--redaction-text "!r:s" "@a:s" nil nil) "[Redacted]"))
+    (should (equal (neoment-events--redaction-text "!r:s" "@a:s" nil "spam")
                    "[Redacted: spam]"))
     ;; A non-string reason is ignored.
-    (should (equal (neoment-events--redaction-text "@a:s" "@a:s" 42) "[Redacted]"))))
+    (should (equal (neoment-events--redaction-text "!r:s" "@a:s" "@a:s" 42) "[Redacted]"))))
 
 (ert-deftest neoment-events-server-redacted-with-reason ()
   (neoment-events-test
-    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-test-set-member-name "!r:s" "@mod:s" "Mod")
     (neoment-events-handle
      room (neoment-test-event "m.room.message" :id "$r" :sender "@a:s"
                               :unsigned '((redacted_because
@@ -749,7 +750,7 @@
 
 (ert-deftest neoment-events-live-redaction-by-moderator ()
   (neoment-events-test
-    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-test-set-member-name "!r:s" "@mod:s" "Mod")
     (neoment-events-handle-multiple
      room (list (neoment-events-test-text "a" :id "$a" :ts 1 :sender "@a:s")
                 (neoment-events-test-text "b" :id "$b" :ts 2 :sender "@a:s")
@@ -774,7 +775,7 @@
 
 (ert-deftest neoment-events-pending-redaction-by-moderator ()
   (neoment-events-test
-    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-test-set-member-name "!r:s" "@mod:s" "Mod")
     (neoment-events-handle
      room (neoment-test-event "m.room.redaction" :id "$x" :ts 1 :sender "@mod:s"
                               :content '((redacts . "$a") (reason . "spam"))))
@@ -1501,11 +1502,15 @@
 
 (ert-deftest neoment-events-membership-table ()
   (neoment-events-test
-    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-test-set-member-name "!r:s" "@mod:s" "Mod")
     (cl-flet ((text (membership sender &optional prev content)
-                (neoment-message-content
-                 (neoment-events-member-message
-                  (neoment-events-test-member membership "@t:s" sender prev content)))))
+                ;; As in `neoment-events-handle': store the name, then
+                ;; build the text.
+                (let ((event (neoment-events-test-member
+                              membership "@t:s" sender prev content)))
+                  (neoment-events--store-member-name room event nil)
+                  (neoment-message-content
+                   (neoment-events-member-message "!r:s" event)))))
       (should (equal (text "join" "@t:s") "Membership: @t:s joined the room"))
       (should (equal (text "join" "@t:s" '((membership . "leave"))) "Membership: @t:s joined the room"))
       (should (equal (text "join" "@t:s" '((membership . "join") (displayname . "A"))
@@ -1545,15 +1550,178 @@
       (should (string-suffix-p "is re-knocking on the room"
                                (text "knock" "@t:s" '((membership . "invite")))))
       (should-not (neoment-events-member-message
-                   (neoment-events-test-member "weird" "@t:s" "@t:s"))))))
+                   "!r:s" (neoment-events-test-member "weird" "@t:s" "@t:s"))))))
 
 (ert-deftest neoment-events-member-add-remove ()
   (neoment-events-test
     (neoment-events-handle room (neoment-events-test-member "join" "@a:s" "@a:s" nil '((displayname . "A"))))
     (should (neoment-room-is-member-p "!r:s" "@a:s"))
-    (should (equal (neoment-display-name "@a:s") "A"))
+    (should (equal (neoment-display-name "@a:s" "!r:s") "A"))
     (neoment-events-handle room (neoment-events-test-member "leave" "@a:s" "@a:s"))
-    (should-not (neoment-room-is-member-p "!r:s" "@a:s"))))
+    (should-not (neoment-room-is-member-p "!r:s" "@a:s"))
+    ;; The room name outlives the membership (issue #35).
+    (should (equal (neoment-display-name "@a:s" "!r:s") "A"))))
+
+;;;; Per-room display names (issue #35)
+
+(defun neoment-events-test-join (target name ts &optional prev-name)
+  "Return a self `join' of TARGET with display NAME (nil: none) at TS.
+PREV-NAME, when non-nil, is the previous join's display name."
+  (neoment-test-event "m.room.member" :ts ts :sender target :state-key target
+                      :content (append '((membership . "join"))
+                                       (and name `((displayname . ,name))))
+                      :unsigned (and prev-name
+                                     `((prev_content . ((membership . "join")
+                                                        (displayname . ,prev-name)))))))
+
+(defun neoment-events-test-profile (user result)
+  "Fetch the profile name of USER, answered with RESULT."
+  (neoment-test-with-http (lambda (_) result)
+    (neoment-events-fetch-display-name user)))
+
+(ert-deftest neoment-events-untrack-keeps-member-names ()
+  (neoment-events-test
+    (neoment-test-set-member-name "!r:s" "@bob:s" "Bob")
+    (neoment-room-set-tracked room nil)
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob"))))
+
+(ert-deftest neoment-events-member-name-ordering ()
+  (neoment-events-test
+    (neoment-room-set-member-name room "@bob:s" "Bob1" 100)
+    (neoment-room-set-member-name room "@bob:s" "Bob2" 200)
+    (should (equal (gethash "@bob:s" (neoment-room-member-names room)) '("Bob2" . 200)))
+    ;; Older is ignored.
+    (neoment-room-set-member-name room "@bob:s" "Bob0" 50)
+    (should (equal (gethash "@bob:s" (neoment-room-member-names room)) '("Bob2" . 200)))
+    ;; A clear follows the same ordering.
+    (neoment-room-set-member-name room "@bob:s" nil 150)
+    (should (equal (gethash "@bob:s" (neoment-room-member-names room)) '("Bob2" . 200)))
+    (neoment-room-set-member-name room "@bob:s" nil 300)
+    (should (equal (gethash "@bob:s" (neoment-room-member-names room)) '(nil . 300)))
+    ;; A non-string name clears.
+    (neoment-room-set-member-name room "@bob:s" 42 400)
+    (should (equal (gethash "@bob:s" (neoment-room-member-names room)) '(nil . 400)))
+    ;; History fills an unknown or older non-zero entry only.
+    (should (neoment-room-history-may-set-member-name-p room "@new:s" 1))
+    (should (neoment-room-history-may-set-member-name-p room "@bob:s" 400))
+    (should-not (neoment-room-history-may-set-member-name-p room "@bob:s" 399))
+    (neoment-room-set-member-name room "@cur:s" "Cur" 0)
+    (should-not (neoment-room-history-may-set-member-name-p room "@cur:s" 9999))))
+
+(ert-deftest neoment-events-different-names-in-two-rooms ()
+  (neoment-events-test
+    (let ((b (neoment-get-room "!b:s")))
+      (neoment-events-handle (neoment-get-room "!a:s")
+                             (neoment-events-test-join "@bob:s" "Bob A" 100))
+      (neoment-events-handle b (neoment-events-test-join "@bob:s" "Bob B" 200))
+      (should (equal (neoment-display-name "@bob:s" "!a:s") "Bob A"))
+      (should (equal (neoment-display-name "@bob:s" "!b:s") "Bob B"))
+      (should (neoment-has-display-name "@bob:s" "!a:s"))
+      ;; Member events never write the global table.
+      (should-not (car (gethash "@bob:s" (neoment-client-display-names neoment--client)))))))
+
+(ert-deftest neoment-events-profile-name-fallback ()
+  (neoment-events-test
+    (neoment-events-test-profile "@bob:s" '(:ok ((displayname . "Bob Global"))))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob Global"))
+    (should (neoment-has-display-name "@bob:s" "!r:s"))
+    ;; A cleared room name falls back to the profile name.
+    (neoment-test-set-member-name "!r:s" "@bob:s" "Bob Room")
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob Room"))
+    (neoment-test-set-member-name "!r:s" "@bob:s" nil 2)
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob Global"))))
+
+(ert-deftest neoment-events-other-room-name-not-used ()
+  (neoment-events-test
+    (neoment-test-set-member-name "!a:s" "@bob:s" "Bob A")
+    (neoment-get-room "!b:s")
+    (neoment-events-test-profile "@bob:s" '(:error (:status 404 :error "nope")))
+    (should (equal (neoment-display-name "@bob:s" "!b:s") "@bob:s"))
+    (should-not (neoment-has-display-name "@bob:s" "!b:s"))
+    (should (equal (neoment-display-name "@bob:s") "@bob:s"))))
+
+(ert-deftest neoment-events-profile-fetch-keeps-room-name ()
+  (neoment-events-test
+    (neoment-test-set-member-name "!r:s" "@bob:s" "Bob Room")
+    (neoment-events-test-profile "@bob:s" '(:ok ((displayname . "Bob Global"))))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob Room"))
+    (should (equal (neoment-display-name "@bob:s") "Bob Global"))))
+
+(ert-deftest neoment-events-invited-room-member-names ()
+  (neoment-events-test
+    (let ((invited (neoment-get-invited-room "!i:s")))
+      (neoment-events-handle-invited
+       invited (neoment-test-event "m.room.member" :sender "@bob:s" :state-key "@bob:s"
+                                   :content '((membership . "join") (displayname . "Bob I"))))
+      (neoment-events-handle-invited
+       invited (neoment-test-event "m.room.member" :sender "@x:s" :state-key "@x:s"
+                                   :content '((membership . "join"))))
+      (neoment-events-test-profile "@x:s" '(:error (:status 404 :error "nope")))
+      (should (equal (neoment-display-name "@bob:s" "!i:s") "Bob I"))
+      (should-not (neoment-has-display-name "@x:s" "!i:s")))))
+
+(ert-deftest neoment-events-room-name-from-members ()
+  (neoment-events-test
+    (let ((d (neoment-get-room "!d:s")))
+      (dolist (m '("@me:s" "@bob:s"))
+        (puthash m t (neoment-room-members d)))
+      (neoment-events-handle d (neoment-events-test-join "@bob:s" "Bobby" 100))
+      (neoment-events-handle room (neoment-events-test-join "@bob:s" "Bob" 900))
+      (should (equal (neoment-room-display-name "!d:s") "Bobby"))
+      ;; Heroes and other members use the room too.
+      (setf (neoment-room-summary d) '(:heroes ("@bob:s") :joined 2 :invited 0))
+      (should (equal (neoment-room-display-name "!d:s") "Bobby"))
+      (should (equal (neoment-room-other-members d) '(("@bob:s" . "Bobby")))))))
+
+(ert-deftest neoment-events-display-name-removed ()
+  (neoment-events-test
+    (neoment-events-test-profile "@bob:s" '(:error (:status 404 :error "nope")))
+    (neoment-events-handle room (neoment-events-test-join "@bob:s" "Bob" 100))
+    (neoment-events-handle room (let ((e (neoment-events-test-join "@bob:s" nil 200 "Bob")))
+                                  (setf (alist-get 'event_id e) "$rm")
+                                  e))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$rm"))
+                   "Membership: @bob:s removed their display name"))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "@bob:s"))))
+
+(ert-deftest neoment-events-leave-keeps-room-name ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-join "@bob:s" "Bob" 100))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.member" :id "$l" :ts 200 :sender "@bob:s"
+                              :state-key "@bob:s" :content '((membership . "leave"))
+                              :unsigned '((prev_content . ((membership . "join"))))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$l"))
+                   "Membership: Bob left the room"))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob"))))
+
+(ert-deftest neoment-events-older-removal-in-history ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-join "@bob:s" "Bob2" 2000))
+    (neoment-events-handle-multiple room (list (neoment-events-test-join "@bob:s" nil 100)) t)
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob2"))
+    ;; A live removal isn't undone by an older history join either.
+    (neoment-events-handle room (neoment-events-test-join "@bob:s" nil 3000 "Bob2"))
+    (neoment-events-handle-multiple room (list (neoment-events-test-join "@bob:s" "Bob1" 150)) t)
+    (should-not (neoment-has-display-name "@bob:s" "!r:s"))))
+
+(ert-deftest neoment-events-redactor-and-alias-names-from-room ()
+  (neoment-events-test
+    (neoment-test-set-member-name "!r:s" "@mod:s" "Mod Here")
+    (neoment-test-set-member-name "!o:s" "@mod:s" "Mod There" 5)
+    (should (equal (neoment-events--redaction-text "!r:s" "@a:s" "@mod:s" nil)
+                   "[Redacted by Mod Here]"))
+    (neoment-events-handle room (neoment-events-test-text "a" :id "$a" :ts 1 :sender "@a:s"))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.redaction" :id "$x" :ts 2 :sender "@mod:s"
+                              :content '((redacts . "$a"))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$a"))
+                   "[Redacted by Mod Here]"))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.canonical_alias" :id "$c" :ts 3 :sender "@mod:s"
+                              :state-key "" :content '((alias . "#a:s"))))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$c"))
+                   "Mod Here set the room aliases to #a:s"))))
 
 ;;;; 3.6 Receipts
 
@@ -1674,7 +1842,7 @@ the reply relation."
 
 (ert-deftest neoment-events-async-reply-redacted ()
   (neoment-events-test
-    (neoment-set-display-name "@mod:s" "Mod" 1)
+    (neoment-test-set-member-name "!r:s" "@mod:s" "Mod")
     (let* ((reply (neoment-events-test-reply-fetch
                    '(:ok ((type . "m.room.message") (event_id . "$orig") (sender . "@bob:s")
                           (origin_server_ts . 5) (content)
@@ -2263,6 +2431,7 @@ The room also saw the older message `$old' while it was tracked."
 (defun neoment-events-test-fetched-edit (edit-content)
   "Return the message of a fetched event replaced by an edit with EDIT-CONTENT."
   (neoment-events--event-message-fields
+   "!r:s"
    `((type . "m.room.message") (event_id . "$orig") (sender . "@bob:s")
      (origin_server_ts . 5)
      (content . ((msgtype . "m.text") (body . "old")

@@ -20,7 +20,7 @@
          (setf (neoment-room-name room) "dev")
          (dolist (u '(("@me:s" . "Me") ("@alice:s" . "Alice") ("@bob:s" . "Bob")))
            (puthash (car u) t (neoment-room-members room))
-           (neoment-set-display-name (car u) (cdr u) 1))
+           (neoment-test-set-member-name "!r:s" (car u) (cdr u)))
          (neoment-test-with-http (lambda (_) '(:ok ((event_id . "$sent"))))
            ,@body)))))
 
@@ -111,10 +111,32 @@
 
 ;;;; 6.5 Payloads
 
+(ert-deftest neoment-compose-complete-by-room-name ()
+  (neoment-compose-test
+    (neoment-test-set-member-name "!r:s" "@alice:s" "Ally")
+    (neoment-test-set-member-name "!o:s" "@alice:s" "Alice" 5)
+    (with-temp-buffer
+      (neoment-compose-mode)
+      (setq neoment--room-id "!r:s")
+      (insert "@all")
+      (let* ((capf (neoment-compose-mention-capf))
+             (annotate (plist-get (nthcdr 3 capf) :annotation-function)))
+        (should (equal (all-completions "" (nth 2 capf)) '("@alice:s")))
+        (should (equal (funcall annotate "@alice:s") " Ally"))))))
+
+(ert-deftest neoment-compose-mention-uses-room-name ()
+  (neoment-compose-test
+    (neoment-test-set-member-name "!r:s" "@alice:s" "Ally")
+    (neoment-test-set-member-name "!o:s" "@alice:s" "Alice" 5)
+    (neoment-compose-send "!r:s" "hi @alice:s")
+    (let ((json (plist-get (car (last neoment-test--requests)) :json)))
+      (should (equal (alist-get 'formatted_body json)
+                     "hi <a href=\"https://matrix.to/#/@alice:s\">Ally</a>")))))
+
 (ert-deftest neoment-compose-payloads ()
   (neoment-compose-test
     ;; Known mention.
-    (let ((c (neoment-compose-message-content "hi @alice:s")))
+    (let ((c (neoment-compose-message-content "hi @alice:s" :room-id "!r:s")))
       (should (equal (alist-get 'msgtype c) "m.text"))
       (should (equal (alist-get 'body c) "hi @alice:s"))
       (should (equal (alist-get 'format c) "org.matrix.custom.html"))
@@ -122,7 +144,7 @@
                      "hi <a href=\"https://matrix.to/#/@alice:s\">Alice</a>"))
       (should (equal (alist-get 'm.mentions c) '((user_ids . ["@alice:s"])))))
     ;; Unknown mention.
-    (let ((c (neoment-compose-message-content "hi @stranger:s")))
+    (let ((c (neoment-compose-message-content "hi @stranger:s" :room-id "!r:s")))
       (should (equal (alist-get 'formatted_body c) "hi @stranger:s"))
       (should-not (alist-get 'm.mentions c)))
     ;; Reply.

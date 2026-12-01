@@ -145,7 +145,7 @@
       (neoment-room-add-space-child (neoment-get-room "!sp:s") "!r:s")
       (dolist (m '(("@me:s" . "Me") ("@bob:s" . "bob") ("@alice:s" . "Alice")))
         (puthash (car m) t (neoment-room-members room))
-        (neoment-set-display-name (car m) (cdr m) 1))
+        (neoment-test-set-member-name "!r:s" (car m) (cdr m)))
       (puthash "@noname:s" t (neoment-room-members room))
       (let* ((text (neoment-room-info-render "!r:s" :width 30))
              (lines (split-string (substring-no-properties text) "\n")))
@@ -187,6 +187,15 @@
     ;; Invited room: no direct status line.
     (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
     (should-not (string-search "Direct Message" (neoment-room-info-render "!i:s")))))
+
+;; The member list uses the names in the room (#35).
+(ert-deftest neoment-room-info-members-use-room-name ()
+  (neoment-space-test
+    (let ((room (neoment-get-room "!r:s")))
+      (puthash "@bob:s" t (neoment-room-members room))
+      (neoment-test-set-member-name "!r:s" "@bob:s" "Bob Here")
+      (neoment-test-set-member-name "!o:s" "@bob:s" "Bob There" 5)
+      (should (equal (neoment-room-info--members room) '(("@bob:s" . "Bob Here")))))))
 
 (ert-deftest neoment-room-info-actions ()
   (neoment-space-test

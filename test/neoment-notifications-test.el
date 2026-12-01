@@ -261,7 +261,7 @@ Each spec is (KIND RULE-ID ENABLED ACTIONS [CONDITIONS])."
            (neoment-notify--candidates (make-hash-table :test 'equal))
            (neoment-notify--last-notified (make-hash-table :test 'equal)))
        (let ((neoment-desktop-notifications-handler (lambda (title body) (push (list title body) sent))))
-         (neoment-set-display-name "@alice:s" "Alice" 1)
+         (neoment-test-set-member-name "!r:s" "@alice:s" "Alice")
          ,@body))))
 
 (defun neoment-notif-test-message (id sender content ts)
@@ -327,6 +327,16 @@ Each event is (ID BODY TS) for a message from Alice, or (redact ID TS)."
       (neoment-notif-test-sync room '("$2" "spam" 20) '(redact "$2" 30))
       (neoment-notify-room-counts-changed room 0 0 1 0)
       (should (equal sent '(("dev" "New notification")))))))
+
+;; The notification sender is the name in the room (#35).
+(ert-deftest neoment-notif-sender-room-name ()
+  (neoment-notif-decision-test
+    (neoment-test-set-member-name "!o:s" "@alice:s" "Alice Elsewhere" 5)
+    (neoment-notify-clear-candidates)
+    (setf (neoment-room-read-receipt room) '(:event-id "$x" :ts 1))
+    (neoment-notif-test-sync room '("$1" "hi" 10))
+    (neoment-notify-room-counts-changed room 0 0 1 0)
+    (should (equal sent '(("[dev] Alice" "hi"))))))
 
 (ert-deftest neoment-notif-decisions ()
   ;; Rising count with a candidate.

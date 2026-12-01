@@ -235,6 +235,7 @@ recent activity comes first."
 (defun neoment-rooms--user-line (now)
   "Return the user and sync status line at NOW (seconds)."
   (let* ((user (neoment-user-id))
+         ;; The user's own name is shown outside any room context.
          (name (if user (neoment-display-name user) "Unknown"))
          (presence (or (plist-get (neoment-get-presence user) :presence) "offline"))
          (icon (pcase presence ("online" "●") ("unavailable" "◐") (_ "○")))
@@ -270,7 +271,9 @@ recent activity comes first."
                                            (neoment-icon 'vertical_bar) " ")
                                    'face 'neoment-last-message-tree))
                  (sender (neoment-rooms--truncate
-                          (neoment-display-name (neoment-message-sender message)) 15))
+                          (neoment-display-name (neoment-message-sender message)
+                                                (neoment-room-id room))
+                          15))
                  (body (propertize content 'face 'neoment-last-message)))
             (pcase style
               ('message (list (concat tree body)))

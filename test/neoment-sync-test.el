@@ -250,6 +250,7 @@ instead of running."
 
 (ert-deftest neoment-sync-heroes-name ()
   (neoment-sync-test (lambda (_) 'pending)
+    ;; Heroes of a room without member names use the global profile names.
     (neoment-set-display-name "@alice:s" "Alice" 1)
     (neoment-set-display-name "@bob:s" "Bob" 1)
     (cl-flet ((name (summary)
@@ -284,7 +285,7 @@ instead of running."
     (let ((dialogs nil))
       (setf (neoment-client-sync-token neoment--client) "s1")
       (setf (neoment-room-name (neoment-get-room "!r:s")) "dev")
-      (neoment-set-display-name "@mod:s" "@mod:s" 1)
+      (neoment-test-set-member-name "!r:s" "@mod:s" "@mod:s")
       (let ((neoment-sync-acknowledge-function (lambda (text) (push text dialogs))))
         (neoment-sync-process (neoment-sync-test-leave "@mod:s")))
       (should-not (neoment-has-room "!r:s"))
@@ -311,6 +312,17 @@ instead of running."
     (neoment-sync-process (neoment-sync-test-leave "@mod:s"))
     (should-not (neoment-has-room "!r:s"))
     (should-not (neoment-has-invited-room "!r:s"))))
+
+;; The removal text uses the moderator's name in the left room (#35).
+(ert-deftest neoment-sync-left-room-message-room-name ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (let ((dialogs nil))
+      (setf (neoment-client-sync-token neoment--client) "s1")
+      (setf (neoment-room-name (neoment-get-room "!r:s")) "dev")
+      (neoment-test-set-member-name "!r:s" "@mod:s" "Moderator")
+      (let ((neoment-sync-acknowledge-function (lambda (text) (push text dialogs))))
+        (neoment-sync-process (neoment-sync-test-leave "@mod:s")))
+      (should (string-search "was removed from the room by Moderator" (car dialogs))))))
 
 (ert-deftest neoment-sync-account-data-and-presence ()
   (neoment-sync-test (lambda (_) 'pending)

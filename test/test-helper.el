@@ -70,6 +70,12 @@ unanswered.  Requests are recorded in `neoment-test--requests'."
                                 :user-id (or user-id "@me:s")
                                 :access-token "TOKEN")))
 
+(defun neoment-test-set-member-name (room-id user-id name &optional timestamp)
+  "Set NAME as the display name of USER-ID in the joined room ROOM-ID.
+The room is created when missing.  TIMESTAMP defaults to 1."
+  (neoment-room-set-member-name (neoment-get-room room-id) user-id name
+                                (or timestamp 1)))
+
 (defun neoment-test-event (type &rest props)
   "Build an event alist of TYPE from the plist PROPS.
 PROPS keys are :id, :sender, :ts, :content, :state-key, :unsigned."

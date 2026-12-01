@@ -91,10 +91,10 @@
                (puthash user-id (+ (float-time) neoment-events--profile-retry-delay)
                         neoment-events--profile-retry-at))
               (t
-               ;; Remember definite failures too, so the name is not fetched again.
-               (unless (neoment-has-display-name user-id)
-                 (puthash user-id (cons (and (stringp name) name) 0)
-                          (neoment-client-display-names client)))
+               ;; Remember definite failures too, so the name is not fetched
+               ;; again.  Only profile fetches write the global table.
+               (puthash user-id (cons (and (stringp name) name) 0)
+                        (neoment-client-display-names client))
                (when (stringp name)
                  (neoment-client-mark-room-changed nil)))))))))))
 
@@ -129,10 +129,11 @@ fallback \"* \" is not formatted content."
          (not (equal formatted "* "))
          formatted)))
 
-(defun neoment-events--event-message-fields (event)
-  "Return the message plist of the fields shown for EVENT."
+(defun neoment-events--event-message-fields (room-id event)
+  "Return the message plist of the fields shown for EVENT of ROOM-ID."
   (let ((replacement (neoment-events--get event 'unsigned 'm.relations 'm.replace)))
     (neoment-events-event-to-message
+     room-id
      (if (and replacement
               (neoment-events--new-content (alist-get 'content replacement))
               (not (neoment-events--redacted-p event))
@@ -175,7 +176,7 @@ Network errors, timeouts and other statuses may succeed later."
                (fetched nil))
            (when (and data (or (alist-get 'content data)
                                (neoment-events--redacted-p data)))
-             (setq fetched (neoment-events--event-message-fields data)))
+             (setq fetched (neoment-events--event-message-fields room-id data)))
            (cond
             (fetched
              (neoment-events--fill-message placeholder fetched)
@@ -244,7 +245,7 @@ waiting for its fetch is left alone."
        (message (neoment-events--fill-message quote message))
        ((null source) nil)
        ((equal (alist-get 'type source) "m.room.redaction")
-        (neoment-events--apply-redaction quote event-id source))
+        (neoment-events--apply-redaction room-id quote event-id source))
        (t
         (let ((new-content (neoment-events--new-content (alist-get 'content source)))
               (edit-data (neoment-message-edit-data quote))
@@ -325,19 +326,20 @@ unusable one."
   "Return non-nil when EVENT arrived redacted (`unsigned.redacted_because')."
   (and (neoment-events--get event 'unsigned 'redacted_because) t))
 
-(defun neoment-events--redaction-text (author redactor reason)
+(defun neoment-events--redaction-text (room-id author redactor reason)
   "Return the text for a message by AUTHOR redacted by REDACTOR for REASON.
 A nil REDACTOR counts as AUTHOR.  \" by <name>\" is added when REDACTOR
-is not AUTHOR, and \": REASON\" when REASON is a non-empty string."
+is not AUTHOR, with REDACTOR's name in ROOM-ID, and \": REASON\" when
+REASON is a non-empty string."
   (concat "[Redacted"
           (and redactor (not (equal redactor author))
-               (concat " by " (neoment-display-name redactor)))
+               (concat " by " (neoment-display-name redactor room-id)))
           (and (stringp reason) (not (string-empty-p reason))
                (concat ": " reason))
           "]"))
 
-(defun neoment-events-event-to-message (event)
-  "Convert the message EVENT into a `neoment-message'.
+(defun neoment-events-event-to-message (room-id event)
+  "Convert the message EVENT of ROOM-ID into a `neoment-message'.
 Replies are not resolved here."
   (let* ((content (alist-get 'content event))
          ;; An edit's `m.new_content' replaces the text entirely; the outer
@@ -355,6 +357,7 @@ Replies are not resolved here."
                                             'm.thread 'count)))
     (when redacted
       (setq body (neoment-events--redaction-text
+                  room-id
                   (alist-get 'sender event)
                   (alist-get 'sender redacted-because)
                   (neoment-events--get redacted-because 'content 'reason))
@@ -386,20 +389,10 @@ Replies are not resolved here."
    :age (neoment-events--get event 'unsigned 'age)
    :is-state t))
 
-(defun neoment-events--history-may-set-name-p (user-id timestamp)
-  "Return non-nil when a history name of USER-ID at TIMESTAMP may be stored.
-History may fill in an unknown name, or replace one from an older
-event.  A name stored with timestamp 0 came from `joined_members' or
-the profile and is current, so history never replaces it."
-  (let ((old (gethash user-id (neoment-client-display-names neoment--client))))
-    (or (null (car old))
-        (and (> (or (cdr old) 0) 0)
-             (>= (or timestamp 0) (cdr old))))))
-
-(defun neoment-events-member-message (event &optional is-history)
+(defun neoment-events-member-message (room-id event)
   "Return the membership state message of the `m.room.member' EVENT, or nil.
-When IS-HISTORY is non-nil, EVENT comes from paginated history and its
-display name never replaces a current one."
+Names are the display names in ROOM-ID.  Nothing is stored: the caller
+updates the room's names first."
   (let* ((content (alist-get 'content event))
          (membership (alist-get 'membership content))
          (prev (neoment-events--get event 'unsigned 'prev_content))
@@ -407,7 +400,7 @@ display name never replaces a current one."
          (sender (alist-get 'sender event))
          (target (alist-get 'state_key event))
          (by-other (not (equal sender target)))
-         (s (neoment-display-name sender))
+         (s (neoment-display-name sender room-id))
          (action
           (pcase membership
             ("join"
@@ -450,14 +443,24 @@ display name never replaces a current one."
                  "is re-knocking on the room"
                "is knocking on the room")))))
     (when action
-      (when (and (stringp (alist-get 'displayname content))
-                 (or (not is-history)
-                     (neoment-events--history-may-set-name-p
-                      target (alist-get 'origin_server_ts event))))
-        (neoment-set-display-name target (alist-get 'displayname content)
-                                  (or (alist-get 'origin_server_ts event) 0)))
       (neoment-events--state-message
-       event (format "Membership: %s %s" (neoment-display-name target) action)))))
+       event (format "Membership: %s %s"
+                     (neoment-display-name target room-id) action)))))
+
+(defun neoment-events--store-member-name (room event is-history)
+  "Update ROOM's display name of the target of the `m.room.member' EVENT.
+Only `join' and `invite' carry the target's name: a string `displayname'
+sets it, anything else clears it.  When IS-HISTORY is non-nil, the name
+never replaces a current one."
+  (let ((target (alist-get 'state_key event))
+        (content (alist-get 'content event))
+        (ts (or (alist-get 'origin_server_ts event) 0)))
+    (when (and (stringp target)
+               (member (alist-get 'membership content) '("join" "invite"))
+               (or (not is-history)
+                   (neoment-room-history-may-set-member-name-p room target ts)))
+      (neoment-room-set-member-name room target (alist-get 'displayname content)
+                                    ts))))
 
 ;;;; Pending events
 
@@ -600,7 +603,7 @@ yet, so history never increments a server count."
           (neoment-events--refresh-reply room target-id)
           t))))
      (t
-      (let* ((message (neoment-events-event-to-message event))
+      (let* ((message (neoment-events-event-to-message (neoment-room-id room) event))
              (in-reply-to (neoment-events--get relates 'm.in_reply_to 'event_id)))
         (when (and in-reply-to
                    (not (eq (alist-get 'is_falling_back relates) t)))
@@ -636,9 +639,10 @@ yet, so history never increments a server count."
               (neoment-room-set-unread-activity room event-ts id age))))
         t)))))
 
-(defun neoment-events--apply-redaction (message redacts event)
-  "Replace MESSAGE, the message REDACTS, by the text of redaction EVENT."
+(defun neoment-events--apply-redaction (room-id message redacts event)
+  "Replace MESSAGE (REDACTS in ROOM-ID) by the text of redaction EVENT."
   (let ((text (neoment-events--redaction-text
+               room-id
                (neoment-message-sender message)
                (alist-get 'sender event)
                (neoment-events--get event 'content 'reason))))
@@ -656,7 +660,7 @@ yet, so history never increments a server count."
 Return the message, or nil when ROOM does not store it."
   (let ((message (neoment-room-get-message room redacts)))
     (when message
-      (neoment-events--apply-redaction message redacts event))
+      (neoment-events--apply-redaction (neoment-room-id room) message redacts event))
     message))
 
 (defun neoment-events--handle-redaction (room event)
@@ -786,7 +790,8 @@ still added, but the aliases of ROOM are left unchanged.  The explicit
 name of ROOM is never changed: the display name derives the alias."
   (let* ((content (alist-get 'content event))
          (aliases (neoment-events--aliases content))
-         (sender (neoment-display-name (alist-get 'sender event))))
+         (sender (neoment-display-name (alist-get 'sender event)
+                                      (neoment-room-id room))))
     (unless is-history
       (setf (neoment-room-aliases room) aliases))
     (neoment-room-add-message
@@ -852,7 +857,8 @@ when the room changed in a way that needs a re-render."
                        :replacement-room (alist-get 'replacement_room content))))
          t)
         ("m.room.member"
-         (let ((message (neoment-events-member-message event is-history))
+         (neoment-events--store-member-name room event is-history)
+         (let ((message (neoment-events-member-message (neoment-room-id room) event))
                (membership (alist-get 'membership content))
                (target (alist-get 'state_key event)))
            (unless is-history

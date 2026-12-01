@@ -35,7 +35,7 @@ HTTP requests are answered by `neoment-actions-test--http'."
            (puthash "@me:s" t (neoment-room-members room))
            (neoment-room-set-tracked room t)
            (dolist (u '(("@alice:s" . "Alice") ("@bob:s" . "Bob") ("@me:s" . "Me")))
-             (neoment-set-display-name (car u) (cdr u) 1))
+             (neoment-test-set-member-name "!r:s" (car u) (cdr u)))
            (neoment-test-with-http (lambda (args) (funcall neoment-actions-test--http args))
              (save-window-excursion
                (let ((buffer (generate-new-buffer "neoment-actions-test")))

@@ -28,7 +28,7 @@
            (neoment-room-set-tracked room t)
            (dolist (u '(("@alice:s" . "Alice") ("@bob:s" . "Bob") ("@carol:s" . "Carol")
                         ("@dave:s" . "Dave") ("@me:s" . "Me")))
-             (neoment-set-display-name (car u) (cdr u) 1))
+             (neoment-test-set-member-name "!r:s" (car u) (cdr u)))
            (neoment-test-with-http (lambda (_) 'pending)
              ,@body))))))
 
@@ -139,7 +139,7 @@
 
 (ert-deftest neoment-room-render-name-rules ()
   (neoment-room-test
-    (neoment-set-display-name "@long:s" "ABCDEFGHIJKLMNOPQRSTUVWXY" 1)
+    (neoment-test-set-member-name "!r:s" "@long:s" "ABCDEFGHIJKLMNOPQRSTUVWXY")
     (neoment-room-test-msg room "$1" "@long:s" "x" (neoment-room-test-ts 9 0 0))
     (neoment-room-test-msg room "$2" "@alice:s" "hi" (neoment-room-test-ts 9 12 44))
     (let ((lines (neoment-room-test-displayed "!r:s")))
@@ -151,9 +151,9 @@
 
 (ert-deftest neoment-room-header-margin ()
   (neoment-room-test
-    (neoment-set-display-name "@long:s" "ABCDEFGHIJKLMNOPQRSTUVWXY" 1)
-    (neoment-set-display-name "@heart:s" (apply #'concat (make-list 20 "❤️")) 1)
-    (neoment-set-display-name "@wide:s" (make-string 20 ?Ａ) 1)
+    (neoment-test-set-member-name "!r:s" "@long:s" "ABCDEFGHIJKLMNOPQRSTUVWXY")
+    (neoment-test-set-member-name "!r:s" "@heart:s" (apply #'concat (make-list 20 "❤️")))
+    (neoment-test-set-member-name "!r:s" "@wide:s" (make-string 20 ?Ａ))
     (let ((msg (lambda (sender &rest props)
                  (apply #'neoment-message--create :id "$h" :sender sender :content "x"
                         :timestamp (neoment-room-test-ts 9 12 44) props))))
@@ -979,7 +979,7 @@ That is its margin string, then its text without invisible characters."
           (should (zerop (hash-table-count (neoment-room-messages room))))
           (should (seq-find (lambda (u) (string-suffix-p "/messages" u)) (neoment-test-request-urls)))
           (should (neoment-room-is-member-p "!r:s" "@new:s"))
-          (should (equal (neoment-display-name "@new:s") "Newbie"))
+          (should (equal (neoment-display-name "@new:s" "!r:s") "Newbie"))
           (should (eq (neoment-room-open "!r:s") buffer))))
       (neoment-room-test-msg room "$2" "@alice:s" "a" 2)
       (neoment-room-test-msg room "$3" "@alice:s" "b" 3)
@@ -998,7 +998,7 @@ That is its margin string, then its text without invisible characters."
                                     :state-key "@new:s"
                                     :content '((membership . "join") (displayname . "Oldie"))))
      t)
-    (should (equal (neoment-display-name "@new:s") "Newbie"))))
+    (should (equal (neoment-display-name "@new:s" "!r:s") "Newbie"))))
 
 (ert-deftest neoment-room-sync-replaces-fetched-member-name ()
   (neoment-room-test
@@ -1008,7 +1008,31 @@ That is its margin string, then its text without invisible characters."
     (neoment-events-handle
      room (neoment-test-event "m.room.member" :ts 100 :sender "@new:s" :state-key "@new:s"
                               :content '((membership . "join") (displayname . "Renamed"))))
-    (should (equal (neoment-display-name "@new:s") "Renamed"))))
+    (should (equal (neoment-display-name "@new:s" "!r:s") "Renamed"))))
+
+;; joined_members is current for the room: it replaces a history name (#35).
+(ert-deftest neoment-room-joined-members-replaces-history-name ()
+  (neoment-room-test
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.member" :ts 100 :sender "@bob:s"
+                                    :state-key "@bob:s"
+                                    :content '((membership . "join") (displayname . "Bob1"))))
+     t)
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob1"))
+    (neoment-test-with-http
+        (lambda (_) '(:ok ((joined (@bob:s (display_name . "Bob2"))))))
+      (neoment-room--fetch-members "!r:s"))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "Bob2"))))
+
+;; The timeline margin uses the sender's name in the room (#35).
+(ert-deftest neoment-room-timeline-uses-room-name ()
+  (neoment-room-test
+    (neoment-test-set-member-name "!r:s" "@bob:s" "Bob A")
+    (neoment-test-set-member-name "!b:s" "@bob:s" "Bob B" 5)
+    (neoment-room-test-msg room "$1" "@bob:s" "hi" (neoment-room-test-ts 9 0 0))
+    (let ((lines (neoment-room-test-displayed "!r:s")))
+      (should (seq-find (lambda (l) (string-search "Bob A hi" l)) lines))
+      (should-not (seq-find (lambda (l) (string-search "Bob B" l)) lines)))))
 
 (ert-deftest neoment-room-open-same-display-name ()
   (neoment-room-test

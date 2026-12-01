@@ -2059,6 +2059,66 @@ The room also saw the older message `$old' while it was tracked."
     (should (equal (neoment-message-reactions (neoment-room-get-message room "$old"))
                    '(("👍" ("$re" . "@bob:s")))))))
 
+;; Issue #37: untracked rooms remember recent event ids.
+(ert-deftest neoment-client-recent-event-ids ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (neoment-room-remember-event-id room "$a")
+    (should (neoment-room-seen-event-id-p room "$a"))
+    (should-not (neoment-room-seen-event-id-p room "$b"))
+    (dotimes (i neoment-room-recent-event-ids-capacity)
+      (neoment-room-remember-event-id room (format "$n%d" i)))
+    (should-not (neoment-room-seen-event-id-p room "$a"))
+    (should (neoment-room-seen-event-id-p room "$n0"))
+    (should (= (hash-table-count (car (neoment-room-recent-event-ids room)))
+               neoment-room-recent-event-ids-capacity))
+    (should (= (ring-length (cdr (neoment-room-recent-event-ids room)))
+               neoment-room-recent-event-ids-capacity))
+    (neoment-room-forget-event-ids room)
+    (should-not (neoment-room-seen-event-id-p room "$n0"))
+    (should (zerop (hash-table-count (car (neoment-room-recent-event-ids room)))))))
+
+(ert-deftest neoment-client-set-tracked-forgets-event-ids ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (neoment-room-remember-event-id room "$a")
+    (neoment-room-set-tracked room t)
+    (should-not (neoment-room-seen-event-id-p room "$a"))
+    (neoment-room-remember-event-id room "$b")
+    (neoment-room-set-tracked room nil)
+    (should-not (neoment-room-seen-event-id-p room "$b"))))
+
+(ert-deftest neoment-events-untracked-duplicate-reaction ()
+  (neoment-events-test-untracked
+    (should (neoment-events-handle-multiple
+             room (list (neoment-events-test-reaction "$r" "$last" "👍" 10))))
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-events-test-reaction "$r" "$last" "👍" 10))))
+    (should (equal (neoment-message-reactions (neoment-room-get-message room "$last"))
+                   '(("👍" ("$r" . "@bob:s")))))))
+
+(ert-deftest neoment-events-untracked-open-does-not-ignore-history ()
+  (neoment-events-test-untracked
+    (should (neoment-events-handle-multiple
+             room (list (neoment-events-test-text "new" :id "$e" :ts 5))))
+    (neoment-room-set-tracked room t)
+    (should (neoment-events-handle-multiple
+             room (list (neoment-events-test-text "new" :id "$e" :ts 5))
+             t))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$e"))
+                   "new"))))
+
+(ert-deftest neoment-events-reaction-redelivered-after-close ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "last" :id "$last" :ts 2)
+                (neoment-events-test-reaction "$r" "$last" "👍" 10)))
+    (neoment-room-set-tracked room nil)
+    (should-not (neoment-events-handle
+                 room (neoment-events-test-reaction "$r" "$last" "👍" 10)))
+    (should (equal (neoment-message-reactions (neoment-room-get-message room "$last"))
+                   '(("👍" ("$r" . "@bob:s")))))))
+
 (ert-deftest neoment-client-add-message-keys-by-effective-id ()
   (neoment-events-test
     (neoment-room-set-tracked room nil)

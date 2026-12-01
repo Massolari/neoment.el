@@ -25,11 +25,22 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'ring)
 (require 'seq)
 (require 'subr-x)
 
 (defconst neoment-default-device-id "emacs-matrix-client"
   "Device id used when the server does not assign one.")
+
+(defconst neoment-room-recent-event-ids-capacity 256
+  "How many recent event ids an untracked room remembers.")
+
+(defun neoment-room--make-recent-event-ids ()
+  "Return an empty set of recent event ids.
+The set is a cons (TABLE . RING): TABLE holds the ids and RING their
+insertion order, oldest first."
+  (cons (make-hash-table :test 'equal)
+        (make-ring neoment-room-recent-event-ids-capacity)))
 
 ;;;; Structures
 
@@ -67,7 +78,9 @@
   read-receipt                          ; plist (:event-id :ts :event-ts :is-local)
   avatar-url is-tracked
   summary                               ; plist (:heroes :joined :invited)
-  (sender-faces (make-hash-table :test 'equal)))
+  (sender-faces (make-hash-table :test 'equal))
+  ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
+  (recent-event-ids (neoment-room--make-recent-event-ids)))
 
 (cl-defstruct (neoment-invited-room (:constructor neoment-invited-room--create)
                                     (:copier nil))
@@ -236,8 +249,30 @@ An untracked room only keeps its newest non-state message."
           (puthash (neoment-message-effective-id message) message messages)))))
     message))
 
+(defun neoment-room-seen-event-id-p (room id)
+  "Return non-nil when ROOM remembers the recent event id ID."
+  (gethash id (car (neoment-room-recent-event-ids room))))
+
+(defun neoment-room-remember-event-id (room id)
+  "Remember the event id ID in ROOM, forgetting the oldest id at capacity."
+  (let* ((set (neoment-room-recent-event-ids room))
+         (table (car set))
+         (order (cdr set)))
+    (unless (gethash id table)
+      (when (>= (ring-length order) (ring-size order))
+        (remhash (ring-remove order) table))
+      (ring-insert order id)
+      (puthash id t table))
+    id))
+
+(defun neoment-room-forget-event-ids (room)
+  "Forget every recent event id remembered by ROOM."
+  (setf (neoment-room-recent-event-ids room)
+        (neoment-room--make-recent-event-ids)))
+
 (defun neoment-room-set-tracked (room tracked)
   "Set whether ROOM is TRACKED (open in a buffer)."
+  (neoment-room-forget-event-ids room)
   (if tracked
       (clrhash (neoment-room-messages room))
     (let ((last (neoment-room-last-message room)))

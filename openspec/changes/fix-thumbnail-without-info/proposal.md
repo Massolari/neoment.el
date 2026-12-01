@@ -7,8 +7,8 @@ Video and location messages lose their inline thumbnail when the sender sets `in
 ## What Changes
 
 - A video or location message gets a thumbnail whenever `info.thumbnail_url` is an mxc URI, with or without `info.thumbnail_info`.
-- Width, height and mimetype of the thumbnail are read from `info.thumbnail_info` only when it is a JSON object, and only when they have the expected type (number, number, string); otherwise they are left out (nil). The inline image then falls back to the window-based size limits it already uses for images of unknown size.
-- A malformed `thumbnail_info` (not an object, or with non-numeric `w`/`h`) no longer reaches the image-sizing code, where a non-number would signal an error.
+- Width, height and mimetype of the thumbnail are read from `info.thumbnail_info` only when it is a JSON object, and only when they have the expected type (positive integer, positive integer, string). An `info` that is not an object gives no thumbnail; otherwise they are left out (nil). The inline image then falls back to the window-based size limits it already uses for images of unknown size.
+- A malformed `thumbnail_info` (not an object, or with `w`/`h` that are not positive integers), or an `info` that is not an object, no longer reaches the image-sizing code, where a non-number would signal an error.
 
 ## Capabilities
 

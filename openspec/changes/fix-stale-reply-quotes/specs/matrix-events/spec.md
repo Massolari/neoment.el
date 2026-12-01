@@ -17,6 +17,18 @@ A reply's quote SHALL show the replied message's current version. When a receive
 - **WHEN** `$orig` is known only through the fetched quote, `@bob:s` edits it to `new`, and `@alice:s` then redacts it
 - **THEN** the quote first shows `new`, then shows `[Redacted by @alice:s]`, and a later edit does not change it
 
+#### Scenario: Redacting the edit shown by a quote of an unloaded message
+- **WHEN** `$orig` with content `question` is known only through the fetched quote, `@bob:s` edits it to `new` with `$e`, and a redaction of `$e` arrives, in a tracked or an untracked room
+- **THEN** the quote shows `question` again and keeps the id `$orig`, and the room is marked as changed
+
+#### Scenario: Redacting another edit does not change the quote
+- **WHEN** the quote of an unloaded `$orig` shows the edit `$e` and a redaction of another edit of `$orig` arrives
+- **THEN** the quote still shows the content of `$e`
+
+#### Scenario: Quote filled from the room follows its edit after the room drops it
+- **WHEN** the quote of `$orig` was filled from the room's `$orig` showing the edit `$e2`, the room is untracked and no longer keeps `$orig`, and a redaction of `$e2` arrives
+- **THEN** the quote shows the original content of `$orig`
+
 #### Scenario: Invalid edit does not change the quote
 - **WHEN** `$reply` quotes `$orig` from `@bob:s` and `@mallory:s` sends an edit of `$orig`
 - **THEN** the quote still shows the original content
@@ -29,8 +41,19 @@ When the replied message is added to the room after a reply quoted it, including
 - **THEN** the quote shows the redaction text of `$orig` and is marked `was_redacted`
 
 #### Scenario: History delivers the replied message with a bundled edit
-- **WHEN** `$reply` quotes `$orig` with content `question`, and history then delivers `$orig` from `@bob:s` with a bundled `m.replace` from `@bob:s` whose new body is `new`
-- **THEN** the quote shows `new`
+- **WHEN** `$reply` quotes `$orig` with content `question`, the buffer is closed and opened again, and history then delivers `$orig` from `@bob:s` with a bundled `m.replace` `$e` from `@bob:s` whose new body is `new`
+- **THEN** the quote shows `new`, and after the buffer is closed again, a redaction of `$e` makes it show `question`
+
+### Requirement: A loaded message fills a pending quote
+A quote still waiting for its fetch, or whose fetch failed, SHALL be filled from the replied message when the room stores it, and SHALL no longer be marked as failed. A fetch answered after that SHALL NOT change the quote.
+
+#### Scenario: A quote whose fetch failed is filled when the message loads
+- **WHEN** the fetch of `$orig` for the quote in `$reply` failed transiently, and `$orig` from `@bob:s` with content `question` is then added to the room
+- **THEN** the quote shows `question` from `@bob:s`, is no longer a placeholder, and is no longer marked as failed
+
+#### Scenario: A late fetch does not override the loaded message
+- **WHEN** the fetch of `$orig` is still in flight, `$orig` is loaded with the applied edit `new`, and the fetch then answers with content `question`
+- **THEN** the quote still shows `new`
 
 ### Requirement: Untracked rooms still update reply quotes
 In an untracked room, an edit or redaction that is dropped because its target is not kept SHALL still update every reply quote of that target (see Reply quotes follow edits and redactions). Nothing SHALL be added to `pending_events`. The room SHALL be marked as changed only when a quote changed. This refines Untracked rooms keep no pending events.

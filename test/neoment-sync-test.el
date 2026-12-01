@@ -248,6 +248,43 @@ instead of running."
       ""))
     (should (equal (neoment-room-topic (neoment-has-room "!r:s")) "Hello"))))
 
+(defun neoment-sync-test-state-texts (room)
+  "Return the contents of the state messages of ROOM."
+  (mapcar #'neoment-message-content
+          (seq-filter #'neoment-message-is-state
+                      (hash-table-values (neoment-room-messages room)))))
+
+(ert-deftest neoment-sync-state-block-join-adds-no-message ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (let ((room (neoment-get-room "!r:s")))
+      (neoment-room-set-tracked room t)
+      (neoment-sync-process
+       (neoment-sync-test-state-sync
+        "{\"type\":\"m.room.member\",\"event_id\":\"$m1\",\"sender\":\"@bob:s\",
+          \"state_key\":\"@bob:s\",\"origin_server_ts\":100,
+          \"content\":{\"membership\":\"join\"}}"
+        "{\"type\":\"m.room.message\",\"event_id\":\"$t1\",\"sender\":\"@bob:s\",
+          \"origin_server_ts\":2000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"hi\"}}"))
+      (should (gethash "@bob:s" (neoment-room-members room)))
+      (should (neoment-room-get-message room "$t1"))
+      (should-not (neoment-room-get-message room "$m1"))
+      (should-not (seq-find (lambda (text) (string-prefix-p "Membership:" text))
+                            (neoment-sync-test-state-texts room))))))
+
+(ert-deftest neoment-sync-only-timeline-adds-state-messages ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-set-display-name "@a:s" "Alice" 1)
+    (let ((room (neoment-get-room "!r:s")))
+      (neoment-room-set-tracked room t)
+      (neoment-sync-process
+       (neoment-sync-test-state-sync
+        "{\"type\":\"m.room.name\",\"event_id\":\"$n1\",\"sender\":\"@a:s\",
+          \"state_key\":\"\",\"origin_server_ts\":100,\"content\":{\"name\":\"Old\"}}"
+        "{\"type\":\"m.room.name\",\"event_id\":\"$n2\",\"sender\":\"@a:s\",
+          \"state_key\":\"\",\"origin_server_ts\":2000,\"content\":{\"name\":\"New\"}}"))
+      (should (equal (neoment-sync-test-state-texts room)
+                     '("Alice set the room name to New"))))))
+
 (ert-deftest neoment-sync-heroes-name ()
   (neoment-sync-test (lambda (_) 'pending)
     (neoment-set-display-name "@alice:s" "Alice" 1)

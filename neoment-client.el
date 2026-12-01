@@ -67,6 +67,7 @@ insertion order, oldest first."
   (members (make-hash-table :test 'equal))
   (events (make-hash-table :test 'equal))
   (pending-events (make-hash-table :test 'equal))
+  (state-ids (make-hash-table :test 'equal)) ; ids seen only in state blocks
   (messages (make-hash-table :test 'equal))
   prev-batch                            ; nil, a token string, or `end'
   last-activity                         ; plist (:timestamp :event-id :age)
@@ -301,6 +302,7 @@ when delivered again after the room stops being tracked."
                  (neoment-room-messages room))))
     (clrhash (neoment-room-events room))
     (clrhash (neoment-room-pending-events room))
+    (clrhash (neoment-room-state-ids room))
     (setf (neoment-room-prev-batch room) nil))
   (setf (neoment-room-is-tracked room) tracked)
   room)

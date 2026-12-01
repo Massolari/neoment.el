@@ -123,7 +123,7 @@ When a room has no explicit name and no alias, the client SHALL name it from `su
 - **THEN** the stored presence for `@bob:s` is `unavailable`
 
 ### Requirement: Timeline state wins over the state block
-A joined room's `state.events` describes the room before its `timeline.events`. When both carry the same state (same type and state key), the value from `timeline.events` SHALL be the room's current state. State only present in `state.events` SHALL still apply.
+A joined room's `state.events` describes the room before its `timeline.events`. When both carry the same state (same type and state key), the value from `timeline.events` SHALL be the room's current state. State only present in `state.events` SHALL still apply. Events in `state.events` MUST NOT add timeline state messages; only `timeline.events` does.
 
 #### Scenario: Room renamed inside a limited timeline
 - **WHEN** a limited sync for a joined room has `m.room.name` `Old` (ts 100) in `state.events` and `m.room.name` `New` (ts 2000) in `timeline.events`
@@ -136,6 +136,10 @@ A joined room's `state.events` describes the room before its `timeline.events`. 
 #### Scenario: State block alone still applies
 - **WHEN** a sync has `m.room.topic` `Hello` in `state.events` and no topic event in `timeline.events`
 - **THEN** the room's topic is `Hello`
+
+#### Scenario: Only the timeline adds state messages
+- **WHEN** a limited sync for a tracked room has `m.room.name` `Old` (ts 100) in `state.events` and `m.room.name` `New` (ts 2000) from Alice in `timeline.events`
+- **THEN** the timeline has `Alice set the room name to New` and no message for `Old`
 
 ### Requirement: Invited room display name
 An invited room's display name SHALL be its name, otherwise its alias, otherwise its other members' names, otherwise `Empty room`. The result MUST NOT depend on the order in which the stripped state events arrive.

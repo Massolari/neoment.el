@@ -1824,6 +1824,110 @@ the reply relation."
        room (neoment-events-test-edit "$e" "$orig" "hacked" 20 "@mallory:s"))
       (should (equal (neoment-message-content quote) "question")))))
 
+;;;; Issue #46: stale reply quotes
+
+(defmacro neoment-events-test-changed (&rest body)
+  "Run BODY recording the ids of changed rooms in `changed', newest first."
+  (declare (indent 0))
+  `(let* ((changed nil)
+          (neoment-client-room-changed-functions
+           (list (lambda (id) (push id changed)))))
+     ,@body))
+
+(ert-deftest neoment-events-reply-quote-untracked-redaction ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-room-set-tracked room nil)
+      (neoment-events-test-changed
+        (neoment-events-handle
+         room (neoment-test-event "m.room.redaction" :id "$x" :ts 20
+                                  :content '((redacts . "$orig") (reason . "spam"))))
+        (should (equal (neoment-message-content quote) "[Redacted by @alice:s: spam]"))
+        (should (neoment-message-was-redacted quote))
+        (should (zerop (hash-table-count (neoment-room-pending-events room))))
+        (should (member "!r:s" changed))))))
+
+(ert-deftest neoment-events-reply-quote-untracked-redacts-kept-message ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-room-set-tracked room nil)
+      ;; The room now keeps $orig, newer than $reply, as its last message.
+      (neoment-events-handle
+       room (neoment-events-test-text "question" :id "$orig" :ts 15 :sender "@bob:s"))
+      (should (equal (hash-table-keys (neoment-room-messages room)) '("$orig")))
+      (should (neoment-events-test-redact room "$orig" 20))
+      (should (neoment-message-was-redacted (neoment-room-get-message room "$orig")))
+      (should (neoment-message-was-redacted quote))
+      (should (equal (neoment-message-content quote) "[Redacted by @alice:s]")))))
+
+
+(ert-deftest neoment-events-reply-quote-untracked-redacted-edit ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    ;; $reply is older than $h, so the room keeps $h as its last message.
+    (let ((pending nil))
+      (neoment-test-with-http (lambda (args) (push args pending) 'pending)
+        (neoment-events-handle
+         room (neoment-events-test-text
+               "answer" :id "$reply" :ts 3
+               :extra '((m.relates_to . ((m.in_reply_to . ((event_id . "$h"))))))))
+        (funcall (plist-get (seq-find (lambda (r) (string-search "/event/" (plist-get r :url)))
+                                      pending)
+                            :callback)
+                 '(:ok ((type . "m.room.message") (event_id . "$h") (sender . "@bob:s")
+                        (origin_server_ts . 5)
+                        (content . ((msgtype . "m.text") (body . "hello"))))))))
+    (let ((quote (gethash "!r:s $h" neoment-events--reply-cache)))
+      (setq quote (plist-get quote :message))
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-text "hello" :id "$h" :ts 5 :sender "@bob:s")
+                  (neoment-events-test-edit "$he" "$h" "hi" 10 "@bob:s")))
+      (should (equal (hash-table-keys (neoment-room-messages room)) '("$h")))
+      (should (equal (neoment-message-content quote) "hi"))
+      (neoment-events-test-changed
+        (should (neoment-events-test-redact room "$he" 11))
+        (should (equal (neoment-message-content (neoment-room-get-message room "$h"))
+                       "hello"))
+        (should (equal (neoment-message-content quote) "hello"))
+        (should (zerop (hash-table-count (neoment-room-pending-events room))))
+        (should (member "!r:s" changed))))))
+
+(ert-deftest neoment-events-reply-quote-reopen-redacted ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-room-set-tracked room nil)
+      (neoment-room-set-tracked room t)
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event
+                   "m.room.message" :id "$orig" :ts 5 :sender "@bob:s"
+                   :unsigned '((redacted_because
+                                . ((type . "m.room.redaction") (sender . "@alice:s")
+                                   (content . ((redacts . "$orig"))))))))
+       t)
+      (should (neoment-message-was-redacted quote))
+      (should (equal (neoment-message-content quote)
+                     (neoment-message-content (neoment-room-get-message room "$orig"))))
+      (should-not (equal (neoment-message-content quote) "question")))))
+
+(ert-deftest neoment-events-reply-quote-bundled-edit ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-text
+                   "question" :id "$orig" :ts 5 :sender "@bob:s"
+                   :unsigned `((m.relations
+                                . ((m.replace
+                                    . ,(neoment-events-test-edit
+                                        "$e" "$orig" "new" 6 "@bob:s")))))))
+       t)
+      (should (equal (neoment-message-content quote) "new"))
+      (should (equal (neoment-message-id quote) "$orig")))))
+
+
 (ert-deftest neoment-events-display-name-fetch ()
   (let ((neoment--client nil) (requests 0) (changed nil))
     (neoment-test-new-client)

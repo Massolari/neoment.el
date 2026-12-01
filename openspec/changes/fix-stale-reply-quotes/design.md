@@ -26,7 +26,7 @@ Two paths leave the quote stale (see proposal.md, Why). Both were reproduced wit
 ## Decisions
 
 ### 1. Untracked redaction calls `refresh-reply` with the redaction event
-In the untracked `(null target)` branch of `neoment-events--handle-redaction`, call `(neoment-events--refresh-reply room redacts event)` before deciding whether the kept message is affected. This mirrors the tracked branch and the edit path, which already do it in untracked rooms.
+In the untracked `(null target)` branch of `neoment-events--handle-redaction`, call `(neoment-events--refresh-reply room redacts event)` after the kept message has been handled. Calling it first would refill the quote from the kept message before it is redacted, when the kept message is the target. This mirrors the tracked branch and the edit path, which already do it in untracked rooms.
 
 `refresh-reply` marks the room changed only when a quote exists. The handler's own return value stays as it is: nil when only a quote changed. This matches the edit path and the existing scenario "Untracked room drops relations…", which has no quote and so still does not mark the room.
 

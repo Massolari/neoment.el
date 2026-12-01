@@ -623,6 +623,9 @@ yet, so history never increments a server count."
         (when-let* ((replace (neoment-events--get event 'unsigned 'm.relations
                                                   'm.replace)))
           (neoment-events-handle room replace is-history))
+        ;; A quote cached before the message was (re)loaded, for example
+        ;; before its buffer was reopened, shows its current version.
+        (neoment-events--refresh-reply room (alist-get 'event_id event))
         ;; A message redacted before it arrived is not new activity.
         (unless (neoment-message-was-redacted message)
           (let ((id (alist-get 'event_id event))
@@ -675,16 +678,25 @@ Return the message, or nil when ROOM does not store it."
      ;; An untracked room keeps no raw events, only its last message:
      ;; redact that message when it is the target, or drop it when the
      ;; target is its applied edit, as a tracked room does.  The target
-     ;; cannot arrive later, so nothing is kept pending.
+     ;; cannot arrive later, so nothing is kept pending.  Reply quotes
+     ;; of the target still follow the redaction, refreshed after the
+     ;; kept message so that a loaded message is already redacted.
      ((null target)
-      (let ((message (neoment-room-find-message room redacts)))
-        (cond
-         ((or (null message) (neoment-message-was-redacted message)) nil)
-         ((equal (neoment-message-effective-id message) redacts)
-          (neoment-events--redact-message room redacts event)
-          t)
-         (t
-          (neoment-events--revert-edit room message redacts)))))
+      (let* ((message (neoment-room-find-message room redacts))
+             (changed
+              (cond
+               ((or (null message) (neoment-message-was-redacted message)) nil)
+               ((equal (neoment-message-effective-id message) redacts)
+                (neoment-events--redact-message room redacts event)
+                t)
+               ;; REDACTS is the applied edit, not the quote's cache
+               ;; key: refresh the quote from the reverted message.
+               ((neoment-events--revert-edit room message redacts)
+                (neoment-events--refresh-reply
+                 room (neoment-message-effective-id message))
+                t))))
+        (neoment-events--refresh-reply room redacts event)
+        changed))
      ((null (alist-get 'content target)) nil)
      ((member (alist-get 'type target) '("m.room.message" "m.sticker"))
       (let ((relates (neoment-events--get target 'content 'm.relates_to))

@@ -2,34 +2,38 @@
 
 ## Context
 
-Edits reach a message through three paths in `neoment-events.el`, all ending in a copy of the same field updates:
+Edits reach a message through three paths in `neoment-events.el`:
 
-- `neoment-events--apply-edit`: live, pending and embedded edits, and the edit re-applied by `neoment-events--revert-edit`. It sets the attachment (only when `m.new_content` has a usable one), body and formatted body itself.
-- `neoment-events--apply-new-content`: the same three fields, used by `neoment-events--refresh-reply` for an unloaded quote. A loaded quote is refreshed by `neoment-events--fill-message`, which already copies `mentions` from the room's message.
-- `neoment-events-event-to-message` on a replacement event, used by `neoment-events--event-message-fields` for a fetched replied event with a valid bundled `m.replace`. It overrides body and formatted body from `m.new_content`, but reads `m.mentions` and the attachment from the top-level (fallback) content.
+- `neoment-events--apply-edit`: live, pending and embedded edits, and the edit re-applied by `neoment-events--revert-edit`. It records the `original` plist on the first edit, then calls `neoment-events--apply-new-content` and sets `edit_data` and the id.
+- `neoment-events--apply-new-content`: the single writer of the edited fields. It sets the attachment (only when `m.new_content` has a usable one), body, and formatted body (`neoment-events--formatted-body`). `neoment-events--refresh-reply` also calls it for an unloaded quote. A loaded quote is refreshed by `neoment-events--fill-message`, which already copies `mentions` from the room's message.
+- `neoment-events-event-to-message` on a replacement event, used by `neoment-events--event-message-fields` for a fetched replied event with a valid bundled `m.replace`. It takes body and formatted body from `m.new_content`, but reads `m.mentions` from the top-level (fallback) content, and the attachment from the top-level content with the top-level `msgtype`.
 
-None of them touch `mentions`, and the `original` plist kept by the first edit has no `:mentions`. See proposal.md for the user-facing gap.
+None of the edit paths touch `mentions`, and the `original` plist has no `:mentions`. See proposal.md for the user-facing gap.
+
+Since this change was first proposed, main made `apply-edit` delegate to `apply-new-content` and moved the formatted-body rule into `neoment-events--formatted-body` (#29, "Share edit content checks between live and fetched paths"). The refactor this design used to plan is therefore done.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- One function decides which displayed fields an `m.new_content` changes, so the edit paths cannot drift again.
+- Mentions follow `m.new_content` on every edit path, through the existing single writer.
 - A redacted edit restores mentions exactly like it restores content and attachment.
+- A fetched replacement shows the attachment of `m.new_content`.
 
 **Non-Goals:**
-- Changing the `formatted_body` rule for edits (edits do not check `format`, `event-to-message` does). That is a separate inconsistency and is left as is.
 - Re-running notifications when an edit adds a mention of the current user.
 - Changing the cache format.
 
 ## Decisions
 
-**`neoment-events--apply-new-content` becomes the single writer of edited fields.** It sets the attachment when usable, body, formatted body, and now `mentions` from `m.new_content.m.mentions.user_ids` (a `copy-sequence`, nil when absent). `neoment-events--apply-edit` calls it instead of repeating the attachment/body code, then sets `edit_data` and the id. The live path and the unloaded-quote path then get mentions through the same code. Alternative: add a `mentions` line to both functions. Rejected because the duplication is how this bug happened.
+**`neoment-events--apply-new-content` also sets `mentions`.** It sets them to a `copy-sequence` of `m.new_content.m.mentions.user_ids`, nil when absent. Because `apply-edit` and the unloaded-quote path already call it, both get mentions from one line.
 
 **Absent `m.mentions` in `m.new_content` clears mentions.** `m.new_content` replaces the whole content, and the compose code already sends the full set there (`neoment-compose.el`, REPLACE branch). Keeping the old mentions would leave a removed mention in place. The edit's top-level `m.mentions` only lists newly mentioned users for push rules, so it is never read for the edited message.
 
-**The `original` plist gains `:mentions`.** It is recorded on the first edit next to `:content`, `:formatted-content` and `:attachment`, and `neoment-events--revert-edit` restores it in the "no remaining edit" branch. The "remaining edit" branch goes through `apply-edit`, so it gets that edit's mentions for free. A message restored from the cache with `edit_data` but no `original` still cannot be reverted, as today.
+**The `original` plist gains `:mentions`.** `neoment-events--apply-edit` records it on the first edit next to `:content`, `:formatted-content` and `:attachment`, and `neoment-events--revert-edit` restores it in the "no remaining edit" branch. The "remaining edit" branch goes through `apply-edit`, so it gets that edit's mentions for free. A message restored from the cache with `edit_data` but no `original` still cannot be reverted, as today.
 
-**A replacement event takes mentions and attachment from `m.new_content` in `event-to-message`.** When `new-content` is present, mentions come from `m.new_content.m.mentions.user_ids`, and the attachment from `neoment-events--content-attachment` on `m.new_content` with its own msgtype, falling back to the top-level attachment when that gives nil (the original event is not available on this path, so the fallback content is the best remaining source). The redacted case is unchanged: no attachment. Alternative: build the quote from the original event and apply the replacement with `apply-new-content`. That is a larger restructuring of `event-message-fields` for the same result.
+**A replacement event takes mentions and attachment from `m.new_content` in `event-to-message`.** When `neoment-events--new-content` returns content, mentions come from its `m.mentions.user_ids`, and the attachment from `neoment-events--content-attachment` on it with its own `msgtype` (mapped through `neoment-events-attachment-types`), falling back to the current top-level attachment when that gives nil. The original event is not available on this path, so the fallback content is the best remaining source; this mirrors the live rule that an unusable new attachment keeps the old one. The redacted case is unchanged: no attachment. Alternative: build the quote from the original event and apply the replacement with `apply-new-content`. That is a larger restructuring of `event-message-fields` for the same result.
+
+**Caption and `url` edit scenarios stay in the spec, without new tests.** Main already handles them, and `neoment-events-edit-attachment-keep-and-location` (caption edit keeps the image) and `neoment-events-edit-replaces-attachment` (url change) cover them. The scenarios stay so the spec fully describes issue #30; the earlier regression-test task is dropped. Decided without asking the user.
 
 ## Risks / Trade-offs
 

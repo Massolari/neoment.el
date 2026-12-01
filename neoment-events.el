@@ -45,17 +45,39 @@
   "Follow KEYS into EVENT."
   (apply #'neoment-json-get event keys))
 
+(defconst neoment-events--mxc-regexp
+  (concat "\\`mxc://"
+          ;; Server name per the Matrix spec: a DNS name or IPv4
+          ;; address (not made of dots alone), or a bracketed IPv6
+          ;; literal, with an optional port.
+          "\\(\\(?:[.]*[A-Za-z0-9-][A-Za-z0-9.-]*\\|\\[[0-9A-Fa-f:.]+]\\)"
+          "\\(?::[0-9]\\{1,5\\}\\)?\\)"
+          ;; Media id per the Matrix spec.
+          "/\\([A-Za-z0-9_-]+\\)\\'")
+  "Regexp matching a whole mxc URI, capturing its server and media id.
+Both parts follow the Matrix spec grammar, so nothing that could
+alter the request (whitespace, control characters, `%', dot
+segments) gets into a download URL.")
+
 (defun neoment-events-mxc-p (url)
-  "Return non-nil when URL is an mxc:// URL."
-  (and (stringp url) (string-match-p "\\`mxc://[^/]+/." url) t))
+  "Return non-nil when URL is an mxc:// URL.
+Given a homeserver, this holds exactly when
+`neoment-events-mxc-to-url' maps URL to a URL."
+  (and (stringp url) (string-match-p neoment-events--mxc-regexp url) t))
 
 (defun neoment-events-mxc-to-url (mxc &optional homeserver)
-  "Return the authenticated download URL of MXC on HOMESERVER, or nil."
-  (when (and (stringp mxc)
-             (string-match "\\`mxc://\\([^/]+\\)/\\([^/?#]+\\)" mxc))
+  "Return the authenticated download URL of MXC on HOMESERVER, or nil.
+HOMESERVER defaults to that of the current client; with neither,
+return nil."
+  (when-let* (((stringp mxc))
+              ((string-match neoment-events--mxc-regexp mxc))
+              (server (match-string 1 mxc))
+              (media-id (match-string 2 mxc))
+              (homeserver (or homeserver
+                              (and neoment--client
+                                   (neoment-client-homeserver neoment--client)))))
     (format "%s/_matrix/client/v1/media/download/%s/%s"
-            (or homeserver (neoment-client-homeserver neoment--client))
-            (match-string 1 mxc) (match-string 2 mxc))))
+            homeserver (neoment-api-encode server) (neoment-api-encode media-id))))
 
 ;;;; Display names
 

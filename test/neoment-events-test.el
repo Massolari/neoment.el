@@ -847,6 +847,58 @@
         (should-not (plist-get other :url))
         (should-not (plist-get other :mxc-url))))))
 
+;; Issue #33: `mxc-p' and `mxc-to-url' share one definition of an mxc URI.
+(ert-deftest neoment-events-mxc-uri ()
+  (should (neoment-events-mxc-p "mxc://s/abc"))
+  (should (equal (neoment-events-mxc-to-url "mxc://s/abc" "https://hs.example")
+                 "https://hs.example/_matrix/client/v1/media/download/s/abc"))
+  (dolist (url '("mxc://s/" "mxc://s/?x" "mxc://s/#a" "mxc://s/abc?x" "mxc://s/a/b"
+                 "mxc:///abc" "https://s/abc" nil 5))
+    (should-not (neoment-events-mxc-p url))
+    (should-not (neoment-events-mxc-to-url url "https://hs.example"))))
+
+;; Only the Matrix spec grammar reaches the authenticated request URL.
+(ert-deftest neoment-events-mxc-uri-grammar ()
+  (pcase-dolist (`(,mxc . ,path)
+                 '(("mxc://s.example:8448/abc" . "s.example%3A8448/abc")
+                   ("mxc://[::1]:8448/abc" . "%5B%3A%3A1%5D%3A8448/abc")
+                   ("mxc://[2001:db8::1]/abc" . "%5B2001%3Adb8%3A%3A1%5D/abc")
+                   ("mxc://1.2.3.4/a_b-C9" . "1.2.3.4/a_b-C9")))
+    (should (neoment-events-mxc-p mxc))
+    (should (equal (neoment-events-mxc-to-url mxc "https://hs.example")
+                   (concat "https://hs.example/_matrix/client/v1/media/download/"
+                           path))))
+  (dolist (url '("mxc://s/a\nHost: evil" "mxc://s\r\nX: y/abc" "mxc://s/a b"
+                 "mxc://s x/abc" "mxc://s/\u00e9" "mxc://\u00e9.example/abc"
+                 "mxc://s/a%2Fb" "mxc://s%2F/abc" "mxc://../.." "mxc://./x"
+                 "mxc://../x" "mxc://s/.." "mxc://s/." "mxc://s/a.b"
+                 "mxc://s:/abc" "mxc://s:123456/abc" "mxc://[]/abc"
+                 "mxc://[::1/abc" "mxc://s/abc\n"))
+    (should-not (neoment-events-mxc-p url))
+    (should-not (neoment-events-mxc-to-url url "https://hs.example"))))
+
+(ert-deftest neoment-events-mxc-to-url-without-client ()
+  (let ((neoment--client nil))
+    (should (neoment-events-mxc-p "mxc://s/abc"))
+    (should-not (neoment-events-mxc-to-url "mxc://s/abc"))))
+
+(ert-deftest neoment-events-malformed-mxc-attachment ()
+  (neoment-events-test
+    (cl-flet ((att (id msgtype content)
+                (neoment-events-handle
+                 room (neoment-test-event "m.room.message" :id id
+                                          :content (append `((msgtype . ,msgtype) (body . "b"))
+                                                           content)))
+                (neoment-message-attachment (neoment-room-get-message room id))))
+      ;; A malformed thumbnail_url gives no thumbnail, not one without a url.
+      (let ((video (att "$v" "m.video" '((url . "mxc://s/v")
+                                         (info . ((thumbnail_url . "mxc://s/?x")
+                                                  (thumbnail_info . ((w . 1) (h . 2)))))))))
+        (should (plist-get video :url))
+        (should-not (plist-get video :thumbnail)))
+      ;; A malformed url gives no attachment.
+      (should-not (att "$i" "m.image" '((url . "mxc://s/#a")))))))
+
 (ert-deftest neoment-events-threads ()
   (neoment-events-test
     ;; The root and the live reply arrive in separate batches.
@@ -1517,8 +1569,8 @@
       (should (string-suffix-p "removed their display name"
                                (text "join" "@t:s" '((membership . "join") (displayname . "C")))))
       (should (string-suffix-p "changed avatar picture"
-                               (text "join" "@t:s" '((membership . "join") (avatar_url . "mxc://a"))
-                                     '((avatar_url . "mxc://b")))))
+                               (text "join" "@t:s" '((membership . "join") (avatar_url . "mxc://s/a"))
+                                     '((avatar_url . "mxc://s/b")))))
       (should (string-suffix-p " left the room" (text "leave" "@t:s")))
       (should (string-suffix-p "had their invite to the room revoked by Mod"
                                (text "leave" "@mod:s" '((membership . "invite")))))

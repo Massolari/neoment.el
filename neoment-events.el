@@ -865,10 +865,14 @@ when the room changed in a way that needs a re-render."
   (let ((id (alist-get 'event_id event))
         (type (alist-get 'type event))
         (content (alist-get 'content event)))
-    (if (and id (gethash id (neoment-room-events room)))
+    (if (and id (if (neoment-room-is-tracked room)
+                    (gethash id (neoment-room-events room))
+                  (neoment-room-seen-event-id-p room id)))
         nil
-      (when (and id (neoment-room-is-tracked room))
-        (puthash id event (neoment-room-events room)))
+      (when id
+        (if (neoment-room-is-tracked room)
+            (puthash id event (neoment-room-events room))
+          (neoment-room-remember-event-id room id)))
       (pcase type
         ("m.fully_read"
          (setf (neoment-room-fully-read room) (alist-get 'event_id content))
@@ -945,15 +949,16 @@ when the room changed in a way that needs a re-render."
                 (t
                  (let* ((reactions (neoment-message-reactions message))
                         (entry (cons id (alist-get 'sender event))))
-                   (setf (neoment-message-reactions message)
-                         (if (assoc key reactions)
-                             (mapcar (lambda (pair)
-                                       (if (equal (car pair) key)
-                                           (cons key (append (cdr pair) (list entry)))
-                                         pair))
-                                     reactions)
-                           (append reactions (list (list key entry))))))
-                 t))))))
+                   (unless (and id (assoc id (cdr (assoc key reactions))))
+                     (setf (neoment-message-reactions message)
+                           (if (assoc key reactions)
+                               (mapcar (lambda (pair)
+                                         (if (equal (car pair) key)
+                                             (cons key (append (cdr pair) (list entry)))
+                                           pair))
+                                       reactions)
+                             (append reactions (list (list key entry)))))
+                     t))))))))
         ("m.typing"
          (setf (neoment-room-typing room) (alist-get 'user_ids content))
          t)

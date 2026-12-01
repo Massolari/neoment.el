@@ -259,22 +259,41 @@ An untracked room only keeps its newest non-state message."
          (table (car set))
          (order (cdr set)))
     (unless (gethash id table)
+      ;; A full ring overwrites its oldest slot on insert, so only the
+      ;; table needs the oldest id removed.
       (when (>= (ring-length order) (ring-size order))
-        (remhash (ring-remove order) table))
+        (remhash (ring-ref order (1- (ring-length order))) table))
       (ring-insert order id)
       (puthash id t table))
     id))
 
 (defun neoment-room-forget-event-ids (room)
   "Forget every recent event id remembered by ROOM."
-  (setf (neoment-room-recent-event-ids room)
-        (neoment-room--make-recent-event-ids)))
+  (let ((set (neoment-room-recent-event-ids room)))
+    (clrhash (car set))
+    (let ((order (cdr set)))
+      (while (not (ring-empty-p order))
+        (ring-remove order)))))
+
+(defun neoment-room--remember-tracked-event-ids (room)
+  "Remember the ids of the newest raw events of tracked ROOM.
+At most `neoment-room-recent-event-ids-capacity' ids are kept, newest
+by `origin_server_ts', so events seen while tracked are still ignored
+when delivered again after the room stops being tracked."
+  (let ((events nil))
+    (maphash (lambda (id event)
+               (push (cons (or (alist-get 'origin_server_ts event) 0) id) events))
+             (neoment-room-events room))
+    (setq events (sort events (lambda (a b) (> (car a) (car b)))))
+    (dolist (entry (nreverse (seq-take events neoment-room-recent-event-ids-capacity)))
+      (neoment-room-remember-event-id room (cdr entry)))))
 
 (defun neoment-room-set-tracked (room tracked)
   "Set whether ROOM is TRACKED (open in a buffer)."
   (neoment-room-forget-event-ids room)
   (if tracked
       (clrhash (neoment-room-messages room))
+    (neoment-room--remember-tracked-event-ids room)
     (let ((last (neoment-room-last-message room)))
       (clrhash (neoment-room-messages room))
       (when last

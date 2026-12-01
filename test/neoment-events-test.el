@@ -2097,6 +2097,54 @@ The room also saw the older message `$old' while it was tracked."
     (should (equal (neoment-message-reactions (neoment-room-get-message room "$last"))
                    '(("👍" ("$r" . "@bob:s")))))))
 
+(defmacro neoment-events-test-with-candidates (&rest body)
+  "Run BODY with empty, isolated desktop notification candidates."
+  (declare (indent 0))
+  `(let ((neoment-notify--candidates (make-hash-table :test 'equal))
+         (neoment-notify--last-notified (make-hash-table :test 'equal))
+         (neoment-notify--client neoment--client))
+     ,@body))
+
+(defun neoment-events-test-candidate-count (room id)
+  "Return how many notification candidates of ROOM have the id ID."
+  (seq-count (lambda (m) (equal (neoment-message-id m) id))
+             (gethash (neoment-room-id room) neoment-notify--candidates)))
+
+(ert-deftest neoment-events-untracked-duplicate-message ()
+  (neoment-events-test-untracked
+    (neoment-events-test-with-candidates
+      (should (neoment-events-handle
+               room (neoment-events-test-text "new" :id "$new" :ts 5)))
+      (should-not (neoment-events-handle
+                   room (neoment-events-test-text "new" :id "$new" :ts 5)))
+      (should (= (neoment-events-test-candidate-count room "$new") 1)))))
+
+(ert-deftest neoment-events-message-redelivered-after-close ()
+  (neoment-events-test
+    (neoment-events-test-with-candidates
+      (should (neoment-events-handle
+               room (neoment-events-test-text "hi" :id "$m" :ts 5)))
+      (neoment-room-set-tracked room nil)
+      (should (neoment-room-seen-event-id-p room "$m"))
+      (should-not (neoment-events-handle
+                   room (neoment-events-test-text "hi" :id "$m" :ts 5)))
+      (should (= (neoment-events-test-candidate-count room "$m") 1)))))
+
+(ert-deftest neoment-client-close-keeps-newest-event-ids ()
+  (neoment-events-test
+    (dotimes (i (1+ neoment-room-recent-event-ids-capacity))
+      (let ((id (format "$e%d" i)))
+        (puthash id `((event_id . ,id) (origin_server_ts . ,(- 1000 i)))
+                 (neoment-room-events room))))
+    (neoment-room-set-tracked room nil)
+    (should (neoment-room-seen-event-id-p room "$e0"))
+    (should (neoment-room-seen-event-id-p
+             room (format "$e%d" (1- neoment-room-recent-event-ids-capacity))))
+    (should-not (neoment-room-seen-event-id-p
+                 room (format "$e%d" neoment-room-recent-event-ids-capacity)))
+    (neoment-room-set-tracked room t)
+    (should-not (neoment-room-seen-event-id-p room "$e0"))))
+
 (ert-deftest neoment-events-untracked-open-does-not-ignore-history ()
   (neoment-events-test-untracked
     (should (neoment-events-handle-multiple

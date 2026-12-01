@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Room state timeline text
-`m.room.name`, `m.room.topic`, `m.room.avatar` and `m.room.tombstone` events from a timeline SHALL add a state message in the alias text style, where `<sender>` is the sender's display name: `<sender> set the room name to <name>`, `<sender> set the room topic to <topic>` (newlines shown as spaces), `<sender> changed the room avatar`, `<sender> upgraded the room`. A missing or empty name, topic or avatar `url` SHALL give `<sender> removed the room name|topic|avatar`.
+`m.room.name`, `m.room.topic`, `m.room.avatar` and `m.room.tombstone` events from a timeline SHALL add a state message in the alias text style, where `<sender>` is the sender's display name: `<sender> set the room name to <name>`, `<sender> set the room topic to <topic>` (both on one trimmed line), `<sender> changed the room avatar`, `<sender> upgraded the room`. A missing or blank name or topic, or a missing or empty avatar `url`, SHALL give `<sender> removed the room name|topic|avatar`.
 
 #### Scenario: Room renamed
 - **WHEN** Alice sends an `m.room.name` with name `Dev` in a sync timeline of a tracked room
@@ -15,9 +15,17 @@
 - **WHEN** Alice sends an `m.room.topic` with topic `Line one\nLine two`
 - **THEN** the state message is `Alice set the room topic to Line one Line two`, and the room topic keeps its newline
 
+#### Scenario: Multi-line name
+- **WHEN** Alice sends an `m.room.name` with name `Dev\nTeam`
+- **THEN** the state message is `Alice set the room name to Dev Team`
+
 #### Scenario: Topic removed
 - **WHEN** Alice sends an `m.room.topic` with an empty `topic`
 - **THEN** the state message is `Alice removed the room topic`
+
+#### Scenario: Blank topic
+- **WHEN** Alice sends an `m.room.topic` with topic `\n`, and later one with topic `Hello\n`
+- **THEN** the state messages are `Alice removed the room topic` and then `Alice set the room topic to Hello`
 
 #### Scenario: Avatar changed and removed
 - **WHEN** Alice sends an `m.room.avatar` with url `mxc://s/a`, and later one without `url`
@@ -54,10 +62,36 @@ State events from a state block — `state.events` of `/sync`, `state` of `GET /
 - **WHEN** a history page has an `m.room.member` `join` for `@carol:s` in its `state` and not in its `chunk`
 - **THEN** no `Membership:` message for `@carol:s` is added
 
+### Requirement: Redacted room state text
+An `m.room.name`, `m.room.topic` or `m.room.avatar` event that arrived redacted (`unsigned.redacted_because`) SHALL show the redacted message text instead of its room state text: `[Redacted]`, with ` by <redactor>` and `: <reason>` as for messages. A later redaction of such an event SHALL replace its state message with that text.
+
+#### Scenario: Topic event arrived redacted
+- **WHEN** an `m.room.topic` from Alice arrives with empty content and `unsigned.redacted_because` from Bob with reason `spam`
+- **THEN** the state message is `[Redacted by Bob: spam]`, not `Alice removed the room topic`
+
+#### Scenario: Topic event redacted live
+- **WHEN** the timeline has `Alice set the room topic to Hi` for `$t`, and Alice then redacts `$t`
+- **THEN** the state message of `$t` becomes `[Redacted]`
+
+### Requirement: State block events and their dependants
+A history page's `state` SHALL be applied before its `chunk`, so the chunk's state messages use the display names from the page's member events. A redaction of an event seen only in a state block SHALL be dropped rather than kept pending. Pending events released by a state-block event SHALL be handled as timeline events.
+
+#### Scenario: State of a history page names the chunk's senders
+- **WHEN** a history page's `state` holds the `join` of `@erin:s` with displayname `Erin`, and its `chunk` holds her `m.room.name` with name `X`
+- **THEN** the state message is `Erin set the room name to X`
+
+#### Scenario: Redaction of a state block event
+- **WHEN** an `m.room.name` `$n` arrived only in a state block, and a redaction of `$n` then arrives
+- **THEN** the redaction is not kept pending, and `$n` still adds its state message if a later history `chunk` delivers it
+
+#### Scenario: Pending event released by a state block event
+- **WHEN** a redaction of `$n` is pending, and `$n` then arrives in a state block
+- **THEN** the redaction is handled as a timeline event and recorded as seen
+
 ## MODIFIED Requirements
 
 ### Requirement: Canonical alias handling
-`m.room.canonical_alias` SHALL set `aliases = [alias] + alt_aliases`, ignoring empty entries. It MUST NOT change the room's explicit name. When it comes from a timeline, it SHALL also add a state message: `<sender> set the room aliases to <a, b>`, or `<sender> removed the room aliases` when the alias list is empty.
+`m.room.canonical_alias` SHALL set `aliases = [alias] + alt_aliases`, each shown on one trimmed line, ignoring blank entries. It MUST NOT change the room's explicit name. When it comes from a timeline, it SHALL also add a state message: `<sender> set the room aliases to <a, b>`, or `<sender> removed the room aliases` when the alias list is empty.
 
 #### Scenario: Aliases removed
 - **WHEN** a canonical alias event has no alias and no alt_aliases

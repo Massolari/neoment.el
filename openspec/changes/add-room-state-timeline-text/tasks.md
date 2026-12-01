@@ -14,10 +14,19 @@ Closes #32.
 - [x] 2.1 Add text helpers in `neoment-events.el` for name, topic (newlines/`\r` runs to one space), avatar and tombstone per design D3, and add the message via `neoment-room-add-message` + `neoment-events--state-message` in the `m.room.name`, `m.room.topic`, `m.room.avatar` and `m.room.tombstone` branches of `neoment-events-handle`, for live and history events, unless `neoment-events--state-block` is set. Keep the state updates and the `unless is-history` guards unchanged. Verify with ERT tests in `test/neoment-events-test.el` covering every scenario of "Room state timeline text" (set/removed name, multi-line and removed topic, changed/removed avatar, tombstone text with banner intact, history text with current name kept, untracked room adds no message) and the "Room name in the state block" scenario.
 - [x] 2.2 Extend the existing `neoment-events-history-keeps-*` tests for name, topic/avatar and tombstone to also assert the history text is in the timeline. Verify with `make test`.
 
-## 3. Integration
+## 3. Review fixes
 
-- [x] 3.1 Run `make compile lint test`; verify all pass with no new warnings.
-- [x] 3.2 Manually (or with a scripted sync fixture) open a tracked room, deliver a sync timeline with `m.room.name` and `m.room.topic`, and verify the buffer shows the two grey state lines and the room list shows the new name.
+- [x] 3.1 Handle a history page's `state` before its `chunk` (D1), so the chunk's state texts use display names from the page's member events. Verify with an ERT test in `test/neoment-room-test.el`: a page whose `state` names `@erin:s` `Erin` and whose `chunk` holds her `m.room.name` gives `Erin set the room name to X`.
+- [x] 3.2 Bind `neoment-events--state-block` to nil while `neoment-events-handle-multiple` handles pending events released by a state-block event. Verify with an ERT test: a pending redaction released by a state-block event is recorded in `neoment-room-events`.
+- [x] 3.3 Add the `state-ids` slot to `neoment-room` and record state-block ids there; drop a redaction whose target is only in it (D2). Verify with an ERT test: the redaction of a state-block event is not kept pending, and the event later in a history chunk still adds its text.
+- [x] 3.4 Show redacted name/topic/avatar events with the redaction text, and replace the text on a live redaction (D5). Verify with ERT tests for an event that arrives redacted (with and without another redactor/reason) and for a live redaction.
+- [x] 3.5 Add `neoment-events--single-line` and use it for the name, topic and alias texts (D3). Verify with an ERT test for `Dev\nTeam`, `\n`, `Hello\n` and a padded alias.
+- [x] 3.6 Use `neoment-events--non-empty-string` instead of inline checks, handle the four room state types in one `neoment-events-handle` branch, and route the membership message through `neoment-events--add-state-message`. Verify with `make test`.
+
+## 4. Integration
+
+- [x] 4.1 Run `make compile lint test`; verify all pass with no new warnings.
+- [x] 4.2 Manually (or with a scripted sync fixture) open a tracked room, deliver a sync timeline with `m.room.name` and `m.room.topic`, and verify the buffer shows the two grey state lines and the room list shows the new name.
 
 ## Workflow follow-up
 

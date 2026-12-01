@@ -30,14 +30,16 @@ See proposal.md - Why. Current code (`neoment-events.el`):
 
 Add `neoment-events--state-block` (defvar, nil). Callers bind it to t around state-block events:
 - `neoment-sync--process-joined`: around the `state.events` call only.
-- `neoment-room-load-history`: handle `chunk` and `state` in two calls; bind the variable for the `state` call (both still with `is-history` t). The chunk is handled first so its messages win, then the state.
+- `neoment-room-load-history`: handle `chunk` and `state` in two calls; bind the variable for the `state` call (both still with `is-history` t). The `state` is handled first: with lazy-loaded members it holds the member events of the chunk's senders, so their display names must be known before the chunk's state texts are built (otherwise a text reads `@bob:s set the room name to X`). The order no longer matters for messages, since a state block adds none and claims no ids (D2).
 - `neoment-rooms-refresh-room-state`: around its `neoment-events-handle-multiple` call.
 
 While it is non-nil, `neoment-events-handle`:
-- does not record the event id in `neoment-room-events` (and does not skip the event when its id was seen — re-applying state is idempotent);
-- adds no state message, for all six types.
+- does not record the event id in `neoment-room-events` (and does not skip the event when its id was seen — re-applying state is idempotent), but records it in the room's `state-ids` set (D2);
+- adds no state message, for all six types. Every state message goes through `neoment-events--add-state-message`, the one place that checks the variable.
 
-The membership branch still calls `neoment-events-member-message` (it also updates the display name) but does not add the returned message. Membership changes to `neoment-room-members` still apply.
+The membership branch still calls `neoment-events-member-message` (it also updates the display name) and passes its text to `neoment-events--add-state-message`. Membership changes to `neoment-room-members` still apply.
+
+Pending events released by a state-block event (by `neoment-events-handle-multiple`) are timeline events: the variable is bound back to nil while they are handled, so they are deduplicated and recorded as seen like any other.
 
 Alternatives rejected:
 - *A new `source` argument to `neoment-events-handle` / `-handle-multiple`.* More call-site churn, and the existing `is-history` already sets the precedent of a flag; but a dynamic variable matches `neoment-events--timeline-limited` and `neoment-events--batch-ids`, which already pass per-batch context the same way and survive the recursive pending-event calls.
@@ -46,7 +48,11 @@ Alternatives rejected:
 
 ### D2: Do not mark state-block events as seen
 
-If a state-block event were recorded, the same event arriving later in a history `chunk` would be skipped and its text would never show. Not recording it costs nothing: a repeat from another state block only re-applies the same state. A pending reaction/redaction targeting a state event is not affected, since pending events are resolved by id after handling.
+If a state-block event were recorded in `neoment-room-events`, the same event arriving later in a history `chunk` would be skipped and its text would never show. A repeat from another state block only re-applies the same state.
+
+But a redaction is kept pending until its target is in `neoment-room-events`, so a redaction of an event seen only in a state block would wait forever and pending redactions would pile up. So a tracked room records state-block ids in a separate hash set, `neoment-room-state-ids` (cleared with the raw events when the room is untracked). `neoment-events--handle-redaction` drops a redaction whose target is not in `neoment-room-events` but is in `state-ids`: there is no message to redact. The set is never used to skip events, so the event still adds its message when it later arrives in a chunk; a server delivers an already redacted event with `unsigned.redacted_because`, which D5 handles.
+
+Alternative rejected: record state-block events in `neoment-room-events` with a "state only" mark and skip only marked repeats. Same effect, but every reader of `neoment-room-events` (dedup, redaction targets, reply/edit lookups, timestamps) would have to know the mark.
 
 ### D3: Texts
 
@@ -60,10 +66,18 @@ Built by small helpers next to `neoment-events--aliases`, using `neoment-display
 | `m.room.tombstone` | `<s> upgraded the room` | — |
 
 - "set … to" matches `set the room aliases to`, which keeps the style uniform.
-- The topic's newlines (and `\r`) become single spaces in the message only. The renderer splits a body on newlines and greys only the first line of a state message, so a multi-line topic would look like a normal message. The stored topic is unchanged.
+- The name, topic and aliases are shown on one line by one helper, `neoment-events--single-line`: runs of newlines and `\r` become one space and the result is trimmed; a blank result counts as empty (`removed …`, or an alias that is left out). The renderer splits a body on newlines and greys only the first line of a state message, so a multi-line value would look like a normal message. The stored name and topic are unchanged.
 - The avatar text has no URL: an mxc URL is noise to the user.
 - The tombstone text omits the body and replacement room because the tombstone lines at the end of the buffer already show them. A tombstone from history adds the text but, as today, no banner.
 - No `Membership:`-style prefix: the alias text, which these mirror, has none.
+
+### D5: Redacted name, topic and avatar events
+
+Redaction empties the content of `m.room.name`, `m.room.topic` and `m.room.avatar`, so the D3 text would wrongly read `… removed the room topic`. For these three types (`neoment-events--redactable-state-types`):
+- An event that arrives redacted (`unsigned.redacted_because`) shows the redacted-message text of `neoment-events--redaction-text`: `[Redacted]`, `[Redacted by <name>]`, with `: <reason>` when there is one. Showing a redaction text rather than no line keeps the timeline consistent with redacted messages, and with a live redaction of the same event. The message is marked `was-redacted`.
+- A live redaction of such an event in `neoment-room-events` replaces its state message's text the same way as for a message (`neoment-events--redact-message`) and empties the stored event so it is not redacted twice.
+
+The room's current name, topic or avatar is not reset by a redaction (unchanged behaviour). Alias, membership and tombstone texts are not changed by redaction: membership content survives redaction, and alias/tombstone redaction is rare.
 
 ### D4: History keeps adding text
 

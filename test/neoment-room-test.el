@@ -981,6 +981,24 @@ That is its margin string, then its text without invisible characters."
     (should-not (seq-find (lambda (m) (string-search "carol" (neoment-message-content m)))
                           (hash-table-values (neoment-room-messages room))))))
 
+(ert-deftest neoment-room-history-state-names-chunk-senders ()
+  (neoment-room-test
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    ;; Erin's name is known only from the state of the page.
+    (should-not (neoment-has-display-name "@erin:s"))
+    (neoment-test-with-http
+        (lambda (_)
+          '(:ok ((chunk ((type . "m.room.name") (event_id . "$n") (sender . "@erin:s")
+                         (state_key . "") (origin_server_ts . 5)
+                         (content . ((name . "X")))))
+                 (state ((type . "m.room.member") (event_id . "$erin") (sender . "@erin:s")
+                         (state_key . "@erin:s") (origin_server_ts . 4)
+                         (content . ((membership . "join") (displayname . "Erin")))))
+                 (end . "e1"))))
+      (neoment-room-load-history "!r:s"))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$n"))
+                   "Erin set the room name to X"))))
+
 (ert-deftest neoment-room-open-and-kill ()
   (neoment-room-test
     (neoment-room-test-msg room "$1" "@alice:s" "old" 1)

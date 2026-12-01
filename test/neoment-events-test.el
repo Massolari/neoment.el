@@ -566,6 +566,96 @@
       (should (equal (neoment-events-test-state-text room "$a")
                      "Alice set the room aliases to #a:s")))))
 
+;;;; Room state timeline text review fixes (issue #32)
+
+(ert-deftest neoment-events-room-state-text-single-line ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.name" :id "$n" :ts 1 :state-key ""
+                                    :content '((name . "Dev\nTeam")))
+                (neoment-test-event "m.room.topic" :id "$t1" :ts 2 :state-key ""
+                                    :content '((topic . "\n")))
+                (neoment-test-event "m.room.topic" :id "$t2" :ts 3 :state-key ""
+                                    :content '((topic . "Hello\n")))
+                (neoment-test-event "m.room.canonical_alias" :id "$a" :ts 4
+                                    :state-key ""
+                                    :content '((alias . " #a:s\n")
+                                               (alt_aliases . ["\n"])))))
+    (should (equal (neoment-events-test-state-text room "$n")
+                   "Alice set the room name to Dev Team"))
+    (should (equal (neoment-events-test-state-text room "$t1")
+                   "Alice removed the room topic"))
+    (should (equal (neoment-events-test-state-text room "$t2")
+                   "Alice set the room topic to Hello"))
+    (should (equal (neoment-events-test-state-text room "$a")
+                   "Alice set the room aliases to #a:s"))))
+
+(ert-deftest neoment-events-room-state-arrived-redacted ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-set-display-name "@bob:s" "Bob" 1)
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event
+                 "m.room.topic" :id "$t" :ts 1 :state-key "" :content nil
+                 :unsigned '((redacted_because
+                              . ((sender . "@bob:s")
+                                 (content . ((reason . "spam")))))))
+                (neoment-test-event
+                 "m.room.name" :id "$n" :ts 2 :state-key "" :content nil
+                 :unsigned '((redacted_because . ((sender . "@alice:s")))))))
+    (should (equal (neoment-events-test-state-text room "$t")
+                   "[Redacted by Bob: spam]"))
+    (should (neoment-message-was-redacted (neoment-room-get-message room "$t")))
+    (should (equal (neoment-events-test-state-text room "$n") "[Redacted]"))))
+
+(ert-deftest neoment-events-room-state-live-redaction ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.topic" :id "$t" :ts 1 :state-key ""
+                                    :content '((topic . "Hi")))))
+    (should (equal (neoment-events-test-state-text room "$t")
+                   "Alice set the room topic to Hi"))
+    (should (neoment-events-handle-multiple
+             room (list (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                            :content '((redacts . "$t"))))))
+    (should (equal (neoment-events-test-state-text room "$t") "[Redacted]"))
+    (should (neoment-message-was-redacted (neoment-room-get-message room "$t")))))
+
+(ert-deftest neoment-events-state-block-releases-pending-normally ()
+  (neoment-events-test
+    ;; The redaction arrives before its target is known.
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                    :content '((redacts . "$n")))))
+    (should (gethash "$n" (neoment-room-pending-events room)))
+    (let ((neoment-events--state-block t))
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event "m.room.name" :id "$n" :ts 1 :state-key ""
+                                      :content '((name . "Dev"))))))
+    (should (zerop (hash-table-count (neoment-room-pending-events room))))
+    ;; The released redaction is a timeline event: it is recorded as seen.
+    (should (gethash "$x" (neoment-room-events room)))
+    (should-not (gethash "$x" (neoment-room-state-ids room)))))
+
+(ert-deftest neoment-events-state-block-redaction-not-pending ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (let ((name (neoment-test-event "m.room.name" :id "$n" :ts 1 :state-key ""
+                                    :content '((name . "Dev")))))
+      (let ((neoment-events--state-block t))
+        (neoment-events-handle-multiple room (list name)))
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                      :content '((redacts . "$n")))))
+      ;; The redaction of a state block event is not kept forever.
+      (should (zerop (hash-table-count (neoment-room-pending-events room))))
+      ;; The same event still adds its message from a history chunk.
+      (neoment-events-handle-multiple room (list name) t)
+      (should (equal (neoment-events-test-state-text room "$n")
+                     "Alice set the room name to Dev")))))
+
 ;;;; History keeps current state (issue #13)
 
 (ert-deftest neoment-events-history-keeps-name ()

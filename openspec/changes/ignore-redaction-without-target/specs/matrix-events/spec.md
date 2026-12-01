@@ -22,3 +22,14 @@ An `m.room.redaction` whose target id (top-level `redacts`, otherwise `content.r
 #### Scenario: Reaction without a target id
 - **WHEN** a tracked room receives an `m.annotation` reaction whose `m.relates_to` has no `event_id`
 - **THEN** `pending_events` stays empty and the room is not marked as changed
+
+### Requirement: Invalid reply and edit target ids change nothing
+A message whose `m.relates_to.m.in_reply_to.event_id` is not a non-empty string SHALL be shown without a quote: no reply quote is cached and no event is fetched for it. A redaction of a stored `m.replace` edit whose `event_id` is missing or is not a non-empty string SHALL change nothing and report no change.
+
+#### Scenario: Reply with an invalid in_reply_to id
+- **WHEN** a tracked room receives a message whose `m.in_reply_to.event_id` is a number or an empty string
+- **THEN** no error is signaled, the message is shown without a quote, and no event is fetched
+
+#### Scenario: Redaction of an edit without a valid target
+- **WHEN** a tracked room has stored an `m.replace` edit whose `event_id` is missing or invalid and receives a redaction of that edit
+- **THEN** the redaction reports no change and no message is reverted or redacted

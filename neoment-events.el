@@ -198,11 +198,14 @@ Network errors, timeouts and other statuses may succeed later."
 (defun neoment-events--reply-to (room event-id message)
   "Return the message EVENT-ID of ROOM that MESSAGE replies to.
 When it is not known yet, return a placeholder and fetch the event.  A
-placeholder whose fetch failed transiently is fetched again."
-  (let* ((room-id (neoment-room-id room))
-         (key (concat room-id " " event-id))
-         (entry (gethash key neoment-events--reply-cache)))
+placeholder whose fetch failed transiently is fetched again.  Return nil
+when EVENT-ID is not a valid event id."
+  (let* ((valid (neoment-events--event-id-p event-id))
+         (room-id (neoment-room-id room))
+         (key (and valid (concat room-id " " event-id)))
+         (entry (and valid (gethash key neoment-events--reply-cache))))
     (cond
+     ((not valid) nil)
      (entry
       (let ((replied (plist-get entry :message)))
         (when (neoment-message-placeholder replied)
@@ -234,9 +237,11 @@ placeholder whose fetch failed transiently is fetched again."
 The room's message is the source when it is loaded.  Otherwise SOURCE,
 the redaction or the edit event that was just received, is applied to
 the quote with the same validation as for a message.  A quote still
-waiting for its fetch is left alone."
+waiting for its fetch is left alone, and so is an invalid EVENT-ID."
   (let* ((room-id (neoment-room-id room))
-         (entry (gethash (concat room-id " " event-id) neoment-events--reply-cache))
+         (entry (and (neoment-events--event-id-p event-id)
+                     (gethash (concat room-id " " event-id)
+                              neoment-events--reply-cache)))
          (quote (plist-get entry :message))
          (message (and quote (neoment-room-get-message room event-id))))
     (when (and quote (not (neoment-message-placeholder quote)))
@@ -585,9 +590,8 @@ yet, so history never increments a server count."
         (cond
          ((null new-content) nil)
          ((null target)
-          (when (neoment-events--event-id-p target-id)
-            (neoment-events--add-pending room target-id event)
-            (neoment-events--refresh-reply room target-id event))
+          (neoment-events--add-pending room target-id event)
+          (neoment-events--refresh-reply room target-id event)
           nil)
          ;; Only the original sender may edit, and state is never edited.
          ((or (neoment-message-is-state target)
@@ -609,7 +613,7 @@ yet, so history never increments a server count."
      (t
       (let* ((message (neoment-events-event-to-message event))
              (in-reply-to (neoment-events--get relates 'm.in_reply_to 'event_id)))
-        (when (and in-reply-to
+        (when (and (neoment-events--event-id-p in-reply-to)
                    (not (eq (alist-get 'is_falling_back relates) t)))
           (setf (neoment-message-replying-to message)
                 (neoment-events--reply-to room in-reply-to message)))
@@ -701,27 +705,31 @@ The target is the first valid id among the top-level `redacts' and
      ((member (alist-get 'type target) '("m.room.message" "m.sticker"))
       (let ((relates (neoment-events--get target 'content 'm.relates_to))
             (changed t))
-        (if (and (equal (alist-get 'rel_type relates) "m.replace")
-                 (alist-get 'event_id relates))
-            (let* ((edited-id (alist-get 'event_id relates))
-                   (edited (neoment-room-get-message room edited-id)))
-              ;; Only the applied edit reverts the message: one from the
-              ;; message's own sender, never of a state message, and never
-              ;; of a redacted message (whose redaction placeholder must
-              ;; stay).  Redacting any other edit changes nothing shown.
-              (setq changed
-                    (and edited
-                         (not (neoment-message-is-state edited))
-                         (not (neoment-message-was-redacted edited))
-                         (neoment-events--same-sender-p
-                          (alist-get 'sender target) (neoment-message-sender edited))
-                         (equal (neoment-message-id edited) redacts)
-                         (neoment-events--revert-edit room edited redacts)))
-              (when changed
-                (neoment-events--refresh-reply room edited-id)))
-          (progn
-            (neoment-events--redact-message room redacts event)
-            (neoment-events--refresh-reply room redacts event)))
+        (cond
+         ((not (equal (alist-get 'rel_type relates) "m.replace"))
+          (neoment-events--redact-message room redacts event)
+          (neoment-events--refresh-reply room redacts event))
+         ;; An edit without a valid target was never applied, so
+         ;; redacting it changes nothing shown.
+         ((not (neoment-events--event-id-p (alist-get 'event_id relates)))
+          (setq changed nil))
+         (t
+          (let* ((edited-id (alist-get 'event_id relates))
+                 (edited (neoment-room-get-message room edited-id)))
+            ;; Only the applied edit reverts the message: one from the
+            ;; message's own sender, never of a state message, and never
+            ;; of a redacted message (whose redaction placeholder must
+            ;; stay).  Redacting any other edit changes nothing shown.
+            (setq changed
+                  (and edited
+                       (not (neoment-message-is-state edited))
+                       (not (neoment-message-was-redacted edited))
+                       (neoment-events--same-sender-p
+                        (alist-get 'sender target) (neoment-message-sender edited))
+                       (equal (neoment-message-id edited) redacts)
+                       (neoment-events--revert-edit room edited redacts)))
+            (when changed
+              (neoment-events--refresh-reply room edited-id)))))
         ;; The target event is now empty, so it is not redacted twice.
         (setf (alist-get 'content target) nil)
         changed))
@@ -884,9 +892,14 @@ when the room changed in a way that needs a re-render."
            (when (equal (alist-get 'rel_type relates) "m.annotation")
              (let* ((target-id (alist-get 'event_id relates))
                     (key (alist-get 'key relates))
-                    (message (neoment-room-get-message room target-id)))
-               (if (null message)
-                   (progn (neoment-events--add-pending room target-id event) nil)
+                    (message (and (neoment-events--event-id-p target-id)
+                                  (neoment-room-get-message room target-id))))
+               (cond
+                ((not (neoment-events--event-id-p target-id)) nil)
+                ((null message)
+                 (neoment-events--add-pending room target-id event)
+                 nil)
+                (t
                  (let* ((reactions (neoment-message-reactions message))
                         (entry (cons id (alist-get 'sender event))))
                    (setf (neoment-message-reactions message)
@@ -897,7 +910,7 @@ when the room changed in a way that needs a re-render."
                                          pair))
                                      reactions)
                            (append reactions (list (list key entry))))))
-                 t)))))
+                 t))))))
         ("m.typing"
          (setf (neoment-room-typing room) (alist-get 'user_ids content))
          t)

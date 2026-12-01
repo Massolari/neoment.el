@@ -1291,14 +1291,31 @@
 ;;;; Relations without a target id
 
 (defmacro neoment-events-test-ignored (&rest body)
-  "Run BODY in `neoment-events-test' with `changed' collecting room changes."
+  "Run BODY in `neoment-events-test' with `changed' collecting room changes.
+A loaded reply quote and a notification candidate are first stored
+under the empty id, the key an invalid id would fall back to, and must
+be left alone: the quote unchanged and the candidate kept."
   (declare (indent 0))
   `(neoment-events-test
      (let* ((changed nil)
             (neoment-client-room-changed-functions
-             (list (lambda (id) (push id changed)))))
+             (list (lambda (id) (push id changed))))
+            (neoment-notify--client nil)
+            (neoment-notify--candidates (make-hash-table :test 'equal))
+            (neoment-notify--last-notified (make-hash-table :test 'equal))
+            (quote (neoment-message--create :id "" :sender "@bob:s"
+                                            :content "quoted" :timestamp 1))
+            (candidate (neoment-message--create :id "" :sender "@bob:s"
+                                                :content "new" :timestamp 1))
+            (entry (list :message quote :waiting nil)))
+       (puthash "!r:s " entry neoment-events--reply-cache)
+       (neoment-notify-add-candidate room candidate)
        ,@body
        (should (zerop (hash-table-count (neoment-room-pending-events room))))
+       (should (eq (gethash "!r:s " neoment-events--reply-cache) entry))
+       (should (equal (neoment-message-content quote) "quoted"))
+       (should-not (neoment-message-was-redacted quote))
+       (should (memq candidate (gethash "!r:s" neoment-notify--candidates)))
        (should-not changed))))
 
 (ert-deftest neoment-events-redaction-without-redacts-ignored ()
@@ -1356,6 +1373,48 @@
                  room (list (neoment-test-event
                              "m.reaction" :id "$re" :ts 2 :sender "@bob:s"
                              :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                         (key . "👍"))))))))))
+
+;; Bug #39: the id of a reply's in_reply_to must not reach the cache key.
+(ert-deftest neoment-events-reply-invalid-in-reply-to-ignored ()
+  (neoment-events-test-ignored
+    (dolist (case '(("$r1" . 42) ("$r2" . "")))
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-text
+                   "answer" :id (car case) :ts 10 :sender "@me:s"
+                   :extra `((m.relates_to
+                             . ((m.in_reply_to . ((event_id . ,(cdr case))))))))))
+      (let ((message (neoment-room-get-message room (car case))))
+        (should message)
+        (should-not (neoment-message-replying-to message))))
+    (should-not (seq-some (lambda (url) (string-search "/event/" url))
+                          (neoment-test-request-urls)))
+    (should (= (hash-table-count neoment-events--reply-cache) 1))
+    ;; The messages themselves changed the room; nothing else did.
+    (setq changed nil)))
+
+(ert-deftest neoment-events-redaction-of-edit-with-invalid-target ()
+  (neoment-events-test-ignored
+    (dolist (case '(("$e1" . ((event_id . 42))) ("$e2" . ((event_id . ""))) ("$e3")))
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-text
+                   "* v2" :id (car case) :ts 2
+                   :extra `((m.new_content . ((msgtype . "m.text") (body . "v2")))
+                            (m.relates_to . ((rel_type . "m.replace")
+                                             ,@(cdr case)))))))
+      (should (gethash (car case) (neoment-room-events room)))
+      (should-not (neoment-events-handle-multiple
+                   room (list (neoment-test-event
+                               "m.room.redaction" :id (concat "$x" (car case)) :ts 3
+                               :content `((redacts . ,(car case))))))))))
+
+(ert-deftest neoment-events-reaction-non-string-target-ignored ()
+  (neoment-events-test-ignored
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-test-event
+                             "m.reaction" :id "$re" :ts 2 :sender "@bob:s"
+                             :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                         (event_id . 42)
                                                          (key . "👍"))))))))))
 
 (defun neoment-events-test-redact (room id ts)

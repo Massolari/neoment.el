@@ -451,17 +451,225 @@
     (should (equal (neoment-room-name room) "!r:s"))
     (should (equal (neoment-room-display-name "!r:s") "#dev:s"))))
 
+;;;; Room state timeline text (issue #32)
+
+(defun neoment-events-test-state-text (room id)
+  "Return the content of the state message ID of ROOM, or nil."
+  (let ((message (neoment-room-get-message room id)))
+    (when message
+      (should (neoment-message-is-state message))
+      (neoment-message-content message))))
+
+(ert-deftest neoment-events-room-name-text ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.name" :id "$n1" :ts 1 :state-key ""
+                                    :content '((name . "Dev")))))
+    (should (equal (neoment-room-name room) "Dev"))
+    (should (equal (neoment-events-test-state-text room "$n1")
+                   "Alice set the room name to Dev"))
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.name" :id "$n2" :ts 2 :state-key ""
+                                    :content '((name . "")))))
+    (should (equal (neoment-events-test-state-text room "$n2")
+                   "Alice removed the room name"))))
+
+(ert-deftest neoment-events-room-topic-text ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.topic" :id "$t1" :ts 1 :state-key ""
+                                    :content '((topic . "Line one\nLine two")))))
+    (should (equal (neoment-room-topic room) "Line one\nLine two"))
+    (should (equal (neoment-events-test-state-text room "$t1")
+                   "Alice set the room topic to Line one Line two"))
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.topic" :id "$t2" :ts 2 :state-key ""
+                                    :content '((topic . "A\r\n\nB")))))
+    (should (equal (neoment-events-test-state-text room "$t2")
+                   "Alice set the room topic to A B"))
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.topic" :id "$t3" :ts 3 :state-key ""
+                                    :content '((topic . "")))))
+    (should (equal (neoment-events-test-state-text room "$t3")
+                   "Alice removed the room topic"))))
+
+(ert-deftest neoment-events-room-avatar-text ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.avatar" :id "$a1" :ts 1 :state-key ""
+                                    :content '((url . "mxc://s/a")))
+                (neoment-test-event "m.room.avatar" :id "$a2" :ts 2 :state-key ""
+                                    :content nil)))
+    (should (equal (neoment-events-test-state-text room "$a1")
+                   "Alice changed the room avatar"))
+    (should (equal (neoment-events-test-state-text room "$a2")
+                   "Alice removed the room avatar"))
+    (should-not (neoment-room-avatar-url room))))
+
+(ert-deftest neoment-events-room-tombstone-text ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.tombstone" :id "$tomb" :ts 1 :state-key ""
+                                    :content '((body . "Moved")
+                                               (replacement_room . "!new:s")))))
+    (should (equal (neoment-events-test-state-text room "$tomb")
+                   "Alice upgraded the room"))
+    (should (equal (neoment-room-tombstone room)
+                   '(:body "Moved" :replacement-room "!new:s")))))
+
+(ert-deftest neoment-events-untracked-room-no-state-text ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (neoment-events-handle room (neoment-events-test-text "hi" :id "$last" :ts 1))
+    (let ((last (neoment-room-last-message room))
+          (count (hash-table-count (neoment-room-messages room))))
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event "m.room.topic" :id "$t" :ts 2 :state-key ""
+                                      :content '((topic . "New")))))
+      (should (equal (neoment-room-topic room) "New"))
+      (should (eq (neoment-room-last-message room) last))
+      (should (= (hash-table-count (neoment-room-messages room)) count))
+      (should-not (neoment-room-get-message room "$t")))))
+
+;;;; State blocks add no timeline messages (issue #32)
+
+(ert-deftest neoment-events-state-block-name-no-text ()
+  (neoment-events-test
+    (let ((neoment-events--state-block t))
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event "m.room.name" :id "$n" :ts 1 :state-key ""
+                                      :content '((name . "Dev"))))))
+    (should (equal (neoment-room-name room) "Dev"))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-state-block-alias-and-member-no-text ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (let ((alias (neoment-test-event "m.room.canonical_alias" :id "$a" :ts 1
+                                     :state-key "" :content '((alias . "#a:s")))))
+      (let ((neoment-events--state-block t))
+        (neoment-events-handle-multiple
+         room (list alias
+                    (neoment-events-test-member "join" "@bob:s" "@bob:s" nil
+                                                '((displayname . "Bob"))))))
+      (should (equal (neoment-room-aliases room) '("#a:s")))
+      (should (neoment-room-is-member-p "!r:s" "@bob:s"))
+      (should (equal (neoment-display-name "@bob:s") "Bob"))
+      (should (zerop (hash-table-count (neoment-room-messages room))))
+      (should-not (gethash "$a" (neoment-room-events room)))
+      ;; The same event later arrives in a history chunk.
+      (neoment-events-handle-multiple room (list alias) t)
+      (should (equal (neoment-events-test-state-text room "$a")
+                     "Alice set the room aliases to #a:s")))))
+
+;;;; Room state timeline text review fixes (issue #32)
+
+(ert-deftest neoment-events-room-state-text-single-line ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.name" :id "$n" :ts 1 :state-key ""
+                                    :content '((name . "Dev\nTeam")))
+                (neoment-test-event "m.room.topic" :id "$t1" :ts 2 :state-key ""
+                                    :content '((topic . "\n")))
+                (neoment-test-event "m.room.topic" :id "$t2" :ts 3 :state-key ""
+                                    :content '((topic . "Hello\n")))
+                (neoment-test-event "m.room.canonical_alias" :id "$a" :ts 4
+                                    :state-key ""
+                                    :content '((alias . " #a:s\n")
+                                               (alt_aliases . ["\n"])))))
+    (should (equal (neoment-events-test-state-text room "$n")
+                   "Alice set the room name to Dev Team"))
+    (should (equal (neoment-events-test-state-text room "$t1")
+                   "Alice removed the room topic"))
+    (should (equal (neoment-events-test-state-text room "$t2")
+                   "Alice set the room topic to Hello"))
+    (should (equal (neoment-events-test-state-text room "$a")
+                   "Alice set the room aliases to #a:s"))))
+
+(ert-deftest neoment-events-room-state-arrived-redacted ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-set-display-name "@bob:s" "Bob" 1)
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event
+                 "m.room.topic" :id "$t" :ts 1 :state-key "" :content nil
+                 :unsigned '((redacted_because
+                              . ((sender . "@bob:s")
+                                 (content . ((reason . "spam")))))))
+                (neoment-test-event
+                 "m.room.name" :id "$n" :ts 2 :state-key "" :content nil
+                 :unsigned '((redacted_because . ((sender . "@alice:s")))))))
+    (should (equal (neoment-events-test-state-text room "$t")
+                   "[Redacted by Bob: spam]"))
+    (should (neoment-message-was-redacted (neoment-room-get-message room "$t")))
+    (should (equal (neoment-events-test-state-text room "$n") "[Redacted]"))))
+
+(ert-deftest neoment-events-room-state-live-redaction ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.topic" :id "$t" :ts 1 :state-key ""
+                                    :content '((topic . "Hi")))))
+    (should (equal (neoment-events-test-state-text room "$t")
+                   "Alice set the room topic to Hi"))
+    (should (neoment-events-handle-multiple
+             room (list (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                            :content '((redacts . "$t"))))))
+    (should (equal (neoment-events-test-state-text room "$t") "[Redacted]"))
+    (should (neoment-message-was-redacted (neoment-room-get-message room "$t")))))
+
+(ert-deftest neoment-events-state-block-releases-pending-normally ()
+  (neoment-events-test
+    ;; The redaction arrives before its target is known.
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                    :content '((redacts . "$n")))))
+    (should (gethash "$n" (neoment-room-pending-events room)))
+    (let ((neoment-events--state-block t))
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event "m.room.name" :id "$n" :ts 1 :state-key ""
+                                      :content '((name . "Dev"))))))
+    (should (zerop (hash-table-count (neoment-room-pending-events room))))
+    ;; The released redaction is a timeline event: it is recorded as seen.
+    (should (gethash "$x" (neoment-room-events room)))
+    (should-not (gethash "$x" (neoment-room-state-ids room)))))
+
+(ert-deftest neoment-events-state-block-redaction-not-pending ()
+  (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
+    (let ((name (neoment-test-event "m.room.name" :id "$n" :ts 1 :state-key ""
+                                    :content '((name . "Dev")))))
+      (let ((neoment-events--state-block t))
+        (neoment-events-handle-multiple room (list name)))
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                      :content '((redacts . "$n")))))
+      ;; The redaction of a state block event is not kept forever.
+      (should (zerop (hash-table-count (neoment-room-pending-events room))))
+      ;; The same event still adds its message from a history chunk.
+      (neoment-events-handle-multiple room (list name) t)
+      (should (equal (neoment-events-test-state-text room "$n")
+                     "Alice set the room name to Dev")))))
+
 ;;;; History keeps current state (issue #13)
 
 (ert-deftest neoment-events-history-keeps-name ()
   (neoment-events-test
+    (neoment-set-display-name "@alice:s" "Alice" 1)
     (neoment-events-handle room (neoment-test-event "m.room.name" :ts 2000 :state-key ""
                                                     :content '((name . "New"))))
     (neoment-events-handle-multiple
-     room (list (neoment-test-event "m.room.name" :ts 100 :state-key ""
+     room (list (neoment-test-event "m.room.name" :id "$old" :ts 100 :state-key ""
                                     :content '((name . "Old"))))
      t)
-    (should (equal (neoment-room-name room) "New"))))
+    (should (equal (neoment-room-name room) "New"))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$old"))
+                   "Alice set the room name to Old"))))
 
 (ert-deftest neoment-events-history-keeps-topic-and-avatar ()
   (neoment-events-test
@@ -469,23 +677,31 @@
                                                     :content '((topic . "T2"))))
     (neoment-events-handle room (neoment-test-event "m.room.avatar" :ts 2000 :state-key ""
                                                     :content '((url . "mxc://s/a2"))))
+    (neoment-set-display-name "@alice:s" "Alice" 1)
     (neoment-events-handle-multiple
-     room (list (neoment-test-event "m.room.topic" :ts 100 :state-key ""
+     room (list (neoment-test-event "m.room.topic" :id "$t1" :ts 100 :state-key ""
                                     :content '((topic . "T1")))
-                (neoment-test-event "m.room.avatar" :ts 100 :state-key ""
+                (neoment-test-event "m.room.avatar" :id "$a1" :ts 100 :state-key ""
                                     :content '((url . "mxc://s/a1"))))
      t)
     (should (equal (neoment-room-topic room) "T2"))
-    (should (equal (neoment-room-avatar-url room) "mxc://s/a2"))))
+    (should (equal (neoment-room-avatar-url room) "mxc://s/a2"))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$t1"))
+                   "Alice set the room topic to T1"))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$a1"))
+                   "Alice changed the room avatar"))))
 
 (ert-deftest neoment-events-history-keeps-no-tombstone ()
   (neoment-events-test
     (should-not (neoment-room-tombstone room))
+    (neoment-set-display-name "@alice:s" "Alice" 1)
     (neoment-events-handle-multiple
-     room (list (neoment-test-event "m.room.tombstone" :ts 100 :state-key ""
+     room (list (neoment-test-event "m.room.tombstone" :id "$tomb" :ts 100 :state-key ""
                                     :content '((replacement_room . "!new:s"))))
      t)
-    (should-not (neoment-room-tombstone room))))
+    (should-not (neoment-room-tombstone room))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$tomb"))
+                   "Alice upgraded the room"))))
 
 (ert-deftest neoment-events-history-keeps-space-rooms ()
   (neoment-events-test
@@ -826,8 +1042,12 @@
       (let ((video (att "m.video" '((url . "mxc://s/v")
                                     (info . ((thumbnail_url . "mxc://s/t")
                                              (thumbnail_info . ((w . 1) (h . 2) (mimetype . "image/jpeg")))))))))
-        (should (equal (plist-get (plist-get video :thumbnail) :url)
-                       "https://hs.example/_matrix/client/v1/media/download/s/t")))
+        (let ((thumb (plist-get video :thumbnail)))
+          (should (equal (plist-get thumb :url)
+                         "https://hs.example/_matrix/client/v1/media/download/s/t"))
+          (should (= (plist-get thumb :width) 1))
+          (should (= (plist-get thumb :height) 2))
+          (should (equal (plist-get thumb :mimetype) "image/jpeg"))))
       (let ((loc (att "m.location" '((geo_uri . "geo:-23.5,46.6")))))
         (should (eq (plist-get loc :type) 'location))
         (should (equal (plist-get loc :url) "https://maps.google.com/?q=-23.5,46.6")))
@@ -846,6 +1066,119 @@
       (let ((other (att "m.image" '((url . "https://evil.example/x.png")))))
         (should-not (plist-get other :url))
         (should-not (plist-get other :mxc-url))))))
+
+(ert-deftest neoment-events-attachment-thumbnails ()
+  (neoment-events-test
+    (let ((n 0))
+      (cl-flet ((thumb (msgtype content)
+                  (let ((id (format "$thumb%d" (cl-incf n))))
+                    (neoment-events-handle
+                     room (neoment-test-event "m.room.message" :id id
+                                              :content (append `((msgtype . ,msgtype) (body . "b"))
+                                                               content)))
+                    (plist-get (neoment-message-attachment (neoment-room-get-message room id))
+                               :thumbnail))))
+        ;; Video thumbnail without thumbnail_info.
+        (let ((th (thumb "m.video" '((url . "mxc://s/v")
+                                     (info . ((thumbnail_url . "mxc://s/t")))))))
+          (should th)
+          (should (equal (plist-get th :url)
+                         "https://hs.example/_matrix/client/v1/media/download/s/t"))
+          (should (equal (plist-get th :mxc-url) "mxc://s/t"))
+          (should-not (plist-get th :width))
+          (should-not (plist-get th :height))
+          (should-not (plist-get th :mimetype)))
+        ;; Location thumbnail without thumbnail_info.
+        (let ((th (thumb "m.location" '((geo_uri . "geo:1,2")
+                                        (info . ((thumbnail_url . "mxc://s/t")))))))
+          (should (equal (plist-get th :mxc-url) "mxc://s/t")))
+        ;; Malformed thumbnail_info: not an object, or with bad w/h types.
+        (dolist (ti '("x" 5 ((w . "1") (h . nil) (mimetype . 3))))
+          (let ((th (thumb "m.video" `((url . "mxc://s/v")
+                                       (info . ((thumbnail_url . "mxc://s/t")
+                                                (thumbnail_info . ,ti)))))))
+            (should (equal (plist-get th :mxc-url) "mxc://s/t"))
+            (should-not (plist-get th :width))
+            (should-not (plist-get th :height))
+            (should-not (plist-get th :mimetype))))
+        ;; Sizes from thumbnail_info.
+        (let ((th (thumb "m.video" '((url . "mxc://s/v")
+                                     (info . ((thumbnail_url . "mxc://s/t")
+                                              (thumbnail_info . ((w . 1) (h . 2)
+                                                                 (mimetype . "image/jpeg")))))))))
+          (should (equal (plist-get th :width) 1))
+          (should (equal (plist-get th :height) 2))
+          (should (equal (plist-get th :mimetype) "image/jpeg")))
+        ;; Sizes that are not positive integers are dropped.
+        (dolist (size '(0 -5 1.5))
+          (let ((th (thumb "m.video" `((url . "mxc://s/v")
+                                       (info . ((thumbnail_url . "mxc://s/t")
+                                                (thumbnail_info . ((w . ,size) (h . ,size)))))))))
+            (should (equal (plist-get th :mxc-url) "mxc://s/t"))
+            (should-not (plist-get th :width))
+            (should-not (plist-get th :height))))
+        ;; An info that is not an object gives no thumbnail and no error.
+        (dolist (info '("x" 5 t))
+          (should-not (thumb "m.location" `((geo_uri . "geo:1,2") (info . ,info))))
+          (should-not (neoment-events--thumbnail `((msgtype . "m.video") (url . "mxc://s/v")
+                                                   (info . ,info)))))
+        ;; No thumbnail without an mxc thumbnail_url.
+        (dolist (url '(nil "https://s/t" 5 "mxc://"))
+          (should-not (thumb "m.video" `((url . "mxc://s/v")
+                                         (info . ((thumbnail_url . ,url)
+                                                  (thumbnail_info . ((w . 1) (h . 2)))))))))))))
+
+;; Issue #33: `mxc-p' and `mxc-to-url' share one definition of an mxc URI.
+(ert-deftest neoment-events-mxc-uri ()
+  (should (neoment-events-mxc-p "mxc://s/abc"))
+  (should (equal (neoment-events-mxc-to-url "mxc://s/abc" "https://hs.example")
+                 "https://hs.example/_matrix/client/v1/media/download/s/abc"))
+  (dolist (url '("mxc://s/" "mxc://s/?x" "mxc://s/#a" "mxc://s/abc?x" "mxc://s/a/b"
+                 "mxc:///abc" "https://s/abc" nil 5))
+    (should-not (neoment-events-mxc-p url))
+    (should-not (neoment-events-mxc-to-url url "https://hs.example"))))
+
+;; Only the Matrix spec grammar reaches the authenticated request URL.
+(ert-deftest neoment-events-mxc-uri-grammar ()
+  (pcase-dolist (`(,mxc . ,path)
+                 '(("mxc://s.example:8448/abc" . "s.example%3A8448/abc")
+                   ("mxc://[::1]:8448/abc" . "%5B%3A%3A1%5D%3A8448/abc")
+                   ("mxc://[2001:db8::1]/abc" . "%5B2001%3Adb8%3A%3A1%5D/abc")
+                   ("mxc://1.2.3.4/a_b-C9" . "1.2.3.4/a_b-C9")))
+    (should (neoment-events-mxc-p mxc))
+    (should (equal (neoment-events-mxc-to-url mxc "https://hs.example")
+                   (concat "https://hs.example/_matrix/client/v1/media/download/"
+                           path))))
+  (dolist (url '("mxc://s/a\nHost: evil" "mxc://s\r\nX: y/abc" "mxc://s/a b"
+                 "mxc://s x/abc" "mxc://s/\u00e9" "mxc://\u00e9.example/abc"
+                 "mxc://s/a%2Fb" "mxc://s%2F/abc" "mxc://../.." "mxc://./x"
+                 "mxc://../x" "mxc://s/.." "mxc://s/." "mxc://s/a.b"
+                 "mxc://s:/abc" "mxc://s:123456/abc" "mxc://[]/abc"
+                 "mxc://[::1/abc" "mxc://s/abc\n"))
+    (should-not (neoment-events-mxc-p url))
+    (should-not (neoment-events-mxc-to-url url "https://hs.example"))))
+
+(ert-deftest neoment-events-mxc-to-url-without-client ()
+  (let ((neoment--client nil))
+    (should (neoment-events-mxc-p "mxc://s/abc"))
+    (should-not (neoment-events-mxc-to-url "mxc://s/abc"))))
+
+(ert-deftest neoment-events-malformed-mxc-attachment ()
+  (neoment-events-test
+    (cl-flet ((att (id msgtype content)
+                (neoment-events-handle
+                 room (neoment-test-event "m.room.message" :id id
+                                          :content (append `((msgtype . ,msgtype) (body . "b"))
+                                                           content)))
+                (neoment-message-attachment (neoment-room-get-message room id))))
+      ;; A malformed thumbnail_url gives no thumbnail, not one without a url.
+      (let ((video (att "$v" "m.video" '((url . "mxc://s/v")
+                                         (info . ((thumbnail_url . "mxc://s/?x")
+                                                  (thumbnail_info . ((w . 1) (h . 2)))))))))
+        (should (plist-get video :url))
+        (should-not (plist-get video :thumbnail)))
+      ;; A malformed url gives no attachment.
+      (should-not (att "$i" "m.image" '((url . "mxc://s/#a")))))))
 
 (ert-deftest neoment-events-threads ()
   (neoment-events-test
@@ -1406,6 +1739,135 @@ A nil MENTIONS leaves `m.mentions' out.  TOP is the edit's top-level
                                                     :content '((redacts . "$ed"))))
     (should (equal (neoment-message-content (neoment-room-get-message room "$m2")) "v1"))))
 
+;;;; Relations without a target id
+
+(defmacro neoment-events-test-ignored (&rest body)
+  "Run BODY in `neoment-events-test' with `changed' collecting room changes.
+A loaded reply quote and a notification candidate are first stored
+under the empty id, the key an invalid id would fall back to, and must
+be left alone: the quote unchanged and the candidate kept."
+  (declare (indent 0))
+  `(neoment-events-test
+     (let* ((changed nil)
+            (neoment-client-room-changed-functions
+             (list (lambda (id) (push id changed))))
+            (neoment-notify--client nil)
+            (neoment-notify--candidates (make-hash-table :test 'equal))
+            (neoment-notify--last-notified (make-hash-table :test 'equal))
+            (quote (neoment-message--create :id "" :sender "@bob:s"
+                                            :content "quoted" :timestamp 1))
+            (candidate (neoment-message--create :id "" :sender "@bob:s"
+                                                :content "new" :timestamp 1))
+            (entry (list :message quote :waiting nil)))
+       (puthash "!r:s " entry neoment-events--reply-cache)
+       (neoment-notify-add-candidate room candidate)
+       ,@body
+       (should (zerop (hash-table-count (neoment-room-pending-events room))))
+       (should (eq (gethash "!r:s " neoment-events--reply-cache) entry))
+       (should (equal (neoment-message-content quote) "quoted"))
+       (should-not (neoment-message-was-redacted quote))
+       (should (memq candidate (gethash "!r:s" neoment-notify--candidates)))
+       (should-not changed))))
+
+(ert-deftest neoment-events-redaction-without-redacts-ignored ()
+  (neoment-events-test-ignored
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hi" :id "$m" :ts 1)))
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                                :content '((reason . "spam"))))))
+    (let ((m (neoment-room-get-message room "$m")))
+      (should (equal (neoment-message-content m) "hi"))
+      (should-not (neoment-message-was-redacted m)))))
+
+(ert-deftest neoment-events-redaction-non-string-redacts-ignored ()
+  (neoment-events-test-ignored
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                                :content '((redacts . 42))))))
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-test-event "m.room.redaction" :id "$y" :ts 3
+                                                :content '((redacts . ""))))))))
+
+(ert-deftest neoment-events-redaction-top-level-redacts ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hi" :id "$m" :ts 1)))
+    (should (neoment-events-handle
+             room (append (neoment-test-event "m.room.redaction" :id "$x" :ts 2)
+                          '((redacts . "$m")))))
+    (let ((m (neoment-room-get-message room "$m")))
+      (should (equal (neoment-message-content m) "[Redacted]"))
+      (should (neoment-message-was-redacted m)))))
+
+(ert-deftest neoment-events-redaction-invalid-top-level-uses-content ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hi" :id "$m" :ts 1)))
+    (should (neoment-events-handle
+             room (append (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                              :content '((redacts . "$m")))
+                          '((redacts . 7)))))
+    (should (neoment-message-was-redacted (neoment-room-get-message room "$m")))))
+
+(ert-deftest neoment-events-edit-without-target-ignored ()
+  (neoment-events-test-ignored
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-events-test-text
+                             "* v2" :id "$e" :ts 2
+                             :extra '((m.new_content . ((msgtype . "m.text") (body . "v2")))
+                                      (m.relates_to . ((rel_type . "m.replace"))))))))))
+
+(ert-deftest neoment-events-reaction-without-target-ignored ()
+  (neoment-events-test-ignored
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-test-event
+                             "m.reaction" :id "$re" :ts 2 :sender "@bob:s"
+                             :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                         (key . "👍"))))))))))
+
+;; Bug #39: the id of a reply's in_reply_to must not reach the cache key.
+(ert-deftest neoment-events-reply-invalid-in-reply-to-ignored ()
+  (neoment-events-test-ignored
+    (dolist (case '(("$r1" . 42) ("$r2" . "")))
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-text
+                   "answer" :id (car case) :ts 10 :sender "@me:s"
+                   :extra `((m.relates_to
+                             . ((m.in_reply_to . ((event_id . ,(cdr case))))))))))
+      (let ((message (neoment-room-get-message room (car case))))
+        (should message)
+        (should-not (neoment-message-replying-to message))))
+    (should-not (seq-some (lambda (url) (string-search "/event/" url))
+                          (neoment-test-request-urls)))
+    (should (= (hash-table-count neoment-events--reply-cache) 1))
+    ;; The messages themselves changed the room; nothing else did.
+    (setq changed nil)))
+
+(ert-deftest neoment-events-redaction-of-edit-with-invalid-target ()
+  (neoment-events-test-ignored
+    (dolist (case '(("$e1" . ((event_id . 42))) ("$e2" . ((event_id . ""))) ("$e3")))
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-text
+                   "* v2" :id (car case) :ts 2
+                   :extra `((m.new_content . ((msgtype . "m.text") (body . "v2")))
+                            (m.relates_to . ((rel_type . "m.replace")
+                                             ,@(cdr case)))))))
+      (should (gethash (car case) (neoment-room-events room)))
+      (should-not (neoment-events-handle-multiple
+                   room (list (neoment-test-event
+                               "m.room.redaction" :id (concat "$x" (car case)) :ts 3
+                               :content `((redacts . ,(car case))))))))))
+
+(ert-deftest neoment-events-reaction-non-string-target-ignored ()
+  (neoment-events-test-ignored
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-test-event
+                             "m.reaction" :id "$re" :ts 2 :sender "@bob:s"
+                             :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                         (event_id . 42)
+                                                         (key . "👍"))))))))))
+
 (defun neoment-events-test-redact (room id ts)
   "Redact event ID in ROOM at TS and return the handler's result."
   (neoment-events-handle
@@ -1665,8 +2127,16 @@ A nil MENTIONS leaves `m.mentions' out.  TOP is the edit's top-level
       (should (string-suffix-p "removed their display name"
                                (text "join" "@t:s" '((membership . "join") (displayname . "C")))))
       (should (string-suffix-p "changed avatar picture"
-                               (text "join" "@t:s" '((membership . "join") (avatar_url . "mxc://a"))
-                                     '((avatar_url . "mxc://b")))))
+                               (text "join" "@t:s" '((membership . "join") (avatar_url . "mxc://s/a"))
+                                     '((avatar_url . "mxc://s/b")))))
+      ;; Unchanged join -> join produces no message (issue #36).
+      (should-not (neoment-events-member-message
+                   (neoment-events-test-member
+                    "join" "@t:s" "@t:s"
+                    '((membership . "join") (displayname . "T") (avatar_url . "mxc://s/a"))
+                    '((displayname . "T") (avatar_url . "mxc://s/a")))))
+      (should-not (neoment-events-member-message
+                   (neoment-events-test-member "join" "@t:s" "@t:s" '((membership . "join")))))
       (should (string-suffix-p " left the room" (text "leave" "@t:s")))
       (should (string-suffix-p "had their invite to the room revoked by Mod"
                                (text "leave" "@mod:s" '((membership . "invite")))))
@@ -1702,6 +2172,52 @@ A nil MENTIONS leaves `m.mentions' out.  TOP is the edit's top-level
     (should (equal (neoment-display-name "@a:s") "A"))
     (neoment-events-handle room (neoment-events-test-member "leave" "@a:s" "@a:s"))
     (should-not (neoment-room-is-member-p "!r:s" "@a:s"))))
+
+(defun neoment-events-test-hidden-join (name &optional ts)
+  "Return a join over a join of @t:s keeping NAME, sent at TS."
+  (neoment-test-event "m.room.member" :sender "@t:s" :state-key "@t:s"
+                      :ts (or ts 1000)
+                      :content `((membership . "join") (displayname . ,name))
+                      :unsigned `((prev_content . ((membership . "join")
+                                                   (displayname . ,name))))))
+
+(ert-deftest neoment-events-member-noop-join ()
+  (neoment-events-test
+    (puthash "@t:s" t (neoment-room-members room))
+    (should (equal (neoment-display-name "@t:s") "@t:s"))
+    (let ((before (hash-table-count (neoment-room-messages room))))
+      ;; The name was unknown: no message, but the room needs a re-render.
+      (should (neoment-events-handle
+               room (neoment-events-test-hidden-join "T")))
+      (should (= (hash-table-count (neoment-room-messages room)) before))
+      ;; The same name again changes nothing.
+      (should-not (neoment-events-handle
+                   room (neoment-events-test-hidden-join "T")))
+      (should (= (hash-table-count (neoment-room-messages room)) before)))
+    (should (neoment-room-is-member-p "!r:s" "@t:s"))
+    (should (equal (neoment-display-name "@t:s") "T"))))
+
+(ert-deftest neoment-events-member-noop-join-marks-changed ()
+  (neoment-events-test
+    (should (neoment-events-handle-multiple
+             room (list (neoment-events-test-hidden-join "T"))))
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-events-test-hidden-join "T"))))))
+
+(ert-deftest neoment-events-member-noop-join-history-fills-name ()
+  (neoment-events-test
+    (let ((before (hash-table-count (neoment-room-messages room))))
+      (neoment-events-handle room (neoment-events-test-hidden-join "T") t)
+      (should (= (hash-table-count (neoment-room-messages room)) before)))
+    (should (equal (neoment-display-name "@t:s") "T"))))
+
+(ert-deftest neoment-events-member-noop-join-history-keeps-current-name ()
+  (neoment-events-test
+    ;; Timestamp 0: the name came from joined_members or the profile.
+    (neoment-set-display-name "@t:s" "Current" 0)
+    (should-not (neoment-events-handle
+                 room (neoment-events-test-hidden-join "Old" 5000) t))
+    (should (equal (neoment-display-name "@t:s") "Current"))))
 
 ;;;; 3.6 Receipts
 
@@ -1807,15 +2323,19 @@ A nil MENTIONS leaves `m.mentions' out.  TOP is the edit's top-level
           (should (equal (neoment-message-content replied) "question")))))))
 
 (defun neoment-events-test-reply-fetch (fetched &rest props)
-  "Handle a reply to $orig, answer its fetch with FETCHED and return the reply.
+  "Handle a reply $reply, answer its fetch with FETCHED and return the reply.
 PROPS are passed to `neoment-events-test-text'; their :extra is added to
-the reply relation."
+the reply relation.  PROPS may also hold :target, the replied event id
+\(default $orig), and :ts, the reply's timestamp (default 10)."
   (let ((pending nil) (room (neoment-get-room "!r:s")))
     (neoment-test-with-http (lambda (args) (push args pending) 'pending)
       (neoment-events-handle
        room (apply #'neoment-events-test-text
-                   "answer" :id "$reply" :ts 10
-                   :extra (cons '(m.relates_to . ((m.in_reply_to . ((event_id . "$orig")))))
+                   "answer" :id "$reply" :ts (or (plist-get props :ts) 10)
+                   :extra (cons `(m.relates_to
+                                  . ((m.in_reply_to
+                                      . ((event_id . ,(or (plist-get props :target)
+                                                          "$orig"))))))
                                 (plist-get props :extra))
                    props))
       (let ((req (seq-find (lambda (r) (string-search "/event/" (plist-get r :url)))
@@ -2065,6 +2585,215 @@ The replacement's top-level content mentions @dan:s."
        room (neoment-events-test-edit "$e" "$orig" "hacked" 20 "@mallory:s"))
       (should (equal (neoment-message-content quote) "question")))))
 
+;;;; Issue #46: stale reply quotes
+
+(defmacro neoment-events-test-changed (&rest body)
+  "Run BODY recording the ids of changed rooms in `changed', newest first."
+  (declare (indent 0))
+  `(let* ((changed nil)
+          (neoment-client-room-changed-functions
+           (list (lambda (id) (push id changed)))))
+     ,@body))
+
+(ert-deftest neoment-events-reply-quote-untracked-redaction ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-room-set-tracked room nil)
+      (neoment-events-test-changed
+        (neoment-events-handle
+         room (neoment-test-event "m.room.redaction" :id "$x" :ts 20
+                                  :content '((redacts . "$orig") (reason . "spam"))))
+        (should (equal (neoment-message-content quote) "[Redacted by @alice:s: spam]"))
+        (should (neoment-message-was-redacted quote))
+        (should (zerop (hash-table-count (neoment-room-pending-events room))))
+        (should (member "!r:s" changed))))))
+
+(ert-deftest neoment-events-reply-quote-untracked-redacts-kept-message ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-room-set-tracked room nil)
+      ;; The room now keeps $orig, newer than $reply, as its last message.
+      (neoment-events-handle
+       room (neoment-events-test-text "question" :id "$orig" :ts 15 :sender "@bob:s"))
+      (should (equal (hash-table-keys (neoment-room-messages room)) '("$orig")))
+      (should (neoment-events-test-redact room "$orig" 20))
+      (should (neoment-message-was-redacted (neoment-room-get-message room "$orig")))
+      (should (neoment-message-was-redacted quote))
+      (should (equal (neoment-message-content quote) "[Redacted by @alice:s]")))))
+
+
+(ert-deftest neoment-events-reply-quote-untracked-redacted-edit ()
+  (neoment-events-test
+    ;; The quote is fetched while the room is tracked, since an
+    ;; untracked room does not fetch replies.  $reply is older than $h,
+    ;; so the untracked room then keeps $h as its last message.
+    (let ((quote (neoment-message-replying-to
+                  (neoment-events-test-reply-fetch
+                   '(:ok ((type . "m.room.message") (event_id . "$h") (sender . "@bob:s")
+                          (origin_server_ts . 5)
+                          (content . ((msgtype . "m.text") (body . "hello")))))
+                   :target "$h" :ts 3))))
+      (neoment-room-set-tracked room nil)
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-text "hello" :id "$h" :ts 5 :sender "@bob:s")
+                  (neoment-events-test-edit "$he" "$h" "hi" 10 "@bob:s")))
+      (should (equal (hash-table-keys (neoment-room-messages room)) '("$h")))
+      (should (equal (neoment-message-content quote) "hi"))
+      (neoment-events-test-changed
+        (should (neoment-events-test-redact room "$he" 11))
+        (should (equal (neoment-message-content (neoment-room-get-message room "$h"))
+                       "hello"))
+        (should (equal (neoment-message-content quote) "hello"))
+        (should (zerop (hash-table-count (neoment-room-pending-events room))))
+        (should (member "!r:s" changed))))))
+
+;; $orig is known only through the fetched quote, which shows the edit $e.
+(ert-deftest neoment-events-reply-quote-unloaded-redacted-edit ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e" "$orig" "new" 20 "@bob:s"))
+      (should (equal (neoment-message-content quote) "new"))
+      ;; Redacting an edit the quote does not show changes nothing.
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e0" "$orig" "older" 10 "@bob:s"))
+      (neoment-events-test-redact room "$e0" 25)
+      (should (equal (neoment-message-content quote) "new"))
+      (neoment-events-test-changed
+        (neoment-events-test-redact room "$e" 30)
+        (should (equal (neoment-message-content quote) "question"))
+        (should-not (neoment-message-edit-data quote))
+        (should (equal (neoment-message-id quote) "$orig"))
+        (should (member "!r:s" changed)))
+      ;; Loading $orig later applies the pending edit and its redaction.
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-text "question" :id "$orig" :ts 5 :sender "@bob:s")))
+      (should (equal (neoment-message-content (neoment-room-get-message room "$orig"))
+                     "question"))
+      (should (equal (neoment-message-content quote) "question")))))
+
+(ert-deftest neoment-events-reply-quote-untracked-unloaded-redacted-edit ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      ;; The untracked room keeps $reply, not $orig.
+      (neoment-room-set-tracked room nil)
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e" "$orig" "new" 20 "@bob:s"))
+      (should (equal (neoment-message-content quote) "new"))
+      (neoment-events-test-changed
+        (neoment-events-test-redact room "$e" 30)
+        (should (equal (neoment-message-content quote) "question"))
+        (should (equal (neoment-message-content reply) "answer"))
+        (should (zerop (hash-table-count (neoment-room-pending-events room))))
+        (should (member "!r:s" changed))))))
+
+;; A quote filled from the loaded message follows that message's edit.
+(ert-deftest neoment-events-reply-quote-loaded-then-unloaded-redacted-edit ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "question" :id "$orig" :ts 5 :sender "@bob:s")
+                (neoment-events-test-edit "$e" "$orig" "new" 6 "@bob:s")))
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      ;; The fetch was stale; the room's message refills the quote.
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e2" "$orig" "newer" 7 "@bob:s"))
+      (should (equal (neoment-message-content quote) "newer"))
+      ;; The room is untracked and keeps $reply only.
+      (neoment-room-set-tracked room nil)
+      (should-not (neoment-room-get-message room "$orig"))
+      (neoment-events-test-redact room "$e2" 30)
+      (should (equal (neoment-message-content quote) "question")))))
+
+(ert-deftest neoment-events-reply-quote-reopen-redacted ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-room-set-tracked room nil)
+      (neoment-room-set-tracked room t)
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event
+                   "m.room.message" :id "$orig" :ts 5 :sender "@bob:s"
+                   :unsigned '((redacted_because
+                                . ((type . "m.room.redaction") (sender . "@alice:s")
+                                   (content . ((redacts . "$orig"))))))))
+       t)
+      (should (neoment-message-was-redacted quote))
+      (should (equal (neoment-message-content quote)
+                     (neoment-message-content (neoment-room-get-message room "$orig"))))
+      (should-not (equal (neoment-message-content quote) "question")))))
+
+(ert-deftest neoment-events-reply-quote-bundled-edit ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      ;; The buffer is closed and opened again.
+      (neoment-room-set-tracked room nil)
+      (neoment-room-set-tracked room t)
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-text
+                   "question" :id "$orig" :ts 5 :sender "@bob:s"
+                   :unsigned `((m.relations
+                                . ((m.replace
+                                    . ,(neoment-events-test-edit
+                                        "$e" "$orig" "new" 6 "@bob:s"))))))
+                  (neoment-events-test-text
+                   "answer" :id "$reply" :ts 10
+                   :extra '((m.relates_to . ((m.in_reply_to . ((event_id . "$orig"))))))))
+       t)
+      (should (equal (neoment-message-content quote) "new"))
+      (should (equal (neoment-message-id quote) "$orig"))
+      (should (eq quote (neoment-message-replying-to
+                         (neoment-room-get-message room "$reply"))))
+      ;; The quote knows the edit it shows: redacting it after the room
+      ;; is closed, when the room keeps $reply only, reverts the quote.
+      (neoment-room-set-tracked room nil)
+      (neoment-events-test-redact room "$e" 30)
+      (should (equal (neoment-message-content quote) "question")))))
+
+;; A quote whose fetch failed is filled when its message is loaded.
+(ert-deftest neoment-events-reply-quote-failed-fetch-filled-on-load ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch '(:error (:status 500))))
+           (quote (neoment-message-replying-to reply))
+           (entry (gethash "!r:s $orig" neoment-events--reply-cache)))
+      (should (neoment-message-placeholder quote))
+      (should (plist-get entry :failed))
+      (neoment-events-test-changed
+        (neoment-events-handle
+         room (neoment-events-test-text "question" :id "$orig" :ts 5 :sender "@bob:s"))
+        (should-not (neoment-message-placeholder quote))
+        (should (equal (neoment-message-content quote) "question"))
+        (should (equal (neoment-message-sender quote) "@bob:s"))
+        (should-not (plist-get entry :failed))
+        (should-not (plist-get entry :waiting))
+        (should (member "!r:s" changed))))))
+
+;; A fetch answered after the message was loaded keeps the room's version.
+(ert-deftest neoment-events-reply-quote-late-fetch-after-load ()
+  (neoment-events-test
+    (let ((pending nil))
+      (neoment-test-with-http (lambda (args) (push args pending) 'pending)
+        (neoment-events-handle
+         room (neoment-events-test-text
+               "answer" :id "$reply" :ts 10
+               :extra '((m.relates_to . ((m.in_reply_to . ((event_id . "$orig"))))))))
+        (let ((quote (neoment-message-replying-to (neoment-room-get-message room "$reply"))))
+          (neoment-events-handle-multiple
+           room (list (neoment-events-test-text "question" :id "$orig" :ts 5 :sender "@bob:s")
+                      (neoment-events-test-edit "$e" "$orig" "new" 6 "@bob:s")))
+          (should (equal (neoment-message-content quote) "new"))
+          (funcall (plist-get (seq-find (lambda (r) (string-search "/event/" (plist-get r :url)))
+                                        pending)
+                              :callback)
+                   neoment-events-test-fetched-orig)
+          (should (equal (neoment-message-content quote) "new"))
+          (should (equal (neoment-message-id quote) "$orig")))))))
+
 (ert-deftest neoment-events-display-name-fetch ()
   (let ((neoment--client nil) (requests 0) (changed nil))
     (neoment-test-new-client)
@@ -2299,6 +3028,114 @@ The room also saw the older message `$old' while it was tracked."
      t)
     (should (equal (neoment-message-reactions (neoment-room-get-message room "$old"))
                    '(("👍" ("$re" . "@bob:s")))))))
+
+;; Issue #37: untracked rooms remember recent event ids.
+(ert-deftest neoment-client-recent-event-ids ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (neoment-room-remember-event-id room "$a")
+    (should (neoment-room-seen-event-id-p room "$a"))
+    (should-not (neoment-room-seen-event-id-p room "$b"))
+    (dotimes (i neoment-room-recent-event-ids-capacity)
+      (neoment-room-remember-event-id room (format "$n%d" i)))
+    (should-not (neoment-room-seen-event-id-p room "$a"))
+    (should (neoment-room-seen-event-id-p room "$n0"))
+    (should (= (hash-table-count (car (neoment-room-recent-event-ids room)))
+               neoment-room-recent-event-ids-capacity))
+    (should (= (ring-length (cdr (neoment-room-recent-event-ids room)))
+               neoment-room-recent-event-ids-capacity))
+    (neoment-room-forget-event-ids room)
+    (should-not (neoment-room-seen-event-id-p room "$n0"))
+    (should (zerop (hash-table-count (car (neoment-room-recent-event-ids room)))))))
+
+(ert-deftest neoment-client-set-tracked-forgets-event-ids ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (neoment-room-remember-event-id room "$a")
+    (neoment-room-set-tracked room t)
+    (should-not (neoment-room-seen-event-id-p room "$a"))
+    (neoment-room-remember-event-id room "$b")
+    (neoment-room-set-tracked room nil)
+    (should-not (neoment-room-seen-event-id-p room "$b"))))
+
+(ert-deftest neoment-events-untracked-duplicate-reaction ()
+  (neoment-events-test-untracked
+    (should (neoment-events-handle-multiple
+             room (list (neoment-events-test-reaction "$r" "$last" "👍" 10))))
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-events-test-reaction "$r" "$last" "👍" 10))))
+    (should (equal (neoment-message-reactions (neoment-room-get-message room "$last"))
+                   '(("👍" ("$r" . "@bob:s")))))))
+
+(defmacro neoment-events-test-with-candidates (&rest body)
+  "Run BODY with empty, isolated desktop notification candidates."
+  (declare (indent 0))
+  `(let ((neoment-notify--candidates (make-hash-table :test 'equal))
+         (neoment-notify--last-notified (make-hash-table :test 'equal))
+         (neoment-notify--client neoment--client))
+     ,@body))
+
+(defun neoment-events-test-candidate-count (room id)
+  "Return how many notification candidates of ROOM have the id ID."
+  (seq-count (lambda (m) (equal (neoment-message-id m) id))
+             (gethash (neoment-room-id room) neoment-notify--candidates)))
+
+(ert-deftest neoment-events-untracked-duplicate-message ()
+  (neoment-events-test-untracked
+    (neoment-events-test-with-candidates
+      (should (neoment-events-handle
+               room (neoment-events-test-text "new" :id "$new" :ts 5)))
+      (should-not (neoment-events-handle
+                   room (neoment-events-test-text "new" :id "$new" :ts 5)))
+      (should (= (neoment-events-test-candidate-count room "$new") 1)))))
+
+(ert-deftest neoment-events-message-redelivered-after-close ()
+  (neoment-events-test
+    (neoment-events-test-with-candidates
+      (should (neoment-events-handle
+               room (neoment-events-test-text "hi" :id "$m" :ts 5)))
+      (neoment-room-set-tracked room nil)
+      (should (neoment-room-seen-event-id-p room "$m"))
+      (should-not (neoment-events-handle
+                   room (neoment-events-test-text "hi" :id "$m" :ts 5)))
+      (should (= (neoment-events-test-candidate-count room "$m") 1)))))
+
+(ert-deftest neoment-client-close-keeps-newest-event-ids ()
+  (neoment-events-test
+    (dotimes (i (1+ neoment-room-recent-event-ids-capacity))
+      (let ((id (format "$e%d" i)))
+        (puthash id `((event_id . ,id) (origin_server_ts . ,(- 1000 i)))
+                 (neoment-room-events room))))
+    (neoment-room-set-tracked room nil)
+    (should (neoment-room-seen-event-id-p room "$e0"))
+    (should (neoment-room-seen-event-id-p
+             room (format "$e%d" (1- neoment-room-recent-event-ids-capacity))))
+    (should-not (neoment-room-seen-event-id-p
+                 room (format "$e%d" neoment-room-recent-event-ids-capacity)))
+    (neoment-room-set-tracked room t)
+    (should-not (neoment-room-seen-event-id-p room "$e0"))))
+
+(ert-deftest neoment-events-untracked-open-does-not-ignore-history ()
+  (neoment-events-test-untracked
+    (should (neoment-events-handle-multiple
+             room (list (neoment-events-test-text "new" :id "$e" :ts 5))))
+    (neoment-room-set-tracked room t)
+    (should (neoment-events-handle-multiple
+             room (list (neoment-events-test-text "new" :id "$e" :ts 5))
+             t))
+    (should (equal (neoment-message-content (neoment-room-get-message room "$e"))
+                   "new"))))
+
+(ert-deftest neoment-events-reaction-redelivered-after-close ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "last" :id "$last" :ts 2)
+                (neoment-events-test-reaction "$r" "$last" "👍" 10)))
+    (neoment-room-set-tracked room nil)
+    (should-not (neoment-events-handle
+                 room (neoment-events-test-reaction "$r" "$last" "👍" 10)))
+    (should (equal (neoment-message-reactions (neoment-room-get-message room "$last"))
+                   '(("👍" ("$r" . "@bob:s")))))))
 
 (ert-deftest neoment-client-add-message-keys-by-effective-id ()
   (neoment-events-test
@@ -2652,6 +3489,63 @@ The room also saw the older message `$old' while it was tracked."
                  '(:error (:status 404 :errcode "M_NOT_FOUND" :error "no")))
         (should-not (neoment-message-replying-to reply))
         (should-not (gethash "!r:s $orig" neoment-events--reply-cache))))))
+
+;;;; Replies in untracked rooms
+
+(defun neoment-events-test-orig-requests ()
+  "Return how many fetches of $orig in !r:s were sent."
+  (cl-count neoment-events-test-orig-url (neoment-test-request-urls) :test #'equal))
+
+(ert-deftest neoment-events-untracked-reply-not-fetched ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (let ((reply (neoment-events-test-handle-reply room "$reply")))
+      (should reply)
+      (should (zerop (neoment-events-test-orig-requests)))
+      (should-not (gethash "!r:s $orig" neoment-events--reply-cache))
+      (should-not (neoment-message-replying-to reply)))))
+
+(ert-deftest neoment-events-untracked-reply-preview-and-notify ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (neoment-events-handle
+     room (neoment-events-test-text
+           "answer" :id "$reply" :ts 10 :sender "@bob:s"
+           :extra '((m.relates_to . ((m.in_reply_to . ((event_id . "$orig"))))))))
+    (let ((last (neoment-room-last-message room)))
+      (should (equal (neoment-message-id last) "$reply"))
+      (should (equal (neoment-message-content last) "answer"))
+      (should (memq last (gethash "!r:s" neoment-notify--candidates))))))
+
+(ert-deftest neoment-events-untracked-reply-resolved-after-opening ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (let ((event (neoment-events-test-text
+                  "answer" :id "$reply" :ts 10
+                  :extra '((m.relates_to . ((m.in_reply_to . ((event_id . "$orig")))))))))
+      (neoment-events-handle room event)
+      (neoment-room-set-tracked room t)
+      (neoment-events-handle room event t)
+      (let ((replied (neoment-message-replying-to
+                      (neoment-room-get-message room "$reply"))))
+        (should (neoment-message-placeholder replied))
+        (should (equal (neoment-message-id replied) "$orig"))
+        (should (= (neoment-events-test-orig-requests) 1))))))
+
+(ert-deftest neoment-events-untracked-reply-no-retry-of-failed-fetch ()
+  (neoment-events-test
+    (neoment-events-test-capture-api
+      (neoment-events-test-handle-reply room "$reply")
+      (funcall (car (neoment-events-test-event-callbacks api-calls))
+               '(:error (:status nil :error "timeout")))
+      (neoment-room-set-tracked room nil)
+      (neoment-events-handle
+       room (neoment-events-test-text
+             "again" :id "$reply2" :ts 20
+             :extra '((m.relates_to . ((m.in_reply_to . ((event_id . "$orig"))))))))
+      (should-not (neoment-message-replying-to
+                   (neoment-room-get-message room "$reply2")))
+      (should (= (length (neoment-events-test-event-callbacks api-calls)) 1)))))
 
 (ert-deftest neoment-events-display-name-transient-failure-cooldown ()
   (neoment-events-test

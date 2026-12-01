@@ -538,6 +538,23 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
     (should (equal (neoment-room-topic (neoment-get-room "!r:s")) "new"))
     (should-not (neoment-room-last-message (neoment-get-room "!r:s")))))
 
+(ert-deftest neoment-rooms-refresh-state-open-room-adds-no-message ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+      (neoment-room-set-tracked room t)
+      (neoment-test-with-http
+          (lambda (_) '(:ok (((type . "m.room.topic") (event_id . "$t") (sender . "@a:s")
+                              (state_key . "") (content . ((topic . "new"))))
+                             ((type . "m.room.canonical_alias") (event_id . "$c")
+                              (sender . "@a:s") (state_key . "")
+                              (content . ((alias . "#dev:s")))))))
+        (neoment-rooms-test-at "dev 1m"
+          (neoment-rooms-refresh-room-state)))
+      (should (neoment-test-message-p "State updated for dev"))
+      (should (equal (neoment-room-topic room) "new"))
+      (should (equal (neoment-room-aliases room) '("#dev:s")))
+      (should (zerop (hash-table-count (neoment-room-messages room)))))))
+
 (ert-deftest neoment-rooms-refresh-state-alias-name ()
   (neoment-rooms-test
     (let ((room (neoment-rooms-test-room "!r:s" "!r:s" :ago 1)))

@@ -1765,6 +1765,14 @@ be left alone: the quote unchanged and the candidate kept."
       (should (string-suffix-p "changed avatar picture"
                                (text "join" "@t:s" '((membership . "join") (avatar_url . "mxc://s/a"))
                                      '((avatar_url . "mxc://s/b")))))
+      ;; Unchanged join -> join produces no message (issue #36).
+      (should-not (neoment-events-member-message
+                   (neoment-events-test-member
+                    "join" "@t:s" "@t:s"
+                    '((membership . "join") (displayname . "T") (avatar_url . "mxc://s/a"))
+                    '((displayname . "T") (avatar_url . "mxc://s/a")))))
+      (should-not (neoment-events-member-message
+                   (neoment-events-test-member "join" "@t:s" "@t:s" '((membership . "join")))))
       (should (string-suffix-p " left the room" (text "leave" "@t:s")))
       (should (string-suffix-p "had their invite to the room revoked by Mod"
                                (text "leave" "@mod:s" '((membership . "invite")))))
@@ -1800,6 +1808,52 @@ be left alone: the quote unchanged and the candidate kept."
     (should (equal (neoment-display-name "@a:s") "A"))
     (neoment-events-handle room (neoment-events-test-member "leave" "@a:s" "@a:s"))
     (should-not (neoment-room-is-member-p "!r:s" "@a:s"))))
+
+(defun neoment-events-test-hidden-join (name &optional ts)
+  "Return a join over a join of @t:s keeping NAME, sent at TS."
+  (neoment-test-event "m.room.member" :sender "@t:s" :state-key "@t:s"
+                      :ts (or ts 1000)
+                      :content `((membership . "join") (displayname . ,name))
+                      :unsigned `((prev_content . ((membership . "join")
+                                                   (displayname . ,name))))))
+
+(ert-deftest neoment-events-member-noop-join ()
+  (neoment-events-test
+    (puthash "@t:s" t (neoment-room-members room))
+    (should (equal (neoment-display-name "@t:s") "@t:s"))
+    (let ((before (hash-table-count (neoment-room-messages room))))
+      ;; The name was unknown: no message, but the room needs a re-render.
+      (should (neoment-events-handle
+               room (neoment-events-test-hidden-join "T")))
+      (should (= (hash-table-count (neoment-room-messages room)) before))
+      ;; The same name again changes nothing.
+      (should-not (neoment-events-handle
+                   room (neoment-events-test-hidden-join "T")))
+      (should (= (hash-table-count (neoment-room-messages room)) before)))
+    (should (neoment-room-is-member-p "!r:s" "@t:s"))
+    (should (equal (neoment-display-name "@t:s") "T"))))
+
+(ert-deftest neoment-events-member-noop-join-marks-changed ()
+  (neoment-events-test
+    (should (neoment-events-handle-multiple
+             room (list (neoment-events-test-hidden-join "T"))))
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-events-test-hidden-join "T"))))))
+
+(ert-deftest neoment-events-member-noop-join-history-fills-name ()
+  (neoment-events-test
+    (let ((before (hash-table-count (neoment-room-messages room))))
+      (neoment-events-handle room (neoment-events-test-hidden-join "T") t)
+      (should (= (hash-table-count (neoment-room-messages room)) before)))
+    (should (equal (neoment-display-name "@t:s") "T"))))
+
+(ert-deftest neoment-events-member-noop-join-history-keeps-current-name ()
+  (neoment-events-test
+    ;; Timestamp 0: the name came from joined_members or the profile.
+    (neoment-set-display-name "@t:s" "Current" 0)
+    (should-not (neoment-events-handle
+                 room (neoment-events-test-hidden-join "Old" 5000) t))
+    (should (equal (neoment-display-name "@t:s") "Current"))))
 
 ;;;; 3.6 Receipts
 

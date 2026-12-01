@@ -45,14 +45,20 @@
   "Follow KEYS into EVENT."
   (apply #'neoment-json-get event keys))
 
+(defconst neoment-events--mxc-regexp
+  "\\`mxc://\\([^/?#]+\\)/\\([^/?#]+\\)\\'"
+  "Regexp matching a whole mxc URI, capturing its server and media id.
+Both parts are non-empty and contain no `/', `?' or `#'.")
+
 (defun neoment-events-mxc-p (url)
-  "Return non-nil when URL is an mxc:// URL."
-  (and (stringp url) (string-match-p "\\`mxc://[^/]+/." url) t))
+  "Return non-nil when URL is an mxc:// URL.
+This holds exactly when `neoment-events-mxc-to-url' maps URL to a URL."
+  (and (stringp url) (string-match-p neoment-events--mxc-regexp url) t))
 
 (defun neoment-events-mxc-to-url (mxc &optional homeserver)
   "Return the authenticated download URL of MXC on HOMESERVER, or nil."
   (when (and (stringp mxc)
-             (string-match "\\`mxc://\\([^/]+\\)/\\([^/?#]+\\)" mxc))
+             (string-match neoment-events--mxc-regexp mxc))
     (format "%s/_matrix/client/v1/media/download/%s/%s"
             (or homeserver (neoment-client-homeserver neoment--client))
             (match-string 1 mxc) (match-string 2 mxc))))

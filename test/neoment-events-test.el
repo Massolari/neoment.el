@@ -847,6 +847,34 @@
         (should-not (plist-get other :url))
         (should-not (plist-get other :mxc-url))))))
 
+;; Issue #33: `mxc-p' and `mxc-to-url' share one definition of an mxc URI.
+(ert-deftest neoment-events-mxc-uri ()
+  (should (neoment-events-mxc-p "mxc://s/abc"))
+  (should (equal (neoment-events-mxc-to-url "mxc://s/abc" "https://hs.example")
+                 "https://hs.example/_matrix/client/v1/media/download/s/abc"))
+  (dolist (url '("mxc://s/" "mxc://s/?x" "mxc://s/#a" "mxc://s/abc?x" "mxc://s/a/b"
+                 "mxc:///abc" "https://s/abc" nil 5))
+    (should-not (neoment-events-mxc-p url))
+    (should-not (neoment-events-mxc-to-url url "https://hs.example"))))
+
+(ert-deftest neoment-events-malformed-mxc-attachment ()
+  (neoment-events-test
+    (cl-flet ((att (msgtype content)
+                (let ((id (format "$%s" (random 1000000))))
+                  (neoment-events-handle
+                   room (neoment-test-event "m.room.message" :id id
+                                            :content (append `((msgtype . ,msgtype) (body . "b"))
+                                                             content)))
+                  (neoment-message-attachment (neoment-room-get-message room id)))))
+      ;; A malformed thumbnail_url gives no thumbnail, not one without a url.
+      (let ((video (att "m.video" '((url . "mxc://s/v")
+                                    (info . ((thumbnail_url . "mxc://s/?x")
+                                             (thumbnail_info . ((w . 1) (h . 2)))))))))
+        (should (plist-get video :url))
+        (should-not (plist-get video :thumbnail)))
+      ;; A malformed url gives no attachment.
+      (should-not (att "m.image" '((url . "mxc://s/#a")))))))
+
 (ert-deftest neoment-events-threads ()
   (neoment-events-test
     ;; The root and the live reply arrive in separate batches.
@@ -1517,8 +1545,8 @@
       (should (string-suffix-p "removed their display name"
                                (text "join" "@t:s" '((membership . "join") (displayname . "C")))))
       (should (string-suffix-p "changed avatar picture"
-                               (text "join" "@t:s" '((membership . "join") (avatar_url . "mxc://a"))
-                                     '((avatar_url . "mxc://b")))))
+                               (text "join" "@t:s" '((membership . "join") (avatar_url . "mxc://s/a"))
+                                     '((avatar_url . "mxc://s/b")))))
       (should (string-suffix-p " left the room" (text "leave" "@t:s")))
       (should (string-suffix-p "had their invite to the room revoked by Mod"
                                (text "leave" "@mod:s" '((membership . "invite")))))

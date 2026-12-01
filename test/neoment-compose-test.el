@@ -228,20 +228,34 @@
                      '((rel_type . "m.thread") (event_id . "$root")
                        (m.in_reply_to . ((event_id . "$r")))))))))
 
-(defun neoment-compose-test-edit (replied)
-  "Edit the user's own reply to REPLIED; return the sent content."
+;;;; Edit mentions
+
+(defun neoment-compose-test-edit (replied &optional mentions text)
+  "Edit the user's own reply to REPLIED, mentioning MENTIONS, into TEXT.
+TEXT defaults to \"fixed\".  Return the sent content."
   (neoment-compose-test-send
-   "fixed" :relation
+   (or text "fixed") :relation
    (list :type 'replace
          :message (neoment-message--create :id "$m" :sender "@me:s" :content "x"
+                                           :mentions mentions
                                            :replying-to replied))))
 
-;; Editing a reply keeps the replied-to sender in `m.new_content' only.
+;; Editing a reply keeps the replied-to sender in `m.new_content'; it is
+;; not newly mentioned when the reply already mentioned it.
 (ert-deftest neoment-compose-edit-reply-keeps-sender-mention ()
   (neoment-compose-test
     (let ((content (neoment-compose-test-edit
+                    (neoment-message--create :id "$orig" :sender "@bob:s" :content "q")
+                    '("@bob:s"))))
+      (should (equal (alist-get 'm.mentions content) '((user_ids . []))))
+      (should (equal (alist-get 'm.mentions (alist-get 'm.new_content content))
+                     '((user_ids . ["@bob:s"])))))))
+
+(ert-deftest neoment-compose-edit-reply-without-sender-mention ()
+  (neoment-compose-test
+    (let ((content (neoment-compose-test-edit
                     (neoment-message--create :id "$orig" :sender "@bob:s" :content "q"))))
-      (should-not (alist-get 'm.mentions content))
+      (should (equal (alist-get 'm.mentions content) '((user_ids . ["@bob:s"]))))
       (should (equal (alist-get 'm.mentions (alist-get 'm.new_content content))
                      '((user_ids . ["@bob:s"])))))))
 
@@ -249,8 +263,89 @@
   (neoment-compose-test
     (dolist (replied (list nil (neoment-message--create :id "$orig" :placeholder t)))
       (let ((content (neoment-compose-test-edit replied)))
-        (should-not (alist-get 'm.mentions content))
-        (should-not (alist-get 'm.mentions (alist-get 'm.new_content content)))))))
+        (should (equal (alist-get 'm.mentions content) '((user_ids . []))))
+        (should (equal (alist-get 'm.mentions (alist-get 'm.new_content content))
+                       '((user_ids . []))))))))
+
+(ert-deftest neoment-compose-edit-adds-mention ()
+  (neoment-compose-test
+    (let ((content (neoment-compose-test-edit nil nil "hi @alice:s")))
+      (should (equal (alist-get 'm.mentions content) '((user_ids . ["@alice:s"]))))
+      (should (equal (alist-get 'm.mentions (alist-get 'm.new_content content))
+                     '((user_ids . ["@alice:s"])))))))
+
+(ert-deftest neoment-compose-edit-keeps-existing-mentions ()
+  (neoment-compose-test
+    (let ((content (neoment-compose-test-edit nil '("@alice:s") "hello @alice:s")))
+      (should (equal (alist-get 'm.mentions content) '((user_ids . []))))
+      (should (equal (alist-get 'm.mentions (alist-get 'm.new_content content))
+                     '((user_ids . ["@alice:s"])))))))
+
+;; Only the newly mentioned users, in the order of `m.new_content'.
+(ert-deftest neoment-compose-edit-new-mentions-keep-order ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content "@bob:s @alice:s" :replace "$m"
+                                              :replaced-mentions '("@me:s"))))
+      (should (equal (alist-get 'm.mentions c) '((user_ids . ["@bob:s" "@alice:s"])))))
+    (let ((c (neoment-compose-message-content "@bob:s @alice:s" :replace "$m"
+                                              :replaced-mentions '("@bob:s"))))
+      (should (equal (alist-get 'm.mentions c) '((user_ids . ["@alice:s"])))))
+    ;; An empty list still serialises as an array.
+    (should (string-search
+             "\"m.mentions\":{\"user_ids\":[]}"
+             (neoment-json-encode (neoment-compose-message-content "x" :replace "$m"))))))
+
+;; `m.new_content' always has `m.mentions', even with no mention.
+(ert-deftest neoment-compose-edit-new-content-always-has-mentions ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content "x" :replace "$m")))
+      (should (equal (alist-get 'm.mentions (alist-get 'm.new_content c))
+                     '((user_ids . []))))
+      (should (string-search
+               "\"m.new_content\":{\"msgtype\":\"m.text\",\"body\":\"x\",\"format\":\"org.matrix.custom.html\",\"formatted_body\":\"x\",\"m.mentions\":{\"user_ids\":[]}}"
+               (neoment-json-encode c))))
+    ;; A new message without mentions still has no `m.mentions'.
+    (should-not (alist-get 'm.mentions (neoment-compose-message-content "x")))))
+
+;; Malformed REPLACED-MENTIONS are ignored instead of signalling.
+(ert-deftest neoment-compose-edit-ignores-non-list-replaced-mentions ()
+  (neoment-compose-test
+    (dolist (bad '("@alice:s" [ "@alice:s" ] 42))
+      (let ((c (neoment-compose-message-content "hi @alice:s" :replace "$m"
+                                                :replaced-mentions bad)))
+        (should (equal (alist-get 'm.mentions c) '((user_ids . ["@alice:s"]))))))))
+
+;; A second edit sent before the first comes back through sync does not
+;; ping the users the first one added again.
+(ert-deftest neoment-compose-two-quick-edits-ping-once ()
+  (neoment-compose-test
+    (let ((msg (neoment-message--create :id "$m" :sender "@me:s" :content "hi")))
+      (dolist (text '("hi @alice:s" "hey @alice:s"))
+        (neoment-compose-test-send text :relation (list :type 'replace :message msg)))
+      (should (equal (mapcar (lambda (r) (alist-get 'm.mentions (plist-get r :json)))
+                             neoment-test--requests)
+                     '(((user_ids . ["@alice:s"])) ((user_ids . [])))))
+      (should (equal (neoment-message-mentions msg) '("@alice:s"))))))
+
+;; A failed edit leaves the stored mentions alone, so a retry pings again.
+(ert-deftest neoment-compose-failed-edit-keeps-mentions ()
+  (neoment-compose-test
+    (let ((msg (neoment-message--create :id "$m" :sender "@me:s" :content "hi"
+                                        :mentions '("@bob:s"))))
+      (neoment-test-with-http (lambda (_) '(:error (:status 500 :error "nope")))
+        (neoment-compose-test-send "hi @alice:s" :relation (list :type 'replace :message msg)))
+      (should (equal (neoment-message-mentions msg) '("@bob:s"))))))
+
+(ert-deftest neoment-compose-edit-from-thread ()
+  (neoment-compose-test
+    (let ((content (neoment-compose-test-send
+                    "fixed" :thread-root-id "$root"
+                    :relation (list :type 'replace
+                                    :message (neoment-message--create
+                                              :id "$m" :sender "@me:s" :content "x")))))
+      (should-not (alist-get 'm.relates_to (alist-get 'm.new_content content)))
+      (should (equal (alist-get 'm.relates_to content)
+                     '((rel_type . "m.replace") (event_id . "$m")))))))
 
 (provide 'neoment-compose-test)
 ;;; neoment-compose-test.el ends here

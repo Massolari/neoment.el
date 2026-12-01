@@ -2,12 +2,11 @@
 
 Closes #59.
 
-## 1. Message mentions follow the shown version
+Depends on `fix-edit-mentions` (#30): implement on top of the `worktree-fix-edit-mentions` branch, which makes `neoment-message-mentions` follow the shown version. That change's receive-side tasks are not repeated here.
 
-- [ ] 1.1 In `neoment-events-event-to-message` (`neoment-events.el`), read `m.mentions.user_ids` from `source` (`m.new_content` when valid) instead of the outer content; verify with a new test for the "Bundled edit mentions come from m.new_content" scenario
-- [ ] 1.2 Make `neoment-events--apply-new-content` set the message's mentions from `m.new_content.m.mentions.user_ids` (nil when absent); verify with new tests for "Live edit mentions come from m.new_content" and "Edit without mentions clears them"
-- [ ] 1.3 Save `:mentions` in the `original` plist in `neoment-events--apply-edit` and restore it in `neoment-events--revert-edit`; verify with a new test for "Reverted edit restores mentions"
-- [ ] 1.4 Verify the existing reply-mention tests (`neoment-events-test.el`, "Replied message's mentions are not inherited" and related) and storage tests still pass with `make test`
+## 1. Base on #30
+
+- [ ] 1.1 Rebase or merge this branch onto `worktree-fix-edit-mentions` (or onto main once #30 is merged), and verify `neoment-events--apply-new-content` sets mentions and `make test` passes before starting
 
 ## 2. Edit event content
 
@@ -22,5 +21,5 @@ Closes #59.
 
 ## Workflow follow-up
 
-- Reference "Closes #59" in the PR description.
-- Archive the change after review and merge.
+- Reference "Closes #59" in the PR description, and note it depends on the #30 PR (merge that first).
+- Archive the change after review and merge, after `fix-edit-mentions` is archived.

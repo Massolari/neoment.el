@@ -1023,48 +1023,100 @@ A nil MENTIONS leaves `m.mentions' out.  TOP is the edit's top-level
     ;; An edit adds a mention.
     (neoment-events-handle-multiple
      room (list (neoment-events-test-text "hi" :id "$a" :ts 1)
-                (neoment-events-test-mentions-edit "$ae" "$a" ["@me:s"] 2)))
+                (neoment-events-test-mentions-edit "$ae" "$a" '("@me:s") 2)))
     (should (equal (neoment-message-mentions (neoment-room-get-message room "$a"))
-                   ["@me:s"]))
+                   '("@me:s")))
     ;; An edit without `m.mentions' removes them.
     (neoment-events-handle-multiple
-     room (list (neoment-events-test-mentioning "$r" ["@me:s"] :ts 3)
+     room (list (neoment-events-test-mentioning "$r" '("@me:s") :ts 3)
                 (neoment-events-test-mentions-edit "$re" "$r" nil 4)))
     (should-not (neoment-message-mentions (neoment-room-get-message room "$r")))
     ;; The top-level `m.mentions' of the edit is not used.
     (neoment-events-handle-multiple
-     room (list (neoment-events-test-mentioning "$t" ["@bob:s"] :ts 5)
+     room (list (neoment-events-test-mentioning "$t" '("@bob:s") :ts 5)
                 (neoment-events-test-mentions-edit
-                 "$te" "$t" ["@bob:s" "@carol:s"] 6 nil ["@carol:s"])))
+                 "$te" "$t" '("@bob:s" "@carol:s") 6 nil '("@carol:s"))))
     (should (equal (neoment-message-mentions (neoment-room-get-message room "$t"))
-                   ["@bob:s" "@carol:s"]))))
+                   '("@bob:s" "@carol:s")))))
 
 (ert-deftest neoment-events-edit-mentions-pending-and-embedded ()
   (neoment-events-test
     (neoment-events-handle-multiple
-     room (list (neoment-events-test-mentions-edit "$pe" "$p" ["@me:s"] 2)))
+     room (list (neoment-events-test-mentions-edit "$pe" "$p" '("@me:s") 2)))
     (neoment-events-handle-multiple room (list (neoment-events-test-text "hi" :id "$p" :ts 1)))
     (should (equal (neoment-message-mentions (neoment-room-get-message room "$p"))
-                   ["@me:s"]))
+                   '("@me:s")))
     (neoment-events-handle-multiple
      room (list (neoment-events-test-text
                  "hi" :id "$emb" :ts 10
                  :unsigned `((m.relations
                               . ((m.replace
                                   . ,(neoment-events-test-mentions-edit
-                                      "$embe" "$emb" ["@me:s"] 11))))))))
+                                      "$embe" "$emb" '("@me:s") 11))))))))
     (should (equal (neoment-message-mentions (neoment-room-get-message room "$emb"))
-                   ["@me:s"]))))
+                   '("@me:s")))))
 
 (ert-deftest neoment-events-older-edit-keeps-mentions ()
   (neoment-events-test
     (neoment-events-handle-multiple
      room (list (neoment-events-test-text "hi" :id "$m" :ts 1)
-                (neoment-events-test-mentions-edit "$e2" "$m" ["@bob:s"] 200)))
+                (neoment-events-test-mentions-edit "$e2" "$m" '("@bob:s") 200)))
     (neoment-events-handle-multiple
-     room (list (neoment-events-test-mentions-edit "$e1" "$m" ["@carol:s"] 100)))
+     room (list (neoment-events-test-mentions-edit "$e1" "$m" '("@carol:s") 100)))
     (should (equal (neoment-message-mentions (neoment-room-get-message room "$m"))
-                   ["@bob:s"]))))
+                   '("@bob:s")))))
+
+(defconst neoment-events-test-malformed-mentions
+  '((5 . nil) (t . nil) (:false . nil) ("@me:s" . nil)
+    (("@me:s" 5 nil (x) t "@bob:s") . ("@me:s" "@bob:s")))
+  "Malformed `m.mentions.user_ids' values and the mentions they give.")
+
+(ert-deftest neoment-events-malformed-mentions ()
+  (neoment-events-test
+    (let ((n 0))
+      (pcase-dolist (`(,ids . ,expected) neoment-events-test-malformed-mentions)
+        (let ((id (format "$m%d" (cl-incf n)))
+              (edited (format "$e%d" n)))
+          ;; A plain message.
+          (neoment-events-handle-multiple
+           room (list (neoment-events-test-mentioning id ids :ts n)))
+          (should (equal (neoment-message-mentions (neoment-room-get-message room id))
+                         expected))
+          ;; A live edit.
+          (neoment-events-handle-multiple
+           room (list (neoment-events-test-text "hi" :id edited :ts n)))
+          (neoment-events-handle-multiple
+           room (list (neoment-events-test-mentions-edit
+                       (concat edited "e") edited ids (+ n 100))))
+          (let ((m (neoment-room-get-message room edited)))
+            (should (equal (neoment-message-content m) "b"))
+            (should (equal (neoment-message-mentions m) expected))))))))
+
+(ert-deftest neoment-events-mentions-fresh-list ()
+  (let* ((ids (list "@me:s"))
+         (mentions (neoment-events--mentions `((m.mentions . ((user_ids . ,ids)))))))
+    (should (equal mentions '("@me:s")))
+    (should-not (eq mentions ids))))
+
+(ert-deftest neoment-events-stray-new-content-ignored ()
+  (neoment-events-test
+    (dolist (relates '(nil ((rel_type . "m.thread") (event_id . "$root"))))
+      (let ((id (if relates "$th" "$s")))
+        (neoment-events-handle
+         room (neoment-test-event
+               "m.room.message" :id id :ts 1
+               :content `((msgtype . "m.image") (body . "pic") (url . "mxc://s/img")
+                          (m.mentions . ((user_ids "@bob:s")))
+                          (m.new_content
+                           . ((msgtype . "m.image") (body . "other")
+                              (url . "mxc://s/other")
+                              (m.mentions . ((user_ids "@carol:s")))))
+                          ,@(and relates `((m.relates_to . ,relates))))))
+        (let ((m (neoment-room-get-message room id)))
+          (should (equal (neoment-message-content m) "pic"))
+          (should (equal (neoment-message-mentions m) '("@bob:s")))
+          (should (equal (plist-get (neoment-message-attachment m) :mxc-url)
+                         "mxc://s/img")))))))
 
 (defun neoment-events-test-attachment-edit (id target msgtype fields ts &optional sender)
   "Return edit ID of TARGET whose new content has MSGTYPE and FIELDS."
@@ -1439,23 +1491,32 @@ A nil MENTIONS leaves `m.mentions' out.  TOP is the edit's top-level
 (ert-deftest neoment-events-redact-edit-restores-mentions ()
   (neoment-events-test
     (neoment-events-handle-multiple
-     room (list (neoment-events-test-mentioning "$h" ["@bob:s"] :ts 1)
-                (neoment-events-test-mentions-edit "$he" "$h" ["@me:s"] 10)))
+     room (list (neoment-events-test-mentioning "$h" '("@bob:s") :ts 1)
+                (neoment-events-test-mentions-edit "$he" "$h" '("@me:s") 10)))
     (should (equal (neoment-message-mentions (neoment-room-get-message room "$h"))
-                   ["@me:s"]))
+                   '("@me:s")))
     (should (neoment-events-test-redact room "$he" 11))
     (should (equal (neoment-message-mentions (neoment-room-get-message room "$h"))
-                   ["@bob:s"]))))
+                   '("@bob:s")))))
+
+(ert-deftest neoment-events-redaction-clears-mentions ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-mentioning "$h" '("@bob:s") :ts 1)))
+    (should (neoment-events-test-redact room "$h" 2))
+    (let ((m (neoment-room-get-message room "$h")))
+      (should (neoment-message-was-redacted m))
+      (should-not (neoment-message-mentions m)))))
 
 (ert-deftest neoment-events-redact-newest-edit-restores-previous-mentions ()
   (neoment-events-test
     (neoment-events-handle-multiple
      room (list (neoment-events-test-text "hello" :id "$h" :ts 1)
-                (neoment-events-test-mentions-edit "$e1" "$h" ["@bob:s"] 10)
-                (neoment-events-test-mentions-edit "$e2" "$h" ["@me:s"] 20)))
+                (neoment-events-test-mentions-edit "$e1" "$h" '("@bob:s") 10)
+                (neoment-events-test-mentions-edit "$e2" "$h" '("@me:s") 20)))
     (should (neoment-events-test-redact room "$e2" 21))
     (should (equal (neoment-message-mentions (neoment-room-get-message room "$h"))
-                   ["@bob:s"]))))
+                   '("@bob:s")))))
 
 (ert-deftest neoment-events-redact-edit-untracked-room ()
   (neoment-events-test
@@ -1708,7 +1769,10 @@ A nil MENTIONS leaves `m.mentions' out.  TOP is the edit's top-level
                                               . ((type . "m.room.message") (event_id . "$e")
                                                  (sender . "@bob:s") (origin_server_ts . 6)
                                                  (content . ((body . "* q2")
-                                                             (m.new_content . ((body . "q2")))))))))))))))
+                                                             (m.new_content . ((body . "q2")))
+                                                             (m.relates_to
+                                                              . ((rel_type . "m.replace")
+                                                                 (event_id . "$orig")))))))))))))))
           (should-not (neoment-message-placeholder replied))
           (should (equal (neoment-message-sender replied) "@bob:s"))
           (should (equal (neoment-message-content replied) "q2"))
@@ -1901,15 +1965,15 @@ the reply relation."
     (let ((quote (neoment-message-replying-to
                   (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))))
       (neoment-events-handle
-       room (neoment-events-test-mentions-edit "$e" "$orig" ["@me:s"] 20 "@bob:s"))
-      (should (equal (neoment-message-mentions quote) ["@me:s"]))))
+       room (neoment-events-test-mentions-edit "$e" "$orig" '("@me:s") 20 "@bob:s"))
+      (should (equal (neoment-message-mentions quote) '("@me:s")))))
   ;; Unloaded target.
   (neoment-events-test
     (let ((quote (neoment-message-replying-to
                   (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))))
       (neoment-events-handle
-       room (neoment-events-test-mentions-edit "$e" "$orig" ["@me:s"] 20 "@bob:s"))
-      (should (equal (neoment-message-mentions quote) ["@me:s"])))))
+       room (neoment-events-test-mentions-edit "$e" "$orig" '("@me:s") 20 "@bob:s"))
+      (should (equal (neoment-message-mentions quote) '("@me:s"))))))
 
 (defun neoment-events-test-fetched-replaced-image (new-content)
   "Return the fetch result of image $orig by @bob:s replaced by NEW-CONTENT.
@@ -1942,6 +2006,36 @@ The replacement's top-level content mentions @dan:s."
       (should (equal (plist-get (neoment-message-attachment quote) :mxc-url)
                      "mxc://s/new"))
       (should (equal (neoment-message-mentions reply) '("@carol:s"))))))
+
+(ert-deftest neoment-events-fetched-replacement-malformed-mentions ()
+  (pcase-dolist (`(,ids . ,expected) neoment-events-test-malformed-mentions)
+    (neoment-events-test
+      (let ((quote (neoment-message-replying-to
+                    (neoment-events-test-reply-fetch
+                     (neoment-events-test-fetched-replaced-image
+                      `((msgtype . "m.image") (body . "new") (url . "mxc://s/new")
+                        (m.mentions . ((user_ids . ,ids)))))))))
+        (should (equal (neoment-message-content quote) "new"))
+        (should (equal (neoment-message-mentions quote) expected))))))
+
+(ert-deftest neoment-events-fetched-replacement-without-replace-relation ()
+  (neoment-events-test
+    (let ((quote (neoment-message-replying-to
+                  (neoment-events-test-reply-fetch
+                   '(:ok ((type . "m.room.message") (event_id . "$orig") (sender . "@bob:s")
+                          (origin_server_ts . 5)
+                          (content . ((body . "question") (m.mentions . ((user_ids "@me:s")))))
+                          (unsigned
+                           . ((m.relations
+                               . ((m.replace
+                                   . ((type . "m.room.message") (event_id . "$e")
+                                      (sender . "@bob:s") (origin_server_ts . 6)
+                                      (content . ((body . "* q2")
+                                                  (m.new_content
+                                                   . ((body . "q2")
+                                                      (m.mentions . ((user_ids "@x:s")))))))))))))))))))
+      (should (equal (neoment-message-content quote) "question"))
+      (should (equal (neoment-message-mentions quote) '("@me:s"))))))
 
 (ert-deftest neoment-events-fetched-replacement-unusable-attachment ()
   (neoment-events-test
@@ -2070,7 +2164,7 @@ entry."
       (funcall old '(:ok ((type . "m.room.message") (event_id . "$orig")
                           (sender . "@bob:s") (origin_server_ts . 5)
                           (content . ((body . "secret")
-                                      (m.mentions . ((user_ids . ["@old:s"]))))))))
+                                      (m.mentions . ((user_ids "@old:s"))))))))
       (should (eq (gethash "!r:s $orig" neoment-events--reply-cache) entry))
       (should (memq reply (plist-get entry :waiting)))
       (should (equal (neoment-message-mentions reply) mentions))

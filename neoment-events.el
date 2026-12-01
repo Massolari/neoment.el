@@ -45,17 +45,39 @@
   "Follow KEYS into EVENT."
   (apply #'neoment-json-get event keys))
 
+(defconst neoment-events--mxc-regexp
+  (concat "\\`mxc://"
+          ;; Server name per the Matrix spec: a DNS name or IPv4
+          ;; address (not made of dots alone), or a bracketed IPv6
+          ;; literal, with an optional port.
+          "\\(\\(?:[.]*[A-Za-z0-9-][A-Za-z0-9.-]*\\|\\[[0-9A-Fa-f:.]+]\\)"
+          "\\(?::[0-9]\\{1,5\\}\\)?\\)"
+          ;; Media id per the Matrix spec.
+          "/\\([A-Za-z0-9_-]+\\)\\'")
+  "Regexp matching a whole mxc URI, capturing its server and media id.
+Both parts follow the Matrix spec grammar, so nothing that could
+alter the request (whitespace, control characters, `%', dot
+segments) gets into a download URL.")
+
 (defun neoment-events-mxc-p (url)
-  "Return non-nil when URL is an mxc:// URL."
-  (and (stringp url) (string-match-p "\\`mxc://[^/]+/." url) t))
+  "Return non-nil when URL is an mxc:// URL.
+Given a homeserver, this holds exactly when
+`neoment-events-mxc-to-url' maps URL to a URL."
+  (and (stringp url) (string-match-p neoment-events--mxc-regexp url) t))
 
 (defun neoment-events-mxc-to-url (mxc &optional homeserver)
-  "Return the authenticated download URL of MXC on HOMESERVER, or nil."
-  (when (and (stringp mxc)
-             (string-match "\\`mxc://\\([^/]+\\)/\\([^/?#]+\\)" mxc))
+  "Return the authenticated download URL of MXC on HOMESERVER, or nil.
+HOMESERVER defaults to that of the current client; with neither,
+return nil."
+  (when-let* (((stringp mxc))
+              ((string-match neoment-events--mxc-regexp mxc))
+              (server (match-string 1 mxc))
+              (media-id (match-string 2 mxc))
+              (homeserver (or homeserver
+                              (and neoment--client
+                                   (neoment-client-homeserver neoment--client)))))
     (format "%s/_matrix/client/v1/media/download/%s/%s"
-            (or homeserver (neoment-client-homeserver neoment--client))
-            (match-string 1 mxc) (match-string 2 mxc))))
+            homeserver (neoment-api-encode server) (neoment-api-encode media-id))))
 
 ;;;; Display names
 
@@ -267,16 +289,22 @@ waiting for its fetch is left alone, and so is an invalid EVENT-ID."
 ;;;; Messages
 
 (defun neoment-events--thumbnail (content)
-  "Return the thumbnail plist of CONTENT, or nil."
-  (let ((info (alist-get 'info content)))
-    (when (and (alist-get 'thumbnail_info info)
-               (neoment-events-mxc-p (alist-get 'thumbnail_url info)))
-      (let ((thumb (alist-get 'thumbnail_info info)))
+  "Return the thumbnail plist of CONTENT, or nil.
+Only an mxc `info.thumbnail_url' is needed, so a CONTENT whose `info' is
+not an object has no thumbnail.  `info.thumbnail_info' is optional: its
+`w' and `h' are kept only when they are positive integers and its
+`mimetype' only when it is a string; otherwise they are nil."
+  (let ((mxc (neoment-events--get content 'info 'thumbnail_url)))
+    (when (neoment-events-mxc-p mxc)
+      (let ((w (neoment-events--get content 'info 'thumbnail_info 'w))
+            (h (neoment-events--get content 'info 'thumbnail_info 'h))
+            (mimetype (neoment-events--get content 'info 'thumbnail_info 'mimetype)))
         (list :type 'image :filename "thumbnail"
-              :url (neoment-events-mxc-to-url (alist-get 'thumbnail_url info))
-              :mxc-url (alist-get 'thumbnail_url info)
-              :height (alist-get 'h thumb) :width (alist-get 'w thumb)
-              :mimetype (alist-get 'mimetype thumb))))))
+              :url (neoment-events-mxc-to-url mxc)
+              :mxc-url mxc
+              :height (and (natnump h) (> h 0) h)
+              :width (and (natnump w) (> w 0) w)
+              :mimetype (and (stringp mimetype) mimetype))))))
 
 (defun neoment-events--geo-url (geo)
   "Return the map URL for the `geo:lat,lon' URI GEO, or nil.
@@ -613,7 +641,10 @@ yet, so history never increments a server count."
      (t
       (let* ((message (neoment-events-event-to-message event))
              (in-reply-to (neoment-events--get relates 'm.in_reply_to 'event_id)))
+        ;; An untracked room resolves no reply: opening its buffer
+        ;; reloads history as tracked, which resolves it then.
         (when (and (neoment-events--event-id-p in-reply-to)
+                   (neoment-room-is-tracked room)
                    (not (eq (alist-get 'is_falling_back relates) t)))
           (setf (neoment-message-replying-to message)
                 (neoment-events--reply-to room in-reply-to message)))

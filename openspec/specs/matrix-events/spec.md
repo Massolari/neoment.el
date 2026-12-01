@@ -279,8 +279,8 @@ In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In 
 - **THEN** `$h` shows `hello` and has no `edit_data`
 
 #### Scenario: Redact an edit that changed an attachment
-- **WHEN** image message `$i` with url `mxc://a` is edited to url `mxc://b` by `$ie`, and then `$ie` is redacted
-- **THEN** `$i` has the attachment with url `mxc://a`
+- **WHEN** image message `$i` with url `mxc://s/a` is edited to url `mxc://s/b` by `$ie`, and then `$ie` is redacted
+- **THEN** `$i` has the attachment with url `mxc://s/a`
 
 #### Scenario: Redact an edit in a room that is not open
 - **WHEN** an untracked room's last message `$h` was edited by `$he`, and then `$he` is redacted
@@ -364,6 +364,25 @@ A message whose `m.relates_to.m.in_reply_to.event_id` is not a non-empty string 
 #### Scenario: Redaction of an edit without a valid target
 - **WHEN** a tracked room has stored an `m.replace` edit whose `event_id` is missing or invalid and receives a redaction of that edit
 - **THEN** the redaction reports no change and no message is reverted or redacted
+
+### Requirement: Untracked rooms do not resolve replies
+The Replies requirement applies only to tracked rooms: a reply processed in an untracked room SHALL have no `replying_to`. It MUST NOT send `GET /rooms/<r>/event/<id>` and MUST NOT add to the reply cache, even when the replied event was fetched or failed before. The message itself SHALL still be stored, update the room list preview and be a notification candidate as any other message. Opening the buffer reloads history as a tracked room, which resolves the reply.
+
+#### Scenario: Reply in an untracked room
+- **WHEN** an untracked room receives a reply `$reply` to the unloaded event `$orig`
+- **THEN** no request to `/rooms/<r>/event/$orig` is sent, the reply cache has no entry for `$orig`, and the stored `$reply` has no `replying_to`
+
+#### Scenario: Untracked reply still updates the preview and notifies
+- **WHEN** an untracked room receives a reply from another user with body `answer`
+- **THEN** the room's last message is that reply with content `answer`, and it is a notification candidate
+
+#### Scenario: Reply quote after opening the room
+- **WHEN** an untracked room received a reply `$reply` to `$orig`, and the room is then tracked and history delivers `$reply` again
+- **THEN** `$reply` has a placeholder reply to `$orig` and `GET /rooms/<r>/event/$orig` is sent
+
+#### Scenario: Earlier failed fetch is not retried while untracked
+- **WHEN** a fetch of `$orig` failed transiently while the room was tracked, the buffer is closed, and a new reply to `$orig` arrives
+- **THEN** no new request for `$orig` is sent
 
 ### Requirement: Derived room rules
 The client SHALL derive:
@@ -582,3 +601,76 @@ A message with `msgtype` `m.location` and a `geo_uri` of the form `geo:lat,lon` 
 #### Scenario: Message edited into a location
 - **WHEN** a text message is edited by its sender with an `m.new_content` of `msgtype` `m.location` and `geo_uri` `geo:1.5,2.5`
 - **THEN** the message has the location attachment
+
+### Requirement: mxc URI recognition
+A string SHALL count as an mxc URI only when it is exactly `mxc://<server>/<media-id>` where `<server>` is a Matrix server name (DNS name or IPv4 address not made of dots alone, or `[IPv6]`, with an optional port) and `<media-id>` is one or more ASCII letters, digits, `_` or `-`. Every mxc check SHALL use this rule; anything else SHALL be treated as not mxc.
+
+#### Scenario: Valid mxc URI
+- **WHEN** a URL is `mxc://s/abc`
+- **THEN** it counts as an mxc URI and its download URL is `<hs>/_matrix/client/v1/media/download/s/abc`
+
+#### Scenario: Malformed mxc URIs are rejected
+- **WHEN** a URL is `mxc://s/`, `mxc://s/?x`, `mxc://s/#a`, `mxc://s/abc?x`, `mxc://s/a/b`, `mxc:///abc`, `https://s/abc` or a non-string
+- **THEN** it does not count as an mxc URI and has no download URL
+
+#### Scenario: Whitespace and control characters are rejected
+- **WHEN** a URL contains a newline, carriage return or space in its server or media id, e.g. `mxc://s/a\nHost: evil` or `mxc://s/a b`
+- **THEN** it does not count as an mxc URI and has no download URL
+
+#### Scenario: Non-ASCII and percent signs are rejected
+- **WHEN** a URL is `mxc://s/é`, `mxc://é.example/abc` or `mxc://s/a%2Fb`
+- **THEN** it does not count as an mxc URI and has no download URL
+
+#### Scenario: Dot segments are rejected
+- **WHEN** a URL is `mxc://../..`, `mxc://./x`, `mxc://../x` or `mxc://s/..`
+- **THEN** it does not count as an mxc URI and has no download URL
+
+#### Scenario: Thumbnail with a malformed mxc URL
+- **WHEN** an `m.video` message has a valid `url` and `info.thumbnail_info`, and `info.thumbnail_url` is `mxc://s/?x`
+- **THEN** the attachment has no thumbnail, rather than a thumbnail with no url
+
+#### Scenario: Attachment with a malformed mxc URL
+- **WHEN** an `m.image` message has `url` `mxc://s/#a`
+- **THEN** it has no attachment
+
+### Requirement: mxc download URL
+Given a homeserver, every string that counts as an mxc URI SHALL map to `<hs>/_matrix/client/v1/media/download/<server>/<media-id>`, with `<server>` and `<media-id>` percent-encoded. Without a homeserver argument or a client, the conversion SHALL return no URL rather than signal an error.
+
+#### Scenario: Server with a port or an IPv6 literal
+- **WHEN** a URL is `mxc://s.example:8448/abc` or `mxc://[::1]:8448/abc`
+- **THEN** it counts as an mxc URI and its download URL is `<hs>/_matrix/client/v1/media/download/s.example%3A8448/abc` or `<hs>/_matrix/client/v1/media/download/%5B%3A%3A1%5D%3A8448/abc`
+
+#### Scenario: No homeserver and no client
+- **WHEN** `mxc://s/abc` is converted without a homeserver argument and there is no client
+- **THEN** no download URL is returned and no error is signalled
+
+### Requirement: Attachment thumbnails
+A video or location attachment SHALL carry a thumbnail whenever `info.thumbnail_url` is an mxc URI; when `info` is not an object there is no thumbnail. `info.thumbnail_info` is optional: when it is an object, its `w` and `h` give the thumbnail width and height when they are positive integers, and its string `mimetype` the mimetype. Any other value of these fields, or of `thumbnail_info` itself, leaves them unknown. None of these cases SHALL cause an error.
+
+#### Scenario: Video thumbnail without thumbnail_info
+- **WHEN** an `m.video` message with url `mxc://s/v` has `info.thumbnail_url` `mxc://s/t` and no `info.thumbnail_info`
+- **THEN** its attachment has a thumbnail with url `<hs>/_matrix/client/v1/media/download/s/t`, and no width, height or mimetype
+
+#### Scenario: Location thumbnail without thumbnail_info
+- **WHEN** an `m.location` message with `geo_uri` `geo:1,2` has `info.thumbnail_url` `mxc://s/t` and no `info.thumbnail_info`
+- **THEN** its attachment has a thumbnail with mxc url `mxc://s/t`
+
+#### Scenario: Thumbnail size from thumbnail_info
+- **WHEN** an `m.video` message has `info.thumbnail_url` `mxc://s/t` and `info.thumbnail_info` `{"w": 1, "h": 2, "mimetype": "image/jpeg"}`
+- **THEN** its thumbnail has width 1, height 2 and mimetype `image/jpeg`
+
+#### Scenario: Malformed thumbnail_info
+- **WHEN** an `m.video` message has `info.thumbnail_url` `mxc://s/t` and `info.thumbnail_info` is `"x"`, or is an object with `w` `"1"` and `h` `null`
+- **THEN** it has a thumbnail with no width or height, and processing the event signals no error
+
+#### Scenario: Thumbnail size that is not a positive integer
+- **WHEN** an `m.video` message has `info.thumbnail_url` `mxc://s/t` and `info.thumbnail_info` with `w` and `h` both `0`, both `-5` or both `1.5`
+- **THEN** it has a thumbnail with no width or height
+
+#### Scenario: info that is not an object
+- **WHEN** an `m.location` message has `info` `"x"`, `5` or `true`
+- **THEN** its attachment has no thumbnail, and processing the event signals no error
+
+#### Scenario: No thumbnail without an mxc thumbnail_url
+- **WHEN** an `m.video` message has `info.thumbnail_info` but `info.thumbnail_url` is absent or not an mxc URI
+- **THEN** its attachment has no thumbnail

@@ -47,6 +47,7 @@
 (declare-function neoment-room-refresh "neoment-room")
 (declare-function neoment-space-open "neoment-space")
 (declare-function neoment-room-info-open "neoment-room-info")
+(declare-function neoment-room-info-refresh "neoment-room-info")
 (declare-function neoment-notification-settings "neoment-notification-settings")
 (declare-function neoment-notification-settings-room "neoment-notification-settings")
 
@@ -766,14 +767,14 @@ Show a message and return nil when there is none, unless SILENT."
        (format "Status will change to '%s' on next sync" presence)))))
 
 (defconst neoment-rooms--refreshed-state-types
-  '("m.room.tombstone" "m.room.name" "m.room.topic" "m.room.canonical_alias"
-    "m.space.child")
+  '("m.room.tombstone" "m.room.name" "m.room.topic" "m.room.avatar"
+    "m.room.canonical_alias" "m.space.child")
   "State event types applied by `neoment-rooms-refresh-room-state'.")
 
 (defun neoment-rooms--state-snapshot (room)
   "Return the parts of ROOM changed by a state refresh."
   (list (neoment-room-name room) (neoment-room-topic room)
-        (neoment-room-aliases room) (neoment-room-tombstone room)
+        (neoment-room-avatar-url room) (neoment-room-aliases room) (neoment-room-tombstone room)
         (copy-sequence (neoment-room-space-rooms room))))
 
 (defun neoment-rooms-refresh-room-state ()
@@ -809,7 +810,9 @@ Show a message and return nil when there is none, unless SILENT."
                  (neoment-notify--message (format "State updated for %s" name))
                  (neoment-rooms-refresh)
                  (when (fboundp 'neoment-room-refresh)
-                   (neoment-room-refresh room-id)))))))))))
+                   (neoment-room-refresh room-id))
+                 (when (fboundp 'neoment-room-info-refresh)
+                   (neoment-room-info-refresh room-id)))))))))))
 
 (defun neoment-rooms-show-room-info ()
   "Show information about the room at point."

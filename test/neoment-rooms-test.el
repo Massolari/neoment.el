@@ -9,6 +9,7 @@
 
 (require 'test-helper)
 (require 'neoment-rooms)
+(require 'neoment-room-info)
 
 (defvar neoment-rooms-test-now 1800000000.0
   "Fixed current time (seconds) for the tests.")
@@ -584,6 +585,66 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
       (should (equal (neoment-room-topic room) "new"))
       (should (equal (neoment-room-aliases room) '("#dev:s")))
       (should (zerop (hash-table-count (neoment-room-messages room)))))))
+
+;; `u' applies `m.room.avatar' (#75).
+(ert-deftest neoment-rooms-refresh-state-avatar-changed ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+      (setf (neoment-room-avatar-url room) "mxc://s/old")
+      (neoment-room-set-tracked room t)
+      (neoment-test-with-http
+          (lambda (_) '(:ok (((type . "m.room.avatar") (event_id . "$a") (sender . "@a:s")
+                              (state_key . "") (content . ((url . "mxc://s/new")))))))
+        (neoment-rooms-test-at "dev 1m"
+          (neoment-rooms-refresh-room-state)))
+      (should (neoment-test-message-p "State updated for dev"))
+      (should (equal (neoment-room-avatar-url room) "mxc://s/new"))
+      (should (zerop (hash-table-count (neoment-room-messages room)))))))
+
+(ert-deftest neoment-rooms-refresh-state-avatar-removed ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+      (setf (neoment-room-avatar-url room) "mxc://s/old")
+      (neoment-test-with-http
+          (lambda (_) '(:ok (((type . "m.room.avatar") (event_id . "$a") (sender . "@a:s")
+                              (state_key . "") (content . nil)))))
+        (neoment-rooms-test-at "dev 1m"
+          (neoment-rooms-refresh-room-state)))
+      (should (neoment-test-message-p "State updated for dev"))
+      (should-not (neoment-room-avatar-url room)))))
+
+(ert-deftest neoment-rooms-refresh-state-avatar-unchanged ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+      (setf (neoment-room-avatar-url room) "mxc://s/a")
+      (neoment-test-with-http
+          (lambda (_) '(:ok (((type . "m.room.avatar") (event_id . "$a") (sender . "@a:s")
+                              (state_key . "") (content . ((url . "mxc://s/a")))))))
+        (neoment-rooms-test-at "dev 1m"
+          (neoment-rooms-refresh-room-state)))
+      (should (neoment-test-message-p "No new state for dev"))
+      (should (equal (neoment-room-avatar-url room) "mxc://s/a")))))
+
+(ert-deftest neoment-rooms-refresh-state-rerenders-room-info ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+      (setf (neoment-room-avatar-url room) "mxc://s/old")
+      (save-window-excursion
+        (let ((buffer (neoment-room-info-open "!r:s")))
+          (unwind-protect
+              (progn
+                (should-not (string-search "No image" (with-current-buffer buffer
+                                                        (buffer-string))))
+                (neoment-test-with-http
+                    (lambda (_) '(:ok (((type . "m.room.avatar") (event_id . "$a")
+                                        (sender . "@a:s") (state_key . "")
+                                        (content . nil)))))
+                  (neoment-rooms-test-at "dev 1m"
+                    (neoment-rooms-refresh-room-state)))
+                (should (neoment-test-message-p "State updated for dev"))
+                (should (string-search "No image" (with-current-buffer buffer
+                                                    (buffer-string)))))
+            (kill-buffer buffer)))))))
 
 (ert-deftest neoment-rooms-refresh-state-alias-name ()
   (neoment-rooms-test

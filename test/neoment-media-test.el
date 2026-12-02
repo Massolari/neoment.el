@@ -677,7 +677,15 @@ Downloads write \"data\" to the requested output file."
                    ".bashrc"))
     (should (equal (neoment-media-attachment-file-name
                     '(:type file :filename "dir/" :mimetype "text/plain") "x")
-                   "attachment.txt"))))
+                   "attachment.txt"))
+    (dolist (name '(".." "a/.." "."))
+      (should (equal (neoment-media-attachment-file-name
+                      `(:type file :filename ,name :mimetype "text/plain") "x")
+                     "attachment.txt")))
+    (dolist (body '("a\\b.mov" "a\0b.mov" "C:clip.mov" "a.abcdefghijk"))
+      (should (equal (neoment-media-attachment-file-name
+                      '(:type video :mimetype "video/mp4") body)
+                     "attachment.mp4")))))
 
 (ert-deftest neoment-media-mimetype-extension-prefers-builtin ()
   (let ((mailcap-mime-extensions '((".m4a" . "audio/mpeg")

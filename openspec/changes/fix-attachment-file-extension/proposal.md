@@ -10,7 +10,7 @@ Opening some attachments launches the wrong program. One example is a Telegram-b
   1. `content.filename`, when present (current behaviour);
   2. otherwise `body`, when it looks like a file name (a single line, no path separators, with an extension);
   3. otherwise a name with an extension derived from the attachment's `mimetype` (for example `video/quicktime` → `.mov`, `video/mp4` → `.mp4`).
-- If none of these gives an extension, the current extensionless name is kept, so nothing gets worse.
+- If none of these gives an extension, the name is plain `attachment` with no extension, which is no worse than today.
 - The `s` (save) prompt default uses the same derived name instead of the literal `attachment` when `filename` is missing.
 - Bubble, caption and image-buffer naming do not change. They still use `:filename` exactly as today.
 

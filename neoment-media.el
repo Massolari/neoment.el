@@ -378,10 +378,10 @@ directory part is dropped, so the result is a bare file name."
   (let ((filename (and (stringp (plist-get attachment :filename))
                        (file-name-nondirectory (plist-get attachment :filename)))))
     (cond
-     ((and filename (not (string-empty-p filename))) filename)
+     ((and filename (not (member filename '("" "." "..")))) filename)
      ((and (stringp body)
            (<= (length body) neoment-media--max-body-file-name-length)
-           (not (string-match-p "[\n/\\\0]" body))
+           (not (string-match-p "[\n/\\:\0]" body))
            (string-match-p
             "[^.]\\.[[:alnum:]]*[[:alpha:]][[:alnum:]]*\\'" body)
            (string-match-p "\\.[[:alnum:]]\\{1,10\\}\\'" body))

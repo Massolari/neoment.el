@@ -911,7 +911,7 @@ A history page's `state` SHALL be applied before its `chunk`, so the chunk's sta
 - **THEN** the redaction is handled as a timeline event and recorded as seen
 
 ### Requirement: Reply quotes follow edits and redactions
-A reply's quote SHALL show the replied message's current version. When a received edit or redaction changes the replied message, every reply quoting it SHALL show the change, whether or not the replied message is loaded in the room. An edit SHALL change a quote only under the same rules as for a message (Edits, Edit validation): same sender, newer than the applied edit, and never on a redacted quote. A redacted quote SHALL show the redaction text and no attachment.
+A reply's quote SHALL show the replied message's current version, and SHALL record the edit it shows the same way on every path that fills it. Every reply quoting a message SHALL show a received edit or redaction of it, whether or not it is loaded in the room. An edit SHALL change a quote only under the rules for a message (Edits, Edit validation): same sender, newer than the applied edit, never on a redacted quote. A redacted quote SHALL show the redaction text and no attachment.
 
 #### Scenario: Quote follows an edit of a loaded message
 - **WHEN** `$orig` from `@bob:s` is loaded, `$reply` quotes it, and `@bob:s` edits `$orig` to `new`
@@ -940,6 +940,22 @@ A reply's quote SHALL show the replied message's current version. When a receive
 #### Scenario: Invalid edit does not change the quote
 - **WHEN** `$reply` quotes `$orig` from `@bob:s` and `@mallory:s` sends an edit of `$orig`
 - **THEN** the quote still shows the original content
+
+#### Scenario: Quote filled from an edited room message keeps its edit state
+- **WHEN** `$reply` quotes `$orig` from `@bob:s`, and the room's `$orig` shows the edit `$e` with ts 20
+- **THEN** the quote shows the content of `$e`, keeps the id `$orig`, and records the edit `$e` with ts 20 for `$orig`, as a live edit `$e` with ts 20 applied to the quote would
+
+#### Scenario: Quote filled from a room message whose edit is redacted records no edit
+- **WHEN** the quote of `$orig` was filled from the room's `$orig` showing its only edit `$e`, and a redaction of `$e` arrives while the room holds `$orig`
+- **THEN** the quote shows the original content of `$orig` and records no edit
+
+#### Scenario: Older edit after the room drops the message does not change the quote
+- **WHEN** the quote of `$orig` was filled from the room's `$orig` showing the edit `$e` with ts 20, the room no longer holds `$orig`, and an edit of `$orig` from `@bob:s` with ts 15 arrives
+- **THEN** the quote still shows the content of `$e`, and a later edit with ts 30 changes it
+
+#### Scenario: Fetched event with a bundled edit records that edit
+- **WHEN** `$orig` from `@bob:s` with ts 5 and content `question` is known only through the fetched quote, and the fetched event bundles the valid edit `$e` from `@bob:s` with ts 20 and content `new`
+- **THEN** the quote shows `new`, keeps the id `$orig` and the timestamp 5, and records the edit `$e` with ts 20 for `$orig`; a later edit of `$orig` with ts 15 does not change it, one with ts 30 does, and a redaction of `$e` (before any later edit) makes it show `question` again
 
 ### Requirement: Reply quotes follow the room's message
 When the replied message is added to the room after a reply quoted it, including from paginated history or after the room's buffer is opened again, every reply quoting it SHALL show that message's content, formatted content, attachment and redaction state. A message that arrives already redacted or with a bundled edit SHALL update the quote the same way.

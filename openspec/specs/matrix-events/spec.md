@@ -68,7 +68,7 @@ The client SHALL apply:
 - **THEN** the server receipt is kept
 
 ### Requirement: Message content
-`m.room.message` and `m.sticker` events without `content.body` SHALL be ignored, unless they carry `unsigned.redacted_because` (see Server-redacted messages). The message content is `body`. `formatted_content` is `formatted_body` when the format is `org.matrix.custom.html` and it is not `"* "`. When the event is an edit (`m.relates_to.rel_type` is `m.replace`) and `m.new_content` is present with a string `body`, it replaces both: the content is its `body`, and `formatted_content` is its own `formatted_body` only when its own `format` is `org.matrix.custom.html`. The outer `body`, `format` and `formatted_body`, which hold the edit's `"* "` fallback, MUST NOT be used. An edit whose `m.new_content` has no string `body` is ignored. This applies whether the edit was received live or came as the replacement of a fetched event; a bundled replacement without an `m.replace` relation is ignored and the fetched event is shown as is. An `m.new_content` on an event that is not an `m.replace` MUST be ignored. Mentions come from `m.mentions.user_ids`, only when it is a list, keeping only its string elements (no mentions otherwise); when `m.new_content` replaces the content, mentions come from `m.new_content.m.mentions.user_ids` instead (empty when absent), and the attachment comes from `m.new_content`, with its own `msgtype`, when that gives a usable one, otherwise from the outer content. A redacted event (`unsigned.redacted_because`) shows `[Redacted]`, or `[Redacted by <name>]` when the redactor is not the author.
+`m.room.message` and `m.sticker` events without `content.body` SHALL be ignored, unless they carry `unsigned.redacted_because` (see Server-redacted messages). The message content is `body`. `formatted_content` is `formatted_body` when the format is `org.matrix.custom.html` and it is not `"* "`. When the event is an edit (`m.relates_to.rel_type` is `m.replace`) and `m.new_content` is present with a string `body`, it replaces both: the content is its `body`, and `formatted_content` is its own `formatted_body` only when its own `format` is `org.matrix.custom.html`. The outer `body`, `format` and `formatted_body`, which hold the edit's `"* "` fallback, MUST NOT be used. An edit whose `m.new_content` has no string `body` is ignored. This applies whether the edit was received live or came as the replacement of a fetched event; a bundled replacement without an `m.replace` relation is ignored and the fetched event is shown as is. An `m.new_content` on an event that is not an `m.replace` MUST be ignored. Mentions come from `m.mentions.user_ids`, only when it is a list, keeping only its string elements (no mentions otherwise); when `m.new_content` replaces the content, mentions come from `m.new_content.m.mentions.user_ids` instead (empty when absent), and the attachment comes from `m.new_content`, with its own `msgtype`, when that gives a usable one, otherwise from the outer content. A redacted event (`unsigned.redacted_because`) shows the redaction text (see Redaction text).
 
 #### Scenario: Redacted by moderator
 - **WHEN** a message's `redacted_because.sender` differs from the author
@@ -324,7 +324,7 @@ A `join` whose previous membership is `join` and whose `displayname` and `avatar
 - **THEN** it fills in the room display name of `@t:s` when neither a room nor a global profile name is known, but never replaces a room name stored with timestamp 0 (from `joined_members`)
 
 ### Requirement: Redactions
-In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In an untracked room, it SHALL never be pending (see Untracked rooms keep no pending events). A target that is already redacted is ignored. Redacting an edit event that was applied (the edit's sender matches the message's sender, and the message is neither a state message nor redacted) SHALL keep the message and revert it to its previous version: the newest remaining valid edit that is not redacted, otherwise the original content, formatted content, attachment and mentions. Otherwise the message MUST be left unchanged. Redacting a normal message SHALL set content `[Redacted]` (or `[Redacted: <reason>]`) and `was_redacted`, clear its attachment and mentions, as for a message that arrives redacted, and clear any applied edit (`edit_data` and the edit's id). An `m.sticker` target SHALL be redacted exactly like an `m.room.message` target, and lose its attachment. Redacting a reaction SHALL remove it, and delete the key when its list becomes empty.
+In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In an untracked room, it SHALL never be pending (see Untracked rooms keep no pending events). A target that is already redacted is ignored. Redacting an edit event that was applied (the edit's sender matches the message's sender, and the message is neither a state message nor redacted) SHALL keep the message and revert it to its previous version: the newest remaining valid edit that is not redacted, otherwise the original content, formatted content, attachment and mentions. Otherwise the message MUST be left unchanged. Redacting a normal message SHALL set its content to the redaction text (see Redaction text) and `was_redacted`, clear its attachment and mentions, as for a message that arrives redacted, and clear any applied edit (`edit_data` and the edit's id). An `m.sticker` target SHALL be redacted exactly like an `m.room.message` target, and lose its attachment. Redacting a reaction SHALL remove it, and delete the key when its list becomes empty.
 
 #### Scenario: Redact last reaction
 - **WHEN** the only 👍 reaction on a message is redacted
@@ -339,7 +339,7 @@ In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In 
 - **THEN** the membership event is still in the room with its original content
 
 #### Scenario: Redaction after an edit
-- **WHEN** message `$s` is edited by `$e` and then `$s` is redacted
+- **WHEN** message `$s` is edited by `$e` and then `$s` is redacted by its author
 - **THEN** `$s` shows `[Redacted]`, its id is `$s` and it has no `edit_data`
 
 #### Scenario: Redacting an ignored edit
@@ -371,12 +371,12 @@ In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In 
 - **THEN** `$h` is still stored, shows its original content, and has no `edit_data`
 
 #### Scenario: Redact a sticker
-- **WHEN** a tracked room has sticker `$st` with an image `url`, and a redaction of `$st` with reason `oops` arrives
+- **WHEN** a tracked room has sticker `$st` with an image `url`, and its author redacts `$st` with reason `oops`
 - **THEN** the room is marked as changed, `$st` shows `[Redacted: oops]`, has `was_redacted` set and has no attachment
 
 #### Scenario: Pending redaction of a sticker
 - **WHEN** a redaction of unknown `$st` arrives, and then sticker `$st` arrives
-- **THEN** `$st` shows `[Redacted]`, has `was_redacted` set and has no attachment
+- **THEN** `$st` shows the redaction text, has `was_redacted` set and has no attachment
 
 #### Scenario: Redact an edit that changed mentions
 - **WHEN** message `$h` with `m.mentions.user_ids` `["@bob:s"]` is edited by `$he` to mentions `["@me:s"]`, and then `$he` is redacted
@@ -389,6 +389,29 @@ In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In 
 #### Scenario: Redaction clears mentions
 - **WHEN** message `$h` with `m.mentions.user_ids` `["@bob:s"]` is redacted
 - **THEN** `$h` has `was_redacted` set and no mentions
+
+### Requirement: Redaction text
+The text shown for a redacted message SHALL follow one rule, whether the redaction arrived live as an `m.room.redaction` event or with the message as `unsigned.redacted_because`. The text SHALL be `[Redacted]`. When the redactor is known and is not the message's author, ` by <name>` SHALL be added, where `<name>` is the redactor's display name. When the redaction's `content.reason` is a non-empty string, `: <reason>` SHALL be added after that. A redaction without a known redactor SHALL be treated as made by the author.
+
+#### Scenario: Author redacts without reason
+- **WHEN** an author redacts their own message, live or already redacted on the server, with no reason
+- **THEN** the text is `[Redacted]`
+
+#### Scenario: Author redacts with reason
+- **WHEN** an author redacts their own message with reason `oops`
+- **THEN** the text is `[Redacted: oops]`
+
+#### Scenario: Moderator redacts with reason
+- **WHEN** a moderator named Mod redacts another user's message with reason `spam`
+- **THEN** the text is `[Redacted by Mod: spam]`, live or already redacted on the server
+
+#### Scenario: Moderator redacts live without reason
+- **WHEN** a moderator named Mod redacts another user's message live, with no reason
+- **THEN** the text is `[Redacted by Mod]`
+
+#### Scenario: Empty reason ignored
+- **WHEN** a redaction has reason `""`
+- **THEN** the text has no `:` suffix
 
 ### Requirement: Reactions
 `m.reaction` with `m.annotation` SHALL add `{event_id, sender}` under `reactions[key]` of the target message. If the target is unknown, the reaction SHALL become pending in a tracked room and be dropped in an untracked room (see Untracked rooms keep no pending events). A reaction whose `event_id` is already listed under that key SHALL NOT be added again, and the room SHALL NOT be marked as changed.
@@ -652,7 +675,7 @@ Every display name shown for something that belongs to a room (timeline, state t
 - **THEN** the acknowledgement text says the user was removed from the room by `Moderator`
 
 ### Requirement: Server-redacted messages
-A message event that arrives already redacted (`unsigned.redacted_because`, typically with empty `content`) through sync, history or a single-event fetch SHALL become a message, with the redacted content described in Message content. It SHALL be marked `was_redacted` and carry no attachment, exactly like a message redacted live. When `redacted_because` has no sender, the content is `[Redacted]`.
+A message event that arrives already redacted (`unsigned.redacted_because`, typically with empty `content`) through sync, history or a single-event fetch SHALL become a message, with the redacted content described in Message content. It SHALL be marked `was_redacted` and carry no attachment, exactly like a message redacted live. When `redacted_because` has no sender, the redaction is treated as made by the author (see Redaction text).
 
 #### Scenario: Already redacted on the server
 - **WHEN** an `m.room.message` arrives through sync or history with empty `content` and `unsigned.redacted_because.sender` = `@mod:s`, sent by `@a:s`
@@ -661,6 +684,10 @@ A message event that arrives already redacted (`unsigned.redacted_because`, typi
 #### Scenario: Redacted by its author on the server
 - **WHEN** an `m.room.message` from `@a:s` arrives with empty `content` and `unsigned.redacted_because.sender` = `@a:s`
 - **THEN** a message is added with content `[Redacted]` and `was_redacted` set
+
+#### Scenario: Unknown redactor with reason
+- **WHEN** an `m.room.message` arrives with empty `content` and `unsigned.redacted_because` has no sender and reason `spam`
+- **THEN** a message is added with content `[Redacted: spam]` and `was_redacted` set
 
 #### Scenario: Empty content without redaction
 - **WHEN** an `m.room.message` arrives with no `content.body` and no `unsigned.redacted_because`

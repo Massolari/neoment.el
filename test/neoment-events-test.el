@@ -3860,5 +3860,130 @@ The room also saw the older message `$old' while it was tracked."
       (should (gethash "@bob:s" (neoment-client-display-names neoment--client)))
       (should-not (gethash "@bob:s" neoment-events--profile-retry-at)))))
 
+;;;; Reply quotes follow tracking
+
+(defun neoment-events-test-reply-in (room id target &optional ts)
+  "Handle in ROOM the message ID at TS (default 10) that replies to TARGET."
+  (neoment-events-handle
+   room (neoment-events-test-text
+         "answer" :id id :ts (or ts 10)
+         :extra `((m.relates_to . ((m.in_reply_to . ((event_id . ,target)))))))))
+
+(defun neoment-events-test-newer-plain (room)
+  "Handle in ROOM a message $n, newer than the test replies and not a reply."
+  (neoment-events-handle room (neoment-events-test-text "later" :id "$n" :ts 20)))
+
+(ert-deftest neoment-events-untrack-drops-room-reply-quotes ()
+  (neoment-events-test
+    (let ((other (neoment-get-room "!o:s"))
+          (similar (neoment-get-room "!r:s2")))
+      (neoment-room-set-tracked other t)
+      (neoment-room-set-tracked similar t)
+      (neoment-events-test-reply-in room "$ra" "$a")
+      (neoment-events-test-reply-in room "$rb" "$b")
+      (neoment-events-test-newer-plain room)
+      (neoment-events-test-reply-in other "$rc" "$c")
+      (neoment-events-test-reply-in similar "$rd" "$d")
+      (let ((kept-c (gethash "!o:s $c" neoment-events--reply-cache))
+            (kept-d (gethash "!r:s2 $d" neoment-events--reply-cache)))
+        (should (gethash "!r:s $a" neoment-events--reply-cache))
+        (should (gethash "!r:s $b" neoment-events--reply-cache))
+        (neoment-room-set-tracked room nil)
+        (should-not (gethash "!r:s $a" neoment-events--reply-cache))
+        (should-not (gethash "!r:s $b" neoment-events--reply-cache))
+        (should (eq (gethash "!o:s $c" neoment-events--reply-cache) kept-c))
+        (should (eq (gethash "!r:s2 $d" neoment-events--reply-cache) kept-d))
+        (should (= (hash-table-count neoment-events--reply-cache) 2))))))
+
+(ert-deftest neoment-events-untrack-keeps-kept-message-quote ()
+  (neoment-events-test
+    (neoment-events-test-reply-in room "$ra" "$a")
+    (neoment-events-test-reply-in room "$rb" "$b" 11)
+    (let ((entry (gethash "!r:s $b" neoment-events--reply-cache)))
+      (should entry)
+      (neoment-room-set-tracked room nil)
+      (should (equal (hash-table-keys (neoment-room-messages room)) '("$rb")))
+      (should-not (gethash "!r:s $a" neoment-events--reply-cache))
+      (should (eq (gethash "!r:s $b" neoment-events--reply-cache) entry))
+      (should (eq (neoment-message-replying-to (neoment-room-get-message room "$rb"))
+                  (plist-get entry :message)))
+      (should (= (hash-table-count neoment-events--reply-cache) 1)))))
+
+(ert-deftest neoment-events-reopen-refetches-reply ()
+  (neoment-events-test
+    (neoment-events-test-handle-reply room "$reply")
+    (funcall (plist-get (seq-find (lambda (r) (equal (plist-get r :url)
+                                                     neoment-events-test-orig-url))
+                                  neoment-test--requests)
+                        :callback)
+             '(:ok ((type . "m.room.message") (event_id . "$orig") (sender . "@bob:s")
+                    (origin_server_ts . 5) (content . ((body . "question"))))))
+    (should (gethash "!r:s $orig" neoment-events--reply-cache))
+    (neoment-events-test-newer-plain room)
+    (neoment-room-set-tracked room nil)
+    (should-not (gethash "!r:s $orig" neoment-events--reply-cache))
+    (neoment-room-set-tracked room t)
+    (let ((replied (neoment-message-replying-to
+                    (neoment-events-test-handle-reply room "$reply"))))
+      (should (neoment-message-placeholder replied))
+      (should (= (neoment-events-test-orig-requests) 2)))))
+
+(ert-deftest neoment-events-late-reply-after-untrack ()
+  (neoment-events-test
+    (neoment-events-test-capture-api
+      (neoment-events-test-handle-reply room "$reply")
+      (let ((old (car (neoment-events-test-event-callbacks api-calls))))
+        (neoment-events-test-newer-plain room)
+        (neoment-room-set-tracked room nil)
+        (funcall old '(:ok ((type . "m.room.message") (event_id . "$orig")
+                            (sender . "@bob:s") (origin_server_ts . 5)
+                            (content . ((body . "question"))))))
+        (should-not (gethash "!r:s $orig" neoment-events--reply-cache))))))
+
+(ert-deftest neoment-events-late-reply-fills-kept-quote ()
+  (neoment-events-test
+    (neoment-events-test-capture-api
+      (let ((reply (neoment-events-test-handle-reply room "$reply")))
+        (neoment-room-set-tracked room nil)
+        (should (eq (neoment-room-get-message room "$reply") reply))
+        (funcall (car (neoment-events-test-event-callbacks api-calls))
+                 '(:ok ((type . "m.room.message") (event_id . "$orig")
+                        (sender . "@bob:s") (origin_server_ts . 5)
+                        (content . ((body . "question"))))))
+        (let ((quote (neoment-message-replying-to reply)))
+          (should-not (neoment-message-placeholder quote))
+          (should (equal (neoment-message-content quote) "question"))
+          (should (eq (plist-get (gethash "!r:s $orig" neoment-events--reply-cache)
+                                 :message)
+                      quote)))))))
+
+(ert-deftest neoment-events-late-reply-keeps-reopened-entry ()
+  (dolist (result '((:error (:status 404 :errcode "M_NOT_FOUND" :error "no"))
+                    (:error (:status 500 :error "boom"))
+                    (:ok ((type . "m.room.message") (event_id . "$orig")
+                          (sender . "@bob:s") (origin_server_ts . 5)
+                          (content . ((body . "old")))))))
+    (neoment-events-test
+      (neoment-events-test-capture-api
+        (neoment-events-test-handle-reply room "$reply")
+        (let ((old (car (neoment-events-test-event-callbacks api-calls))))
+          (neoment-events-test-newer-plain room)
+          (neoment-room-set-tracked room nil)
+          (should-not (gethash "!r:s $orig" neoment-events--reply-cache))
+          (neoment-room-set-tracked room t)
+          (let* ((reply (neoment-events-test-handle-reply room "$reply2"))
+                 (replied (neoment-message-replying-to reply))
+                 (entry (gethash "!r:s $orig" neoment-events--reply-cache)))
+            (should entry)
+            (should (= (length (neoment-events-test-event-callbacks api-calls)) 2))
+            (funcall old result)
+            (should (eq (gethash "!r:s $orig" neoment-events--reply-cache) entry))
+            (should (memq reply (plist-get entry :waiting)))
+            (should-not (plist-get entry :failed))
+            (should (eq (plist-get entry :message) replied))
+            (should (eq (neoment-message-replying-to reply) replied))
+            (should (neoment-message-placeholder replied))
+            (should-not (neoment-message-content replied))))))))
+
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

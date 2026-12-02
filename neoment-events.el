@@ -132,6 +132,8 @@ return nil."
       #'neoment-events-fetch-display-name)
 
 (add-hook 'neoment-client-reset-hook #'neoment-events-reset-caches)
+(add-hook 'neoment-client-room-untracked-functions
+          #'neoment-events-forget-room-replies)
 
 (defun neoment-events--same-sender-p (a b)
   "Return non-nil when sender A is a string equal to sender B."
@@ -222,9 +224,13 @@ Network errors, timeouts and other statuses may succeed later."
      :callback
      (lambda (result)
        (when (eq client neoment--client)
-         (let ((entry (gethash key neoment-events--reply-cache))
-               (data (plist-get result :ok))
-               (fetched nil))
+         (let* ((current (gethash key neoment-events--reply-cache))
+                ;; An entry dropped and created again for the same event
+                ;; belongs to a later fetch: leave it alone.
+                (entry (and (eq (plist-get current :message) placeholder)
+                            current))
+                (data (plist-get result :ok))
+                (fetched nil))
            (when (and data (or (alist-get 'content data)
                                (neoment-events--redacted-p data)))
              (setq fetched (neoment-events--event-message-fields room-id data)))
@@ -243,7 +249,7 @@ Network errors, timeouts and other statuses may succeed later."
              (plist-put entry :failed t))
             (t
              ;; The replied event is unavailable: show no reply.
-             (remhash key neoment-events--reply-cache)
+             (when entry (remhash key neoment-events--reply-cache))
              (dolist (waiting (plist-get entry :waiting))
                (when (eq (neoment-message-replying-to waiting) placeholder)
                  (setf (neoment-message-replying-to waiting) nil)))
@@ -355,6 +361,24 @@ Return non-nil when a quote changed."
     (when changed
       (neoment-client-mark-room-changed (neoment-room-id room)))
     changed))
+
+(defun neoment-events-forget-room-replies (room)
+  "Drop the cached reply quotes of ROOM, except its kept message's quote.
+Run when ROOM stops being tracked: it resolves no replies until it is
+tracked again, which reloads its history.  The quote of the message ROOM
+keeps is kept, so it still follows edits and redactions."
+  (unless (zerop (hash-table-count neoment-events--reply-cache))
+    (let* ((prefix (concat (neoment-room-id room) " "))
+           (last (neoment-room-last-message room))
+           (kept (and last (neoment-message-replying-to last)))
+           (keys nil))
+      (maphash (lambda (key entry)
+                 (when (and (string-prefix-p prefix key)
+                            (not (and kept (eq (plist-get entry :message) kept))))
+                   (push key keys)))
+               neoment-events--reply-cache)
+      (dolist (key keys)
+        (remhash key neoment-events--reply-cache)))))
 
 ;;;; Messages
 

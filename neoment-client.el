@@ -123,6 +123,10 @@ insertion order, oldest first."
   "Hook run by `neoment-client-reset' after the new client is installed.
 Modules that keep per-account state outside the client clear it here.")
 
+(defvar neoment-client-room-untracked-functions nil
+  "Functions called with a room when it stops being tracked.
+Modules that keep per-room state outside the room drop it here.")
+
 (defun neoment--defer (function &rest args)
   "Call FUNCTION with ARGS from the command loop, outside process callbacks."
   (apply #'run-at-time 0 nil function args))
@@ -304,7 +308,8 @@ when delivered again after the room stops being tracked."
     (clrhash (neoment-room-events room))
     (clrhash (neoment-room-pending-events room))
     (clrhash (neoment-room-state-ids room))
-    (setf (neoment-room-prev-batch room) nil))
+    (setf (neoment-room-prev-batch room) nil)
+    (run-hook-with-args 'neoment-client-room-untracked-functions room))
   (setf (neoment-room-is-tracked room) tracked)
   room)
 

@@ -222,7 +222,10 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "Re-render the room information buffer of ROOM-ID, if one is open."
   (let ((buffer (neoment-room-info--buffer room-id)))
     (when (buffer-live-p buffer)
-      (with-current-buffer buffer (neoment-room-info-render-buffer)))))
+      ;; Render in the buffer's window, so its window point keeps the line.
+      (if-let* ((window (get-buffer-window buffer t)))
+          (with-selected-window window (neoment-room-info-render-buffer))
+        (with-current-buffer buffer (neoment-room-info-render-buffer))))))
 
 (defun neoment-room-info-open (room-id &optional beside)
   "Show information about ROOM-ID.

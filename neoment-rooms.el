@@ -774,7 +774,8 @@ Show a message and return nil when there is none, unless SILENT."
 (defun neoment-rooms--state-snapshot (room)
   "Return the parts of ROOM changed by a state refresh."
   (list (neoment-room-name room) (neoment-room-topic room)
-        (neoment-room-avatar-url room) (neoment-room-aliases room) (neoment-room-tombstone room)
+        (neoment-room-avatar-url room) (neoment-room-aliases room)
+        (neoment-room-tombstone room)
         (copy-sequence (neoment-room-space-rooms room))))
 
 (defun neoment-rooms-refresh-room-state ()

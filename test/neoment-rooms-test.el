@@ -646,6 +646,59 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
                                                     (buffer-string)))))
             (kill-buffer buffer)))))))
 
+;; `u' keeps the line of an info window that is not selected (#75).
+(ert-deftest neoment-rooms-refresh-state-room-info-keeps-window-line ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!r:s" "dev" :ago 1)
+    (save-window-excursion
+      (delete-other-windows)
+      (let* ((buffer (neoment-room-info-open "!r:s"))
+             (info-window (selected-window))
+             (other (split-window))
+             (scratch (get-buffer-create " *neoment-test-other*")))
+        (unwind-protect
+            (progn
+              (set-window-buffer other scratch)
+              (select-window other)
+              (should (>= (with-current-buffer buffer
+                            (count-lines (point-min) (point-max)))
+                          6))
+              (set-window-point info-window
+                                (with-current-buffer buffer
+                                  (save-excursion
+                                    (goto-char (point-min))
+                                    (forward-line 5)
+                                    (point))))
+              (with-current-buffer buffer (goto-char (point-min)))
+              (neoment-room-info-refresh "!r:s")
+              (should (eq (selected-window) other))
+              (should (= (with-current-buffer buffer
+                           (line-number-at-pos (window-point info-window)))
+                         6)))
+          (kill-buffer buffer)
+          (kill-buffer scratch))))))
+
+;; `u' with no new state leaves the open info buffer alone.
+(ert-deftest neoment-rooms-refresh-state-unchanged-skips-room-info ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1))
+          (refreshed nil))
+      (setf (neoment-room-avatar-url room) "mxc://s/a")
+      (save-window-excursion
+        (let ((buffer (neoment-room-info-open "!r:s")))
+          (unwind-protect
+              (cl-letf (((symbol-function 'neoment-room-info-refresh)
+                         (lambda (&rest _) (setq refreshed t))))
+                (neoment-test-with-http
+                    (lambda (_) '(:ok (((type . "m.room.avatar") (event_id . "$a")
+                                        (sender . "@a:s") (state_key . "")
+                                        (content . ((url . "mxc://s/a")))))))
+                  (neoment-rooms-test-at "dev 1m"
+                    (neoment-rooms-refresh-room-state)))
+                (should (neoment-test-message-p "No new state for dev"))
+                (should-not refreshed))
+            (kill-buffer buffer)))))))
+
 (ert-deftest neoment-rooms-refresh-state-alias-name ()
   (neoment-rooms-test
     (let ((room (neoment-rooms-test-room "!r:s" "!r:s" :ago 1)))

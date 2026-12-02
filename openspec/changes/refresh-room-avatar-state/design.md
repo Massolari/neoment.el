@@ -29,5 +29,5 @@
 ## Risks / Trade-offs
 
 - [The snapshot holds the avatar URL string, compared with `equal`] → fine; strings compare by value, nil vs nil is equal.
-- [Re-rendering the info buffer moves point] → `neoment-room-info-render-buffer` already restores the line number; same behaviour as `g`.
+- [Re-rendering the info buffer moves point] → `u` runs from the rooms list, so the info window is not selected. `neoment-room-info-render-buffer` restores the buffer's point, not the window's point, and `erase-buffer` moves the window point to the top. `neoment-room-info-refresh` therefore renders with the buffer's window selected when it is displayed, so the window keeps its line. A hidden buffer is rendered with `with-current-buffer`, as before.
 - [Re-render in a non-graphic or hidden window] → `render-buffer` already skips the image download when there is no window or the frame is not graphic; the text `No image` / open hint is still updated.

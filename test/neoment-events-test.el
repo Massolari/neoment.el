@@ -1144,6 +1144,61 @@
                                          (info . ((thumbnail_url . ,url)
                                                   (thumbnail_info . ((w . 1) (h . 2)))))))))))))
 
+;; Issue #67: a malformed `info' or `info' field never signals.
+(ert-deftest neoment-events-attachment-malformed-info ()
+  (neoment-events-test
+    (cl-flet ((att (msgtype content &optional type)
+                (let ((id (format "$%s" (random 1000000))))
+                  (neoment-events-handle
+                   room (neoment-test-event (or type "m.room.message") :id id
+                                            :content (append `((msgtype . ,msgtype) (body . "b"))
+                                                             content)))
+                  (neoment-message-attachment (neoment-room-get-message room id)))))
+      ;; An info that is not an object is treated as absent.
+      (dolist (info '("x" 5 t ("a")))
+        (dolist (msgtype '("m.image" "m.file" "m.audio" "m.video"))
+          (let ((a (att msgtype `((url . "mxc://s/m") (info . ,info)))))
+            (should (equal (plist-get a :mxc-url) "mxc://s/m"))
+            (dolist (field '(:mimetype :width :height :size :duration))
+              (should-not (plist-get a field))))))
+      (let ((sticker (att nil '((url . "mxc://s/st") (info . "x")) "m.sticker")))
+        (should (eq (plist-get sticker :type) 'image))
+        (should (equal (plist-get sticker :mxc-url) "mxc://s/st")))
+      ;; Image sizes that are not positive integers are dropped.
+      (dolist (size '("10" :null nil 0 -5 1.5))
+        (let ((img (att "m.image" `((url . "mxc://s/i") (info . ((w . ,size) (h . ,size)))))))
+          (should (equal (plist-get img :mxc-url) "mxc://s/i"))
+          (should-not (plist-get img :width))
+          (should-not (plist-get img :height))))
+      ;; Sizes and durations that are not non-negative integers are dropped.
+      (dolist (value '("1" -1 1.5))
+        (dolist (msgtype '("m.audio" "m.video"))
+          (let ((a (att msgtype `((url . "mxc://s/a")
+                                  (info . ((size . ,value) (duration . ,value)))))))
+            (should (equal (plist-get a :mxc-url) "mxc://s/a"))
+            (should-not (plist-get a :size))
+            (should-not (plist-get a :duration)))))
+      ;; Zero size and duration are kept.
+      (let ((a (att "m.audio" '((url . "mxc://s/a") (info . ((size . 0) (duration . 0)))))))
+        (should (eql (plist-get a :size) 0))
+        (should (eql (plist-get a :duration) 0)))
+      ;; A mimetype that is not a string is dropped.
+      (let ((f (att "m.file" '((url . "mxc://s/f") (info . ((mimetype . 3)))))))
+        (should (equal (plist-get f :mxc-url) "mxc://s/f"))
+        (should-not (plist-get f :mimetype))))))
+
+(ert-deftest neoment-events-edit-malformed-info ()
+  (neoment-events-test
+    (neoment-events-handle-multiple room (list (neoment-events-test-notice "$n" :ts 1)))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-attachment-edit
+                 "$e" "$n" "m.image" '((url . "mxc://s/e") (info . "x")) 2)))
+    (let ((att (neoment-message-attachment (neoment-room-get-message room "$n"))))
+      (should (eq (plist-get att :type) 'image))
+      (should (equal (plist-get att :mxc-url) "mxc://s/e"))
+      (dolist (field '(:mimetype :width :height))
+        (should-not (plist-get att field))))))
+
 ;; Issue #33: `mxc-p' and `mxc-to-url' share one definition of an mxc URI.
 (ert-deftest neoment-events-mxc-uri ()
   (should (neoment-events-mxc-p "mxc://s/abc"))

@@ -130,6 +130,10 @@ Downloads write \"data\" to the requested output file."
                 ((symbol-function 'frame-char-width) (lambda (&rest _) 10)))
         (should (equal (neoment-media-image-size w nil nil 0.2) '(960 . 200)))
         (should (equal (neoment-media-image-size w 300 100 0.2) '(300 . 100)))
+        ;; Dimensions that are not positive numbers are ignored.
+        (should (equal (neoment-media-image-size w "300" "100" 0.2) '(960 . 200)))
+        (should (equal (neoment-media-image-size w 0 -5 0.2) '(960 . 200)))
+        (should (equal (neoment-media-image-size w :null :null 0.2) '(960 . 200)))
         (should (equal (neoment-media-image-size w nil 5000 1.0) '(960 . 1000)))
         (should (equal (neoment-media-image-size w 300 700 1.0) '(300 . 700)))))))
 

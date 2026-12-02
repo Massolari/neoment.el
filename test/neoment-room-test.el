@@ -1007,10 +1007,12 @@ That is its margin string, then its text without invisible characters."
     (should (neoment-room-get-message room "$a"))
     (should (neoment-room-get-message room "$b"))
     (should-not (neoment-room-get-message room "$bad"))
-    (should (= 1 (seq-count
+    (let ((skips (seq-filter
                   (lambda (m)
                     (string-prefix-p "[Neoment] Skipped an event in !r:s" m))
-                  neoment-test--messages)))))
+                  neoment-test--messages)))
+      (should (= 1 (length skips)))
+      (should (eq (neoment-test-message-level (car skips)) 'warn)))))
 
 (ert-deftest neoment-room-history-state-names-chunk-senders ()
   (neoment-room-test

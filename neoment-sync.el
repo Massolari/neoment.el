@@ -26,7 +26,8 @@
 ;; applies; the skips are reported in one warning per sync.  Any other
 ;; processing error is reported as a sync error.  Either way the sync
 ;; token advances to the response's `next_batch', so one bad response
-;; never stops or stalls the loop.
+;; never stops or stalls the loop.  A non-local exit out of processing,
+;; such as quitting the debugger, keeps the token and schedules a retry.
 
 ;;; Code:
 
@@ -277,21 +278,27 @@ in one warning.  Return the ids of the rooms that changed."
           (lambda (room event err)
             (push (neoment-sync--skip-description room event err) skipped)))
          updated)
-    (neoment-notify-clear-candidates)
-    (setq updated (append (neoment-sync--process-invited (alist-get 'invite rooms))
-                          (neoment-sync--process-joined (alist-get 'join rooms))
-                          (neoment-sync--process-left (alist-get 'leave rooms) initial)
-                          (neoment-sync--process-account-data
-                           (neoment-json-get data 'account_data 'events))))
-    (neoment-sync--process-presence (neoment-json-get data 'presence 'events))
-    (neoment-notify-clear-candidates)
-    (when skipped
-      (neoment-notify--message
-       (format "Skipped %d event(s) that failed to process: %s"
-               (length skipped) (car (last skipped)))
-       'warn))
-    (when (alist-get 'next_batch data)
-      (setf (neoment-client-sync-token neoment--client) (alist-get 'next_batch data)))
+    ;; Report the skips even when a later error aborts the sync, so
+    ;; they are not lost behind the sync error.
+    (unwind-protect
+        (progn
+          (neoment-notify-clear-candidates)
+          (setq updated
+                (append (neoment-sync--process-invited (alist-get 'invite rooms))
+                        (neoment-sync--process-joined (alist-get 'join rooms))
+                        (neoment-sync--process-left (alist-get 'leave rooms) initial)
+                        (neoment-sync--process-account-data
+                         (neoment-json-get data 'account_data 'events))))
+          (neoment-sync--process-presence (neoment-json-get data 'presence 'events))
+          (neoment-notify-clear-candidates))
+      (when skipped
+        (neoment-notify--message
+         (format "Skipped %d event(s) that failed to process: %s"
+                 (length skipped) (car (last skipped)))
+         'warn)))
+    (let ((next (alist-get 'next_batch data)))
+      (when (stringp next)
+        (setf (neoment-client-sync-token neoment--client) next)))
     (delete-dups updated)))
 
 ;;;; The loop
@@ -329,6 +336,9 @@ in one warning.  Return the ids of the rooms that changed."
              :callback (lambda (result)
                          (neoment-sync--handle client generation result)))))))
 
+(defconst neoment-sync--retry-delay 1
+  "Seconds to wait before retrying after a sync error.")
+
 (defun neoment-sync--error (message)
   "Report the sync error MESSAGE and schedule a retry."
   (if (< neoment-sync--error-count 3)
@@ -336,7 +346,7 @@ in one warning.  Return the ids of the rooms that changed."
         (cl-incf neoment-sync--error-count)
         (neoment-notify--error (format "Error syncing: %s\nRetrying..." message)))
     (neoment-notify--error (format "Error syncing: %s" message)))
-  (neoment-sync--schedule 1))
+  (neoment-sync--schedule neoment-sync--retry-delay))
 
 (defun neoment-sync--handle (client generation result)
   "Handle the sync RESULT of CLIENT for the loop GENERATION."
@@ -347,28 +357,43 @@ in one warning.  Return the ids of the rooms that changed."
     (neoment-sync--set-status :kind 'stopped)
     (if (plist-get result :error)
         (neoment-sync--error (neoment-http-error-message (plist-get result :error)))
-      (let ((updated nil) (failure nil))
-        ;; Plain `condition-case', not `-unless-debug': the loop must
-        ;; never die from an error here.  The token still advances, so
-        ;; a response that always fails cannot stall the loop.
-        (condition-case err
-            (setq updated (neoment-sync-process (plist-get result :ok)))
-          (error
-           (let ((next (ignore-errors
-                         (alist-get 'next_batch (plist-get result :ok)))))
-             (when (stringp next)
-               (setf (neoment-client-sync-token neoment--client) next)))
-           (setq failure (error-message-string err))))
-        (if failure
-            (neoment-sync--error failure)
-          (setq neoment-sync--error-count 0)
-          (let ((count (1+ (or (plist-get neoment-sync--status :current-count) 0))))
-            (neoment-sync--set-status :last-sync (truncate (float-time))
-                                      :current-count count)
-            (when (zerop (% count neoment-sync-save-every))
-              (neoment-storage-save-session)))
-          (run-hook-with-args 'neoment-sync-after-functions updated)
-          (neoment-sync--schedule 0))))))
+      (let ((scheduled nil))
+        ;; A non-local exit, such as quitting the debugger that
+        ;; `debug-on-error' opened inside an event guard, skips the
+        ;; code below that schedules the next sync.  Schedule a retry
+        ;; then, so the loop never dies.  The token is left alone.
+        (unwind-protect
+            (let ((updated nil) (failure nil))
+              ;; Plain `condition-case', not `-unless-debug': the loop
+              ;; must never die from an error here.  The token still
+              ;; advances, so a response that always fails cannot
+              ;; stall the loop.
+              (condition-case err
+                  (setq updated (neoment-sync-process (plist-get result :ok)))
+                (error
+                 (let ((next (ignore-errors
+                               (alist-get 'next_batch (plist-get result :ok)))))
+                   (when (stringp next)
+                     (setf (neoment-client-sync-token neoment--client) next)))
+                 (setq failure (error-message-string err))))
+              (if failure
+                  (progn (neoment-sync--error failure)
+                         (setq scheduled t))
+                (setq neoment-sync--error-count 0)
+                (let ((count (1+ (or (plist-get neoment-sync--status :current-count) 0))))
+                  (neoment-sync--set-status :last-sync (truncate (float-time))
+                                            :current-count count)
+                  (when (zerop (% count neoment-sync-save-every))
+                    (neoment-storage-save-session)))
+                (run-hook-with-args 'neoment-sync-after-functions updated)
+                (neoment-sync--schedule 0)
+                (setq scheduled t)))
+          (when (and (not scheduled)
+                     neoment-sync--running
+                     (not neoment-sync--in-flight)
+                     (= generation neoment-sync--generation)
+                     (eq client neoment--client))
+            (neoment-sync--schedule neoment-sync--retry-delay)))))))
 
 ;;;###autoload
 (defun neoment-sync-start ()

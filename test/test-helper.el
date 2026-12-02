@@ -23,19 +23,31 @@
      (unwind-protect (progn ,@body)
        (delete-directory user-emacs-directory t))))
 
+(defvar neoment-test--message-levels nil
+  "Messages captured by `neoment-test-with-messages', as (MSG . LEVEL).")
+
 (defmacro neoment-test-with-messages (&rest body)
   "Run BODY capturing Neoment messages in `neoment-test--messages'.
-The messages are in the order they were shown."
+The messages are in the order they were shown.  Each message and its
+level are also recorded in `neoment-test--message-levels'."
   (declare (indent 0))
   `(let ((neoment-test--messages nil)
-         (neoment-notifier (lambda (msg _level)
+         (neoment-test--message-levels nil)
+         (neoment-notifier (lambda (msg level)
                              (setq neoment-test--messages
-                                   (append neoment-test--messages (list msg))))))
+                                   (append neoment-test--messages (list msg))
+                                   neoment-test--message-levels
+                                   (append neoment-test--message-levels
+                                           (list (cons msg level)))))))
      ,@body))
 
 (defun neoment-test-message-p (text)
   "Return non-nil when \"[Neoment] TEXT\" was shown."
   (member (concat "[Neoment] " text) neoment-test--messages))
+
+(defun neoment-test-message-level (msg)
+  "Return the level the full message MSG was last shown at, or nil."
+  (cdr (assoc msg (reverse neoment-test--message-levels))))
 
 (defvar neoment-test--requests nil
   "Requests captured by `neoment-test-with-http', newest last.")

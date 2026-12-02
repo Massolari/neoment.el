@@ -1212,10 +1212,15 @@ call's `neoment-events--batch-ids'."
         (neoment-events--batch-ids (or neoment-events--batch-ids
                                        (make-hash-table :test 'equal))))
     (dolist (event (sort (seq-filter
+                          ;; An empty object or null decodes to nil
+                          ;; and is dropped silently; any other value
+                          ;; that is not an object is reported.
                           (lambda (event)
-                            (or (consp event)
-                                (neoment-events--guard room event
-                                  (error "Event is not a JSON object: %S" event))))
+                            (cond ((consp event) t)
+                                  ((null event) nil)
+                                  (t (neoment-events--guard room event
+                                       (error "Event is not a JSON object: %S"
+                                              event)))))
                           events)
                          (lambda (a b)
                            (< (neoment-events--timestamp a)

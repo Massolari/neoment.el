@@ -549,6 +549,25 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
     (should (equal (neoment-room-topic (neoment-get-room "!r:s")) "new"))
     (should-not (neoment-room-last-message (neoment-get-room "!r:s")))))
 
+(ert-deftest neoment-rooms-refresh-state-non-object-entries ()
+  ;; Entries that are not objects are skipped, not fatal.
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!r:s" "dev" :ago 1)
+    (let ((debug-on-error nil))
+      (neoment-test-with-http
+          (lambda (_) '(:ok ("oops" 42 nil
+                             ((type . "m.room.topic") (event_id . "$t")
+                              (content . ((topic . "new")))))))
+        (neoment-rooms-test-at "dev 1m"
+          (neoment-rooms-refresh-room-state))))
+    (should (neoment-test-message-p "State updated for dev"))
+    (should (equal (neoment-room-topic (neoment-get-room "!r:s")) "new"))
+    (let ((skips (seq-filter (lambda (m) (string-prefix-p "[Neoment] Skipped " m))
+                             neoment-test--messages)))
+      (should (= (length skips) 2))
+      (should (seq-every-p (lambda (m) (eq (neoment-test-message-level m) 'warn))
+                           skips)))))
+
 (ert-deftest neoment-rooms-refresh-state-open-room-adds-no-message ()
   (neoment-rooms-test
     (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))

@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Single continuous loop
-After a sync finishes (success or handled error), the next one SHALL start right away until sync is stopped. Two syncs MUST never run at the same time. `neoment-sync-start` SHALL show `Synchronization started` and `neoment-sync-stop` SHALL show `Synchronization stopped`. An error while processing a response that is not contained to one event or one room SHALL be reported as a sync error, the sync token SHALL still advance to the response's `next_batch`, and the loop SHALL continue.
+After a sync finishes (success or handled error), the next one SHALL start right away until sync is stopped. Two syncs MUST never run at the same time. `neoment-sync-start` SHALL show `Synchronization started` and `neoment-sync-stop` SHALL show `Synchronization stopped`. An error while processing a response that is not contained to one event or one room SHALL be reported as a sync error, the sync token SHALL still advance to the response's `next_batch` when it is a string, and the loop SHALL continue. When processing a response is left by a non-local exit instead, such as quitting the debugger that `debug-on-error` opened, the sync token SHALL NOT change and, while the loop is still running, the next sync SHALL be scheduled after the error retry delay, so the loop SHALL continue.
 
 #### Scenario: Start while running
 - **WHEN** `neoment-sync-start` is called while a sync request is in flight
@@ -12,6 +12,14 @@ After a sync finishes (success or handled error), the next one SHALL start right
 #### Scenario: Processing error
 - **WHEN** an error that is not contained to one event or one room is raised while a sync response with `next_batch` `s2` is processed
 - **THEN** the error is reported as a sync error, the sync token is `s2`, and the next sync still starts
+
+#### Scenario: Debugger quit during processing
+- **WHEN** `debug-on-error` is `t`, an event of a sync response raises an error, and the user quits the debugger
+- **THEN** the sync token is unchanged and a retry is scheduled after the error retry delay
+
+#### Scenario: Non-local exit after the loop was stopped
+- **WHEN** processing a sync response is left by a non-local exit after `neoment-sync-stop` was called
+- **THEN** no further sync is scheduled
 
 ## ADDED Requirements
 
@@ -38,11 +46,15 @@ When processing one room of `rooms.invite`, `rooms.join` or `rooms.leave` raises
 - **THEN** `!good:s` has the message, `!bad:s` is in the changed rooms, and no sync error is reported
 
 ### Requirement: Skipped work is reported once per sync
-When a sync skips events or rooms, the client SHALL show one `warn` message for that sync: `Skipped <n> event(s) that failed to process: <first error>`, where the first error names the room and, when known, the event id. A sync that skips nothing SHALL show no such message.
+When a sync skips events or rooms, the client SHALL show one `warn` message for that sync: `Skipped <n> event(s) that failed to process: <first error>`, where the first error names the room and, when known, the event id. A sync that skips nothing SHALL show no such message. Skips collected before an error aborts the processing SHALL still be reported, along with the sync error.
 
 #### Scenario: Two bad events in one sync
 - **WHEN** one sync response has two events that raise errors
 - **THEN** exactly one `warn` message starting with `[Neoment] Skipped 2 event(s) that failed to process: ` is shown
+
+#### Scenario: Skips before a top-level error
+- **WHEN** one event of a sync response raises an error and later the processing raises an error that is not contained to one event or one room
+- **THEN** one `warn` message `[Neoment] Skipped 1 event(s) that failed to process: ...` and the sync error are both shown
 
 ### Requirement: Errors reach the debugger when debugging
 When `debug-on-error` is non-nil, an error raised while an event or room is processed SHALL enter the debugger before the per-event or per-room isolation handles it, so the debugger can show it. If the debugger returns, the isolation still catches the error.

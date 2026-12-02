@@ -19,6 +19,16 @@
 - [x] 3.1 Update the Commentary of `neoment-sync.el` (lines 22-25) to say failing events and rooms are skipped and reported, and that the token always advances. Verify by reading it against the matrix-sync delta.
 - [x] 3.2 Run `make test`, `make compile` and `make lint`; verify all pass with no new warnings.
 
+## 4. Review fixes
+
+- [x] 4.1 Wrap the processing in `neoment-sync--handle` in `unwind-protect` so a non-local exit (such as quitting the debugger opened by `debug-on-error`) schedules a retry after `neoment-sync--retry-delay` when nothing was scheduled and the loop is still running; the token is left alone. Tests: `neoment-sync-debug-on-error-not-skipped`, `neoment-sync-non-local-exit-schedules-retry`, `neoment-sync-non-local-exit-after-stop-no-retry`.
+- [x] 4.2 In `neoment-events-handle-multiple`, drop nil entries (`{}`, `null`) silently and report only real non-object values. Test: `neoment-events-batch-drops-nil-silently`.
+- [x] 4.3 Show the aggregated skip warning from an `unwind-protect` cleanup in `neoment-sync-process`, so skips before a top-level error are still reported. Test: `neoment-sync-skips-reported-on-top-level-error`.
+- [x] 4.4 Store `next_batch` only when it is a string on the success path too. Test: `neoment-sync-non-string-next-batch-ignored`.
+- [x] 4.5 Record message levels in the test notifier and assert `warn` for the skip reports; add tests for the invite-state, invited-room, left-room and presence guards and for the guarded pending-event release (each fails when its guard is removed); rename `neoment-sync-processing-error-continues` to `neoment-sync-non-object-timeline-entry-skipped` and assert its skip warning.
+- [x] 4.6 Let non-object entries through the type filter of the state refresh in `neoment-rooms.el`, so the event guards skip them. Test: `neoment-rooms-refresh-state-non-object-entries`.
+- [x] 4.7 Run `make test`, `make compile` and `make lint`; all pass with no new warnings.
+
 ## Workflow follow-up
 
 - PR description must include "Closes #96".

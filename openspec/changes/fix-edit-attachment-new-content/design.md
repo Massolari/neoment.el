@@ -30,5 +30,5 @@ On the receiving side, `neoment-events-event-to-message` (neoment-events.el:549-
 
 ## Risks / Trade-offs
 
-- [Reordering could change key order in the plain-attachment content] → The attachment block appends after `m.mentions` today too (mentions are added before it in both orders), so a plain message's alist keeps the same order. The existing attachment and "Every payload serialises" tests guard it.
+- [Reordering changes key order in some plain-attachment content] → A plain message without a relation keeps the same order, since `m.mentions` is added before the attachment either way. A message with both a relation (reply or thread) and an attachment now has `m.relates_to` before `filename`/`url`/`info` instead of after. JSON object key order carries no meaning, so receivers are unaffected; the attachment, attachment-with-relation and "Every payload serialises" tests guard the content.
 - [Empty caption] → With an attachment and a blank caption, `body` (and `m.new_content.body` for an edit) is `""`, and the edit fallback becomes `"* "`. This is pre-existing behavior for plain attachments and out of scope here; noted as a separate issue.

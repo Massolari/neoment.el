@@ -201,7 +201,31 @@
   (should (equal (alist-get 'm.relates_to c)
                  '((rel_type . "m.replace") (event_id . "$m"))))
   (dolist (key '(filename url info))
-    (should-not (assq key c))))
+    (should-not (assq key c)))
+  ;; Edit rules hold with an attachment too: no relation inside
+  ;; `m.new_content', and `m.mentions' at both levels.
+  (should-not (assq 'm.relates_to (alist-get 'm.new_content c)))
+  (should (assq 'm.mentions (alist-get 'm.new_content c)))
+  (should (assq 'm.mentions c)))
+
+(ert-deftest neoment-compose-attachment-with-relation ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content
+              "cap" :thread-root-id "$t"
+              :attachment '(:filename "a" :url "mxc://s/a" :mimetype "image/png"))))
+      (should (equal (alist-get 'msgtype c) "m.image"))
+      (should (equal (alist-get 'url c) "mxc://s/a"))
+      (should (equal (alist-get 'filename c) "a"))
+      (should (equal (alist-get 'm.relates_to c)
+                     '((rel_type . "m.thread") (event_id . "$t") (is_falling_back . t)))))
+    (let ((c (neoment-compose-message-content
+              "cap" :reply-to "$r"
+              :attachment '(:filename "a" :url "mxc://s/a" :mimetype "image/png"))))
+      (should (equal (alist-get 'msgtype c) "m.image"))
+      (should (equal (alist-get 'url c) "mxc://s/a"))
+      (should (equal (alist-get 'filename c) "a"))
+      (should (equal (alist-get 'm.relates_to c)
+                     '((m.in_reply_to . ((event_id . "$r")))))))))
 
 (ert-deftest neoment-compose-edit-attachment-in-new-content ()
   (neoment-compose-test

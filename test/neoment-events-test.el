@@ -2837,6 +2837,46 @@ the reply relation.  PROPS may also hold :target, the replied event id
       (should (neoment-message-was-redacted quote))
       (should-not (neoment-message-attachment quote)))))
 
+;; A quote filled from the room's message takes its edit state, as a
+;; live edit applied to the quote of an unloaded message would set it.
+(ert-deftest neoment-events-reply-quote-filled-keeps-edit-state ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle
+       room (neoment-events-test-text "question" :id "$orig" :ts 5 :sender "@bob:s"))
+      ;; Filled from the unedited message: no edit is recorded.
+      (should (equal (neoment-message-content quote) "question"))
+      (should-not (neoment-message-edit-data quote))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e" "$orig" "new" 20 "@bob:s"))
+      (should (equal (neoment-message-content quote) "new"))
+      (should (equal (neoment-message-id quote) "$orig"))
+      (should (equal (neoment-message-edit-data quote)
+                     '(:id "$orig" :timestamp 20 :edit-id "$e"))))))
+
+;; Once the room drops $orig, the edit state taken from it still orders
+;; later live edits of the quote.
+(ert-deftest neoment-events-reply-quote-filled-ignores-older-edit ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle
+       room (neoment-events-test-text "question" :id "$orig" :ts 5 :sender "@bob:s"))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e" "$orig" "new" 20 "@bob:s"))
+      (should (equal (neoment-message-content quote) "new"))
+      ;; The untracked room keeps only its last message, $reply then $n.
+      (neoment-room-set-tracked room nil)
+      (neoment-events-handle room (neoment-events-test-text "later" :id "$n" :ts 25))
+      (should (equal (hash-table-keys (neoment-room-messages room)) '("$n")))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e0" "$orig" "older" 15 "@bob:s"))
+      (should (equal (neoment-message-content quote) "new"))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e2" "$orig" "newer" 30 "@bob:s"))
+      (should (equal (neoment-message-content quote) "newer")))))
+
 ;; $orig is known only through the fetched quote.
 (ert-deftest neoment-events-reply-quote-unloaded-target ()
   (neoment-events-test

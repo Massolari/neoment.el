@@ -104,15 +104,138 @@ instead of running."
                      "[Neoment] Error syncing: Timeout")))
     (should (equal neoment-sync-test--scheduled '(1 1 1 1)))))
 
+(defun neoment-sync-test-msg (id ts)
+  "Return the JSON text of a message event ID with timestamp TS."
+  (format "{\"type\":\"m.room.message\",\"event_id\":\"%s\",\"sender\":\"@bob:s\",
+            \"origin_server_ts\":%d,\"content\":{\"msgtype\":\"m.text\",\"body\":\"%s\"}}"
+          id ts id))
+
+(defun neoment-sync-test-timeline (room-id &rest events)
+  "Return a sync response with EVENTS (JSON texts) in ROOM-ID's timeline."
+  (neoment-json-decode
+   (format "{\"next_batch\":\"s2\",\"rooms\":{\"join\":{\"%s\":{\"timeline\":{\"events\":[%s]}}}}}"
+           room-id (string-join events ","))))
+
+(defmacro neoment-sync-test-failing-events (ids &rest body)
+  "Run BODY with `neoment-events-handle' signaling for the event IDS."
+  (declare (indent 1))
+  `(let ((handle (symbol-function 'neoment-events-handle)))
+     (cl-letf (((symbol-function 'neoment-events-handle)
+                (lambda (room event &optional is-history)
+                  (if (member (alist-get 'event_id event) ,ids)
+                      (error "Boom %s" (alist-get 'event_id event))
+                    (funcall handle room event is-history)))))
+       ,@body)))
+
+(defun neoment-sync-test-skip-messages ()
+  "Return the skip report messages shown so far."
+  (seq-filter (lambda (m) (string-prefix-p "[Neoment] Skipped " m))
+              neoment-test--messages))
+
+(defun neoment-sync-test-error-p ()
+  "Return non-nil when a sync error was shown."
+  (seq-find (lambda (m) (string-prefix-p "[Neoment] Error syncing: " m))
+            neoment-test--messages))
+
 (ert-deftest neoment-sync-processing-error-continues ()
-  (neoment-sync-test
-      (lambda (_) (list :ok (neoment-json-decode
-                             "{\"rooms\":{\"join\":{\"!r:s\":{\"timeline\":{\"events\":[42]}}}}}")))
-    (neoment-sync-start)
-    (should (seq-find (lambda (m) (string-prefix-p "[Neoment] Error syncing: " m))
-                      neoment-test--messages))
-    (should (equal neoment-sync-test--scheduled '(1)))
-    (should-not neoment-sync--in-flight)))
+  (let ((debug-on-error nil))
+    (neoment-sync-test
+        (lambda (_) (list :ok (neoment-sync-test-timeline
+                               "!r:s" "42" (neoment-sync-test-msg "$a" 10))))
+      (neoment-room-set-tracked (neoment-get-room "!r:s") t)
+      (neoment-sync-start)
+      (should (neoment-room-get-message (neoment-has-room "!r:s") "$a"))
+      (should-not (neoment-sync-test-error-p))
+      (should (equal (neoment-client-sync-token neoment--client) "s2"))
+      (should (equal neoment-sync-test--scheduled '(0)))
+      (should-not neoment-sync--in-flight))))
+
+(ert-deftest neoment-sync-bad-timeline-event-skipped ()
+  (let ((debug-on-error nil))
+    (neoment-sync-test
+        (lambda (_) (list :ok (neoment-sync-test-timeline
+                               "!r:s" (neoment-sync-test-msg "$a" 10)
+                               (neoment-sync-test-msg "$bad" 20)
+                               (neoment-sync-test-msg "$b" 30))))
+      (let ((room (neoment-get-room "!r:s")))
+        (neoment-room-set-tracked room t)
+        (neoment-sync-test-failing-events '("$bad")
+          (neoment-sync-start))
+        (should (neoment-room-get-message room "$a"))
+        (should (neoment-room-get-message room "$b"))
+        (should-not (neoment-sync-test-error-p))
+        (should (equal (neoment-sync-test-skip-messages)
+                       '("[Neoment] Skipped 1 event(s) that failed to process: !r:s $bad: Boom $bad")))
+        (should (equal (neoment-client-sync-token neoment--client) "s2"))
+        (should (equal neoment-sync-test--scheduled '(0)))))))
+
+(ert-deftest neoment-sync-debug-on-error-not-skipped ()
+  ;; `condition-case-unless-debug' enters the debugger before its
+  ;; handler runs.  The stub debugger records the error and leaves
+  ;; like quitting the real one, so the event is never skipped.
+  (let* ((entered nil)
+         (debug-on-error t)
+         (debugger (lambda (&rest args)
+                     (push args entered)
+                     (throw 'neoment-sync-test-quit nil))))
+    (neoment-sync-test
+        (lambda (_) (list :ok (neoment-sync-test-timeline
+                               "!r:s" (neoment-sync-test-msg "$bad" 20))))
+      (neoment-sync-test-failing-events '("$bad")
+        (catch 'neoment-sync-test-quit
+          (neoment-sync-start)))
+      (should (equal (cadr (car entered)) '(error "Boom $bad")))
+      (should-not (neoment-sync-test-skip-messages))
+      (should-not neoment-sync-test--scheduled))))
+
+(ert-deftest neoment-sync-two-bad-events-one-report ()
+  (let ((debug-on-error nil))
+    (neoment-sync-test (lambda (_) 'pending)
+      (neoment-sync-test-failing-events '("$bad1" "$bad2")
+        (neoment-sync-process
+         (neoment-sync-test-timeline
+          "!r:s" (neoment-sync-test-msg "$bad1" 10)
+          (neoment-sync-test-msg "$bad2" 20))))
+      (let ((skips (neoment-sync-test-skip-messages)))
+        (should (= (length skips) 1))
+        (should (string-prefix-p
+                 "[Neoment] Skipped 2 event(s) that failed to process: "
+                 (car skips))))
+      (setq neoment-test--messages nil)
+      (neoment-sync-process
+       (neoment-sync-test-timeline "!r:s" (neoment-sync-test-msg "$ok" 30)))
+      (should-not (neoment-sync-test-skip-messages)))))
+
+(ert-deftest neoment-sync-failing-room-isolated ()
+  (let ((debug-on-error nil))
+    (neoment-sync-test (lambda (_) 'pending)
+      (neoment-room-set-tracked (neoment-get-room "!good:s") t)
+      (let ((updated
+             (cl-letf (((symbol-function 'neoment-notify-room-counts-changed)
+                        (lambda (room &rest _)
+                          (when (equal (neoment-room-id room) "!bad:s")
+                            (error "Boom")))))
+               (neoment-sync-process
+                (neoment-json-decode
+                 (format "{\"rooms\":{\"join\":{
+                     \"!bad:s\":{\"unread_notifications\":{\"notification_count\":1}},
+                     \"!good:s\":{\"timeline\":{\"events\":[%s]}}}}}"
+                         (neoment-sync-test-msg "$g" 10)))))))
+        (should (neoment-room-get-message (neoment-has-room "!good:s") "$g"))
+        (should (member "!bad:s" updated))
+        (should (member "!good:s" updated))
+        (should-not (neoment-sync-test-error-p))
+        (should (equal (neoment-sync-test-skip-messages)
+                       '("[Neoment] Skipped 1 event(s) that failed to process: !bad:s: Boom")))))))
+
+(ert-deftest neoment-sync-top-level-error-advances-token ()
+  (neoment-sync-test (lambda (_) '(:ok ((next_batch . "s2"))))
+    (cl-letf (((symbol-function 'neoment-sync-process)
+               (lambda (_) (error "Boom"))))
+      (neoment-sync-start))
+    (should (neoment-test-message-p "Error syncing: Boom\nRetrying..."))
+    (should (equal (neoment-client-sync-token neoment--client) "s2"))
+    (should (equal neoment-sync-test--scheduled '(1)))))
 
 (ert-deftest neoment-sync-stop-drops-response ()
   (let (pending)
@@ -376,6 +499,17 @@ instead of running."
     (should-not (neoment-has-room "!unknown:s"))
     (should (equal (neoment-client-push-rules neoment--client) '((global (override)))))
     (should (equal (plist-get (neoment-get-presence "@bob:s") :presence) "unavailable"))))
+
+(ert-deftest neoment-sync-bad-global-account-data-skipped ()
+  (let ((debug-on-error nil))
+    (neoment-sync-test (lambda (_) 'pending)
+      (neoment-sync-process
+       (neoment-json-decode
+        "{\"account_data\":{\"events\":[
+            {\"type\":\"m.direct\",\"content\":{\"@bob:s\":5}},
+            {\"type\":\"m.push_rules\",\"content\":{\"global\":{\"override\":[]}}}]}}"))
+      (should (equal (neoment-client-push-rules neoment--client) '((global (override)))))
+      (should (= (length (neoment-sync-test-skip-messages)) 1)))))
 
 (provide 'neoment-sync-test)
 ;;; neoment-sync-test.el ends here

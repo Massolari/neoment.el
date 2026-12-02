@@ -956,9 +956,12 @@ first `forward-char' from it."
   "Non-nil in a buffer showing the JSON of an event.")
 
 (defun neoment-room--on-kill ()
-  "Stop tracking the room when its buffer is killed."
-  (when (and neoment--room-id (not neoment--thread-root-id)
-             (neoment-has-room neoment--room-id))
+  "Stop tracking the room when its last room or thread buffer is killed.
+The room stays tracked while another room or thread buffer of it is live."
+  (when (and neoment--room-id
+             (neoment-has-room neoment--room-id)
+             (not (seq-some (lambda (buffer) (not (eq buffer (current-buffer))))
+                            (neoment-room-buffers neoment--room-id))))
     (neoment-room-set-tracked (neoment-get-room neoment--room-id) nil)
     (let ((buffer (current-buffer)))
       (run-at-time 0 nil (lambda ()

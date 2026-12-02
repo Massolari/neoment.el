@@ -349,8 +349,11 @@ platform cannot reach its control channel (Windows)."
     ("image/jpeg" . ".jpg")
     ("image/png" . ".png")
     ("image/gif" . ".gif")
-    ("image/webp" . ".webp"))
-  "Extensions of common media types that `mailcap' may not know.")
+    ("image/webp" . ".webp")
+    ("text/plain" . ".txt"))
+  "Preferred extensions of common types, checked before `mailcap'.
+The system tables can map a type to an unusual extension first, for
+example \"audio/mpeg\" to \".m4a\".")
 
 (defun neoment-media--mimetype-extension (mimetype)
   "Return the file extension (with a leading dot) for MIMETYPE, or nil.
@@ -358,20 +361,30 @@ Parameters after a \";\" and case are ignored."
   (when (stringp mimetype)
     (let ((type (downcase (string-trim (car (split-string mimetype ";"))))))
       (unless (string-empty-p type)
-        (mailcap-parse-mimetypes)
-        (or (car (rassoc type mailcap-mime-extensions))
-            (cdr (assoc type neoment-media--mimetype-extensions)))))))
+        (or (cdr (assoc type neoment-media--mimetype-extensions))
+            (progn
+              (mailcap-parse-mimetypes)
+              (let ((ext (car (rassoc type mailcap-mime-extensions))))
+                (and (stringp ext) (not (string-empty-p ext)) ext))))))))
+
+(defconst neoment-media--max-body-file-name-length 100
+  "Longest message body that is used as an attachment file name.")
 
 (defun neoment-media-attachment-file-name (attachment body)
   "Return a file name for ATTACHMENT of a message whose body is BODY.
 This is the attachment's filename, else BODY when it looks like a file
-name, else \"attachment\" with an extension from the mimetype."
-  (let ((filename (plist-get attachment :filename)))
+name, else \"attachment\" with an extension from the mimetype.  Any
+directory part is dropped, so the result is a bare file name."
+  (let ((filename (and (stringp (plist-get attachment :filename))
+                       (file-name-nondirectory (plist-get attachment :filename)))))
     (cond
-     ((and (stringp filename) (not (string-empty-p filename))) filename)
+     ((and filename (not (string-empty-p filename))) filename)
      ((and (stringp body)
-           (not (string-match-p "[\n/\\]" body))
-           (string-match-p ".\\.[[:alnum:]]\\{1,10\\}\\'" body))
+           (<= (length body) neoment-media--max-body-file-name-length)
+           (not (string-match-p "[\n/\\\0]" body))
+           (string-match-p
+            "[^.]\\.[[:alnum:]]*[[:alpha:]][[:alnum:]]*\\'" body)
+           (string-match-p "\\.[[:alnum:]]\\{1,10\\}\\'" body))
       body)
      (t (concat "attachment"
                 (or (neoment-media--mimetype-extension (plist-get attachment :mimetype))

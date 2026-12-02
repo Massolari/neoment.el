@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Attachment file name
-The attachment file name of a message SHALL be `content.filename` when present. Otherwise it SHALL be `body` when `body` is a single line with no `/` or `\` and ends in a `.ext` extension. Otherwise it SHALL be `attachment` followed by an extension derived from the attachment's `mimetype`, or plain `attachment` when no extension is known for that mimetype. The text shown in bubbles, captions and messages is not affected.
+The attachment file name of a message SHALL be the last path component of `content.filename` when that is non-empty. Otherwise it SHALL be `body` when `body` is at most 100 characters, is a single line with no `/`, `\` or NUL, and ends in a `.ext` extension of 1–10 alphanumerics containing at least one letter, after a stem that does not end in `.`. Otherwise it SHALL be `attachment` followed by an extension derived from the attachment's `mimetype`, or plain `attachment` when no extension is known for that mimetype. The text shown in bubbles, captions and messages is not affected.
 
 #### Scenario: Filename present
 - **WHEN** an attachment has `filename: "report.pdf"` and `body: "see this"`

@@ -661,7 +661,36 @@ Downloads write \"data\" to the requested output file."
                    "attachment.mp4"))
     (should (equal (neoment-media-attachment-file-name
                     '(:type file :filename "") "a.txt")
-                   "a.txt"))))
+                   "a.txt"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type video :mimetype "video/mp4") "Meet at 3.30")
+                   "attachment.mp4"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type video :mimetype "video/mp4") "...mov")
+                   "attachment.mp4"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type video :mimetype "video/mp4")
+                    (concat (make-string 120 ?a) ".mov"))
+                   "attachment.mp4"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type file :filename "../../.bashrc") "x")
+                   ".bashrc"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type file :filename "dir/" :mimetype "text/plain") "x")
+                   "attachment.txt"))))
+
+(ert-deftest neoment-media-mimetype-extension-prefers-builtin ()
+  (let ((mailcap-mime-extensions '((".m4a" . "audio/mpeg")
+                                   (".mp3" . "audio/mpeg")
+                                   ("" . "text/plain")
+                                   (".qt" . "video/x-weird"))))
+    (cl-letf (((symbol-function 'mailcap-parse-mimetypes) #'ignore))
+      (should (equal (neoment-media--mimetype-extension "audio/mpeg") ".mp3"))
+      (should (equal (neoment-media--mimetype-extension "text/plain") ".txt"))
+      (should (equal (neoment-media--mimetype-extension "video/x-weird") ".qt")))
+    (let ((mailcap-mime-extensions '(("" . "application/x-empty"))))
+      (cl-letf (((symbol-function 'mailcap-parse-mimetypes) #'ignore))
+        (should-not (neoment-media--mimetype-extension "application/x-empty"))))))
 
 (ert-deftest neoment-media-open-attachment-derived-name ()
   (neoment-media-test

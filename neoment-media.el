@@ -144,13 +144,13 @@ the entry.  Return the fraction now in effect."
 (defun neoment-media-image-size (window image-width image-height fraction)
   "Return (MAX-WIDTH . MAX-HEIGHT) in pixels for an image in WINDOW.
 IMAGE-WIDTH and IMAGE-HEIGHT are the real size, when known; each caps
-the limit only when it is a positive number, and any other value is
-ignored so the window limit applies.  FRACTION is the max height as a
+the limit only when it is a number of at least 1, and any other value
+is ignored so the window limit applies.  FRACTION is the max height as a
 fraction of the window height."
   (let* ((char (frame-char-width (window-frame window)))
          (max-w (* char (max 1 (- (window-width window) 4))))
          (max-h (* fraction (window-pixel-height window))))
-    (cl-flet ((usable (x) (and (numberp x) (> x 0))))
+    (cl-flet ((usable (x) (and (numberp x) (>= x 1))))
       (cons (truncate (if (usable image-width) (min image-width max-w) max-w))
             (truncate (if (usable image-height) (min image-height max-h) max-h))))))
 

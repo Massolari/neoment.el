@@ -10,7 +10,7 @@ An image, sticker, file, audio or video attachment SHALL read `content.info` onl
 - **THEN** its attachment has mimetype `image/png`, width 10 and height 20
 
 #### Scenario: info that is not an object
-- **WHEN** an `m.image`, `m.file`, `m.audio` or `m.video` message with an mxc `url` has `info` `"x"`, `5`, `true` or `["a"]`
+- **WHEN** an `m.image`, `m.file`, `m.audio` or `m.video` message with an mxc `url` has `info` `"x"`, `5`, `true`, `false` or `["a"]`
 - **THEN** it has an attachment with that url and no mimetype, width, height, size or duration, and processing the event signals no error
 
 #### Scenario: Sticker with info that is not an object
@@ -18,11 +18,11 @@ An image, sticker, file, audio or video attachment SHALL read `content.info` onl
 - **THEN** it has an image attachment with mxc url `mxc://s/st`, and processing the event signals no error
 
 #### Scenario: Image size that is not a positive integer
-- **WHEN** an `m.image` with an mxc `url` has `info.w` and `info.h` both `"10"`, both `null`, both `0`, both `-5` or both `1.5`
+- **WHEN** an `m.image` with an mxc `url` has `info.w` and `info.h` both `"10"`, both `null`, both `false`, both `0`, both `-5` or both `1.5`
 - **THEN** its attachment has no width or height, and processing the event signals no error
 
 #### Scenario: Malformed size and duration
-- **WHEN** an `m.audio` or `m.video` message with an mxc `url` has `info.size` and `info.duration` both `"1"`, both `-1` or both `1.5`
+- **WHEN** an `m.audio` or `m.video` message with an mxc `url` has `info.size` and `info.duration` both `"1"`, both `-1`, both `1.5` or both `false`, or an `m.file` message has `info.size` set to one of those values
 - **THEN** its attachment has no size or duration
 
 #### Scenario: Zero size and duration are kept
@@ -30,7 +30,7 @@ An image, sticker, file, audio or video attachment SHALL read `content.info` onl
 - **THEN** its attachment has size 0 and duration 0
 
 #### Scenario: Non-string mimetype
-- **WHEN** an `m.file` message with an mxc `url` has `info.mimetype` `3`
+- **WHEN** an `m.file` message with an mxc `url` has `info.mimetype` `3` or `false`
 - **THEN** its attachment has no mimetype
 
 #### Scenario: Malformed info does not stop a sync batch

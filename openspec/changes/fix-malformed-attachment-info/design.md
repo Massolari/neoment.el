@@ -33,14 +33,19 @@ The same function serves stickers (type `image`), edits (`m.new_content`) and fe
    - `mimetype`: string.
    Floats are rejected for every field. The Matrix spec says integers, and this matches the thumbnail behavior already specified (`1.5` is dropped). The other option, `numberp`, would let `1.5` through for the image while it is rejected for the thumbnail, which is inconsistent.
 
-3. **Make `neoment-media-image-size` defensive too.** Treat `image-width`/`image-height` as known only when `(and (numberp x) (> x 0))`. Parsing alone is not enough: the attachment plist is persisted (`neoment-storage--message-to-json` saves it and the matching load restores it). A session saved before this fix can therefore still hold a message with `:width "10"` or `:height :null`, and those values reach the sizing code with no new parsing. The cost is two checks. `numberp` rather than `natnump` here, because the function's job is only to avoid signaling, and a positive float is a usable cap.
+3. **Make `neoment-media-image-size` defensive too.** Treat `image-width`/`image-height` as known only when `(and (numberp x) (> x 0))`. Parsing alone is not enough: the attachment plist is persisted (`neoment-storage--message-to-json` saves it and the matching load restores it). A session saved before this fix can therefore still hold a message with `:width "10"` or `:height :false` (`neoment-json-decode` turns JSON `null` into nil, but `false` stays `:false`), and those values reach the sizing code with no new parsing. The cost is two checks. `numberp` with `(>= x 1)` rather than `natnump` here, because the function's job is only to avoid signaling, and a float of at least 1 is a usable cap. A positive float below 1 would truncate to a 0-pixel cap, so it is ignored like any other unusable value.
 
 ## Risks / Trade-offs
 
 - [A sender sends float dimensions such as `640.0`, which some clients may do] → They are dropped and the image falls back to the window limits. It still renders, just possibly larger than its real size. This matches the thumbnail behavior already in place.
 - [Other content-level fields have the same class of bug, for example a `filename` that is not a string reaching `concat` in neoment-rooms.el] → Out of scope here. Reported separately so it can get its own issue.
-- [Forwarding passed malformed `mimetype`/`size` on before] → It now sends `:null` for them, which is better behavior. No migration is needed.
+- [Forwarding passed malformed `mimetype`/`size` on before] → It now sends `:null` for them, which is better behavior. Messages saved before this fix are guarded at forward time (see Migration Plan).
 
 ## Migration Plan
 
-No data migration. Attachments saved in the session file before this fix may still hold malformed values. They are not rewritten. Instead the defensive check in `neoment-media-image-size` (Decision 3) keeps them harmless, and the bubble formatters already handle sizes and durations that are not numbers. Rolling back means reverting the commit.
+No data migration. Attachments saved in the session file before this fix may still hold malformed values. They are not rewritten. Instead they are made harmless where they are read:
+- the defensive check in `neoment-media-image-size` (Decision 3) handles stale dimensions;
+- the bubble formatters already handle sizes and durations that are not numbers;
+- forwarding (`neoment-room-forward`) passes on the saved `:mimetype` only when it is a string and `:size` only when it is a non-negative integer, and `neoment-compose-msgtype` treats a mimetype that is not a string as unknown (`m.file`), so forwarding a message saved with, say, `:mimetype 3` neither signals nor sends the bad value.
+
+Rolling back means reverting the commit.

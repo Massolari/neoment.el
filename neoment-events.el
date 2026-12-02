@@ -399,22 +399,23 @@ other value, or an `info' that is not an object, gives nil."
             :thumbnail (neoment-events--thumbnail content))
     (let* ((mxc (alist-get 'url content))
            (url (neoment-events-mxc-to-url mxc))
-           (mimetype (neoment-events--get content 'info 'mimetype))
+           (mimetype (neoment-events--string
+                      (neoment-events--get content 'info 'mimetype)))
+           (width (neoment-events--positive-int
+                   (neoment-events--get content 'info 'w)))
+           (height (neoment-events--positive-int
+                    (neoment-events--get content 'info 'h)))
            (size (neoment-events--natnum
                   (neoment-events--get content 'info 'size)))
            (duration (neoment-events--natnum
                       (neoment-events--get content 'info 'duration)))
            (attachment (list :type type
-                             :mimetype (and (stringp mimetype) mimetype)
+                             :mimetype mimetype
                              :mxc-url (and url mxc)
                              :url url
                              :filename (alist-get 'filename content))))
       (pcase type
-        ('image (append attachment
-                        (list :height (neoment-events--positive-int
-                                       (neoment-events--get content 'info 'h))
-                              :width (neoment-events--positive-int
-                                      (neoment-events--get content 'info 'w)))))
+        ('image (append attachment (list :height height :width width)))
         ('file (append attachment (list :size size)))
         ('audio (append attachment (list :size size :duration duration)))
         ('video (append attachment
@@ -437,6 +438,10 @@ unusable one."
 (defun neoment-events--redacted-p (event)
   "Return non-nil when EVENT arrived redacted (`unsigned.redacted_because')."
   (and (neoment-events--get event 'unsigned 'redacted_because) t))
+
+(defun neoment-events--string (value)
+  "Return VALUE when it is a string, else nil."
+  (and (stringp value) value))
 
 (defun neoment-events--non-empty-string (value)
   "Return VALUE when it is a non-empty string, else nil."

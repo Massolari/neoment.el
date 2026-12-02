@@ -623,6 +623,112 @@ Downloads write \"data\" to the requested output file."
 
 ;;;; 8.3 Open
 
+(defmacro neoment-media-test-mailcap (&rest body)
+  "Run BODY with a fixed mailcap table that only knows .mov and .pdf."
+  (declare (indent 0))
+  `(let ((mailcap-mime-extensions '((".mov" . "video/quicktime")
+                                    (".pdf" . "application/pdf"))))
+     (cl-letf (((symbol-function 'mailcap-parse-mimetypes) #'ignore))
+       ,@body)))
+
+(ert-deftest neoment-media-mimetype-extension ()
+  (neoment-media-test-mailcap
+    (should (equal (neoment-media--mimetype-extension "video/quicktime") ".mov"))
+    (should (equal (neoment-media--mimetype-extension "video/mp4") ".mp4"))
+    (should (equal (neoment-media--mimetype-extension "audio/mpeg") ".mp3"))
+    (should (equal (neoment-media--mimetype-extension "video/mp4; codecs=avc1") ".mp4"))
+    (should (equal (neoment-media--mimetype-extension "Video/MP4") ".mp4"))
+    (should-not (neoment-media--mimetype-extension "application/x-unknown-thing"))
+    (should-not (neoment-media--mimetype-extension nil))))
+
+(ert-deftest neoment-media-attachment-file-name ()
+  (neoment-media-test-mailcap
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type file :filename "report.pdf") "see this")
+                   "report.pdf"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type video :mimetype "video/quicktime") "video-output-2.mov")
+                   "video-output-2.mov"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type video :mimetype "video/mp4") "Look at this")
+                   "attachment.mp4"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type file :mimetype "application/x-unknown-thing") "hello")
+                   "attachment"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type video :mimetype "video/mp4") "first line\nclip.mov")
+                   "attachment.mp4"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type video :mimetype "video/mp4") "dir/clip.mov")
+                   "attachment.mp4"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type video :mimetype "video/mp4") ".mov")
+                   "attachment.mp4"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type file :filename "") "a.txt")
+                   "a.txt"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type video :mimetype "video/mp4") "Meet at 3.30")
+                   "attachment.mp4"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type video :mimetype "video/mp4") "...mov")
+                   "attachment.mp4"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type video :mimetype "video/mp4")
+                    (concat (make-string 120 ?a) ".mov"))
+                   "attachment.mp4"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type file :filename "../../.bashrc") "x")
+                   ".bashrc"))
+    (should (equal (neoment-media-attachment-file-name
+                    '(:type file :filename "dir/" :mimetype "text/plain") "x")
+                   "attachment.txt"))
+    (dolist (name '(".." "a/.." "."))
+      (should (equal (neoment-media-attachment-file-name
+                      `(:type file :filename ,name :mimetype "text/plain") "x")
+                     "attachment.txt")))
+    (dolist (body '("a\\b.mov" "a\0b.mov" "C:clip.mov" "a.abcdefghijk"))
+      (should (equal (neoment-media-attachment-file-name
+                      '(:type video :mimetype "video/mp4") body)
+                     "attachment.mp4")))))
+
+(ert-deftest neoment-media-mimetype-extension-prefers-builtin ()
+  (let ((mailcap-mime-extensions '((".m4a" . "audio/mpeg")
+                                   (".mp3" . "audio/mpeg")
+                                   ("" . "text/plain")
+                                   (".qt" . "video/x-weird"))))
+    (cl-letf (((symbol-function 'mailcap-parse-mimetypes) #'ignore))
+      (should (equal (neoment-media--mimetype-extension "audio/mpeg") ".mp3"))
+      (should (equal (neoment-media--mimetype-extension "text/plain") ".txt"))
+      (should (equal (neoment-media--mimetype-extension "video/x-weird") ".qt")))
+    (let ((mailcap-mime-extensions '(("" . "application/x-empty"))))
+      (cl-letf (((symbol-function 'mailcap-parse-mimetypes) #'ignore))
+        (should-not (neoment-media--mimetype-extension "application/x-empty"))))))
+
+(ert-deftest neoment-media-open-attachment-derived-name ()
+  (neoment-media-test
+    (neoment-media-test-mailcap
+      (save-window-excursion
+        (let* ((got nil)
+               (neoment-on-open-attachment-function
+                (lambda (path att) (push (list path att) got))))
+          (let ((buffer (neoment-media-test-buffer
+                         (neoment-message--create
+                          :id "$v" :sender "@a:s" :content "clip.mov" :timestamp 1000
+                          :attachment '(:type video :mimetype "video/quicktime"
+                                              :mxc-url "mxc://s/v")))))
+            (neoment-room-open-attachment)
+            (should (string-suffix-p "clip.mov" (car (car got))))
+            (kill-buffer buffer))
+          (let ((buffer (neoment-media-test-buffer
+                         (neoment-message--create
+                          :id "$w" :sender "@a:s" :content "Look at this" :timestamp 1000
+                          :attachment '(:type video :mimetype "video/mp4"
+                                              :mxc-url "mxc://s/w")))))
+            (neoment-room-open-attachment)
+            (should (string-suffix-p "attachment.mp4" (car (car got))))
+            (kill-buffer buffer)))))))
+
 (ert-deftest neoment-media-open-attachment ()
   (neoment-media-test
     (save-window-excursion
@@ -793,6 +899,23 @@ Downloads write \"data\" to the requested output file."
         (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) "")))
           (neoment-room-save-attachment))
         (should (neoment-test-message-p "Save location not provided"))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-media-save-attachment-default-from-body ()
+  (neoment-media-test
+    (save-window-excursion
+      (let ((buffer (neoment-media-test-buffer
+                     (neoment-message--create
+                      :id "$v" :sender "@a:s" :content "clip.mov" :timestamp 1000
+                      :attachment '(:type video :mimetype "video/quicktime"
+                                          :mxc-url "mxc://s/v"))))
+            (offered nil))
+        (cl-letf (((symbol-function 'read-file-name)
+                   (lambda (_prompt _dir _default _mustmatch initial &rest _)
+                     (setq offered initial)
+                     "")))
+          (neoment-room-save-attachment))
+        (should (equal offered "clip.mov"))
         (kill-buffer buffer)))))
 
 ;;;; 8.5 Upload

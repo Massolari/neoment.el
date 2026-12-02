@@ -341,10 +341,63 @@ platform cannot reach its control channel (Windows)."
      ((and reaction (neoment-events-mxc-p (plist-get reaction :key)))
       (list (plist-get reaction :key) (plist-get reaction :key) 'reaction)))))
 
+(defconst neoment-media--mimetype-extensions
+  '(("video/mp4" . ".mp4")
+    ("video/webm" . ".webm")
+    ("video/quicktime" . ".mov")
+    ("audio/mpeg" . ".mp3")
+    ("audio/mp4" . ".m4a")
+    ("audio/ogg" . ".ogg")
+    ("audio/opus" . ".opus")
+    ("image/jpeg" . ".jpg")
+    ("image/png" . ".png")
+    ("image/gif" . ".gif")
+    ("image/webp" . ".webp")
+    ("text/plain" . ".txt"))
+  "Preferred extensions of common types, checked before `mailcap'.
+The system tables can map a type to an unusual extension first, for
+example \"audio/mpeg\" to \".m4a\".")
+
+(defun neoment-media--mimetype-extension (mimetype)
+  "Return the file extension (with a leading dot) for MIMETYPE, or nil.
+Parameters after a \";\" and case are ignored."
+  (when (stringp mimetype)
+    (let ((type (downcase (string-trim (car (split-string mimetype ";"))))))
+      (unless (string-empty-p type)
+        (or (cdr (assoc type neoment-media--mimetype-extensions))
+            (progn
+              (mailcap-parse-mimetypes)
+              (let ((ext (car (rassoc type mailcap-mime-extensions))))
+                (and (stringp ext) (not (string-empty-p ext)) ext))))))))
+
+(defconst neoment-media--max-body-file-name-length 100
+  "Longest message body that is used as an attachment file name.")
+
+(defun neoment-media-attachment-file-name (attachment body)
+  "Return a file name for ATTACHMENT of a message whose body is BODY.
+This is the attachment's filename, else BODY when it looks like a file
+name, else \"attachment\" with an extension from the mimetype.  Any
+directory part is dropped, so the result is a bare file name."
+  (let ((filename (and (stringp (plist-get attachment :filename))
+                       (file-name-nondirectory (plist-get attachment :filename)))))
+    (cond
+     ((and filename (not (member filename '("" "." "..")))) filename)
+     ((and (stringp body)
+           (<= (length body) neoment-media--max-body-file-name-length)
+           (not (string-match-p "[\n/\\:\0]" body))
+           (string-match-p
+            "[^.]\\.[[:alnum:]]*[[:alpha:]][[:alnum:]]*\\'" body)
+           (string-match-p "\\.[[:alnum:]]\\{1,10\\}\\'" body))
+      body)
+     (t (concat "attachment"
+                (or (neoment-media--mimetype-extension (plist-get attachment :mimetype))
+                    ""))))))
+
 (defun neoment-media--attachment-file-name (message)
   "Return the media file name of MESSAGE's attachment."
   (concat (neoment-message-effective-id message)
-          (or (plist-get (neoment-message-attachment message) :filename) "")))
+          (neoment-media-attachment-file-name (neoment-message-attachment message)
+                                              (neoment-message-content message))))
 
 (defun neoment-room-open-attachment ()
   "Open the link, attachment, emoticon or reaction under the cursor.
@@ -475,7 +528,8 @@ only when the user agrees, otherwise a free name is picked."
      ((or (null attachment) (null (plist-get attachment :mxc-url)))
       (neoment-notify--message "No attachment on this message"))
      (t
-      (let* ((filename (or (plist-get attachment :filename) "attachment"))
+      (let* ((filename (neoment-media-attachment-file-name
+                        attachment (neoment-message-content message)))
              (input (read-file-name "Save attachment to: " nil "" nil filename)))
         (if (string-empty-p input)
             (neoment-notify--message "Save location not provided")

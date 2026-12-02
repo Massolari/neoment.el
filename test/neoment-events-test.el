@@ -11,6 +11,7 @@
 (require 'test-helper)
 (require 'neoment-events)
 (require 'neoment-storage)
+(require 'neoment-sync)
 
 (defmacro neoment-events-test (&rest body)
   "Run BODY with a fresh client, a tracked room `room' and no network."
@@ -3449,6 +3450,76 @@ The room also saw the older message `$old' while it was tracked."
                  room (list (neoment-events-test-reaction "$r" "$last" "👍" 10))))
     (should (equal (neoment-message-reactions (neoment-room-get-message room "$last"))
                    '(("👍" ("$r" . "@bob:s")))))))
+
+;; Issue #72: an untracked room redacts reactions on its kept message.
+(ert-deftest neoment-events-remove-reaction ()
+  (let ((m (neoment-message--create
+            :id "$m" :reactions '(("👍" ("$a" . "@a:s"))
+                                  ("🎉" ("$b" . "@b:s") ("$c" . "@c:s"))))))
+    (should-not (neoment-events--remove-reaction m "$x"))
+    (should-not (neoment-events--remove-reaction m "$a" "🎉"))
+    (should (equal (neoment-message-reactions m)
+                   '(("👍" ("$a" . "@a:s"))
+                     ("🎉" ("$b" . "@b:s") ("$c" . "@c:s")))))
+    (should (neoment-events--remove-reaction m "$b"))
+    (should (equal (neoment-message-reactions m)
+                   '(("👍" ("$a" . "@a:s")) ("🎉" ("$c" . "@c:s")))))
+    (should (neoment-events--remove-reaction m "$a" "👍"))
+    (should (equal (neoment-message-reactions m) '(("🎉" ("$c" . "@c:s")))))))
+
+(defun neoment-events-test-redaction (id redacts ts)
+  "Return a redaction ID of REDACTS at TS."
+  (neoment-test-event "m.room.redaction" :id id :ts ts
+                      :content `((redacts . ,redacts))))
+
+(defun neoment-events-test-sync-timeline (&rest events)
+  "Sync EVENTS in the timeline of `!r:s'.  Return the changed room ids."
+  (neoment-sync--process-joined `((!r:s . ((timeline . ((events . ,events))))))))
+
+(ert-deftest neoment-events-untracked-redacts-only-reaction ()
+  (neoment-events-test-untracked
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-reaction "$r" "$last" "👍" 10)))
+    ;; A sync marks the room as changed when the redaction changed it.
+    (should (equal (neoment-events-test-sync-timeline
+                    (neoment-events-test-redaction "$x" "$r" 11))
+                   '("!r:s")))
+    (should-not (assoc "👍" (neoment-message-reactions
+                            (neoment-room-get-message room "$last"))))
+    (should (zerop (hash-table-count (neoment-room-pending-events room))))))
+
+(ert-deftest neoment-events-untracked-redacts-one-of-several-reactions ()
+  (neoment-events-test-untracked
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-reaction "$r1" "$last" "👍" 10)
+                (neoment-events-test-reaction "$r2" "$last" "👍" 11 "@carol:s")))
+    (neoment-events-handle room (neoment-events-test-redaction "$x" "$r1" 12))
+    (should (equal (neoment-message-reactions (neoment-room-get-message room "$last"))
+                   '(("👍" ("$r2" . "@carol:s")))))
+    (should (zerop (hash-table-count (neoment-room-pending-events room))))))
+
+(ert-deftest neoment-events-untracked-redacts-unknown-reaction ()
+  (neoment-events-test-untracked
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-reaction "$r" "$last" "👍" 10)))
+    (neoment-events-test-changed
+      (should-not (neoment-events-test-sync-timeline
+                   (neoment-events-test-redaction "$x" "$other" 11)))
+      (should-not (member "!r:s" changed)))
+    (should (equal (neoment-message-reactions (neoment-room-get-message room "$last"))
+                   '(("👍" ("$r" . "@bob:s")))))
+    (should (zerop (hash-table-count (neoment-room-pending-events room))))))
+
+(ert-deftest neoment-events-untracked-redacted-reaction-not-cached ()
+  (neoment-events-test-untracked
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-reaction "$r" "$last" "👍" 10)))
+    (should (assoc "👍" (alist-get 'reactions (neoment-storage--message-to-json
+                                               (neoment-room-get-message room "$last")))))
+    (neoment-events-handle room (neoment-events-test-redaction "$x" "$r" 11))
+    (should-not (assoc "👍" (alist-get 'reactions
+                                       (neoment-storage--message-to-json
+                                        (neoment-room-get-message room "$last")))))))
 
 (defmacro neoment-events-test-with-candidates (&rest body)
   "Run BODY with empty, isolated desktop notification candidates."

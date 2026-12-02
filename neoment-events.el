@@ -931,6 +931,26 @@ Return the message, or nil when ROOM does not store it."
       (neoment-events--apply-redaction (neoment-room-id room) message redacts event))
     message))
 
+(defun neoment-events--remove-reaction (message reaction-id &optional key)
+  "Remove the reaction REACTION-ID from MESSAGE.  Return non-nil when removed.
+Search only under KEY when it is non-nil, else under every key.  A key
+whose list becomes empty is dropped; the other keys keep their order."
+  (let ((removed nil))
+    (setf (neoment-message-reactions message)
+          (delq
+           nil
+           (mapcar
+            (lambda (pair)
+              (if (and (or (null key) (equal (car pair) key))
+                       (assoc reaction-id (cdr pair)))
+                  (let ((remaining (seq-remove (lambda (r) (equal (car r) reaction-id))
+                                               (cdr pair))))
+                    (setq removed t)
+                    (and remaining (cons (car pair) remaining)))
+                pair))
+            (neoment-message-reactions message))))
+    removed))
+
 (defun neoment-events--handle-redaction (room event)
   "Handle the redaction EVENT of ROOM.  Return non-nil when it changed.
 The target is the first valid id among the top-level `redacts' and
@@ -965,11 +985,18 @@ The target is the first valid id among the top-level `redacts' and
      ;; kept message so that a loaded message is already redacted.  The
      ;; quote is keyed by the message's original id, not by REDACTS when
      ;; it is the applied edit.  Without a kept message, REDACTS may be
-     ;; the edit shown by a quote: revert that quote.
+     ;; a reaction on the kept message, removed as a tracked room does,
+     ;; or the edit shown by a quote: revert that quote.
      ((null target)
       (let* ((message (neoment-room-find-message room redacts))
              (changed
               (cond
+               ;; REDACTS may be a reaction on the kept message.
+               ((and (null message)
+                     (seq-some (lambda (kept)
+                                 (neoment-events--remove-reaction kept redacts))
+                               (hash-table-values (neoment-room-messages room))))
+                t)
                ((null message)
                 (neoment-events--revert-reply-edit room redacts)
                 nil)
@@ -1022,17 +1049,7 @@ The target is the first valid id among the top-level `redacts' and
              (key (alist-get 'key relates))
              (message (neoment-room-get-message room (alist-get 'event_id relates))))
         (setf (alist-get 'content target) nil)
-        (when (and message (assoc key (neoment-message-reactions message)))
-          (let* ((reactions (neoment-message-reactions message))
-                 (remaining (seq-remove (lambda (r) (equal (car r) redacts))
-                                        (cdr (assoc key reactions)))))
-            (setf (neoment-message-reactions message)
-                  (if remaining
-                      (mapcar (lambda (pair)
-                                (if (equal (car pair) key) (cons key remaining) pair))
-                              reactions)
-                    (seq-remove (lambda (pair) (equal (car pair) key)) reactions))))
-          t))))))
+        (and message (neoment-events--remove-reaction message redacts key)))))))
 
 (defun neoment-events--receipt (room stored ts event-id)
   "Return the read receipt of ROOM on EVENT-ID sent at TS.

@@ -77,6 +77,14 @@ is not caught, so the debugger shows it."
   "Follow KEYS into EVENT."
   (apply #'neoment-json-get event keys))
 
+(defun neoment-events--positive-int (value)
+  "Return VALUE when it is a positive integer, else nil."
+  (and (natnump value) (> value 0) value))
+
+(defun neoment-events--natnum (value)
+  "Return VALUE when it is a non-negative integer, else nil."
+  (and (natnump value) value))
+
 (defconst neoment-events--mxc-regexp
   (concat "\\`mxc://"
           ;; Server name per the Matrix spec: a DNS name or IPv4
@@ -156,6 +164,8 @@ return nil."
       #'neoment-events-fetch-display-name)
 
 (add-hook 'neoment-client-reset-hook #'neoment-events-reset-caches)
+(add-hook 'neoment-client-room-untracked-functions
+          #'neoment-events-forget-room-replies)
 
 (defun neoment-events--same-sender-p (a b)
   "Return non-nil when sender A is a string equal to sender B."
@@ -164,7 +174,9 @@ return nil."
 ;;;; Replies
 
 (defvar neoment-events--reply-cache (make-hash-table :test 'equal)
-  "Replied messages per \"ROOM EVENT\": plist (:message :waiting).")
+  "Replied messages per \"ROOM EVENT\": plist (:message :waiting :failed).
+`:message' is the quote, `:waiting' the replies whose quote is still a
+placeholder, and `:failed' is non-nil after a transient fetch failure.")
 
 (defun neoment-events--new-content (content)
   "Return the `m.new_content' of the edit CONTENT, or nil.
@@ -246,9 +258,15 @@ Network errors, timeouts and other statuses may succeed later."
      :callback
      (lambda (result)
        (when (eq client neoment--client)
-         (let ((entry (gethash key neoment-events--reply-cache))
-               (data (plist-get result :ok))
-               (fetched nil))
+         (let* ((current (gethash key neoment-events--reply-cache))
+                ;; Use the entry only while it holds this fetch's
+                ;; placeholder.  It may have been dropped when the room
+                ;; stopped being tracked, or dropped and created again
+                ;; for a later fetch, which this one must leave alone.
+                (entry (and (eq (plist-get current :message) placeholder)
+                            current))
+                (data (plist-get result :ok))
+                (fetched nil))
            (when (and data (or (alist-get 'content data)
                                (neoment-events--redacted-p data)))
              (setq fetched (neoment-events--event-message-fields room-id data)))
@@ -266,12 +284,15 @@ Network errors, timeouts and other statuses may succeed later."
                         (plist-get result :error))))
              (plist-put entry :failed t))
             (t
-             ;; The replied event is unavailable: show no reply.
-             (remhash key neoment-events--reply-cache)
-             (dolist (waiting (plist-get entry :waiting))
-               (when (eq (neoment-message-replying-to waiting) placeholder)
-                 (setf (neoment-message-replying-to waiting) nil)))
-             (when entry (plist-put entry :waiting nil))))
+             ;; The replied event is unavailable: drop the entry and
+             ;; show no reply in the replies waiting for it.  Without
+             ;; an entry, no reply that is still shown waits for it.
+             (when entry
+               (remhash key neoment-events--reply-cache)
+               (dolist (waiting (plist-get entry :waiting))
+                 (when (eq (neoment-message-replying-to waiting) placeholder)
+                   (setf (neoment-message-replying-to waiting) nil)))
+               (plist-put entry :waiting nil))))
            (neoment-client-mark-room-changed room-id)))))))
 
 (defun neoment-events--reply-to (room event-id message)
@@ -380,6 +401,28 @@ Return non-nil when a quote changed."
       (neoment-client-mark-room-changed (neoment-room-id room)))
     changed))
 
+(defun neoment-events-forget-room-replies (room)
+  "Drop the cached reply quotes of ROOM, except its kept message's quote.
+Run when ROOM stops being tracked: it resolves no replies until it is
+tracked again, which reloads its history.  The quote of the message ROOM
+keeps is kept, so it still follows edits and redactions; its waiting
+replies are trimmed to that message, as the others are no longer kept."
+  (unless (zerop (hash-table-count neoment-events--reply-cache))
+    (let* ((prefix (concat (neoment-room-id room) " "))
+           (last (neoment-room-last-message room))
+           (kept (and last (neoment-message-replying-to last)))
+           (keys nil))
+      (maphash (lambda (key entry)
+                 (when (string-prefix-p prefix key)
+                   (if (and kept (eq (plist-get entry :message) kept))
+                       (plist-put entry :waiting
+                                  (and (memq last (plist-get entry :waiting))
+                                       (list last)))
+                     (push key keys))))
+               neoment-events--reply-cache)
+      (dolist (key keys)
+        (remhash key neoment-events--reply-cache)))))
+
 ;;;; Messages
 
 (defun neoment-events--thumbnail (content)
@@ -396,8 +439,8 @@ not an object has no thumbnail.  `info.thumbnail_info' is optional: its
         (list :type 'image :filename "thumbnail"
               :url (neoment-events-mxc-to-url mxc)
               :mxc-url mxc
-              :height (and (natnump h) (> h 0) h)
-              :width (and (natnump w) (> w 0) w)
+              :height (neoment-events--positive-int h)
+              :width (neoment-events--positive-int w)
               :mimetype (and (stringp mimetype) mimetype))))))
 
 (defun neoment-events--geo-url (geo)
@@ -412,30 +455,41 @@ ignored; anything else, including a non-string GEO, gives nil."
                (match-string 1 geo) (match-string 2 geo))))
 
 (defun neoment-events--attachment (content type)
-  "Return the attachment plist of TYPE for the message CONTENT."
-  (let ((info (alist-get 'info content)))
-    (if (eq type 'location)
-        (list :type 'location
-              :url (neoment-events--geo-url (alist-get 'geo_uri content))
-              :thumbnail (neoment-events--thumbnail content))
-      (let* ((mxc (alist-get 'url content))
-             (url (neoment-events-mxc-to-url mxc))
-             (attachment (list :type type
-                               :mimetype (alist-get 'mimetype info)
-                               :mxc-url (and url mxc)
-                               :url url
-                               :filename (alist-get 'filename content))))
-        (pcase type
-          ('image (append attachment (list :height (alist-get 'h info)
-                                           :width (alist-get 'w info))))
-          ('file (append attachment (list :size (alist-get 'size info))))
-          ('audio (append attachment (list :size (alist-get 'size info)
-                                           :duration (alist-get 'duration info))))
-          ('video (append attachment
-                          (list :size (alist-get 'size info)
-                                :duration (alist-get 'duration info)
-                                :thumbnail (neoment-events--thumbnail content))))
-          (_ attachment))))))
+  "Return the attachment plist of TYPE for the message CONTENT.
+`info' is read only when it is an object.  Its `w' and `h' are kept only
+when they are positive integers, `size' and `duration' only when they
+are non-negative integers, and `mimetype' only when it is a string; any
+other value, or an `info' that is not an object, gives nil."
+  (if (eq type 'location)
+      (list :type 'location
+            :url (neoment-events--geo-url (alist-get 'geo_uri content))
+            :thumbnail (neoment-events--thumbnail content))
+    (let* ((mxc (alist-get 'url content))
+           (url (neoment-events-mxc-to-url mxc))
+           (mimetype (neoment-events--string
+                      (neoment-events--get content 'info 'mimetype)))
+           (width (neoment-events--positive-int
+                   (neoment-events--get content 'info 'w)))
+           (height (neoment-events--positive-int
+                    (neoment-events--get content 'info 'h)))
+           (size (neoment-events--natnum
+                  (neoment-events--get content 'info 'size)))
+           (duration (neoment-events--natnum
+                      (neoment-events--get content 'info 'duration)))
+           (attachment (list :type type
+                             :mimetype mimetype
+                             :mxc-url (and url mxc)
+                             :url url
+                             :filename (alist-get 'filename content))))
+      (pcase type
+        ('image (append attachment (list :height height :width width)))
+        ('file (append attachment (list :size size)))
+        ('audio (append attachment (list :size size :duration duration)))
+        ('video (append attachment
+                        (list :size size
+                              :duration duration
+                              :thumbnail (neoment-events--thumbnail content))))
+        (_ attachment)))))
 
 (defun neoment-events--content-attachment (content type)
   "Return the attachment of TYPE described by CONTENT, or nil.
@@ -451,6 +505,10 @@ unusable one."
 (defun neoment-events--redacted-p (event)
   "Return non-nil when EVENT arrived redacted (`unsigned.redacted_because')."
   (and (neoment-events--get event 'unsigned 'redacted_because) t))
+
+(defun neoment-events--string (value)
+  "Return VALUE when it is a string, else nil."
+  (and (stringp value) value))
 
 (defun neoment-events--non-empty-string (value)
   "Return VALUE when it is a non-empty string, else nil."

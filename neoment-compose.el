@@ -50,9 +50,11 @@
 ;;;; Message content
 
 (defun neoment-compose-msgtype (mimetype)
-  "Return the msgtype of an attachment with MIMETYPE."
+  "Return the msgtype of an attachment with MIMETYPE.
+A MIMETYPE that is not a string, such as a malformed value saved before
+attachment info was validated, gives \"m.file\"."
   (cond
-   ((null mimetype) "m.file")
+   ((not (stringp mimetype)) "m.file")
    ((string-prefix-p "image/" mimetype) "m.image")
    ((string-prefix-p "video/" mimetype) "m.video")
    ((string-prefix-p "audio/" mimetype) "m.audio")

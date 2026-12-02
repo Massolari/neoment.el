@@ -68,7 +68,7 @@ The client SHALL apply:
 - **THEN** the server receipt is kept
 
 ### Requirement: Message content
-`m.room.message` and `m.sticker` events without `content.body` SHALL be ignored, unless they carry `unsigned.redacted_because` (see Server-redacted messages). The message content is `body`. `formatted_content` is `formatted_body` when the format is `org.matrix.custom.html` and it is not `"* "`. When the event is an edit (`m.relates_to.rel_type` is `m.replace`) and `m.new_content` is present with a string `body`, it replaces both: the content is its `body`, and `formatted_content` is its own `formatted_body` only when its own `format` is `org.matrix.custom.html`. The outer `body`, `format` and `formatted_body`, which hold the edit's `"* "` fallback, MUST NOT be used. An edit whose `m.new_content` has no string `body` is ignored. This applies whether the edit was received live or came as the replacement of a fetched event; a bundled replacement without an `m.replace` relation is ignored and the fetched event is shown as is. An `m.new_content` on an event that is not an `m.replace` MUST be ignored. Mentions come from `m.mentions.user_ids`, only when it is a list, keeping only its string elements (no mentions otherwise); when `m.new_content` replaces the content, mentions come from `m.new_content.m.mentions.user_ids` instead (empty when absent), and the attachment comes from `m.new_content`, with its own `msgtype`, when that gives a usable one, otherwise from the outer content. A redacted event (`unsigned.redacted_because`) shows `[Redacted]`, or `[Redacted by <name>]` when the redactor is not the author.
+`m.room.message` and `m.sticker` events without `content.body` SHALL be ignored, unless they carry `unsigned.redacted_because` (see Server-redacted messages). The message content is `body`. `formatted_content` is `formatted_body` when the format is `org.matrix.custom.html` and it is not `"* "`. When the event is an edit (`m.relates_to.rel_type` is `m.replace`) and `m.new_content` is present with a string `body`, it replaces both: the content is its `body`, and `formatted_content` is its own `formatted_body` only when its own `format` is `org.matrix.custom.html`. The outer `body`, `format` and `formatted_body`, which hold the edit's `"* "` fallback, MUST NOT be used. An edit whose `m.new_content` has no string `body` is ignored. This applies whether the edit was received live or came as the replacement of a fetched event; a bundled replacement without an `m.replace` relation is ignored and the fetched event is shown as is. An `m.new_content` on an event that is not an `m.replace` MUST be ignored. Mentions come from `m.mentions.user_ids`, only when it is a list, keeping only its string elements (no mentions otherwise); when `m.new_content` replaces the content, mentions come from `m.new_content.m.mentions.user_ids` instead (empty when absent), and the attachment comes from `m.new_content`, with its own `msgtype`, when that gives a usable one, otherwise from the outer content. A redacted event (`unsigned.redacted_because`) shows the redaction text (see Redaction text).
 
 #### Scenario: Redacted by moderator
 - **WHEN** a message's `redacted_because.sender` differs from the author
@@ -324,7 +324,7 @@ A `join` whose previous membership is `join` and whose `displayname` and `avatar
 - **THEN** it fills in the room display name of `@t:s` when neither a room nor a global profile name is known, but never replaces a room name stored with timestamp 0 (from `joined_members`)
 
 ### Requirement: Redactions
-In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In an untracked room, it SHALL never be pending (see Untracked rooms keep no pending events). A target that is already redacted is ignored. Redacting an edit event that was applied (the edit's sender matches the message's sender, and the message is neither a state message nor redacted) SHALL keep the message and revert it to its previous version: the newest remaining valid edit that is not redacted, otherwise the original content, formatted content, attachment and mentions. Otherwise the message MUST be left unchanged. Redacting a normal message SHALL set content `[Redacted]` (or `[Redacted: <reason>]`) and `was_redacted`, clear its attachment and mentions, as for a message that arrives redacted, and clear any applied edit (`edit_data` and the edit's id). An `m.sticker` target SHALL be redacted exactly like an `m.room.message` target, and lose its attachment. Redacting a reaction SHALL remove it, and delete the key when its list becomes empty.
+In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In an untracked room, it SHALL never be pending (see Untracked rooms keep no pending events). A target that is already redacted is ignored. Redacting an edit event that was applied (the edit's sender matches the message's sender, and the message is neither a state message nor redacted) SHALL keep the message and revert it to its previous version: the newest remaining valid edit that is not redacted, otherwise the original content, formatted content, attachment and mentions. Otherwise the message MUST be left unchanged. Redacting a normal message SHALL set its content to the redaction text (see Redaction text) and `was_redacted`, clear its attachment and mentions, as for a message that arrives redacted, and clear any applied edit (`edit_data` and the edit's id). An `m.sticker` target SHALL be redacted exactly like an `m.room.message` target, and lose its attachment. Redacting a reaction SHALL remove it, and delete the key when its list becomes empty.
 
 #### Scenario: Redact last reaction
 - **WHEN** the only 👍 reaction on a message is redacted
@@ -339,7 +339,7 @@ In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In 
 - **THEN** the membership event is still in the room with its original content
 
 #### Scenario: Redaction after an edit
-- **WHEN** message `$s` is edited by `$e` and then `$s` is redacted
+- **WHEN** message `$s` is edited by `$e` and then `$s` is redacted by its author
 - **THEN** `$s` shows `[Redacted]`, its id is `$s` and it has no `edit_data`
 
 #### Scenario: Redacting an ignored edit
@@ -371,12 +371,12 @@ In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In 
 - **THEN** `$h` is still stored, shows its original content, and has no `edit_data`
 
 #### Scenario: Redact a sticker
-- **WHEN** a tracked room has sticker `$st` with an image `url`, and a redaction of `$st` with reason `oops` arrives
+- **WHEN** a tracked room has sticker `$st` with an image `url`, and its author redacts `$st` with reason `oops`
 - **THEN** the room is marked as changed, `$st` shows `[Redacted: oops]`, has `was_redacted` set and has no attachment
 
 #### Scenario: Pending redaction of a sticker
 - **WHEN** a redaction of unknown `$st` arrives, and then sticker `$st` arrives
-- **THEN** `$st` shows `[Redacted]`, has `was_redacted` set and has no attachment
+- **THEN** `$st` shows the redaction text, has `was_redacted` set and has no attachment
 
 #### Scenario: Redact an edit that changed mentions
 - **WHEN** message `$h` with `m.mentions.user_ids` `["@bob:s"]` is edited by `$he` to mentions `["@me:s"]`, and then `$he` is redacted
@@ -389,6 +389,29 @@ In a tracked room, `m.room.redaction` of an unknown target SHALL be pending. In 
 #### Scenario: Redaction clears mentions
 - **WHEN** message `$h` with `m.mentions.user_ids` `["@bob:s"]` is redacted
 - **THEN** `$h` has `was_redacted` set and no mentions
+
+### Requirement: Redaction text
+The text shown for a redacted message SHALL follow one rule, whether the redaction arrived live as an `m.room.redaction` event or with the message as `unsigned.redacted_because`. The text SHALL be `[Redacted]`. When the redactor is known and is not the message's author, ` by <name>` SHALL be added, where `<name>` is the redactor's display name. When the redaction's `content.reason` is a non-empty string, `: <reason>` SHALL be added after that. A redaction without a known redactor SHALL be treated as made by the author.
+
+#### Scenario: Author redacts without reason
+- **WHEN** an author redacts their own message, live or already redacted on the server, with no reason
+- **THEN** the text is `[Redacted]`
+
+#### Scenario: Author redacts with reason
+- **WHEN** an author redacts their own message with reason `oops`
+- **THEN** the text is `[Redacted: oops]`
+
+#### Scenario: Moderator redacts with reason
+- **WHEN** a moderator named Mod redacts another user's message with reason `spam`
+- **THEN** the text is `[Redacted by Mod: spam]`, live or already redacted on the server
+
+#### Scenario: Moderator redacts live without reason
+- **WHEN** a moderator named Mod redacts another user's message live, with no reason
+- **THEN** the text is `[Redacted by Mod]`
+
+#### Scenario: Empty reason ignored
+- **WHEN** a redaction has reason `""`
+- **THEN** the text has no `:` suffix
 
 ### Requirement: Reactions
 `m.reaction` with `m.annotation` SHALL add `{event_id, sender}` under `reactions[key]` of the target message. If the target is unknown, the reaction SHALL become pending in a tracked room and be dropped in an untracked room (see Untracked rooms keep no pending events). A reaction whose `event_id` is already listed under that key SHALL NOT be added again, and the room SHALL NOT be marked as changed.
@@ -652,7 +675,7 @@ Every display name shown for something that belongs to a room (timeline, state t
 - **THEN** the acknowledgement text says the user was removed from the room by `Moderator`
 
 ### Requirement: Server-redacted messages
-A message event that arrives already redacted (`unsigned.redacted_because`, typically with empty `content`) through sync, history or a single-event fetch SHALL become a message, with the redacted content described in Message content. It SHALL be marked `was_redacted` and carry no attachment, exactly like a message redacted live. When `redacted_because` has no sender, the content is `[Redacted]`.
+A message event that arrives already redacted (`unsigned.redacted_because`, typically with empty `content`) through sync, history or a single-event fetch SHALL become a message, with the redacted content described in Message content. It SHALL be marked `was_redacted` and carry no attachment, exactly like a message redacted live. When `redacted_because` has no sender, the redaction is treated as made by the author (see Redaction text).
 
 #### Scenario: Already redacted on the server
 - **WHEN** an `m.room.message` arrives through sync or history with empty `content` and `unsigned.redacted_because.sender` = `@mod:s`, sent by `@a:s`
@@ -661,6 +684,10 @@ A message event that arrives already redacted (`unsigned.redacted_because`, typi
 #### Scenario: Redacted by its author on the server
 - **WHEN** an `m.room.message` from `@a:s` arrives with empty `content` and `unsigned.redacted_because.sender` = `@a:s`
 - **THEN** a message is added with content `[Redacted]` and `was_redacted` set
+
+#### Scenario: Unknown redactor with reason
+- **WHEN** an `m.room.message` arrives with empty `content` and `unsigned.redacted_because` has no sender and reason `spam`
+- **THEN** a message is added with content `[Redacted: spam]` and `was_redacted` set
 
 #### Scenario: Empty content without redaction
 - **WHEN** an `m.room.message` arrives with no `content.body` and no `unsigned.redacted_because`
@@ -928,6 +955,44 @@ In an untracked room, an edit or redaction that is dropped because its target is
 - **WHEN** `$reply` quotes `$old` from `@bob:s`, the buffer is closed, and `@bob:s` edits `$old` to `new`
 - **THEN** the quote shows `new` and `pending_events` stays empty
 
+### Requirement: Untracked rooms keep only their kept message's reply quote
+When a room stops being tracked, its cached reply quotes SHALL be dropped, except the quote its kept last message replies to, which SHALL still follow edits, redactions and its pending fetch. That quote's waiting replies SHALL be trimmed to the kept message, or emptied when it is not waiting. Cached quotes of other rooms MUST be kept.
+
+#### Scenario: Closing a buffer drops the room's reply quotes
+- **WHEN** tracked room `!r:s` has cached reply quotes for `$a` and `$b`, its newest message `$n` is not a reply, tracked room `!o:s` has one for `$c`, and the buffer of `!r:s` is closed
+- **THEN** the reply cache has no entry for `!r:s`, and the entry for `$c` of `!o:s` is unchanged
+
+#### Scenario: Closing a buffer keeps the kept message's quote
+- **WHEN** tracked room `!r:s` has cached reply quotes for `$a` and `$b`, its newest message `$rb` replies to `$b`, and the buffer is closed
+- **THEN** the reply cache has no entry for `$a` of `!r:s`, and the entry for `$b` is kept and is still the `replying_to` of `$rb`
+
+#### Scenario: The kept quote waits only for the kept message
+- **WHEN** the fetch of `$b` is in flight, `$r1`, `$r2` and the newest message `$rb` reply to `$b`, and the buffer is closed
+- **THEN** the entry for `$b` lists only `$rb` as waiting, and when the fetch then fails with HTTP 404 `$rb` shows no reply and the entry is dropped
+
+#### Scenario: The kept quote follows a redaction after closing
+- **WHEN** the newest message `$reply` quotes the fetched `$orig`, an older reply quotes `$a`, the buffer is closed, and `$orig` is edited and then redacted
+- **THEN** the entry for `$a` is dropped, and the quote of `$reply` shows the edit and then the redaction
+
+#### Scenario: Reopening the room fetches the reply again
+- **WHEN** a tracked room cached a quote of `$orig`, its newest message is not a reply, its buffer is closed and reopened, and history delivers a reply to `$orig`
+- **THEN** the reply gets a new placeholder and `GET /rooms/<r>/event/$orig` is sent again
+
+### Requirement: Late reply fetches leave newer cache entries alone
+A reply fetch started before the room stopped being tracked MUST NOT change, drop or retry a cache entry created for the same event after the room was tracked again. When its own entry was dropped, it SHALL fill its own placeholder on success and touch no cache entry; it still marks the room as changed.
+
+#### Scenario: Late fetch after the buffer was closed
+- **WHEN** the fetch of `$orig` is still in flight, a newer message that is not a reply arrives, the buffer is closed, and the fetch then succeeds
+- **THEN** no error is signaled and the reply cache still has no entry for `$orig`
+
+#### Scenario: Late fetch fills the kept message's quote
+- **WHEN** the fetch of `$orig` for the reply `$reply` is still in flight, the buffer is closed while `$reply` is the room's newest message, and the fetch then succeeds
+- **THEN** the quote of `$reply` shows the fetched `$orig`
+
+#### Scenario: Late fetch does not touch the entry of the reopened room
+- **WHEN** the fetch of `$orig` is still in flight, a newer message that is not a reply arrives, the buffer is closed and reopened, a new reply to `$orig` creates a new placeholder and fetch, and the first fetch then fails with HTTP 404, fails transiently, or succeeds
+- **THEN** the new cache entry for `$orig` is kept with its waiting replies, is not marked as failed, and its placeholder is unchanged
+
 ### Requirement: mxc URI recognition
 A string SHALL count as an mxc URI only when it is exactly `mxc://<server>/<media-id>` where `<server>` is a Matrix server name (DNS name or IPv4 address not made of dots alone, or `[IPv6]`, with an optional port) and `<media-id>` is one or more ASCII letters, digits, `_` or `-`. Every mxc check SHALL use this rule; anything else SHALL be treated as not mxc.
 
@@ -1023,3 +1088,38 @@ When a batch of events is applied to a room (sync, paginated history, or a state
 #### Scenario: Non-object entry in a state refresh
 - **WHEN** a state refresh returns the string `"oops"` and a valid `m.room.topic` event
 - **THEN** the topic is updated and one `warn` message is shown for the skipped entry
+
+### Requirement: Attachment info validation
+An image, sticker, file, audio or video attachment SHALL read `content.info` only when it is an object. Its `w` and `h` SHALL be used only when they are positive integers, `size` and `duration` only when they are non-negative integers, and `mimetype` only when it is a string. Any other value, including an `info` that is not an object, SHALL leave that detail unknown. The attachment SHALL still be created from its mxc `url`, and none of these cases SHALL cause an error.
+
+#### Scenario: Well-formed info
+- **WHEN** an `m.image` with url `mxc://s/i` has `info` `{"mimetype": "image/png", "w": 10, "h": 20, "size": 300}`
+- **THEN** its attachment has mimetype `image/png`, width 10 and height 20
+
+#### Scenario: info that is not an object
+- **WHEN** an `m.image`, `m.file`, `m.audio` or `m.video` message with an mxc `url` has `info` `"x"`, `5`, `true`, `false` or `["a"]`
+- **THEN** it has an attachment with that url and no mimetype, width, height, size or duration, and processing the event signals no error
+
+#### Scenario: Sticker with info that is not an object
+- **WHEN** an `m.sticker` event with url `mxc://s/st` has `info` `"x"`
+- **THEN** it has an image attachment with mxc url `mxc://s/st`, and processing the event signals no error
+
+#### Scenario: Image size that is not a positive integer
+- **WHEN** an `m.image` with an mxc `url` has `info.w` and `info.h` both `"10"`, both `null`, both `false`, both `0`, both `-5` or both `1.5`
+- **THEN** its attachment has no width or height, and processing the event signals no error
+
+#### Scenario: Malformed size and duration
+- **WHEN** an `m.audio` or `m.video` message with an mxc `url` has `info.size` and `info.duration` both `"1"`, both `-1`, both `1.5` or both `false`, or an `m.file` message has `info.size` set to one of those values
+- **THEN** its attachment has no size or duration
+
+#### Scenario: Zero size and duration are kept
+- **WHEN** an `m.audio` message with an mxc `url` has `info.size` `0` and `info.duration` `0`
+- **THEN** its attachment has size 0 and duration 0
+
+#### Scenario: Non-string mimetype
+- **WHEN** an `m.file` message with an mxc `url` has `info.mimetype` `3` or `false`
+- **THEN** its attachment has no mimetype
+
+#### Scenario: Malformed info does not stop a sync batch
+- **WHEN** one sync response contains an `m.image` whose `info` is `"x"` and, after it, a well-formed text message in the same room
+- **THEN** both messages are added to the room timeline

@@ -243,6 +243,30 @@ content character and the next `forward-char' moves it."
         (should (equal (alist-get 'msgtype json) "m.image")))
       (should (neoment-test-message-p "Message forwarded to target")))))
 
+;; Issue #67: a message saved before attachment info was validated may
+;; hold a malformed mimetype or size; forwarding drops them.
+(ert-deftest neoment-actions-forward-stale-attachment-info ()
+  (dolist (stale '((3 . "5") ((:a 1) . -1) (:false . 1.5)))
+    (neoment-actions-test
+      (let ((target (neoment-get-room "!t:s")))
+        (setf (neoment-room-name target) "target")
+        (puthash "@me:s" t (neoment-room-members target)))
+      (neoment-actions-test-msg "$i" "@alice:s" "pic.png" 0
+                                :attachment `(:type file :filename "pic.png"
+                                                    :mimetype ,(car stale)
+                                                    :mxc-url "mxc://s/pic"
+                                                    :size ,(cdr stale)))
+      (neoment-actions-test-render)
+      (neoment-actions-test-goto "pic.png")
+      (cl-letf (((symbol-function 'neoment-room-open) #'ignore)
+                (neoment-room-picker-function
+                 (lambda (_items callback _p) (funcall callback "!t:s"))))
+        (neoment-room-forward))
+      (let ((json (plist-get (car neoment-test--requests) :json)))
+        (should (equal (alist-get 'url json) "mxc://s/pic"))
+        (should (equal (alist-get 'msgtype json) "m.file"))
+        (should (equal (alist-get 'info json) '((mimetype . :null) (size . :null))))))))
+
 (ert-deftest neoment-actions-show-event ()
   (neoment-actions-test
     (neoment-actions-test-standard)

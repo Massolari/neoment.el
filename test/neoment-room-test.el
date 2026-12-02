@@ -1219,5 +1219,24 @@ That is its margin string, then its text without invisible characters."
       (kill-buffer buffer)
       (kill-buffer other-buffer))))
 
+;; Issue #70: killing the room buffer drops its cached reply quotes.
+(ert-deftest neoment-room-kill-drops-reply-quotes ()
+  (neoment-room-test
+    (let ((buffer (generate-new-buffer "x")))
+      (neoment-room--setup-buffer buffer "!r:s")
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event
+                   "m.room.message" :id "$ra" :ts 10 :sender "@alice:s"
+                   :content '((msgtype . "m.text") (body . "answer")
+                              (m.relates_to . ((m.in_reply_to
+                                                . ((event_id . "$a")))))))
+                  (neoment-test-event
+                   "m.room.message" :id "$n" :ts 20 :sender "@alice:s"
+                   :content '((msgtype . "m.text") (body . "later")))))
+      (should (gethash "!r:s $a" neoment-events--reply-cache))
+      (kill-buffer buffer)
+      (should-not (neoment-room-is-tracked room))
+      (should-not (gethash "!r:s $a" neoment-events--reply-cache)))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

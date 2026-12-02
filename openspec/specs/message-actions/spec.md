@@ -122,8 +122,12 @@ When the replied message is not loaded, `R` SHALL ask `The replied message is ol
 `i` SHALL open or focus room info in a window to the right, 50 columns wide. `q` SHALL kill the room buffer. `P` SHALL load more history.
 
 #### Scenario: Quit
-- **WHEN** the user presses `q`
+- **WHEN** the user presses `q` in a room buffer and no thread buffer of that room is open
 - **THEN** the room buffer is killed and the room is untracked
+
+#### Scenario: Quit with a thread buffer open
+- **WHEN** the user presses `q` in a room buffer while a thread buffer of that room is open
+- **THEN** the room buffer is killed, the room stays tracked, and the room list no longer shows the room under Buffers
 
 ### Requirement: Forwarding ignores stale attachment info
 When a message is forwarded, its saved attachment `mimetype` SHALL be sent only when it is a string and its `size` only when it is a non-negative integer; any other saved value SHALL be sent as unknown. A mimetype that is not a string SHALL give the msgtype `m.file`. Forwarding SHALL never signal an error because of such values.

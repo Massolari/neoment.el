@@ -956,14 +956,22 @@ first `forward-char' from it."
   "Non-nil in a buffer showing the JSON of an event.")
 
 (defun neoment-room--on-kill ()
-  "Stop tracking the room when its buffer is killed."
-  (when (and neoment--room-id (not neoment--thread-root-id)
+  "Stop tracking the room when its last room or thread buffer is killed.
+The room stays tracked while another room or thread buffer of it is live.
+Refresh the room list once the buffer is gone when a room buffer was
+killed, since the list shows open room buffers, or when the room was
+untracked."
+  (when (and neoment--room-id
              (neoment-has-room neoment--room-id))
-    (neoment-room-set-tracked (neoment-get-room neoment--room-id) nil)
-    (let ((buffer (current-buffer)))
-      (run-at-time 0 nil (lambda ()
-                           (unless (buffer-live-p buffer)
-                             (neoment-rooms-refresh)))))))
+    (let* ((buffer (current-buffer))
+           (last (not (seq-some (lambda (other) (not (eq other buffer)))
+                                (neoment-room-buffers neoment--room-id)))))
+      (when last
+        (neoment-room-set-tracked (neoment-get-room neoment--room-id) nil))
+      (when (or last (not neoment--thread-root-id))
+        (run-at-time 0 nil (lambda ()
+                             (unless (buffer-live-p buffer)
+                               (neoment-rooms-refresh))))))))
 
 ;;;; Position-preserving render
 

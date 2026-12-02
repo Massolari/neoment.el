@@ -1271,5 +1271,76 @@ That is its margin string, then its text without invisible characters."
       (should-not (neoment-room-is-tracked room))
       (should-not (gethash "!r:s $a" neoment-events--reply-cache)))))
 
+;; Issue #71: a thread buffer keeps the room tracked after the room
+;; buffer is killed, and the last buffer of the room untracks it.
+(defun neoment-room-test--open-room-and-thread (room)
+  "Fill ROOM with messages and return (ROOM-BUFFER . THREAD-BUFFER)."
+  (let ((buffer (generate-new-buffer "room"))
+        (thread (generate-new-buffer "thread")))
+    (neoment-room--setup-buffer buffer "!r:s")
+    (neoment-room--setup-buffer thread "!r:s" "$a")
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event
+                 "m.room.message" :id "$a" :ts 10 :sender "@alice:s"
+                 :content '((msgtype . "m.text") (body . "root")))
+                (neoment-test-event
+                 "m.room.message" :id "$t" :ts 20 :sender "@bob:s"
+                 :content '((msgtype . "m.text") (body . "reply")
+                            (m.relates_to . ((rel_type . "m.thread")
+                                             (event_id . "$a")))))
+                (neoment-test-event
+                 "m.room.message" :id "$n" :ts 30 :sender "@alice:s"
+                 :content '((msgtype . "m.text") (body . "later")))))
+    (cons buffer thread)))
+
+(ert-deftest neoment-room-kill-main-keeps-thread-tracked ()
+  (neoment-room-test
+    (let* ((buffers (neoment-room-test--open-room-and-thread room))
+           (messages (hash-table-count (neoment-room-messages room))))
+      (should (> messages 1))
+      (should (gethash "$a" (neoment-room-events room)))
+      (kill-buffer (car buffers))
+      (should (neoment-room-is-tracked room))
+      (should (= (hash-table-count (neoment-room-messages room)) messages))
+      (should (gethash "$a" (neoment-room-events room)))
+      (should (neoment-room-get-message room "$t"))
+      (kill-buffer (cdr buffers))
+      (should-not (neoment-room-is-tracked room))
+      (should (equal (hash-table-keys (neoment-room-messages room)) '("$n")))
+      (should (zerop (hash-table-count (neoment-room-events room)))))))
+
+(ert-deftest neoment-room-kill-thread-keeps-main-tracked ()
+  (neoment-room-test
+    (let ((buffers (neoment-room-test--open-room-and-thread room)))
+      (kill-buffer (cdr buffers))
+      (should (neoment-room-is-tracked room))
+      (should (gethash "$a" (neoment-room-events room)))
+      (kill-buffer (car buffers))
+      (should-not (neoment-room-is-tracked room))
+      (should (equal (hash-table-keys (neoment-room-messages room)) '("$n"))))))
+
+;; Killing the room buffer refreshes the room list (its "Buffers"
+;; section lists open room buffers) even when a thread buffer keeps the
+;; room tracked.
+(ert-deftest neoment-room-kill-main-with-thread-refreshes-rooms ()
+  (neoment-room-test
+    (let ((buffers (neoment-room-test--open-room-and-thread room))
+          (timers nil)
+          (refreshes 0))
+      (cl-letf (((symbol-function 'run-at-time)
+                 (lambda (_time _repeat function &rest args)
+                   (push (cons function args) timers)))
+                ((symbol-function 'neoment-rooms-refresh)
+                 (lambda () (cl-incf refreshes))))
+        (unwind-protect
+            (progn
+              (kill-buffer (car buffers))
+              (should (neoment-room-is-tracked room))
+              (dolist (timer timers)
+                (apply (car timer) (cdr timer)))
+              (should (= refreshes 1)))
+          (kill-buffer (car buffers))
+          (kill-buffer (cdr buffers)))))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

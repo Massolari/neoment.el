@@ -1888,8 +1888,8 @@ A nil MENTIONS leaves `m.mentions' out.  TOP is the edit's top-level
                                                                 (event_id . "$m") (key . "👍")))))))
     (should (assoc "👍" (neoment-message-reactions (neoment-room-get-message room "$m"))))
     ;; Redact the only reaction.
-    (neoment-events-handle room (neoment-test-event "m.room.redaction" :id "$x1" :ts 3
-                                                    :content '((redacts . "$re"))))
+    (should (neoment-events-handle room (neoment-test-event "m.room.redaction" :id "$x1" :ts 3
+                                                            :content '((redacts . "$re")))))
     (should-not (assoc "👍" (neoment-message-reactions (neoment-room-get-message room "$m"))))
     ;; Redact the message with a reason.
     (neoment-events-handle room (neoment-test-event "m.room.redaction" :id "$x2" :ts 4
@@ -3476,6 +3476,20 @@ The room also saw the older message `$old' while it was tracked."
   "Sync EVENTS in the timeline of `!r:s'.  Return the changed room ids."
   (neoment-sync--process-joined `((!r:s . ((timeline . ((events . ,events))))))))
 
+(ert-deftest neoment-events-redacts-unlisted-reaction ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hi" :id "$m" :ts 1)
+                (neoment-events-test-reaction "$re" "$m" "👍" 2)
+                (neoment-events-test-reaction "$re2" "$m" "👍" 3 "@carol:s")))
+    ;; The raw `$re2' is kept, but its entry is no longer listed under
+    ;; its existing key.
+    (setf (neoment-message-reactions (neoment-room-get-message room "$m"))
+          (list (list "👍" (cons "$re" "@bob:s"))))
+    (should-not (neoment-events-handle room (neoment-events-test-redaction "$x" "$re2" 4)))
+    (should (equal (neoment-message-reactions (neoment-room-get-message room "$m"))
+                   '(("👍" ("$re" . "@bob:s")))))))
+
 (ert-deftest neoment-events-untracked-redacts-only-reaction ()
   (neoment-events-test-untracked
     (neoment-events-handle-multiple
@@ -3493,9 +3507,36 @@ The room also saw the older message `$old' while it was tracked."
     (neoment-events-handle-multiple
      room (list (neoment-events-test-reaction "$r1" "$last" "👍" 10)
                 (neoment-events-test-reaction "$r2" "$last" "👍" 11 "@carol:s")))
-    (neoment-events-handle room (neoment-events-test-redaction "$x" "$r1" 12))
+    (should (equal (neoment-events-test-sync-timeline
+                    (neoment-events-test-redaction "$x" "$r1" 12))
+                   '("!r:s")))
     (should (equal (neoment-message-reactions (neoment-room-get-message room "$last"))
                    '(("👍" ("$r2" . "@carol:s")))))
+    (should (zerop (hash-table-count (neoment-room-pending-events room))))))
+
+(ert-deftest neoment-events-untracked-redacts-reaction-on-redacted-message ()
+  (neoment-events-test-untracked
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-reaction "$r" "$last" "👍" 10)))
+    (neoment-events-handle room (neoment-events-test-redaction "$x1" "$last" 11))
+    (should (neoment-message-was-redacted (neoment-room-get-message room "$last")))
+    (neoment-events-handle room (neoment-events-test-redaction "$x2" "$r" 12))
+    (should-not (assoc "👍" (neoment-message-reactions
+                            (neoment-room-get-message room "$last"))))
+    (should (zerop (hash-table-count (neoment-room-pending-events room))))))
+
+(ert-deftest neoment-events-untracked-redacts-reaction-applied-while-tracked ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "last" :id "$last" :ts 1)
+                (neoment-events-test-reaction "$r" "$last" "👍" 2)))
+    (neoment-room-set-tracked room nil)
+    (should (equal (neoment-message-reactions (neoment-room-get-message room "$last"))
+                   '(("👍" ("$r" . "@bob:s")))))
+    (should (equal (neoment-events-test-sync-timeline
+                    (neoment-events-test-redaction "$x" "$r" 3))
+                   '("!r:s")))
+    (should-not (neoment-message-reactions (neoment-room-get-message room "$last")))
     (should (zerop (hash-table-count (neoment-room-pending-events room))))))
 
 (ert-deftest neoment-events-untracked-redacts-unknown-reaction ()

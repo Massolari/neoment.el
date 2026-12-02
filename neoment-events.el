@@ -984,9 +984,10 @@ The target is the first valid id among the top-level `redacts' and
      ;; of the target still follow the redaction, refreshed after the
      ;; kept message so that a loaded message is already redacted.  The
      ;; quote is keyed by the message's original id, not by REDACTS when
-     ;; it is the applied edit.  Without a kept message, REDACTS may be
-     ;; a reaction on the kept message, removed as a tracked room does,
-     ;; or the edit shown by a quote: revert that quote.
+     ;; it is the applied edit.  When REDACTS is neither the kept
+     ;; message nor its applied edit, it may be a reaction on the kept
+     ;; message, removed as a tracked room does, or the edit shown by a
+     ;; quote: revert that quote.
      ((null target)
       (let* ((message (neoment-room-find-message room redacts))
              (changed

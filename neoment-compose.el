@@ -91,8 +91,9 @@ already listed or is the current user.  With REPLACE, that full list,
 possibly empty, goes in `m.new_content', which has no `m.relates_to',
 and the top-level `m.mentions' always lists the mentions absent from
 REPLACED-MENTIONS, possibly none.  REPLACED-MENTIONS is ignored unless
-it is a list.  A thread message is marked `is_falling_back' only
-when it is not a real reply."
+it is a list.  With REPLACE, ATTACHMENT goes in `m.new_content' and the
+outer content stays an `m.text' fallback.  A thread message is marked
+`is_falling_back' only when it is not a real reply."
   (let* ((html (neoment-compose--html-with-mentions body room-id))
          (mentions (cdr html))
          (content `((msgtype . "m.text")
@@ -106,6 +107,18 @@ when it is not a real reply."
     ;; An edit's `m.new_content' always has `m.mentions', like its top level.
     (when (or mentions replace)
       (setq content (append content `((m.mentions . ((user_ids . ,(vconcat mentions))))))))
+    ;; The attachment goes in the edited content, so an edit's outer
+    ;; content stays a plain text fallback.
+    (when attachment
+      ;; Copy first: the pairs above may be shared backquote constants.
+      (setq content (copy-alist content))
+      (setf (alist-get 'msgtype content)
+            (neoment-compose-msgtype (plist-get attachment :mimetype)))
+      (setq content (append content
+                            `((filename . ,(plist-get attachment :filename))
+                              (url . ,(plist-get attachment :url))
+                              (info . ((mimetype . ,(or (plist-get attachment :mimetype) :null))
+                                       (size . ,(or (plist-get attachment :size) :null))))))))
     (if replace
         ;; Receivers ignore `m.relates_to' in `m.new_content', so an edit
         ;; only has the `m.replace' relation.  The top-level `m.mentions'
@@ -126,16 +139,6 @@ when it is not a real reply."
           (setq relates (append relates `((m.in_reply_to . ((event_id . ,reply-to)))))))
         (when relates
           (setq content (append content `((m.relates_to . ,relates)))))))
-    (when attachment
-      ;; Copy first: the pairs above may be shared backquote constants.
-      (setq content (copy-alist content))
-      (setf (alist-get 'msgtype content)
-            (neoment-compose-msgtype (plist-get attachment :mimetype)))
-      (setq content (append content
-                            `((filename . ,(plist-get attachment :filename))
-                              (url . ,(plist-get attachment :url))
-                              (info . ((mimetype . ,(or (plist-get attachment :mimetype) :null))
-                                       (size . ,(or (plist-get attachment :size) :null))))))))
     content))
 
 (cl-defun neoment-compose-send (room-id body &key reply-to reply-sender

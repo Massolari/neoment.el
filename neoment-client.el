@@ -308,9 +308,10 @@ when delivered again after the room stops being tracked."
     (clrhash (neoment-room-events room))
     (clrhash (neoment-room-pending-events room))
     (clrhash (neoment-room-state-ids room))
-    (setf (neoment-room-prev-batch room) nil)
-    (run-hook-with-args 'neoment-client-room-untracked-functions room))
+    (setf (neoment-room-prev-batch room) nil))
   (setf (neoment-room-is-tracked room) tracked)
+  (unless tracked
+    (run-hook-with-args 'neoment-client-room-untracked-functions room))
   room)
 
 (defun neoment-message-effective-id (message)

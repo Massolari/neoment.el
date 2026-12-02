@@ -142,7 +142,9 @@ return nil."
 ;;;; Replies
 
 (defvar neoment-events--reply-cache (make-hash-table :test 'equal)
-  "Replied messages per \"ROOM EVENT\": plist (:message :waiting).")
+  "Replied messages per \"ROOM EVENT\": plist (:message :waiting :failed).
+`:message' is the quote, `:waiting' the replies whose quote is still a
+placeholder, and `:failed' is non-nil after a transient fetch failure.")
 
 (defun neoment-events--new-content (content)
   "Return the `m.new_content' of the edit CONTENT, or nil.
@@ -225,8 +227,10 @@ Network errors, timeouts and other statuses may succeed later."
      (lambda (result)
        (when (eq client neoment--client)
          (let* ((current (gethash key neoment-events--reply-cache))
-                ;; An entry dropped and created again for the same event
-                ;; belongs to a later fetch: leave it alone.
+                ;; Use the entry only while it holds this fetch's
+                ;; placeholder.  It may have been dropped when the room
+                ;; stopped being tracked, or dropped and created again
+                ;; for a later fetch, which this one must leave alone.
                 (entry (and (eq (plist-get current :message) placeholder)
                             current))
                 (data (plist-get result :ok))
@@ -248,12 +252,15 @@ Network errors, timeouts and other statuses may succeed later."
                         (plist-get result :error))))
              (plist-put entry :failed t))
             (t
-             ;; The replied event is unavailable: show no reply.
-             (when entry (remhash key neoment-events--reply-cache))
-             (dolist (waiting (plist-get entry :waiting))
-               (when (eq (neoment-message-replying-to waiting) placeholder)
-                 (setf (neoment-message-replying-to waiting) nil)))
-             (when entry (plist-put entry :waiting nil))))
+             ;; The replied event is unavailable: drop the entry and
+             ;; show no reply in the replies waiting for it.  Without
+             ;; an entry, no reply that is still shown waits for it.
+             (when entry
+               (remhash key neoment-events--reply-cache)
+               (dolist (waiting (plist-get entry :waiting))
+                 (when (eq (neoment-message-replying-to waiting) placeholder)
+                   (setf (neoment-message-replying-to waiting) nil)))
+               (plist-put entry :waiting nil))))
            (neoment-client-mark-room-changed room-id)))))))
 
 (defun neoment-events--reply-to (room event-id message)
@@ -366,16 +373,20 @@ Return non-nil when a quote changed."
   "Drop the cached reply quotes of ROOM, except its kept message's quote.
 Run when ROOM stops being tracked: it resolves no replies until it is
 tracked again, which reloads its history.  The quote of the message ROOM
-keeps is kept, so it still follows edits and redactions."
+keeps is kept, so it still follows edits and redactions; its waiting
+replies are trimmed to that message, as the others are no longer kept."
   (unless (zerop (hash-table-count neoment-events--reply-cache))
     (let* ((prefix (concat (neoment-room-id room) " "))
            (last (neoment-room-last-message room))
            (kept (and last (neoment-message-replying-to last)))
            (keys nil))
       (maphash (lambda (key entry)
-                 (when (and (string-prefix-p prefix key)
-                            (not (and kept (eq (plist-get entry :message) kept))))
-                   (push key keys)))
+                 (when (string-prefix-p prefix key)
+                   (if (and kept (eq (plist-get entry :message) kept))
+                       (plist-put entry :waiting
+                                  (and (memq last (plist-get entry :waiting))
+                                       (list last)))
+                     (push key keys))))
                neoment-events--reply-cache)
       (dolist (key keys)
         (remhash key neoment-events--reply-cache)))))

@@ -202,7 +202,7 @@ Without a room on the line, actions SHALL show `No room found on this line. Posi
 - **THEN** the next sync uses `set_presence=unavailable`
 
 ### Requirement: Refresh room state
-`u` SHALL show `Refreshing state for <n>...` and `GET /rooms/<r>/state`, applying only tombstone, name, topic, canonical_alias and space.child. The fetched state MUST NOT add timeline state messages. It then shows `State updated for <n>` or `No new state for <n>`. `<n>` SHALL be the room's display name, not its raw `name`.
+`u` SHALL show `Refreshing state for <n>...` and `GET /rooms/<r>/state`, applying only tombstone, name, topic, avatar, canonical_alias and space.child. The fetched state MUST NOT add timeline state messages. It then shows `State updated for <n>` or `No new state for <n>`. `<n>` SHALL be the room's display name, not its raw `name`. When the state changed, an open room info buffer of that room SHALL be re-rendered.
 
 #### Scenario: No change
 - **WHEN** the fetched state matches local state
@@ -215,6 +215,22 @@ Without a room on the line, actions SHALL show `No room found on this line. Posi
 #### Scenario: Refresh of an open room adds no messages
 - **WHEN** the room is open and `u` fetches a state with a changed `m.room.topic` and an `m.room.canonical_alias`
 - **THEN** the topic is updated and the room's timeline has no new state message
+
+#### Scenario: Avatar changed
+- **WHEN** the room's stored avatar is `mxc://s/old` and `u` fetches an `m.room.avatar` event with `url` `mxc://s/new`
+- **THEN** the room's avatar becomes `mxc://s/new`, `State updated for <n>` is shown, and the room's timeline has no new state message
+
+#### Scenario: Avatar removed
+- **WHEN** the room's stored avatar is `mxc://s/old` and `u` fetches an `m.room.avatar` event with empty content
+- **THEN** the room has no avatar, `State updated for <n>` is shown, and the room info shows `No image`
+
+#### Scenario: Avatar unchanged
+- **WHEN** the room's stored avatar is `mxc://s/a` and `u` fetches only an `m.room.avatar` event with `url` `mxc://s/a`
+- **THEN** `No new state for <n>` is shown
+
+#### Scenario: Open room info is re-rendered
+- **WHEN** the room info buffer of the room is open and `u` fetches a changed `m.room.avatar`
+- **THEN** that buffer is re-rendered and shows the new avatar state
 
 ### Requirement: Room pickers
 `neoment-pick-room` (prompt `Select a room:`) and `neoment-pick-open-room` (prompt `Select an open room:`, or `No open rooms` when there are none) SHALL show spaces as `󰴖  <name>` and rooms as `<icon>  <Space/Name> [<time>] <badge>`, with time and badge only when there is activity. The picker functions SHALL be customisable and default to `completing-read`.

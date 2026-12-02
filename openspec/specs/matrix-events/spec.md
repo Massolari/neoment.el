@@ -440,7 +440,7 @@ A room SHALL be tracked while its room buffer or a thread buffer of it is open. 
 - **THEN** the room stays tracked and keeps its messages and raw events until that thread buffer is closed too
 
 ### Requirement: Untracked rooms keep no pending events
-An untracked room SHALL never add to `pending_events`. An edit, reaction or redaction whose target is neither the kept last message nor its applied edit SHALL be dropped, and the room SHALL NOT be marked as changed. Its target cannot arrive until the buffer is opened, and opening the buffer reloads history, which delivers the relation again. Relations that target the kept message SHALL still apply.
+An untracked room SHALL never add to `pending_events`. An edit, reaction or redaction whose target is neither the kept last message, its applied edit, nor a reaction on it SHALL be dropped, and the room SHALL NOT be marked as changed. Its target cannot arrive until the buffer is opened, and opening the buffer reloads history, which delivers the relation again. Relations that target the kept message SHALL still apply.
 
 #### Scenario: Untracked room drops relations to messages it does not keep
 - **WHEN** an untracked room whose kept message is `$last` receives an edit, a reaction and a redaction, each targeting the older message `$old`
@@ -457,6 +457,25 @@ An untracked room SHALL never add to `pending_events`. An edit, reaction or reda
 #### Scenario: Opening the room after dropped relations
 - **WHEN** an untracked room dropped a reaction to `$old`, and the buffer is then opened and history delivers `$old` and that reaction
 - **THEN** `$old` has the reaction exactly once
+
+### Requirement: Untracked rooms redact reactions on the kept message
+An untracked room that receives a redaction of a reaction listed on its kept message SHALL remove that reaction as a tracked room does (see Redactions), deleting its key when the list becomes empty, and SHALL mark the room as changed. A redaction of an id that is not listed SHALL leave the reactions unchanged.
+
+#### Scenario: Untracked room redacts the only reaction on its kept message
+- **WHEN** an untracked room whose kept message is `$last` has the only 👍 reaction `$r`, and receives a redaction of `$r`
+- **THEN** `$last` has no `👍` key, `pending_events` stays empty, and the room is marked as changed
+
+#### Scenario: Untracked room redacts one of several reactions on its kept message
+- **WHEN** an untracked room whose kept message is `$last` has the 👍 reactions `$r1` and `$r2`, and receives a redaction of `$r1`
+- **THEN** `reactions["👍"]` of `$last` lists only `$r2`
+
+#### Scenario: Untracked room drops a redaction of an unknown reaction
+- **WHEN** an untracked room whose kept message is `$last` has the 👍 reaction `$r`, and receives a redaction of `$other`, an id that is not a reaction on `$last`
+- **THEN** `$last` still lists `$r`, `pending_events` stays empty, and the room is not marked as changed
+
+#### Scenario: Saved cache drops the redacted reaction
+- **WHEN** an untracked room removed the reaction `$r` from its kept message `$last` and the room cache is then saved
+- **THEN** the saved `$last` does not list `$r`
 
 ### Requirement: Untracked rooms remember recent event ids
 An untracked room keeps no raw events, so to ignore duplicates it SHALL remember the ids of the 256 most recent events it handled, dropping the oldest first. That memory SHALL be cleared when the room starts being tracked, so history loaded on open is not ignored. When the room stops being tracked, it SHALL start with the ids of the newest events (by `origin_server_ts`) handled while tracked.

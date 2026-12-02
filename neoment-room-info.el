@@ -211,13 +211,26 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "Return the room information buffer name of ROOM-ID."
   (format "*neoment-room-info: %s*" (neoment-room-display-name-with-space room-id)))
 
+(defun neoment-room-info--buffer (room-id)
+  "Return the room information buffer of ROOM-ID, or nil."
+  (seq-find (lambda (b)
+              (and (eq (buffer-local-value 'major-mode b) 'neoment-room-info-mode)
+                   (equal (buffer-local-value 'neoment--room-id b) room-id)))
+            (buffer-list)))
+
+(defun neoment-room-info-refresh (room-id)
+  "Re-render the room information buffer of ROOM-ID, if one is open."
+  (let ((buffer (neoment-room-info--buffer room-id)))
+    (when (buffer-live-p buffer)
+      ;; Render in the buffer's window, so its window point keeps the line.
+      (if-let* ((window (get-buffer-window buffer t)))
+          (with-selected-window window (neoment-room-info-render-buffer))
+        (with-current-buffer buffer (neoment-room-info-render-buffer))))))
+
 (defun neoment-room-info-open (room-id &optional beside)
   "Show information about ROOM-ID.
 With BESIDE, use a 50-column window to the right."
-  (let ((buffer (seq-find (lambda (b)
-                            (and (eq (buffer-local-value 'major-mode b) 'neoment-room-info-mode)
-                                 (equal (buffer-local-value 'neoment--room-id b) room-id)))
-                          (buffer-list))))
+  (let ((buffer (neoment-room-info--buffer room-id)))
     (unless buffer
       (setq buffer (generate-new-buffer (neoment-room-info-buffer-name room-id)))
       (with-current-buffer buffer

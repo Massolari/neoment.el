@@ -318,6 +318,97 @@
                 (neoment-events-test-text "early" :id "$1" :ts 10)))
     (should (equal (plist-get (neoment-room-last-activity room) :event-id) "$2"))))
 
+(ert-deftest neoment-events-batch-skips-failing-event ()
+  (neoment-events-test
+    (let ((debug-on-error nil)
+          (skipped nil)
+          (handle (symbol-function 'neoment-events-handle)))
+      (cl-letf (((symbol-function 'neoment-events-handle)
+                 (lambda (room event &optional is-history)
+                   (if (equal (alist-get 'event_id event) "$bad")
+                       (error "Boom")
+                     (funcall handle room event is-history)))))
+        (let ((neoment-events-skip-function
+               (lambda (r e err) (push (list r e err) skipped))))
+          (should (neoment-events-handle-multiple
+                   room (list (neoment-events-test-text "a" :id "$a" :ts 10)
+                              (neoment-events-test-text "bad" :id "$bad" :ts 20)
+                              (neoment-events-test-text "b" :id "$b" :ts 30))))))
+      (should (neoment-room-get-message room "$a"))
+      (should (neoment-room-get-message room "$b"))
+      (should-not (neoment-room-get-message room "$bad"))
+      (should (= (length skipped) 1))
+      (should (eq (car (car skipped)) room))
+      (should (equal (alist-get 'event_id (cadr (car skipped))) "$bad")))))
+
+(ert-deftest neoment-events-batch-skips-non-object ()
+  (neoment-events-test
+    (let ((debug-on-error nil)
+          (skipped 0))
+      (let ((neoment-events-skip-function (lambda (&rest _) (cl-incf skipped))))
+        (neoment-events-handle-multiple
+         room (list "oops" (neoment-events-test-text "a" :id "$a" :ts 10))))
+      (should (neoment-room-get-message room "$a"))
+      (should (= skipped 1)))))
+
+(ert-deftest neoment-events-batch-drops-nil-silently ()
+  ;; `{}' and `null' decode to nil: dropped without a report.
+  (neoment-events-test
+    (let ((debug-on-error nil)
+          (skipped 0))
+      (let ((neoment-events-skip-function (lambda (&rest _) (cl-incf skipped))))
+        (neoment-events-handle-multiple
+         room (list nil (neoment-events-test-text "a" :id "$a" :ts 10) nil)))
+      (should (neoment-room-get-message room "$a"))
+      (should (= skipped 0)))))
+
+(ert-deftest neoment-events-default-skip-report-is-warn ()
+  (neoment-events-test
+    (neoment-test-with-messages
+      (let ((debug-on-error nil))
+        (neoment-events-handle-multiple room (list 42))
+        (let ((msg "[Neoment] Skipped an event in !r:s that failed to process: Event is not a JSON object: 42"))
+          (should (equal neoment-test--messages (list msg)))
+          (should (eq (neoment-test-message-level msg) 'warn)))))))
+
+(ert-deftest neoment-events-batch-failing-pending-release-isolated ()
+  ;; A failure while releasing the events waiting on one event must
+  ;; not stop the rest of the batch.
+  (neoment-events-test
+    (let ((debug-on-error nil)
+          (skipped 0)
+          (multiple (symbol-function 'neoment-events-handle-multiple))
+          (reaction (neoment-test-event
+                     "m.reaction" :id "$react" :ts 20 :sender "@bob:s"
+                     :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                 (event_id . "$msg")
+                                                 (key . "+")))))))
+      (neoment-events-handle-multiple room (list reaction))
+      (should (gethash "$msg" (neoment-room-pending-events room)))
+      (cl-letf (((symbol-function 'neoment-events-handle-multiple)
+                 (lambda (room events &optional is-history)
+                   (if (seq-find (lambda (e) (equal (alist-get 'event_id e) "$react"))
+                                 events)
+                       (error "Boom")
+                     (funcall multiple room events is-history)))))
+        (let ((neoment-events-skip-function (lambda (&rest _) (cl-incf skipped))))
+          (neoment-events-handle-multiple
+           room (list (neoment-events-test-text "hi" :id "$msg" :ts 10)
+                      (neoment-events-test-text "after" :id "$after" :ts 30)))))
+      (should (neoment-room-get-message room "$msg"))
+      (should (neoment-room-get-message room "$after"))
+      (should (= skipped 1)))))
+
+(ert-deftest neoment-events-batch-non-numeric-timestamp ()
+  (neoment-events-test
+    (neoment-test-with-messages
+      (let ((debug-on-error nil))
+        (neoment-events-handle-multiple
+         room (list (neoment-events-test-text "x" :id "$x" :ts "x")
+                    (neoment-events-test-text "a" :id "$a" :ts 100)))
+        (should (neoment-room-get-message room "$x"))
+        (should (neoment-room-get-message room "$a"))))))
+
 (ert-deftest neoment-events-invited-empty-name ()
   (neoment-events-test
     (let ((invited (neoment-get-invited-room "!i:s")))

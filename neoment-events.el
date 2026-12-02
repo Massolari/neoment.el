@@ -41,6 +41,38 @@
 
 ;;;; Helpers
 
+(defun neoment-events--room-label (room)
+  "Return the id of ROOM, a room, an invited room or a string."
+  (cond ((neoment-room-p room) (neoment-room-id room))
+        ((neoment-invited-room-p room) (neoment-invited-room-id room))
+        (t (format "%s" room))))
+
+(defun neoment-events--report-skip (room _event err)
+  "Show a warning that an event of ROOM failed with ERR and was skipped."
+  (neoment-notify--message
+   (format "Skipped an event in %s that failed to process: %s"
+           (neoment-events--room-label room) (error-message-string err))
+   'warn))
+
+(defvar neoment-events-skip-function #'neoment-events--report-skip
+  "Function called when an event or room fails and is skipped.
+It is called with the room (a room, an invited room or a room id
+string), the event (an alist, any other JSON value, or nil when the
+failure is not tied to one event) and the error.  A sync binds it to
+collect the failures and report them once.")
+
+(defmacro neoment-events--guard (room event &rest body)
+  "Run BODY, skipping it when it signals an error.
+On an error, call `neoment-events-skip-function' with ROOM, EVENT
+and the error, and return nil.  With `debug-on-error' set the error
+is not caught, so the debugger shows it."
+  (declare (indent 2) (debug t))
+  (let ((err (make-symbol "err")))
+    `(condition-case-unless-debug ,err
+         (progn ,@body)
+       (error (funcall neoment-events-skip-function ,room ,event ,err)
+              nil))))
+
 (defun neoment-events--get (event &rest keys)
   "Follow KEYS into EVENT."
   (apply #'neoment-json-get event keys))
@@ -1237,11 +1269,22 @@ call's `neoment-events--batch-ids'."
   (let ((changed nil)
         (neoment-events--batch-ids (or neoment-events--batch-ids
                                        (make-hash-table :test 'equal))))
-    (dolist (event (sort (copy-sequence events)
+    (dolist (event (sort (seq-filter
+                          ;; An empty object or null decodes to nil
+                          ;; and is dropped silently; any other value
+                          ;; that is not an object is reported.
+                          (lambda (event)
+                            (cond ((consp event) t)
+                                  ((null event) nil)
+                                  (t (neoment-events--guard room event
+                                       (error "Event is not a JSON object: %S"
+                                              event)))))
+                          events)
                          (lambda (a b)
-                           (< (or (alist-get 'origin_server_ts a) 0)
-                              (or (alist-get 'origin_server_ts b) 0)))))
-      (when (neoment-events-handle room event is-history)
+                           (< (neoment-events--timestamp a)
+                              (neoment-events--timestamp b)))))
+      (when (neoment-events--guard room event
+              (neoment-events-handle room event is-history))
         (setq changed t))
       (let* ((id (alist-get 'event_id event))
              (pending (and id (gethash id (neoment-room-pending-events room)))))
@@ -1249,10 +1292,16 @@ call's `neoment-events--batch-ids'."
           (remhash id (neoment-room-pending-events room))
           ;; Released events are timeline events, even when a state
           ;; block event released them.
-          (when (let ((neoment-events--state-block nil))
-                  (neoment-events-handle-multiple room pending is-history))
+          (when (neoment-events--guard room nil
+                  (let ((neoment-events--state-block nil))
+                    (neoment-events-handle-multiple room pending is-history)))
             (setq changed t)))))
     changed))
+
+(defun neoment-events--timestamp (event)
+  "Return the `origin_server_ts' of EVENT, or 0 when it is not a number."
+  (let ((ts (alist-get 'origin_server_ts event)))
+    (if (numberp ts) ts 0)))
 
 (defun neoment-events-handle-invited (room event)
   "Apply the stripped state EVENT to the invited ROOM."

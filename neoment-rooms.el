@@ -797,8 +797,12 @@ Show a message and return nil when there is none, unless SILENT."
                (let ((neoment-events--state-block t))
                  (neoment-events-handle-multiple
                   room (seq-filter (lambda (e)
-                                     (member (alist-get 'type e)
-                                             neoment-rooms--refreshed-state-types))
+                                     ;; Entries that are not objects go
+                                     ;; through, so the event guards
+                                     ;; skip and report them.
+                                     (or (not (consp e))
+                                         (member (alist-get 'type e)
+                                                 neoment-rooms--refreshed-state-types)))
                                    (plist-get result :ok))))
                (if (equal before (neoment-rooms--state-snapshot room))
                    (neoment-notify--message (format "No new state for %s" name))

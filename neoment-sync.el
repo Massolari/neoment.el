@@ -21,8 +21,13 @@
 
 ;; A continuous /sync long-poll loop.  Each request's callback
 ;; processes the response and schedules the next request, so there is
-;; never more than one request in flight.  Processing errors are
-;; reported as sync errors and never stop the loop.
+;; never more than one request in flight.  An event or room that fails
+;; while it is applied is skipped and the rest of the response still
+;; applies; the skips are reported in one warning per sync.  Any other
+;; processing error is reported as a sync error.  Either way the sync
+;; token advances to the response's `next_batch', so one bad response
+;; never stops or stalls the loop.  A non-local exit out of processing,
+;; such as quitting the debugger, keeps the token and schedules a retry.
 
 ;;; Code:
 
@@ -104,68 +109,83 @@ The status starts over when the client changes."
   "Process the INVITES of a sync response.  Return changed room ids."
   (let (updated)
     (dolist (pair invites)
-      (let* ((room-id (neoment-sync--room-key (car pair)))
-             (room (neoment-get-invited-room room-id))
-             (changed nil))
-        (dolist (event (neoment-json-get (cdr pair) 'invite_state 'events))
-          (when (neoment-events-handle-invited room event)
-            (setq changed t)))
-        (when changed (push room-id updated))))
+      (let ((room-id (neoment-sync--room-key (car pair))))
+        (neoment-events--guard room-id nil
+          (let ((room (neoment-get-invited-room room-id))
+                (changed nil))
+            (dolist (event (neoment-json-get (cdr pair) 'invite_state 'events))
+              (when (neoment-events--guard room event
+                      (neoment-events-handle-invited room event))
+                (setq changed t)))
+            (when changed (push room-id updated))))))
     updated))
 
 (defun neoment-sync--process-joined (joined)
-  "Process the JOINED rooms of a sync response.  Return changed room ids."
+  "Process the JOINED rooms of a sync response.  Return changed room ids.
+A room whose processing fails is skipped but still counts as changed,
+since part of it may already be applied."
   (let (updated)
     (dolist (pair joined)
-      (let* ((room-id (neoment-sync--room-key (car pair)))
-             (data (cdr pair))
-             (room (neoment-get-room room-id))
-             (changed nil)
-             (summary (alist-get 'summary data))
-             (counts (alist-get 'unread_notifications data)))
-        (remhash room-id (neoment-client-invited-rooms neoment--client))
-        (dolist (event (neoment-json-get data 'account_data 'events))
-          (when (neoment-events-handle room event) (setq changed t)))
-        ;; The state block is the room state at the start of the
-        ;; timeline, so apply it first and let timeline state win.
-        ;; Its events add no timeline messages.
-        (when (let ((neoment-events--state-block t))
-                (neoment-events-handle-multiple
-                 room (neoment-json-get data 'state 'events)))
-          (setq changed t))
-        (let ((neoment-events--timeline-limited
-               (eq (neoment-json-get data 'timeline 'limited) t)))
-          (when (neoment-events-handle-multiple
-                 room (neoment-json-get data 'timeline 'events))
-            (setq changed t)))
-        (when (alist-get 'm.joined_member_count summary)
-          (setf (neoment-room-joined-member-count room)
-                (alist-get 'm.joined_member_count summary)))
-        (when summary
-          (let ((old (neoment-room-summary room)))
-            (setf (neoment-room-summary room)
-                  (list :heroes (if (assq 'm.heroes summary)
-                                    (alist-get 'm.heroes summary)
-                                  (plist-get old :heroes))
-                        :joined (or (alist-get 'm.joined_member_count summary)
-                                    (plist-get old :joined))
-                        :invited (or (alist-get 'm.invited_member_count summary)
-                                     (plist-get old :invited))))))
-        (when (neoment-events-handle-multiple
-               room (neoment-json-get data 'ephemeral 'events))
-          (setq changed t))
-        (when counts
-          (let ((old-n (neoment-room-unread-notifications room))
-                (old-h (neoment-room-unread-highlights room))
-                (new-n (or (alist-get 'notification_count counts) 0))
-                (new-h (or (alist-get 'highlight_count counts) 0)))
-            (unless (and (eql old-n new-n) (eql old-h new-h))
-              (setq changed t))
-            (setf (neoment-room-unread-notifications room) new-n
-                  (neoment-room-unread-highlights room) new-h)
-            (neoment-notify-room-counts-changed room old-n old-h new-n new-h)))
-        (when changed (push room-id updated))))
+      (let ((room-id (neoment-sync--room-key (car pair)))
+            (done nil)
+            (changed nil))
+        (neoment-events--guard room-id nil
+          (setq changed (neoment-sync--process-joined-room room-id (cdr pair))
+                done t))
+        (when (or changed (not done)) (push room-id updated))))
     updated))
+
+(defun neoment-sync--process-joined-room (room-id data)
+  "Apply the sync DATA of the joined room ROOM-ID.
+Return non-nil when the room changed."
+  (let* ((room (neoment-get-room room-id))
+         (changed nil)
+         (summary (alist-get 'summary data))
+         (counts (alist-get 'unread_notifications data)))
+    (remhash room-id (neoment-client-invited-rooms neoment--client))
+    (dolist (event (neoment-json-get data 'account_data 'events))
+      (when (neoment-events--guard room event
+              (neoment-events-handle room event))
+        (setq changed t)))
+    ;; The state block is the room state at the start of the
+    ;; timeline, so apply it first and let timeline state win.
+    ;; Its events add no timeline messages.
+    (when (let ((neoment-events--state-block t))
+            (neoment-events-handle-multiple
+             room (neoment-json-get data 'state 'events)))
+      (setq changed t))
+    (let ((neoment-events--timeline-limited
+           (eq (neoment-json-get data 'timeline 'limited) t)))
+      (when (neoment-events-handle-multiple
+             room (neoment-json-get data 'timeline 'events))
+        (setq changed t)))
+    (when (alist-get 'm.joined_member_count summary)
+      (setf (neoment-room-joined-member-count room)
+            (alist-get 'm.joined_member_count summary)))
+    (when summary
+      (let ((old (neoment-room-summary room)))
+        (setf (neoment-room-summary room)
+              (list :heroes (if (assq 'm.heroes summary)
+                                (alist-get 'm.heroes summary)
+                              (plist-get old :heroes))
+                    :joined (or (alist-get 'm.joined_member_count summary)
+                                (plist-get old :joined))
+                    :invited (or (alist-get 'm.invited_member_count summary)
+                                 (plist-get old :invited))))))
+    (when (neoment-events-handle-multiple
+           room (neoment-json-get data 'ephemeral 'events))
+      (setq changed t))
+    (when counts
+      (let ((old-n (neoment-room-unread-notifications room))
+            (old-h (neoment-room-unread-highlights room))
+            (new-n (or (alist-get 'notification_count counts) 0))
+            (new-h (or (alist-get 'highlight_count counts) 0)))
+        (unless (and (eql old-n new-n) (eql old-h new-h))
+          (setq changed t))
+        (setf (neoment-room-unread-notifications room) new-n
+              (neoment-room-unread-highlights room) new-h)
+        (neoment-notify-room-counts-changed room old-n old-h new-n new-h)))
+    changed))
 
 (defun neoment-sync--removal-event (events user-id)
   "Return the last leave or ban of USER-ID in EVENTS, or nil."
@@ -184,73 +204,101 @@ INITIAL is non-nil for the first sync.  Return the removed room ids."
     (dolist (pair left)
       (let ((room-id (neoment-sync--room-key (car pair)))
             (data (cdr pair)))
-        (when (or (neoment-has-room room-id) (neoment-has-invited-room room-id))
-          (let ((event (or (neoment-sync--removal-event
-                            (neoment-json-get data 'timeline 'events) user)
-                           (neoment-sync--removal-event
-                            (neoment-json-get data 'state 'events) user)))
-                (name (neoment-room-display-name room-id))
-                message)
-            ;; Build the text while the room still holds its names.
-            (when (and (not initial) event
-                       (not (equal (alist-get 'sender event) user)))
-              (setq message (neoment-events-member-message room-id event)))
-            (neoment-remove-room room-id)
-            (push room-id removed)
-            (when message
-              (neoment--defer
-               neoment-sync-acknowledge-function
-               (format "Room: %s\n\n%s\n\nPress OK to acknowledge."
-                       name (neoment-message-content message))))))))
+        (neoment-events--guard room-id nil
+          (when (or (neoment-has-room room-id) (neoment-has-invited-room room-id))
+            (let ((event (or (neoment-sync--removal-event
+                              (neoment-json-get data 'timeline 'events) user)
+                             (neoment-sync--removal-event
+                              (neoment-json-get data 'state 'events) user)))
+                  (name (neoment-room-display-name room-id))
+                  message)
+              ;; Build the text while the room still holds its names.
+              (when (and (not initial) event
+                         (not (equal (alist-get 'sender event) user)))
+                (setq message (neoment-events-member-message room-id event)))
+              (neoment-remove-room room-id)
+              (push room-id removed)
+              (when message
+                (neoment--defer
+                 neoment-sync-acknowledge-function
+                 (format "Room: %s\n\n%s\n\nPress OK to acknowledge."
+                         name (neoment-message-content message)))))))))
     removed))
 
 (defun neoment-sync--process-account-data (events)
   "Process the global account data EVENTS.  Return changed room ids."
   (let (updated)
     (dolist (event events)
-      (pcase (alist-get 'type event)
-        ("m.direct"
-         (dolist (pair (alist-get 'content event))
-           (dolist (room-id (cdr pair))
-             (let ((room (neoment-has-room room-id)))
-               (when room
-                 (setf (neoment-room-is-direct room) t)
-                 (push room-id updated))))))
-        ("m.push_rules"
-         (setf (neoment-client-push-rules neoment--client)
-               (alist-get 'content event)))))
+      (neoment-events--guard "global account data" event
+        (pcase (alist-get 'type event)
+          ("m.direct"
+           (dolist (pair (alist-get 'content event))
+             (dolist (room-id (cdr pair))
+               (let ((room (neoment-has-room room-id)))
+                 (when room
+                   (setf (neoment-room-is-direct room) t)
+                   (push room-id updated))))))
+          ("m.push_rules"
+           (setf (neoment-client-push-rules neoment--client)
+                 (alist-get 'content event))))))
     updated))
 
 (defun neoment-sync--process-presence (events)
   "Process the presence EVENTS."
   (dolist (event events)
-    (when (equal (alist-get 'type event) "m.presence")
-      (let ((content (alist-get 'content event)))
-        (neoment-set-presence (alist-get 'sender event)
-                              (list :presence (alist-get 'presence content)
-                                    :last-active-ago (alist-get 'last_active_ago content)
-                                    :status-msg (alist-get 'status_msg content)
-                                    :currently-active
-                                    (eq (alist-get 'currently_active content) t)))))))
+    (neoment-events--guard "presence" event
+      (when (equal (alist-get 'type event) "m.presence")
+        (let ((content (alist-get 'content event)))
+          (neoment-set-presence (alist-get 'sender event)
+                                (list :presence (alist-get 'presence content)
+                                      :last-active-ago (alist-get 'last_active_ago content)
+                                      :status-msg (alist-get 'status_msg content)
+                                      :currently-active
+                                      (eq (alist-get 'currently_active content) t))))))))
+
+(defun neoment-sync--skip-description (room event err)
+  "Describe the failure ERR of EVENT in ROOM for the skip report."
+  (let ((id (and (consp event)
+                 (ignore-errors (alist-get 'event_id event)))))
+    (format "%s%s: %s"
+            (neoment-events--room-label room)
+            (if (stringp id) (concat " " id) "")
+            (error-message-string err))))
 
 (defun neoment-sync-process (data)
   "Apply the sync response DATA to the current client.
-Return the ids of the rooms that changed."
+An event or room that fails is skipped, and all skips are reported
+in one warning.  Return the ids of the rooms that changed."
   (let* ((gc-cons-threshold (max gc-cons-threshold (* 64 1024 1024)))
          (initial (null (neoment-client-sync-token neoment--client)))
          (neoment-notify--initial-sync-p initial)
          (rooms (alist-get 'rooms data))
+         (skipped nil)
+         (neoment-events-skip-function
+          (lambda (room event err)
+            (push (neoment-sync--skip-description room event err) skipped)))
          updated)
-    (neoment-notify-clear-candidates)
-    (setq updated (append (neoment-sync--process-invited (alist-get 'invite rooms))
-                          (neoment-sync--process-joined (alist-get 'join rooms))
-                          (neoment-sync--process-left (alist-get 'leave rooms) initial)
-                          (neoment-sync--process-account-data
-                           (neoment-json-get data 'account_data 'events))))
-    (neoment-sync--process-presence (neoment-json-get data 'presence 'events))
-    (neoment-notify-clear-candidates)
-    (when (alist-get 'next_batch data)
-      (setf (neoment-client-sync-token neoment--client) (alist-get 'next_batch data)))
+    ;; Report the skips even when a later error aborts the sync, so
+    ;; they are not lost behind the sync error.
+    (unwind-protect
+        (progn
+          (neoment-notify-clear-candidates)
+          (setq updated
+                (append (neoment-sync--process-invited (alist-get 'invite rooms))
+                        (neoment-sync--process-joined (alist-get 'join rooms))
+                        (neoment-sync--process-left (alist-get 'leave rooms) initial)
+                        (neoment-sync--process-account-data
+                         (neoment-json-get data 'account_data 'events))))
+          (neoment-sync--process-presence (neoment-json-get data 'presence 'events))
+          (neoment-notify-clear-candidates))
+      (when skipped
+        (neoment-notify--message
+         (format "Skipped %d event(s) that failed to process: %s"
+                 (length skipped) (car (last skipped)))
+         'warn)))
+    (let ((next (alist-get 'next_batch data)))
+      (when (stringp next)
+        (setf (neoment-client-sync-token neoment--client) next)))
     (delete-dups updated)))
 
 ;;;; The loop
@@ -288,6 +336,9 @@ Return the ids of the rooms that changed."
              :callback (lambda (result)
                          (neoment-sync--handle client generation result)))))))
 
+(defconst neoment-sync--retry-delay 1
+  "Seconds to wait before retrying after a sync error.")
+
 (defun neoment-sync--error (message)
   "Report the sync error MESSAGE and schedule a retry."
   (if (< neoment-sync--error-count 3)
@@ -295,7 +346,7 @@ Return the ids of the rooms that changed."
         (cl-incf neoment-sync--error-count)
         (neoment-notify--error (format "Error syncing: %s\nRetrying..." message)))
     (neoment-notify--error (format "Error syncing: %s" message)))
-  (neoment-sync--schedule 1))
+  (neoment-sync--schedule neoment-sync--retry-delay))
 
 (defun neoment-sync--handle (client generation result)
   "Handle the sync RESULT of CLIENT for the loop GENERATION."
@@ -306,20 +357,43 @@ Return the ids of the rooms that changed."
     (neoment-sync--set-status :kind 'stopped)
     (if (plist-get result :error)
         (neoment-sync--error (neoment-http-error-message (plist-get result :error)))
-      (let ((updated nil) (failure nil))
-        (condition-case err
-            (setq updated (neoment-sync-process (plist-get result :ok)))
-          (error (setq failure (error-message-string err))))
-        (if failure
-            (neoment-sync--error failure)
-          (setq neoment-sync--error-count 0)
-          (let ((count (1+ (or (plist-get neoment-sync--status :current-count) 0))))
-            (neoment-sync--set-status :last-sync (truncate (float-time))
-                                      :current-count count)
-            (when (zerop (% count neoment-sync-save-every))
-              (neoment-storage-save-session)))
-          (run-hook-with-args 'neoment-sync-after-functions updated)
-          (neoment-sync--schedule 0))))))
+      (let ((scheduled nil))
+        ;; A non-local exit, such as quitting the debugger that
+        ;; `debug-on-error' opened inside an event guard, skips the
+        ;; code below that schedules the next sync.  Schedule a retry
+        ;; then, so the loop never dies.  The token is left alone.
+        (unwind-protect
+            (let ((updated nil) (failure nil))
+              ;; Plain `condition-case', not `-unless-debug': the loop
+              ;; must never die from an error here.  The token still
+              ;; advances, so a response that always fails cannot
+              ;; stall the loop.
+              (condition-case err
+                  (setq updated (neoment-sync-process (plist-get result :ok)))
+                (error
+                 (let ((next (ignore-errors
+                               (alist-get 'next_batch (plist-get result :ok)))))
+                   (when (stringp next)
+                     (setf (neoment-client-sync-token neoment--client) next)))
+                 (setq failure (error-message-string err))))
+              (if failure
+                  (progn (neoment-sync--error failure)
+                         (setq scheduled t))
+                (setq neoment-sync--error-count 0)
+                (let ((count (1+ (or (plist-get neoment-sync--status :current-count) 0))))
+                  (neoment-sync--set-status :last-sync (truncate (float-time))
+                                            :current-count count)
+                  (when (zerop (% count neoment-sync-save-every))
+                    (neoment-storage-save-session)))
+                (run-hook-with-args 'neoment-sync-after-functions updated)
+                (neoment-sync--schedule 0)
+                (setq scheduled t)))
+          (when (and (not scheduled)
+                     neoment-sync--running
+                     (not neoment-sync--in-flight)
+                     (= generation neoment-sync--generation)
+                     (eq client neoment--client))
+            (neoment-sync--schedule neoment-sync--retry-delay)))))))
 
 ;;;###autoload
 (defun neoment-sync-start ()

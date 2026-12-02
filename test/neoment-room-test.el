@@ -981,6 +981,39 @@ That is its margin string, then its text without invisible characters."
     (should-not (seq-find (lambda (m) (string-search "carol" (neoment-message-content m)))
                           (hash-table-values (neoment-room-messages room))))))
 
+(ert-deftest neoment-room-history-skips-failing-event ()
+  (neoment-room-test
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    (let ((debug-on-error nil)
+          (handle (symbol-function 'neoment-events-handle)))
+      (cl-letf (((symbol-function 'neoment-events-handle)
+                 (lambda (room event &optional is-history)
+                   (if (equal (alist-get 'event_id event) "$bad")
+                       (error "Boom")
+                     (funcall handle room event is-history)))))
+        (neoment-test-with-http
+            (lambda (_)
+              `(:ok ((chunk ,(neoment-test-event
+                              "m.room.message" :id "$b" :ts 30
+                              :content '((msgtype . "m.text") (body . "b")))
+                            ,(neoment-test-event
+                              "m.room.message" :id "$bad" :ts 20
+                              :content '((msgtype . "m.text") (body . "bad")))
+                            ,(neoment-test-event
+                              "m.room.message" :id "$a" :ts 10
+                              :content '((msgtype . "m.text") (body . "a"))))
+                     (end . "e1"))))
+          (neoment-room-load-history "!r:s"))))
+    (should (neoment-room-get-message room "$a"))
+    (should (neoment-room-get-message room "$b"))
+    (should-not (neoment-room-get-message room "$bad"))
+    (let ((skips (seq-filter
+                  (lambda (m)
+                    (string-prefix-p "[Neoment] Skipped an event in !r:s" m))
+                  neoment-test--messages)))
+      (should (= 1 (length skips)))
+      (should (eq (neoment-test-message-level (car skips)) 'warn)))))
+
 (ert-deftest neoment-room-history-state-names-chunk-senders ()
   (neoment-room-test
     (setf (neoment-client-sync-token neoment--client) "s1")

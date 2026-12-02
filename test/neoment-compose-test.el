@@ -182,6 +182,10 @@
     (should (equal (neoment-compose-msgtype "image/png") "m.image"))
     (should (equal (neoment-compose-msgtype "video/mp4") "m.video"))
     (should (equal (neoment-compose-msgtype "audio/ogg") "m.audio"))
+    ;; A stale mimetype that is not a string gives m.file (issue #67).
+    (should (equal (neoment-compose-msgtype 3) "m.file"))
+    (should (equal (neoment-compose-msgtype :false) "m.file"))
+    (should (equal (neoment-compose-msgtype '(:a 1)) "m.file"))
     ;; Every payload serialises.
     (should (stringp (neoment-json-encode
                       (neoment-compose-message-content

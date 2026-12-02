@@ -248,6 +248,22 @@ instead of running."
       ""))
     (should (equal (neoment-room-topic (neoment-has-room "!r:s")) "Hello"))))
 
+;; Issue #67: a malformed attachment info does not fail the batch.
+(ert-deftest neoment-sync-malformed-attachment-info-continues ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-room-set-tracked (neoment-get-room "!r:s") t)
+    (neoment-sync-process
+     (neoment-sync-test-state-sync
+      ""
+      "{\"type\":\"m.room.message\",\"event_id\":\"$img\",\"sender\":\"@bob:s\",
+        \"origin_server_ts\":1000,\"content\":{\"msgtype\":\"m.image\",
+        \"body\":\"pic\",\"url\":\"mxc://s/i\",\"info\":\"x\"}},
+       {\"type\":\"m.room.message\",\"event_id\":\"$t1\",\"sender\":\"@bob:s\",
+        \"origin_server_ts\":2000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"hi\"}}"))
+    (let ((room (neoment-has-room "!r:s")))
+      (should (neoment-room-get-message room "$img"))
+      (should (neoment-room-get-message room "$t1")))))
+
 (defun neoment-sync-test-state-texts (room)
   "Return the contents of the state messages of ROOM."
   (mapcar #'neoment-message-content

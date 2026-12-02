@@ -1455,8 +1455,12 @@ unless SILENT."
             :attachment (and (neoment-events-mxc-p mxc)
                              (list :filename (plist-get attachment :filename)
                                    :url mxc
-                                   :mimetype (plist-get attachment :mimetype)
-                                   :size (plist-get attachment :size))))
+                                   ;; Saved messages may hold values from
+                                   ;; before attachment info was validated.
+                                   :mimetype (let ((m (plist-get attachment :mimetype)))
+                                               (and (stringp m) m))
+                                   :size (let ((n (plist-get attachment :size)))
+                                           (and (natnump n) n)))))
            (neoment-notify--message
             (format "Message forwarded to %s" (neoment-room-display-name target)))
            (neoment-room-open target)))))))

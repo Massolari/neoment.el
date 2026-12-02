@@ -45,6 +45,14 @@
   "Follow KEYS into EVENT."
   (apply #'neoment-json-get event keys))
 
+(defun neoment-events--positive-int (value)
+  "Return VALUE when it is a positive integer, else nil."
+  (and (natnump value) (> value 0) value))
+
+(defun neoment-events--natnum (value)
+  "Return VALUE when it is a non-negative integer, else nil."
+  (and (natnump value) value))
+
 (defconst neoment-events--mxc-regexp
   (concat "\\`mxc://"
           ;; Server name per the Matrix spec: a DNS name or IPv4
@@ -364,8 +372,8 @@ not an object has no thumbnail.  `info.thumbnail_info' is optional: its
         (list :type 'image :filename "thumbnail"
               :url (neoment-events-mxc-to-url mxc)
               :mxc-url mxc
-              :height (and (natnump h) (> h 0) h)
-              :width (and (natnump w) (> w 0) w)
+              :height (neoment-events--positive-int h)
+              :width (neoment-events--positive-int w)
               :mimetype (and (stringp mimetype) mimetype))))))
 
 (defun neoment-events--geo-url (geo)
@@ -380,30 +388,41 @@ ignored; anything else, including a non-string GEO, gives nil."
                (match-string 1 geo) (match-string 2 geo))))
 
 (defun neoment-events--attachment (content type)
-  "Return the attachment plist of TYPE for the message CONTENT."
-  (let ((info (alist-get 'info content)))
-    (if (eq type 'location)
-        (list :type 'location
-              :url (neoment-events--geo-url (alist-get 'geo_uri content))
-              :thumbnail (neoment-events--thumbnail content))
-      (let* ((mxc (alist-get 'url content))
-             (url (neoment-events-mxc-to-url mxc))
-             (attachment (list :type type
-                               :mimetype (alist-get 'mimetype info)
-                               :mxc-url (and url mxc)
-                               :url url
-                               :filename (alist-get 'filename content))))
-        (pcase type
-          ('image (append attachment (list :height (alist-get 'h info)
-                                           :width (alist-get 'w info))))
-          ('file (append attachment (list :size (alist-get 'size info))))
-          ('audio (append attachment (list :size (alist-get 'size info)
-                                           :duration (alist-get 'duration info))))
-          ('video (append attachment
-                          (list :size (alist-get 'size info)
-                                :duration (alist-get 'duration info)
-                                :thumbnail (neoment-events--thumbnail content))))
-          (_ attachment))))))
+  "Return the attachment plist of TYPE for the message CONTENT.
+`info' is read only when it is an object.  Its `w' and `h' are kept only
+when they are positive integers, `size' and `duration' only when they
+are non-negative integers, and `mimetype' only when it is a string; any
+other value, or an `info' that is not an object, gives nil."
+  (if (eq type 'location)
+      (list :type 'location
+            :url (neoment-events--geo-url (alist-get 'geo_uri content))
+            :thumbnail (neoment-events--thumbnail content))
+    (let* ((mxc (alist-get 'url content))
+           (url (neoment-events-mxc-to-url mxc))
+           (mimetype (neoment-events--string
+                      (neoment-events--get content 'info 'mimetype)))
+           (width (neoment-events--positive-int
+                   (neoment-events--get content 'info 'w)))
+           (height (neoment-events--positive-int
+                    (neoment-events--get content 'info 'h)))
+           (size (neoment-events--natnum
+                  (neoment-events--get content 'info 'size)))
+           (duration (neoment-events--natnum
+                      (neoment-events--get content 'info 'duration)))
+           (attachment (list :type type
+                             :mimetype mimetype
+                             :mxc-url (and url mxc)
+                             :url url
+                             :filename (alist-get 'filename content))))
+      (pcase type
+        ('image (append attachment (list :height height :width width)))
+        ('file (append attachment (list :size size)))
+        ('audio (append attachment (list :size size :duration duration)))
+        ('video (append attachment
+                        (list :size size
+                              :duration duration
+                              :thumbnail (neoment-events--thumbnail content))))
+        (_ attachment)))))
 
 (defun neoment-events--content-attachment (content type)
   "Return the attachment of TYPE described by CONTENT, or nil.
@@ -419,6 +438,10 @@ unusable one."
 (defun neoment-events--redacted-p (event)
   "Return non-nil when EVENT arrived redacted (`unsigned.redacted_because')."
   (and (neoment-events--get event 'unsigned 'redacted_because) t))
+
+(defun neoment-events--string (value)
+  "Return VALUE when it is a string, else nil."
+  (and (stringp value) value))
 
 (defun neoment-events--non-empty-string (value)
   "Return VALUE when it is a non-empty string, else nil."

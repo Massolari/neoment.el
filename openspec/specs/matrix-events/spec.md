@@ -425,7 +425,7 @@ The text shown for a redacted message SHALL follow one rule, whether the redacti
 - **THEN** `reactions` of `$last` still lists `$r` once
 
 ### Requirement: Room tracking
-A room SHALL be tracked while its buffer is open. An untracked room keeps only its last non-state message and drops events. Opening a buffer SHALL start tracking, clear messages and reload history. Closing it SHALL stop tracking, keep only the last message, and clear `events`, `pending_events` and `prev_batch`. The kept message SHALL stay stored under its effective id, so relations that target it still apply after the buffer is closed.
+A room SHALL be tracked while its room buffer or a thread buffer of it is open. An untracked room keeps only its last non-state message and drops events. Opening a buffer SHALL start tracking, clear messages and reload history. Closing the last such buffer SHALL stop tracking, keep only the last message, and clear `events`, `pending_events` and `prev_batch`. The kept message SHALL stay stored under its effective id, so relations that target it still apply after the buffer is closed.
 
 #### Scenario: Untracked room receives messages
 - **WHEN** an untracked room receives 3 messages in one sync
@@ -434,6 +434,10 @@ A room SHALL be tracked while its buffer is open. An untracked room keeps only i
 #### Scenario: Closing a buffer keeps an edited message under its original id
 - **WHEN** the last message `$o` was edited by `$oe` and the room buffer is closed
 - **THEN** the only kept message is stored under `$o`, and a later reaction to `$o` is applied to it instead of going pending
+
+#### Scenario: An open thread buffer keeps the room tracked
+- **WHEN** the room buffer is closed while a thread buffer of the same room is still open
+- **THEN** the room stays tracked and keeps its messages and raw events until that thread buffer is closed too
 
 ### Requirement: Untracked rooms keep no pending events
 An untracked room SHALL never add to `pending_events`. An edit, reaction or redaction whose target is neither the kept last message nor its applied edit SHALL be dropped, and the room SHALL NOT be marked as changed. Its target cannot arrive until the buffer is opened, and opening the buffer reloads history, which delivers the relation again. Relations that target the kept message SHALL still apply.

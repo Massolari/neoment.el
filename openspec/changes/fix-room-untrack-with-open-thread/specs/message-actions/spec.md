@@ -11,4 +11,4 @@
 
 #### Scenario: Quit with a thread buffer open
 - **WHEN** the user presses `q` in a room buffer while a thread buffer of that room is open
-- **THEN** the room buffer is killed and the room stays tracked
+- **THEN** the room buffer is killed, the room stays tracked, and the room list no longer shows the room under Buffers

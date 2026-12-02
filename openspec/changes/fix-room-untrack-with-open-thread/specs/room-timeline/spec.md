@@ -11,7 +11,7 @@ Opening a room buffer SHALL start tracking the room, load the first history page
 
 #### Scenario: Kill room buffer while its thread buffer is open
 - **WHEN** a room buffer and a thread buffer of the same room are open, and the user kills the room buffer
-- **THEN** the room stays tracked, keeps its messages and raw events, and the thread buffer still shows the thread root and its replies
+- **THEN** the room stays tracked, keeps its messages and raw events, the thread buffer still shows the thread root and its replies, and the room list no longer shows the room under Buffers
 
 #### Scenario: Kill the last thread buffer after the room buffer
 - **WHEN** the room buffer was killed while a thread buffer of the same room stayed open, and the user then kills that thread buffer

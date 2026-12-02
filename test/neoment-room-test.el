@@ -1319,5 +1319,28 @@ That is its margin string, then its text without invisible characters."
       (should-not (neoment-room-is-tracked room))
       (should (equal (hash-table-keys (neoment-room-messages room)) '("$n"))))))
 
+;; Killing the room buffer refreshes the room list (its "Buffers"
+;; section lists open room buffers) even when a thread buffer keeps the
+;; room tracked.
+(ert-deftest neoment-room-kill-main-with-thread-refreshes-rooms ()
+  (neoment-room-test
+    (let ((buffers (neoment-room-test--open-room-and-thread room))
+          (timers nil)
+          (refreshes 0))
+      (cl-letf (((symbol-function 'run-at-time)
+                 (lambda (_time _repeat function &rest args)
+                   (push (cons function args) timers)))
+                ((symbol-function 'neoment-rooms-refresh)
+                 (lambda () (cl-incf refreshes))))
+        (unwind-protect
+            (progn
+              (kill-buffer (car buffers))
+              (should (neoment-room-is-tracked room))
+              (dolist (timer timers)
+                (apply (car timer) (cdr timer)))
+              (should (= refreshes 1)))
+          (kill-buffer (car buffers))
+          (kill-buffer (cdr buffers)))))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

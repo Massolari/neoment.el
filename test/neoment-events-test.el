@@ -4262,5 +4262,155 @@ The room also saw the older message `$old' while it was tracked."
         (should (neoment-message-was-redacted quote))
         (should (member "!r:s" changed))))))
 
+;;;; Custom reaction shortcodes
+
+(defun neoment-events-test-custom-reaction (id target key ts &rest fields)
+  "Return a reaction ID with KEY to TARGET at TS and the extra content FIELDS.
+FIELDS is an alist of content fields such as ((shortcode . \":party:\"))."
+  (neoment-test-event "m.reaction" :id id :ts ts :sender "@bob:s"
+                      :content `((m.relates_to . ((rel_type . "m.annotation")
+                                                  (event_id . ,target)
+                                                  (key . ,key)))
+                                 ,@(car fields))))
+
+(defmacro neoment-events-test-with-message (&rest body)
+  "Run BODY in a tracked `room' holding the message `$m', bound to `m'."
+  (declare (indent 0))
+  `(neoment-events-test
+     (neoment-events-handle-multiple
+      room (list (neoment-events-test-text "hi" :id "$m" :ts 1)))
+     (let ((m (neoment-room-get-message room "$m")))
+       ,@body)))
+
+(ert-deftest neoment-events-reaction-shortcode-recorded ()
+  (neoment-events-test-with-message
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-custom-reaction
+                 "$r" "$m" "mxc://s/a" 2 '((shortcode . ":party:")))))
+    (should (equal (neoment-message-reaction-shortcodes m)
+                   '(("mxc://s/a" . ":party:"))))))
+
+(ert-deftest neoment-events-reaction-shortcode-prefixed-fallback ()
+  (neoment-events-test-with-message
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-custom-reaction
+                 "$r" "$m" "mxc://s/a" 2
+                 '((com.beeper.reaction.shortcode . " party ")))))
+    (should (equal (neoment-message-reaction-shortcodes m)
+                   '(("mxc://s/a" . "party"))))))
+
+(ert-deftest neoment-events-reaction-shortcode-first-wins ()
+  (neoment-events-test-with-message
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-custom-reaction
+                 "$r1" "$m" "mxc://s/a" 2 '((shortcode . ":party:")))
+                (neoment-events-test-custom-reaction
+                 "$r2" "$m" "mxc://s/a" 3 '((shortcode . ":fiesta:")))))
+    (should (equal (neoment-message-reaction-shortcodes m)
+                   '(("mxc://s/a" . ":party:"))))
+    (should (equal (mapcar #'car (cdr (assoc "mxc://s/a" (neoment-message-reactions m))))
+                   '("$r1" "$r2")))))
+
+(ert-deftest neoment-events-reaction-shortcode-filled-later ()
+  (neoment-events-test-with-message
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-custom-reaction "$r1" "$m" "mxc://s/a" 2)
+                (neoment-events-test-custom-reaction
+                 "$r2" "$m" "mxc://s/a" 3 '((shortcode . ":party:")))))
+    (should (equal (neoment-message-reaction-shortcodes m)
+                   '(("mxc://s/a" . ":party:"))))))
+
+(ert-deftest neoment-events-reaction-shortcode-invalid-ignored ()
+  (dolist (bad '("a\nb" "  " 42))
+    (neoment-events-test-with-message
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-custom-reaction
+                   "$r" "$m" "mxc://s/a" 2 `((shortcode . ,bad)))))
+      (should-not (neoment-message-reaction-shortcodes m))
+      (should (assoc "mxc://s/a" (neoment-message-reactions m))))))
+
+(ert-deftest neoment-events-reaction-shortcode-not-for-emoji ()
+  (neoment-events-test-with-message
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-custom-reaction
+                 "$r" "$m" "👍" 2 '((shortcode . ":thumbsup:")))))
+    (should-not (neoment-message-reaction-shortcodes m))
+    (should (assoc "👍" (neoment-message-reactions m)))))
+
+(ert-deftest neoment-events-reaction-shortcode-dropped-with-last-reaction ()
+  (neoment-events-test-with-message
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-custom-reaction
+                 "$r" "$m" "mxc://s/a" 2 '((shortcode . ":party:")))))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-redaction "$x" "$r" 3)))
+    (should-not (assoc "mxc://s/a" (neoment-message-reactions m)))
+    (should-not (neoment-message-reaction-shortcodes m))))
+
+(ert-deftest neoment-events-reaction-shortcode-kept-while-key-remains ()
+  (neoment-events-test-with-message
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-custom-reaction
+                 "$r1" "$m" "mxc://s/a" 2 '((shortcode . ":party:")))
+                (neoment-events-test-custom-reaction "$r2" "$m" "mxc://s/a" 3)))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-redaction "$x" "$r1" 4)))
+    (should (equal (neoment-message-reaction-shortcodes m)
+                   '(("mxc://s/a" . ":party:"))))))
+
+(ert-deftest neoment-events-untracked-reaction-shortcode-dropped ()
+  (neoment-events-test-untracked
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-custom-reaction
+                 "$r" "$last" "mxc://s/a" 10 '((shortcode . ":party:")))))
+    (let ((m (neoment-room-get-message room "$last")))
+      (should (equal (neoment-message-reaction-shortcodes m)
+                     '(("mxc://s/a" . ":party:"))))
+      (neoment-events-handle room (neoment-events-test-redaction "$x" "$r" 11))
+      (should-not (neoment-message-reactions m))
+      (should-not (neoment-message-reaction-shortcodes m)))))
+
+(ert-deftest neoment-storage-cache-reaction-shortcode-round-trip ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-test-with-http (lambda (_) 'pending)
+      (let ((room (neoment-get-room "!r:s")))
+        (puthash "@me:s" t (neoment-room-members room))
+        (neoment-events-handle-multiple
+         room (list (neoment-events-test-text "hi" :id "$m" :ts 1)
+                    (neoment-events-test-custom-reaction
+                     "$r" "$m" "mxc://s/a" 2 '((shortcode . ":party:")))))
+        (neoment-events-test-cache-round-trip)
+        (let ((back (neoment-room-last-message (neoment-has-room "!r:s"))))
+          (should (equal (neoment-message-reactions back)
+                         '(("mxc://s/a" ("$r" . "@bob:s")))))
+          (should (equal (neoment-message-reaction-shortcodes back)
+                         '(("mxc://s/a" . ":party:")))))))))
+
+(ert-deftest neoment-storage-cache-without-reaction-shortcodes ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-test-with-http (lambda (_) 'pending)
+      (let ((room (neoment-get-room "!r:s")))
+        (puthash "@me:s" t (neoment-room-members room))
+        (neoment-events-handle-multiple
+         room (list (neoment-events-test-text "hi" :id "$m" :ts 1)
+                    (neoment-events-test-custom-reaction
+                     "$r" "$m" "mxc://s/a" 2 '((shortcode . ":party:")))))
+        (let* ((data (neoment-json-decode
+                      (neoment-json-encode (neoment-storage-cache-json))))
+               (saved (cdr (assq '!r:s (alist-get 'rooms data)))))
+          ;; Drop the field, as in a cache written by an older version.
+          (dolist (entry (alist-get 'messages saved))
+            (setcdr entry (assq-delete-all 'reaction_shortcodes (cdr entry))))
+          (should-not (seq-some (lambda (entry) (assq 'reaction_shortcodes (cdr entry)))
+                                (alist-get 'messages saved)))
+          (neoment-test-new-client)
+          (neoment-storage-load-cache-json data)
+          (let ((back (neoment-room-last-message (neoment-has-room "!r:s"))))
+            (should (equal (neoment-message-reactions back)
+                           '(("mxc://s/a" ("$r" . "@bob:s")))))
+            (should-not (neoment-message-reaction-shortcodes back))))))))
+
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

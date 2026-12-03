@@ -176,6 +176,73 @@ content character and the next `forward-char' moves it."
       (should (equal (plist-get req :json)
                      '((m.relates_to . ((rel_type . "m.annotation") (event_id . "$a") (key . "lol")))))))))
 
+(defun neoment-actions-test-press-ret ()
+  "Run the command RET is bound to at point.  Return the compose calls."
+  (let ((opened nil))
+    (cl-letf (((symbol-function 'neoment-compose-open)
+               (lambda (&rest args) (push args opened))))
+      (call-interactively (key-binding (kbd "RET"))))
+    opened))
+
+(ert-deftest neoment-actions-toggle-reaction-at-point ()
+  (neoment-actions-test
+    (neoment-actions-test-msg "$a" "@alice:s" "hello" 0
+                              :reactions '(("👍" ("$re" . "@me:s"))
+                                           ("mxc://s/a" ("$rc" . "@bob:s")))
+                              :reaction-shortcodes '(("mxc://s/a" . ":party:")))
+    (neoment-actions-test-render)
+    ;; Join a custom reaction.
+    (goto-char (point-min))
+    (search-forward ":party:")
+    (backward-char 2)
+    (should (eq (key-binding (kbd "RET")) #'neoment-room-toggle-reaction-at-point))
+    (should (eq (key-binding [mouse-1]) #'neoment-room-toggle-reaction-at-point))
+    (should-not (neoment-actions-test-press-ret))
+    (let ((req (car (last neoment-test--requests))))
+      (should (string-match-p "/send/m.reaction/" (plist-get req :url)))
+      (should (equal (plist-get req :json)
+                     '((m.relates_to . ((rel_type . "m.annotation") (event_id . "$a")
+                                        (key . "mxc://s/a")))
+                       (shortcode . ":party:")
+                       (com.beeper.reaction.shortcode . ":party:")))))
+    ;; Leave a reaction: RET on the count part of the 👍 bubble too.
+    (goto-char (point-min))
+    (search-forward "👍")
+    (backward-char 1)
+    (should-not (neoment-actions-test-press-ret))
+    (let ((req (car (last neoment-test--requests))))
+      (should (eq (plist-get req :method) 'put))
+      (should (string-match-p "/redact/%24re/neoment-el-" (plist-get req :url))))
+    ;; RET off a bubble opens the compose buffer as before.
+    (let ((count (length neoment-test--requests)))
+      (neoment-actions-test-goto "hello")
+      (should (eq (key-binding (kbd "RET")) #'neoment-room-compose))
+      (should (equal (neoment-actions-test-press-ret) '(("!r:s" :thread-root-id nil))))
+      (should (= (length neoment-test--requests) count)))))
+
+(ert-deftest neoment-actions-reaction-shortcode-sent ()
+  (neoment-actions-test
+    (let ((m (neoment-actions-test-msg "$a" "@alice:s" "hello" 0
+                                       :reaction-shortcodes '(("mxc://s/a" . ":party:")
+                                                              ("mxc://s/b" . "x")))))
+      (neoment-actions-test-render)
+      ;; An emoji carries no shortcode.
+      (neoment-room-react m "👍")
+      (should (equal (plist-get (car (last neoment-test--requests)) :json)
+                     '((m.relates_to . ((rel_type . "m.annotation") (event_id . "$a")
+                                        (key . "👍"))))))
+      ;; Nor does an mxc key without a recorded shortcode.
+      (neoment-room-react m "mxc://s/c")
+      (should (equal (plist-get (car (last neoment-test--requests)) :json)
+                     '((m.relates_to . ((rel_type . "m.annotation") (event_id . "$a")
+                                        (key . "mxc://s/c"))))))
+      (neoment-room-react m "mxc://s/a")
+      (should (equal (plist-get (car (last neoment-test--requests)) :json)
+                     '((m.relates_to . ((rel_type . "m.annotation") (event_id . "$a")
+                                        (key . "mxc://s/a")))
+                       (shortcode . ":party:")
+                       (com.beeper.reaction.shortcode . ":party:")))))))
+
 (ert-deftest neoment-actions-emoji-table ()
   (let ((neoment-emoji--table nil))
     (let ((table (neoment-emoji-list)))

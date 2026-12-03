@@ -85,7 +85,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 
 | Key | Command |
 | --- | --- |
-| `RET` | `neoment-room-compose` |
+| `RET` | `neoment-room-compose`; on a reaction bubble, `neoment-room-toggle-reaction-at-point` (add or remove your reaction with that key, also with `mouse-1`) |
 | `r` | `neoment-room-reply` |
 | `e` | `neoment-room-edit` |
 | `t` | `neoment-room-open-thread` |
@@ -98,7 +98,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `V` | `neoment-room-show-event` |
 | `P` | `neoment-room-load-previous` |
 | `L` | `neoment-room-leave` |
-| `o` / `s` | `neoment-room-open-attachment` (open the link, attachment or emoticon at point; on a spoiler, show its content) / `neoment-room-save-attachment` |
+| `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content) / `neoment-room-save-attachment` |
 | `u` / `U` | `neoment-room-upload` / `neoment-room-upload-clipboard-image` |
 | `z` | `neoment-room-toggle-image-zoom` (on a message header line) |
 | `O` | `neoment-player-menu` |
@@ -111,6 +111,15 @@ Resting the cursor for half a second on a reaction or an emoticon shows a popup 
 (and who reacted). The popup uses `posframe` in GUI frames and the echo area otherwise. On a
 link, the echo area shows the link's URL, in GUI and terminal frames. Spoilers show nothing
 until you press `o`. Mouse hover still shows the URL as a tooltip.
+
+A custom emoji reaction (an `mxc://` key) never shows its URL. Its bubble reads its shortcode,
+such as `:party:` (cut to 24 characters), or the image icon when the sender gave none. In GUI
+frames, the emoji image is drawn over that label, one line tall, once it is downloaded; the label
+stays in the buffer, so search and the keys above keep working, and it shows again when the
+image cannot be downloaded or displayed. `neoment-reaction-images` set to `nil` keeps the
+labels. Its popup is titled with the shortcode (or `Custom emoji`) and plays animated images,
+and `o` opens the image from a file named after the shortcode. `RET` on a bubble joins someone else's custom
+reaction, sending the same shortcode.
 
 ### Audio player (`*neoment-player*`)
 
@@ -192,6 +201,7 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-player-speed-step` | `0.25` | Speed change of the player's faster/slower commands |
 | `neoment-player-mpv-arguments` | `nil` | Extra `mpv` arguments, e.g. `("--volume=70")` |
 | `neoment-player-forward-keys` | `t` | Forward keys typed in the player buffer to `mpv` |
+| `neoment-reaction-images` | `t` | Show custom emoji reaction images in GUI frames (`nil` shows their shortcodes) |
 | `neoment-room-hide-markup` | `t` | Hide markdown markers and link URLs in room buffers (`nil` shows them dimmed) |
 | `neoment-rooms-display-last-message` | `message` | `no`, `message`, `sender_message`, `sender_message_inline` |
 | `neoment-rooms-room-title-format` | `room_space` | `space_room`, `room` or `room_space` |

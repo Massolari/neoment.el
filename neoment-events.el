@@ -946,10 +946,38 @@ whose list becomes empty is dropped; the other keys keep their order."
                   (let ((remaining (seq-remove (lambda (r) (equal (car r) reaction-id))
                                                (cdr pair))))
                     (setq removed t)
+                    (unless remaining
+                      (setf (neoment-message-reaction-shortcodes message)
+                            (assoc-delete-all (car pair)
+                                              (neoment-message-reaction-shortcodes message))))
                     (and remaining (cons (car pair) remaining)))
                 pair))
             (neoment-message-reactions message))))
     removed))
+
+(defun neoment-events--reaction-shortcode (content)
+  "Return the valid shortcode of the reaction CONTENT, or nil.
+It is `shortcode', else `com.beeper.reaction.shortcode', trimmed.  A
+value that is not a string, is empty or holds a control character is
+ignored."
+  (seq-some (lambda (field)
+              (let ((value (alist-get field content)))
+                (when (stringp value)
+                  (setq value (string-trim value))
+                  (and (not (string-empty-p value))
+                       (not (string-match-p "[[:cntrl:]]" value))
+                       value))))
+            '(shortcode com.beeper.reaction.shortcode)))
+
+(defun neoment-events--record-shortcode (message key content)
+  "Record on MESSAGE the shortcode of the reaction CONTENT under KEY.
+Only mxc keys get one, and the first shortcode recorded for a key wins."
+  (when-let* (((neoment-events-mxc-p key))
+              ((not (assoc key (neoment-message-reaction-shortcodes message))))
+              (shortcode (neoment-events--reaction-shortcode content)))
+    (setf (neoment-message-reaction-shortcodes message)
+          (append (neoment-message-reaction-shortcodes message)
+                  (list (cons key shortcode))))))
 
 (defun neoment-events--handle-redaction (room event)
   "Handle the redaction EVENT of ROOM.  Return non-nil when it changed.
@@ -1273,6 +1301,7 @@ when the room changed in a way that needs a re-render."
                                            pair))
                                        reactions)
                              (append reactions (list (list key entry)))))
+                     (neoment-events--record-shortcode message key content)
                      t))))))))
         ("m.typing"
          (setf (neoment-room-typing room) (alist-get 'user_ids content))

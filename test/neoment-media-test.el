@@ -783,6 +783,25 @@ Downloads write \"data\" to the requested output file."
           (should (equal (plist-get (cadr (car got)) :mimetype) "image/png"))
           (kill-buffer buffer))))))
 
+(ert-deftest neoment-media-open-custom-reaction ()
+  (neoment-media-test
+    (save-window-excursion
+      (let* ((got nil)
+             (neoment-on-open-attachment-function (lambda (path att) (push (list path att) got))))
+        (dolist (case '((((":party:" . "mxc://s/a")) . "party.png")
+                        (nil . "mxc___s_a.png")))
+          (let ((buffer (neoment-media-test-buffer
+                         (neoment-message--create
+                          :id "$c" :sender "@a:s" :content "hi" :timestamp 1000
+                          :reactions '(("mxc://s/a" ("$r" . "@b:s")))
+                          :reaction-shortcodes (mapcar (lambda (p) (cons (cdr p) (car p)))
+                                                       (car case))))))
+            (goto-char (next-single-property-change (point-min) 'neoment-reaction-image))
+            (neoment-room-open-attachment)
+            (should (equal (file-name-nondirectory (car (car got))) (cdr case)))
+            (should (eq (plist-get (cadr (car got)) :origin) 'reaction))
+            (kill-buffer buffer)))))))
+
 (ert-deftest neoment-media-open-links ()
   (neoment-media-test
     (save-window-excursion
@@ -976,6 +995,216 @@ Downloads write \"data\" to the requested output file."
               (should (= (file-attribute-size (file-attributes file)) 4)))))
       (delete-file file))))
 
+;;;; Custom reaction images
+
+(defconst neoment-media-test-png
+  (base64-decode-string
+   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+  "A 1x1 PNG.")
+
+(ert-deftest neoment-media-reaction-image-sizing ()
+  (neoment-test-with-temp-dir
+    (let ((png (expand-file-name "image-png" user-emacs-directory))
+          (text (expand-file-name "image-text" user-emacs-directory)))
+      (let ((coding-system-for-write 'binary))
+        (with-temp-file png (set-buffer-multibyte nil) (insert neoment-media-test-png))
+        (with-temp-file text (insert "not an image")))
+      (with-temp-buffer
+        (cl-letf (((symbol-function 'image-type-available-p) (lambda (type) (eq type 'png))))
+          (let ((image (neoment-media--reaction-image png "mxc://s/a" (selected-window))))
+            (should (eq (car image) 'image))
+            (should (= (plist-get (cdr image) :height) (frame-char-height)))
+            (should (= (plist-get (cdr image) :max-width) (* 4 (frame-char-width))))
+            (should (eq (plist-get (cdr image) :ascent) 'center))
+            ;; Re-renders reuse the same image.
+            (should (eq (neoment-media--reaction-image png "mxc://s/a" (selected-window))
+                        image))
+            ;; A new char height sizes it again.
+            (cl-letf (((symbol-function 'frame-char-height) (lambda (&rest _) 99)))
+              (let ((big (neoment-media--reaction-image png "mxc://s/a" (selected-window))))
+                (should-not (eq big image))
+                (should (= (plist-get (cdr big) :height) 99)))))
+          ;; A file Emacs cannot show gives no image.
+          (should-not (neoment-media--reaction-image text "mxc://s/b" (selected-window))))
+        ;; Nor does a known type without support (e.g. WebP).
+        (cl-letf (((symbol-function 'image-type-available-p) #'ignore))
+          (should-not (neoment-media--reaction-image png "mxc://s/c" (selected-window))))))))
+
+(defvar neoment-media-test--reaction-requests nil
+  "Pending (MXC . CALLBACK) reaction image requests, newest first.")
+
+(defvar neoment-media-test--echoed nil
+  "Texts sent to `message' during `neoment-media-test-reactions'.")
+
+(defmacro neoment-media-test-reactions (mode &rest body)
+  "Run BODY with stubbed reaction image downloads.
+With MODE `hit', every request answers at once with a cached file; with
+`pending', requests wait in `neoment-media-test--reaction-requests'.
+Messages go to `neoment-media-test--echoed'."
+  (declare (indent 1))
+  `(let ((neoment-media-test--reaction-requests nil)
+         (neoment-media-test--echoed nil))
+     (cl-letf (((symbol-function 'neoment-media-image-file)
+                (lambda (mxc callback)
+                  (push (cons mxc callback) neoment-media-test--reaction-requests)
+                  (when (eq ,mode 'hit)
+                    (funcall callback (list :ok "/cache/image-x")))))
+               ((symbol-function 'image-type-from-file-header) (lambda (_) 'png))
+               ((symbol-function 'image-type-available-p) (lambda (_) t))
+               ((symbol-function 'message)
+                (lambda (fmt &rest args)
+                  (push (apply #'format fmt args) neoment-media-test--echoed))))
+       ,@body)))
+
+(defun neoment-media-test-reaction-messages ()
+  "Add `$a' and return `$b', both with the custom reaction mxc://s/a.
+`$a' also has a 👍, and `$b' has two reactions."
+  (puthash "$a" (neoment-message--create
+                 :id "$a" :sender "@a:s" :content "first" :timestamp 1000
+                 :reactions '(("mxc://s/a" ("$r1" . "@b:s")) ("👍" ("$r2" . "@b:s")))
+                 :reaction-shortcodes '(("mxc://s/a" . "party")))
+           (neoment-room-messages (neoment-get-room "!r:s")))
+  (neoment-message--create
+   :id "$b" :sender "@b:s" :content "second" :timestamp 2000
+   :reactions '(("mxc://s/a" ("$r3" . "@a:s") ("$r4" . "@c:s")))
+   :reaction-shortcodes '(("mxc://s/a" . "party"))))
+
+(defun neoment-media-test-label-displays ()
+  "Return the display property of each `:party:' label in the buffer."
+  (let ((displays nil))
+    (save-excursion
+      (goto-char (point-min))
+      (while (search-forward ":party:" nil t)
+        (let ((start (match-beginning 0)))
+          (should (equal (get-text-property start 'neoment-reaction-image) "mxc://s/a"))
+          (should (eq (get-text-property start 'display)
+                      (get-text-property (1- (point)) 'display)))
+          (push (get-text-property start 'display) displays))))
+    (nreverse displays)))
+
+(ert-deftest neoment-media-reaction-images-from-cache ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (neoment-media-test-reactions 'hit
+          (let ((buffer (neoment-media-test-buffer (neoment-media-test-reaction-messages))))
+            (unwind-protect
+                (progn
+                  ;; One request for the key, however many bubbles use it.
+                  (should (equal (mapcar #'car neoment-media-test--reaction-requests)
+                                 '("mxc://s/a")))
+                  (let ((displays (neoment-media-test-label-displays)))
+                    (should (= (length displays) 2))
+                    (should (eq (car (car displays)) 'image))
+                    (should (eq (car displays) (cadr displays))))
+                  ;; Not on the count, nor on other bubbles.
+                  (goto-char (point-min))
+                  (search-forward ":party: 2")
+                  (should-not (get-text-property (- (point) 2) 'display))
+                  (should-not (get-text-property (- (point) 1) 'display))
+                  (goto-char (point-min))
+                  (search-forward "👍")
+                  (should-not (get-text-property (match-beginning 0) 'display))
+                  ;; The label stays in the text, so search finds it.
+                  (goto-char (point-min))
+                  (should (search-forward "party" nil t))
+                  (should-not neoment-media-test--echoed))
+              (kill-buffer buffer))))))))
+
+(ert-deftest neoment-media-reaction-images-arrive-later ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (neoment-media-test-reactions 'pending
+          (let ((buffer (neoment-media-test-buffer (neoment-media-test-reaction-messages))))
+            (unwind-protect
+                (progn
+                  (should (= (length neoment-media-test--reaction-requests) 1))
+                  (should-not (seq-some #'identity (neoment-media-test-label-displays)))
+                  (goto-char (point-min))
+                  (search-forward "second")
+                  (let ((pt (point))
+                        (start (window-start))
+                        (modified (buffer-modified-p))
+                        (text (buffer-substring-no-properties (point-min) (point-max))))
+                    (funcall (cdr (car neoment-media-test--reaction-requests))
+                             (list :ok "/cache/image-x"))
+                    (should (seq-every-p #'identity (neoment-media-test-label-displays)))
+                    (should (= (point) pt))
+                    (should (= (window-start) start))
+                    (should (eq (buffer-modified-p) modified))
+                    (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                                   text))))
+              (kill-buffer buffer))))))))
+
+(ert-deftest neoment-media-reaction-images-stale-callback ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (neoment-media-test-reactions 'pending
+          (let ((buffer (neoment-media-test-buffer (neoment-media-test-reaction-messages))))
+            (unwind-protect
+                (progn
+                  (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
+                    (neoment-room-render-buffer))
+                  (should (= (length neoment-media-test--reaction-requests) 2))
+                  ;; The first render's download finishes late: nothing changes.
+                  (funcall (cdr (cadr neoment-media-test--reaction-requests))
+                           (list :ok "/cache/image-x"))
+                  (should-not (seq-some #'identity (neoment-media-test-label-displays)))
+                  ;; The current render's request shows the image.
+                  (funcall (cdr (car neoment-media-test--reaction-requests))
+                           (list :ok "/cache/image-x"))
+                  (should (seq-every-p #'identity (neoment-media-test-label-displays))))
+              (kill-buffer buffer))))))))
+
+(ert-deftest neoment-media-reaction-images-fallbacks ()
+  (neoment-media-test
+    (save-window-excursion
+      ;; Download fails: the label stays and nothing is echoed.
+      (neoment-media-test-gui
+        (neoment-media-test-reactions 'pending
+          (let ((buffer (neoment-media-test-buffer (neoment-media-test-reaction-messages))))
+            (funcall (cdr (car neoment-media-test--reaction-requests))
+                     (list :error '(:status 404)))
+            (should (equal (neoment-media-test-label-displays) '(nil nil)))
+            (should-not neoment-media-test--echoed)
+            (kill-buffer buffer))))
+      ;; The request itself signals: still quiet.
+      (neoment-media-test-gui
+        (neoment-media-test-reactions 'hit
+          (cl-letf (((symbol-function 'neoment-media-image-file)
+                     (lambda (&rest _) (error "No client"))))
+            (let ((buffer (neoment-media-test-buffer (neoment-media-test-reaction-messages))))
+              (should (equal (neoment-media-test-label-displays) '(nil nil)))
+              (should-not neoment-media-test--echoed)
+              (kill-buffer buffer)))))
+      ;; Unsupported format, or an image that cannot be created.
+      (dolist (stub (list (cons 'image-type-available-p #'ignore)
+                          (cons 'create-image (lambda (&rest _) (error "Bad image")))))
+        (neoment-media-test-gui
+          (neoment-media-test-reactions 'hit
+            (cl-letf (((symbol-function (car stub)) (cdr stub)))
+              (let ((buffer (neoment-media-test-buffer (neoment-media-test-reaction-messages))))
+                (should (equal (neoment-media-test-label-displays) '(nil nil)))
+                (should-not neoment-media-test--echoed)
+                (kill-buffer buffer))))))
+      ;; Terminal frame: no request.
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) nil)))
+        (neoment-media-test-reactions 'hit
+          (let ((buffer (neoment-media-test-buffer (neoment-media-test-reaction-messages))))
+            (should-not neoment-media-test--reaction-requests)
+            (should (equal (neoment-media-test-label-displays) '(nil nil)))
+            (kill-buffer buffer))))
+      ;; Option off: no request, even in a GUI frame.
+      (let ((neoment-reaction-images nil))
+        (neoment-media-test-gui
+          (neoment-media-test-reactions 'hit
+            (let ((buffer (neoment-media-test-buffer (neoment-media-test-reaction-messages))))
+              (should-not neoment-media-test--reaction-requests)
+              (should (equal (neoment-media-test-label-displays) '(nil nil)))
+              (kill-buffer buffer))))))))
+
 ;;;; 8.6 Popups
 
 (ert-deftest neoment-media-popup-text ()
@@ -1005,6 +1234,97 @@ Downloads write \"data\" to the requested output file."
         (cl-letf (((symbol-function 'message) (lambda (_fmt text) (setq shown text))))
           (neoment-media--show-popup (current-buffer) 1))
         (should (equal (substring-no-properties shown) "custom\n\nAlice"))))))
+
+;; Custom reactions show their shortcode, never their mxc URL.
+(ert-deftest neoment-media-popup-text-custom-reaction ()
+  (let ((neoment--client nil)
+        (neoment--room-id "!r:s"))
+    (neoment-test-new-client)
+    (neoment-test-set-member-name "!r:s" "@a:s" "Alice")
+    (dolist (case '((:key "mxc://s/a" :senders ("@a:s") :shortcode "party")
+                    (:key "mxc://s/a" :senders ("@a:s") :shortcode ":party:")))
+      (let ((text (neoment-media-popup-text (list 'neoment-reaction case))))
+        (should (equal (substring-no-properties text) ":party:\n\nAlice"))
+        (should (eq (get-text-property 0 'face text) 'bold))))
+    (should (equal (substring-no-properties
+                    (neoment-media-popup-text
+                     (list 'neoment-reaction
+                           '(:key "mxc://s/a" :senders ("@a:s")
+                                  :shortcode "this_is_a_very_long_emote_name"))))
+                   ":this_is_a_very_long_emote_name:\n\nAlice"))
+    (should (equal (substring-no-properties
+                    (neoment-media-popup-text
+                     (list 'neoment-reaction '(:key "mxc://s/a" :senders ("@a:s")))))
+                   "Custom emoji\n\nAlice"))
+    ;; The echo area, used without posframe or a GUI frame.
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) nil)))
+      (should (equal (substring-no-properties
+                      (neoment-media-test-echo
+                       '(neoment-reaction (:key "mxc://s/a" :senders ("@a:s") :shortcode "party"))
+                       t))
+                     ":party:\n\nAlice"))
+      (should (equal (substring-no-properties
+                      (neoment-media-test-echo
+                       '(neoment-reaction (:key "mxc://s/a" :senders ("@a:s")))
+                       t))
+                     "Custom emoji\n\nAlice")))
+    ;; The posframe popup.
+    (dolist (case '(((:key "mxc://s/a" :senders ("@a:s") :shortcode "party") . ":party:")
+                    ((:key "mxc://s/a" :senders ("@a:s")) . "Custom emoji")))
+      (let ((shown nil)
+            (had-posframe (featurep 'posframe)))
+        (unless had-posframe (provide 'posframe))
+        (unwind-protect
+        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                  ((symbol-function 'posframe-show)
+                   (lambda (_buffer &rest args) (push (plist-get args :string) shown)))
+                  ((symbol-function 'neoment-media-image-file) #'ignore))
+          (with-temp-buffer
+            (insert "x")
+            (put-text-property 1 2 'neoment-reaction (car case))
+            (goto-char 1)
+            (neoment-media--show-popup (current-buffer) 1)))
+          (unless had-posframe (setq features (delq 'posframe features))))
+        (should (equal (mapcar #'substring-no-properties shown)
+                       (list (concat (cdr case) "\n\nAlice"))))
+        (should-not (string-search "mxc://" (car shown)))))))
+
+(ert-deftest neoment-media-popup-animates-custom-reaction ()
+  (dolist (stop (list #'neoment-media--hide-popup #'neoment-media-shutdown))
+    (let ((neoment--client nil)
+          (neoment--room-id "!r:s")
+          (neoment-media--popup-image nil)
+          (had-posframe (featurep 'posframe))
+          (animated nil)
+          (timer (run-at-time 3600 nil #'ignore)))
+      (neoment-test-new-client)
+      (unless had-posframe (provide 'posframe))
+      (unwind-protect
+          (neoment-media-test-gui
+            (cl-letf (((symbol-function 'posframe-show) #'ignore)
+                      ((symbol-function 'posframe-hide) #'ignore)
+                      ((symbol-function 'neoment-media-image-file)
+                       (lambda (_mxc callback) (funcall callback '(:ok "/cache/image-x"))))
+                      ((symbol-function 'image-multi-frame-p) (lambda (_) '(2 . 0.1)))
+                      ((symbol-function 'image-animate)
+                       (lambda (image index limit) (push (list image index limit) animated)))
+                      ((symbol-function 'image-animate-timer)
+                       (lambda (image) (and (eq image neoment-media--popup-image) timer))))
+              (with-temp-buffer
+                (insert "x")
+                (put-text-property 1 2 'neoment-reaction
+                                   '(:key "mxc://s/a" :senders ("@a:s") :shortcode "party"))
+                (goto-char 1)
+                (neoment-media--show-popup (current-buffer) 1)
+                (should (= (length animated) 1))
+                (should (equal (cdr (car animated)) '(0 t)))
+                (should (eq neoment-media--popup-image (car (car animated))))
+                (should (memq timer timer-list))
+                (funcall stop)
+                (should-not (memq timer timer-list))
+                (should-not neoment-media--popup-image))))
+        (cancel-timer timer)
+        (unless had-posframe (setq features (delq 'posframe features)))))))
 
 ;; Reaction senders are named as in the room of the buffer (issue #35).
 (ert-deftest neoment-media-popup-text-uses-room-name ()

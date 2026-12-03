@@ -208,17 +208,32 @@ fallback \"* \" is not formatted content."
          formatted)))
 
 (defun neoment-events--event-message-fields (room-id event)
-  "Return the message plist of the fields shown for EVENT of ROOM-ID."
-  (let ((replacement (neoment-events--get event 'unsigned 'm.relations 'm.replace)))
-    (neoment-events-event-to-message
-     room-id
-     (if (and replacement
-              (neoment-events--replacement-content (alist-get 'content replacement))
-              (not (neoment-events--redacted-p event))
-              (neoment-events--same-sender-p (alist-get 'sender replacement)
-                                             (alist-get 'sender event)))
-         replacement
-       event))))
+  "Return the message of the fields shown for EVENT of ROOM-ID.
+A valid edit bundled in EVENT gives the shown fields.  The message then
+records that edit as a live edit does: it takes the edit's id, its edit
+data, and EVENT's version as its `original', and keeps EVENT's timestamp."
+  (let ((message (neoment-events-event-to-message room-id event))
+        (replacement (neoment-events--get event 'unsigned 'm.relations 'm.replace)))
+    (when (and replacement
+               (neoment-events--replacement-content (alist-get 'content replacement))
+               (not (neoment-events--redacted-p event))
+               (neoment-events--same-sender-p (alist-get 'sender replacement)
+                                              (alist-get 'sender event)))
+      (let ((edited (neoment-events-event-to-message room-id replacement)))
+        (neoment-events--save-original message)
+        (setf (neoment-message-content message) (neoment-message-content edited)
+              (neoment-message-formatted-content message)
+              (neoment-message-formatted-content edited)
+              (neoment-message-mentions message) (neoment-message-mentions edited)
+              ;; Without a usable attachment, the edit keeps the old one.
+              (neoment-message-attachment message)
+              (or (neoment-message-attachment edited)
+                  (neoment-message-attachment message))
+              (neoment-message-edit-data message)
+              (list :id (alist-get 'event_id event)
+                    :timestamp (or (alist-get 'origin_server_ts replacement) 0))
+              (neoment-message-id message) (alist-get 'event_id replacement))))
+    message))
 
 (defun neoment-events--fill-message (target source)
   "Copy the displayed fields of message SOURCE into TARGET.
@@ -648,8 +663,9 @@ Replies are not resolved here."
 
 (defun neoment-events-member-message (room-id event)
   "Return the membership state message of the `m.room.member' EVENT, or nil.
-Names are the display names in ROOM-ID.  Nothing is stored: the caller
-updates the room's names first."
+Names are the display names in ROOM-ID.  A `displayname' (current or
+previous) that is not a string counts as absent.  Nothing is stored:
+the caller updates the room's names first."
   (let* ((content (alist-get 'content event))
          (membership (alist-get 'membership content))
          (prev (neoment-events--get event 'unsigned 'prev_content))
@@ -658,8 +674,8 @@ updates the room's names first."
          (target (alist-get 'state_key event))
          (by-other (not (equal sender target)))
          (s (neoment-display-name sender room-id))
-         (name (alist-get 'displayname content))
-         (prev-name (alist-get 'displayname prev))
+         (name (neoment-events--string (alist-get 'displayname content)))
+         (prev-name (neoment-events--string (alist-get 'displayname prev)))
          (action
           (pcase membership
             ("join"
@@ -1441,11 +1457,17 @@ call's `neoment-events--batch-ids'."
        (setf (neoment-invited-room-avatar-url room) (alist-get 'url content))
        t)
       ("m.room.member"
+       ;; A non-string `state_key' is ignored and a non-string
+       ;; `displayname' counts as absent, so members map string ids to
+       ;; string names.
        (when (equal (alist-get 'membership content) "join")
          (let ((id (alist-get 'state_key event)))
-           (setf (neoment-invited-room-members room)
-                 (append (assoc-delete-all id (neoment-invited-room-members room))
-                         (list (cons id (or (alist-get 'displayname content) id))))))
+           (when (stringp id)
+             (setf (neoment-invited-room-members room)
+                   (append (assoc-delete-all id (neoment-invited-room-members room))
+                           (list (cons id (or (neoment-events--string
+                                               (alist-get 'displayname content))
+                                              id)))))))
          t))
       (_ nil))))
 

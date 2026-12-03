@@ -192,6 +192,74 @@
                        "hi @alice:s" :reply-to "$r" :thread-root-id "$t" :replace "$m"
                        :attachment '(:filename "a" :url "mxc://s/a" :mimetype "image/png")))))))
 
+;;;; Edit with an attachment (issue #73)
+
+(defun neoment-compose-test-should-be-text-fallback (c)
+  "Check that C is the outer text fallback of an edit of $m to \"new caption\"."
+  (should (equal (alist-get 'msgtype c) "m.text"))
+  (should (equal (alist-get 'body c) "* new caption"))
+  (should (equal (alist-get 'm.relates_to c)
+                 '((rel_type . "m.replace") (event_id . "$m"))))
+  (dolist (key '(filename url info))
+    (should-not (assq key c)))
+  ;; Edit rules hold with an attachment too: no relation inside
+  ;; `m.new_content', and `m.mentions' at both levels.
+  (should-not (assq 'm.relates_to (alist-get 'm.new_content c)))
+  (should (assq 'm.mentions (alist-get 'm.new_content c)))
+  (should (assq 'm.mentions c)))
+
+(ert-deftest neoment-compose-attachment-with-relation ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content
+              "cap" :thread-root-id "$t"
+              :attachment '(:filename "a" :url "mxc://s/a" :mimetype "image/png"))))
+      (should (equal (alist-get 'msgtype c) "m.image"))
+      (should (equal (alist-get 'url c) "mxc://s/a"))
+      (should (equal (alist-get 'filename c) "a"))
+      (should (equal (alist-get 'm.relates_to c)
+                     '((rel_type . "m.thread") (event_id . "$t") (is_falling_back . t)))))
+    (let ((c (neoment-compose-message-content
+              "cap" :reply-to "$r"
+              :attachment '(:filename "a" :url "mxc://s/a" :mimetype "image/png"))))
+      (should (equal (alist-get 'msgtype c) "m.image"))
+      (should (equal (alist-get 'url c) "mxc://s/a"))
+      (should (equal (alist-get 'filename c) "a"))
+      (should (equal (alist-get 'm.relates_to c)
+                     '((m.in_reply_to . ((event_id . "$r")))))))))
+
+(ert-deftest neoment-compose-edit-attachment-in-new-content ()
+  (neoment-compose-test
+    (let* ((c (neoment-compose-message-content
+               "new caption" :replace "$m"
+               :attachment '(:filename "r.pdf" :url "mxc://s/f"
+                                       :mimetype "application/pdf" :size 10)))
+           (new (alist-get 'm.new_content c)))
+      (should (equal (alist-get 'msgtype new) "m.file"))
+      (should (equal (alist-get 'body new) "new caption"))
+      (should (equal (alist-get 'filename new) "r.pdf"))
+      (should (equal (alist-get 'url new) "mxc://s/f"))
+      (should (equal (alist-get 'info new) '((mimetype . "application/pdf") (size . 10))))
+      (neoment-compose-test-should-be-text-fallback c))
+    (let* ((c (neoment-compose-message-content
+               "new caption" :replace "$m"
+               :attachment '(:filename "a.png" :url "mxc://s/a"
+                                       :mimetype "image/png" :size 5)))
+           (new (alist-get 'm.new_content c)))
+      (should (equal (alist-get 'msgtype new) "m.image"))
+      (should (equal (alist-get 'url new) "mxc://s/a"))
+      (neoment-compose-test-should-be-text-fallback c))))
+
+(ert-deftest neoment-compose-edit-attachment-without-info ()
+  (neoment-compose-test
+    (let* ((c (neoment-compose-message-content
+               "new caption" :replace "$m"
+               :attachment '(:filename "x" :url "mxc://s/x")))
+           (new (alist-get 'm.new_content c)))
+      (should (equal (alist-get 'msgtype new) "m.file"))
+      (should (equal (alist-get 'info new) '((mimetype . :null) (size . :null))))
+      (neoment-compose-test-should-be-text-fallback c)
+      (should (stringp (neoment-json-encode c))))))
+
 (ert-deftest neoment-compose-reply-uses-effective-id ()
   (neoment-compose-test
     (save-window-excursion

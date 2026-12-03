@@ -10,6 +10,7 @@
 
 (require 'test-helper)
 (require 'neoment-events)
+(require 'neoment-compose)
 (require 'neoment-storage)
 (require 'neoment-sync)
 
@@ -1751,6 +1752,28 @@ A nil MENTIONS leaves `m.mentions' out.  TOP is the edit's top-level
       (should (equal (plist-get att :mxc-url) "mxc://s/vid2"))
       (should (= (plist-get att :duration) 500))
       (should (equal (plist-get att :mimetype) "video/webm")))))
+
+(ert-deftest neoment-events-composed-attachment-edit ()
+  ;; An edit built by `neoment-compose-message-content' with an
+  ;; attachment replaces the caption and the attachment (issue #73).
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$i" :ts 1 :sender "@me:s"
+                              :content '((msgtype . "m.image") (body . "pic")
+                                         (url . "mxc://s/img"))))
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event
+                 "m.room.message" :id "$e" :ts 2 :sender "@me:s"
+                 :content (neoment-compose-message-content
+                           "new caption" :replace "$i"
+                           :attachment '(:filename "r.pdf" :url "mxc://s/f"
+                                                   :mimetype "application/pdf"
+                                                   :size 10)))))
+    (let* ((m (neoment-room-get-message room "$i"))
+           (att (neoment-message-attachment m)))
+      (should (equal (neoment-message-content m) "new caption"))
+      (should (equal (plist-get att :mxc-url) "mxc://s/f"))
+      (should (equal (plist-get att :filename) "r.pdf")))))
 
 (ert-deftest neoment-events-edit-unusable-attachment-keeps-old ()
   (neoment-events-test

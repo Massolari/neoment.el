@@ -268,15 +268,21 @@
 (defun neoment-compose-test-edit (replied &optional mentions text body)
   "Edit the user's own reply to REPLIED, mentioning MENTIONS, into TEXT.
 TEXT defaults to \"fixed\" and BODY, the edited version's text, to
-\"x\".  The compose buffer is prefilled with BODY and TEXT is inserted
-after it.  Return the sent content."
-  (neoment-compose-test-send
-   (or text "fixed") :relation
-   (list :type 'replace
-         :message (neoment-message--create :id "$m" :sender "@me:s"
-                                           :content (or body "x")
-                                           :mentions mentions
-                                           :replying-to replied))))
+\"x\".  The compose buffer, prefilled with BODY, is replaced by TEXT,
+so exactly TEXT is sent.  Return the sent content."
+  (save-window-excursion
+    (with-current-buffer
+        (neoment-compose-open
+         "!r:s" :relation
+         (list :type 'replace
+               :message (neoment-message--create :id "$m" :sender "@me:s"
+                                                 :content (or body "x")
+                                                 :mentions mentions
+                                                 :replying-to replied)))
+      (erase-buffer)
+      (insert (or text "fixed"))
+      (neoment-compose-send-and-close)))
+  (plist-get (car neoment-test--requests) :json))
 
 ;; Editing a reply keeps the replied-to sender in `m.new_content'; it is
 ;; not newly mentioned when the reply already mentioned it.
@@ -327,8 +333,26 @@ after it.  Return the sent content."
   (neoment-compose-test
     (neoment-compose-test-should-mentions
      (neoment-compose-test-edit (neoment-compose-test-placeholder) '("@bob:s")
-                                " hi @alice:s" "ok")
+                                "hi @alice:s" "ok")
      ["@alice:s"] ["@alice:s" "@bob:s"])))
+
+;; Only an edit of a reply whose quote is a placeholder keeps unnamed
+;; mentions: a non-reply drops them.
+(ert-deftest neoment-compose-edit-non-reply-drops-unnamed-mention ()
+  (neoment-compose-test
+    (neoment-compose-test-should-mentions
+     (neoment-compose-test-edit nil '("@carol:s") "fixed" "ok")
+     [] [])))
+
+;; With the quote loaded, only its sender is kept, not other unnamed
+;; mentions.
+(ert-deftest neoment-compose-edit-loaded-reply-drops-unnamed-mention ()
+  (neoment-compose-test
+    (neoment-compose-test-should-mentions
+     (neoment-compose-test-edit
+      (neoment-message--create :id "$orig" :sender "@bob:s" :content "q")
+      '("@bob:s" "@carol:s") "fixed" "ok")
+     [] ["@bob:s"])))
 
 (ert-deftest neoment-compose-edit-unloaded-reply-drops-removed-mention ()
   (neoment-compose-test

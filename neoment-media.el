@@ -214,18 +214,18 @@ TICK.  MARKER is released."
                              (point-max))))))
 
 (defvar-local neoment-media--reaction-images nil
-  "Hash table of the sized reaction images, keyed by (KEY . CHAR-HEIGHT).")
+  "Hash table of the sized reaction images, keyed by (KEY . LINE-HEIGHT).")
 
 (defvar-local neoment-media--reaction-images-height nil
-  "Char height the images in `neoment-media--reaction-images' were sized for.")
+  "Line height the images in `neoment-media--reaction-images' were sized for.")
 
 (defun neoment-media--reaction-image (file key window)
   "Return the image of FILE for the reaction KEY in WINDOW, or nil.
 The image is one text line tall, at most 4 columns wide and centred on
 the line.  It is nil when Emacs cannot display the type of FILE.
-Images are cached in the buffer by KEY and the frame's char height."
-  (let* ((frame (window-frame window))
-         (height (frame-char-height frame))
+The size follows the font of WINDOW's buffer, so `text-scale-mode'
+counts.  Images are cached in the buffer by KEY and that line height."
+  (let* ((height (window-default-font-height window))
          (cache-key (cons key height)))
     (unless (and neoment-media--reaction-images
                  (eql neoment-media--reaction-images-height height))
@@ -237,7 +237,7 @@ Images are cached in the buffer by KEY and the frame's char height."
                            (ignore-errors
                              (create-image file type nil
                                            :height height
-                                           :max-width (* 4 (frame-char-width frame))
+                                           :max-width (* 4 (window-font-width window))
                                            :ascent 'center)))))
           (when image
             (puthash cache-key image neoment-media--reaction-images))))))
@@ -250,6 +250,8 @@ image cannot be shown.  The buffer text does not change."
              (= tick (buffer-local-value 'neoment-media--render-tick buffer)))
     (with-current-buffer buffer
       (when-let* ((window (neoment-media--image-window buffer))
+                  ((display-graphic-p (window-frame window)))
+                  ((buffer-local-value 'neoment-reaction-images buffer))
                   (image (neoment-media--reaction-image file key window)))
         (let ((pos (point-min))
               (end nil))
@@ -279,6 +281,14 @@ re-rendered since TICK.  Failures leave the text labels."
                  (neoment-media--apply-reaction-image
                   buffer tick key (plist-get result :ok)))))))))
 
+(defun neoment-media--rescale-reaction-images ()
+  "Size the custom reaction images of the current buffer to its font again.
+Run from `text-scale-mode-hook'; cached files are drawn at once."
+  (when-let* ((window (neoment-media--image-window (current-buffer))))
+    (when (and neoment-reaction-images
+               (display-graphic-p (window-frame window)))
+      (neoment-media--add-reaction-images (current-buffer) neoment-media--render-tick))))
+
 (defun neoment-media-add-images ()
   "Add the inline images of the current room buffer (GUI frames only).
 Custom reactions get their image too when `neoment-reaction-images'
@@ -288,6 +298,7 @@ is non-nil."
   (let ((window (neoment-media--image-window (current-buffer))))
     (when (and window (display-graphic-p (window-frame window)) (display-images-p))
       (when neoment-reaction-images
+        (add-hook 'text-scale-mode-hook #'neoment-media--rescale-reaction-images nil t)
         (neoment-media--add-reaction-images (current-buffer) neoment-media--render-tick))
       (let ((buffer (current-buffer))
             (tick neoment-media--render-tick)

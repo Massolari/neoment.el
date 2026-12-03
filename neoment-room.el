@@ -646,8 +646,13 @@ whose value is the key, so an image can be drawn over it."
                                      (format " %d" (length entries))
                                    ""))
                          (member user senders))))
+           ;; The keymap covers the bubble's own characters only:
+           ;; front-sticky so RET works on its first character,
+           ;; rear-nonsticky so it does not leak past its end.
            (propertize bubble 'neoment-decoration t
                        'keymap neoment-room-reaction-map
+                       'front-sticky '(keymap)
+                       'rear-nonsticky '(keymap)
                        'neoment-reaction
                        (append (list :key key :senders senders)
                                (and shortcode (list :shortcode shortcode))))))

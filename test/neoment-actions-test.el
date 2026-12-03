@@ -220,6 +220,30 @@ content character and the next `forward-char' moves it."
       (should (equal (neoment-actions-test-press-ret) '(("!r:s" :thread-root-id nil))))
       (should (= (length neoment-test--requests) count)))))
 
+(ert-deftest neoment-actions-reaction-keymap-edges ()
+  "The bubble keymap covers each bubble's characters and nothing past them."
+  (neoment-actions-test
+    (neoment-actions-test-msg "$a" "@alice:s" "hello" 0
+                              :reactions '(("👍" ("$re" . "@me:s"))
+                                           ("😀" ("$rg" . "@bob:s"))))
+    (neoment-actions-test-render)
+    (goto-char (point-min))
+    (search-forward "👍")
+    ;; Every character of every bubble, the first ones included.
+    (let ((pos (line-beginning-position)))
+      (while (< pos (line-end-position))
+        (when (get-text-property pos 'neoment-reaction)
+          (goto-char pos)
+          (should (eq (key-binding (kbd "RET")) #'neoment-room-toggle-reaction-at-point)))
+        (setq pos (1+ pos))))
+    ;; At the end of the reaction line RET opens the compose buffer.
+    (end-of-line)
+    (should-not (get-text-property (point) 'neoment-reaction))
+    (should (eq (key-binding (kbd "RET")) #'neoment-room-compose))
+    (let ((count (length neoment-test--requests)))
+      (should (equal (neoment-actions-test-press-ret) '(("!r:s" :thread-root-id nil))))
+      (should (= (length neoment-test--requests) count)))))
+
 (ert-deftest neoment-actions-reaction-shortcode-sent ()
   (neoment-actions-test
     (let ((m (neoment-actions-test-msg "$a" "@alice:s" "hello" 0

@@ -56,6 +56,9 @@ Downloads write \"data\" to the requested output file."
   (declare (indent 0))
   `(cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
              ((symbol-function 'display-images-p) (lambda (&rest _) t))
+             ;; Their GUI code paths need a real font, absent in batch.
+             ((symbol-function 'window-default-font-height) (lambda (&rest _) 16))
+             ((symbol-function 'window-font-width) (lambda (&rest _) 8))
              ((symbol-function 'create-image)
               (lambda (file _type _data &rest props) (append (list 'image :file file) props))))
      ,@body))
@@ -1013,14 +1016,14 @@ Downloads write \"data\" to the requested output file."
         (cl-letf (((symbol-function 'image-type-available-p) (lambda (type) (eq type 'png))))
           (let ((image (neoment-media--reaction-image png "mxc://s/a" (selected-window))))
             (should (eq (car image) 'image))
-            (should (= (plist-get (cdr image) :height) (frame-char-height)))
-            (should (= (plist-get (cdr image) :max-width) (* 4 (frame-char-width))))
+            (should (= (plist-get (cdr image) :height) (window-default-font-height)))
+            (should (= (plist-get (cdr image) :max-width) (* 4 (window-font-width))))
             (should (eq (plist-get (cdr image) :ascent) 'center))
             ;; Re-renders reuse the same image.
             (should (eq (neoment-media--reaction-image png "mxc://s/a" (selected-window))
                         image))
-            ;; A new char height sizes it again.
-            (cl-letf (((symbol-function 'frame-char-height) (lambda (&rest _) 99)))
+            ;; A new line height (e.g. `text-scale-mode') sizes it again.
+            (cl-letf (((symbol-function 'window-default-font-height) (lambda (&rest _) 99)))
               (let ((big (neoment-media--reaction-image png "mxc://s/a" (selected-window))))
                 (should-not (eq big image))
                 (should (= (plist-get (cdr big) :height) 99)))))
@@ -1109,6 +1112,26 @@ Messages go to `neoment-media-test--echoed'."
                   (goto-char (point-min))
                   (should (search-forward "party" nil t))
                   (should-not neoment-media-test--echoed))
+              (kill-buffer buffer))))))))
+
+(ert-deftest neoment-media-reaction-images-follow-text-scale ()
+  "Scaling the text sizes the reaction images to the new line height."
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (neoment-media-test-reactions 'hit
+          (let ((buffer (neoment-media-test-buffer (neoment-media-test-reaction-messages))))
+            (unwind-protect
+                (progn
+                  (should (memq #'neoment-media--rescale-reaction-images text-scale-mode-hook))
+                  (should (= (plist-get (cdr (car (neoment-media-test-label-displays))) :height)
+                             16))
+                  (cl-letf (((symbol-function 'window-default-font-height) (lambda (&rest _) 24)))
+                    (run-hooks 'text-scale-mode-hook))
+                  (let ((displays (neoment-media-test-label-displays)))
+                    (should (= (length displays) 2))
+                    (dolist (image displays)
+                      (should (= (plist-get (cdr image) :height) 24)))))
               (kill-buffer buffer))))))))
 
 (ert-deftest neoment-media-reaction-images-arrive-later ()

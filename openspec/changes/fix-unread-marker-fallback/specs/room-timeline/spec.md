@@ -3,17 +3,17 @@
 ## ADDED Requirements
 
 ### Requirement: Unread marker fallback
-When no rendered message has the `fully_read` id, the "New messages" marker SHALL go after the newest rendered message whose timestamp is at or before that of the `fully_read` event, when that timestamp is known. When it is unknown, or no rendered message is at or before it, no marker SHALL be shown. The marker still requires a visible non-redacted, non-state message after it.
-
-#### Scenario: Fallback anchor followed only by state
-- **GIVEN** message A (09:00) and a membership message (09:10) are rendered, and a loaded reaction event R was sent at 09:05
-- **WHEN** `fully_read` is R's id
-- **THEN** no "New messages" marker is shown
+When no rendered message has the `fully_read` id as its effective id (the original id of an edited message), the "New messages" marker SHALL go after the newest rendered message whose timestamp is at or before that of the `fully_read` event, when that timestamp is known. When it is unknown, or no rendered message is at or before it, no marker SHALL be shown. The marker still requires a visible non-redacted, non-state message after it.
 
 #### Scenario: Fully-read event has no message
 - **GIVEN** messages A (09:00) and C (09:10) are rendered, and a loaded reaction event R sent at 09:05 has no message of its own
 - **WHEN** `fully_read` is R's id
 - **THEN** the "New messages" marker appears after A and before C
+
+#### Scenario: Fallback anchor followed only by state
+- **GIVEN** message A (09:00) and a membership message (09:10) are rendered, and a loaded reaction event R was sent at 09:05
+- **WHEN** `fully_read` is R's id
+- **THEN** no "New messages" marker is shown
 
 #### Scenario: Fully-read event is the latest edit of a message
 - **GIVEN** message A (09:00) was edited by event E sent at 09:07, and message C (09:10) follows

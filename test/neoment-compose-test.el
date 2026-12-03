@@ -333,15 +333,24 @@
 
 ;;;; Edit mentions
 
-(defun neoment-compose-test-edit (replied &optional mentions text)
+(defun neoment-compose-test-edit (replied &optional mentions text body)
   "Edit the user's own reply to REPLIED, mentioning MENTIONS, into TEXT.
-TEXT defaults to \"fixed\".  Return the sent content."
-  (neoment-compose-test-send
-   (or text "fixed") :relation
-   (list :type 'replace
-         :message (neoment-message--create :id "$m" :sender "@me:s" :content "x"
-                                           :mentions mentions
-                                           :replying-to replied))))
+TEXT defaults to \"fixed\" and BODY, the edited version's text, to
+\"x\".  The compose buffer, prefilled with BODY, is replaced by TEXT,
+so exactly TEXT is sent.  Return the sent content."
+  (save-window-excursion
+    (with-current-buffer
+        (neoment-compose-open
+         "!r:s" :relation
+         (list :type 'replace
+               :message (neoment-message--create :id "$m" :sender "@me:s"
+                                                 :content (or body "x")
+                                                 :mentions mentions
+                                                 :replying-to replied)))
+      (erase-buffer)
+      (insert (or text "fixed"))
+      (neoment-compose-send-and-close)))
+  (plist-get (car neoment-test--requests) :json))
 
 ;; Editing a reply keeps the replied-to sender in `m.new_content'; it is
 ;; not newly mentioned when the reply already mentioned it.
@@ -369,6 +378,96 @@ TEXT defaults to \"fixed\".  Return the sent content."
         (should (equal (alist-get 'm.mentions content) '((user_ids . []))))
         (should (equal (alist-get 'm.mentions (alist-get 'm.new_content content))
                        '((user_ids . []))))))))
+
+(defun neoment-compose-test-placeholder ()
+  "Return a placeholder for a replied-to message that is not loaded."
+  (neoment-message--create :id "$orig" :placeholder t))
+
+(defun neoment-compose-test-should-mentions (content top new)
+  "Check that CONTENT mentions TOP at top level and NEW in `m.new_content'."
+  (should (equal (alist-get 'm.mentions content) `((user_ids . ,top))))
+  (should (equal (alist-get 'm.mentions (alist-get 'm.new_content content))
+                 `((user_ids . ,new)))))
+
+;; While the replied-to message is a placeholder, an edit keeps the
+;; mentions the shown body does not name (the replied-to sender).
+(ert-deftest neoment-compose-edit-unloaded-reply-keeps-sender ()
+  (neoment-compose-test
+    (neoment-compose-test-should-mentions
+     (neoment-compose-test-edit (neoment-compose-test-placeholder) '("@bob:s") "fixed" "ok")
+     [] ["@bob:s"])))
+
+(ert-deftest neoment-compose-edit-unloaded-reply-sender-after-body-mentions ()
+  (neoment-compose-test
+    (neoment-compose-test-should-mentions
+     (neoment-compose-test-edit (neoment-compose-test-placeholder) '("@bob:s")
+                                "hi @alice:s" "ok")
+     ["@alice:s"] ["@alice:s" "@bob:s"])))
+
+;; Only an edit of a reply whose quote is a placeholder keeps unnamed
+;; mentions: a non-reply drops them.
+(ert-deftest neoment-compose-edit-non-reply-drops-unnamed-mention ()
+  (neoment-compose-test
+    (neoment-compose-test-should-mentions
+     (neoment-compose-test-edit nil '("@carol:s") "fixed" "ok")
+     [] [])))
+
+;; With the quote loaded, only its sender is kept, not other unnamed
+;; mentions.
+(ert-deftest neoment-compose-edit-loaded-reply-drops-unnamed-mention ()
+  (neoment-compose-test
+    (neoment-compose-test-should-mentions
+     (neoment-compose-test-edit
+      (neoment-message--create :id "$orig" :sender "@bob:s" :content "q")
+      '("@bob:s" "@carol:s") "fixed" "ok")
+     [] ["@bob:s"])))
+
+(ert-deftest neoment-compose-edit-unloaded-reply-drops-removed-mention ()
+  (neoment-compose-test
+    (save-window-excursion
+      (with-current-buffer
+          (neoment-compose-open
+           "!r:s" :relation
+           (list :type 'replace
+                 :message (neoment-message--create
+                           :id "$m" :sender "@me:s" :content "hi @alice:s"
+                           :mentions '("@alice:s" "@bob:s")
+                           :replying-to (neoment-compose-test-placeholder))))
+        (should (equal (buffer-string) "hi @alice:s"))
+        (erase-buffer)
+        (insert "hi")
+        (neoment-compose-send-and-close)))
+    (neoment-compose-test-should-mentions
+     (plist-get (car neoment-test--requests) :json) [] ["@bob:s"])))
+
+(ert-deftest neoment-compose-kept-mentions-content ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content
+              "hi @alice:s" :room-id "!r:s" :replace "$m"
+              :kept-mentions '("@bob:s") :replaced-mentions '("@bob:s"))))
+      (neoment-compose-test-should-mentions c ["@alice:s"] ["@alice:s" "@bob:s"]))
+    ;; Duplicates, non-strings and the current user are skipped.
+    (let ((c (neoment-compose-message-content
+              "hi @alice:s" :room-id "!r:s" :replace "$m"
+              :kept-mentions '("@alice:s" 42 "@me:s" "@bob:s" "@bob:s"))))
+      (neoment-compose-test-should-mentions
+       c ["@alice:s" "@bob:s"] ["@alice:s" "@bob:s"]))))
+
+;; Issue #88: an edit while the quote loads, then one after it loaded,
+;; does not ping the replied-to sender.
+(ert-deftest neoment-compose-edit-after-replied-message-loads ()
+  (neoment-compose-test
+    (let* ((replied (neoment-compose-test-placeholder))
+           (msg (neoment-message--create :id "$m" :sender "@me:s" :content "ok"
+                                         :mentions '("@bob:s") :replying-to replied)))
+      (neoment-compose-test-send " fixed" :relation (list :type 'replace :message msg))
+      (should (equal (neoment-message-mentions msg) '("@bob:s")))
+      (setf (neoment-message-sender replied) "@bob:s"
+            (neoment-message-content replied) "q"
+            (neoment-message-placeholder replied) nil)
+      (neoment-compose-test-send " again" :relation (list :type 'replace :message msg))
+      (neoment-compose-test-should-mentions
+       (plist-get (car neoment-test--requests) :json) [] ["@bob:s"]))))
 
 (ert-deftest neoment-compose-edit-adds-mention ()
   (neoment-compose-test

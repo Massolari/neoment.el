@@ -374,7 +374,11 @@ aliases is then treated as no explicit name."
    :name (or (alist-get 'name data) (alist-get 'id data))
    :alias (alist-get 'alias data)
    :topic (or (alist-get 'topic data) "")
-   :members (mapcar (lambda (p) (cons (symbol-name (car p)) (cdr p)))
+   ;; A name saved by an earlier version may not be a string: use the
+   ;; member's id instead, as for a member without a name.
+   :members (mapcar (lambda (p)
+                      (let ((id (symbol-name (car p))))
+                        (cons id (if (stringp (cdr p)) (cdr p) id))))
                     (alist-get 'members data))
    :avatar-url (alist-get 'avatar_url data)))
 

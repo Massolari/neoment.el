@@ -613,8 +613,9 @@ Replies are not resolved here."
 
 (defun neoment-events-member-message (room-id event)
   "Return the membership state message of the `m.room.member' EVENT, or nil.
-Names are the display names in ROOM-ID.  Nothing is stored: the caller
-updates the room's names first."
+Names are the display names in ROOM-ID.  A `displayname' (current or
+previous) that is not a string counts as absent.  Nothing is stored:
+the caller updates the room's names first."
   (let* ((content (alist-get 'content event))
          (membership (alist-get 'membership content))
          (prev (neoment-events--get event 'unsigned 'prev_content))
@@ -623,8 +624,8 @@ updates the room's names first."
          (target (alist-get 'state_key event))
          (by-other (not (equal sender target)))
          (s (neoment-display-name sender room-id))
-         (name (alist-get 'displayname content))
-         (prev-name (alist-get 'displayname prev))
+         (name (neoment-events--string (alist-get 'displayname content)))
+         (prev-name (neoment-events--string (alist-get 'displayname prev)))
          (action
           (pcase membership
             ("join"
@@ -1340,11 +1341,17 @@ call's `neoment-events--batch-ids'."
        (setf (neoment-invited-room-avatar-url room) (alist-get 'url content))
        t)
       ("m.room.member"
+       ;; A non-string `state_key' is ignored and a non-string
+       ;; `displayname' counts as absent, so members map string ids to
+       ;; string names.
        (when (equal (alist-get 'membership content) "join")
          (let ((id (alist-get 'state_key event)))
-           (setf (neoment-invited-room-members room)
-                 (append (assoc-delete-all id (neoment-invited-room-members room))
-                         (list (cons id (or (alist-get 'displayname content) id))))))
+           (when (stringp id)
+             (setf (neoment-invited-room-members room)
+                   (append (assoc-delete-all id (neoment-invited-room-members room))
+                           (list (cons id (or (neoment-events--string
+                                               (alist-get 'displayname content))
+                                              id)))))))
          t))
       (_ nil))))
 

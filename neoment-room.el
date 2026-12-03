@@ -642,6 +642,22 @@ With THREAD-ROOT-ID, the root and the replies of that thread."
                                  (neoment-message-is-state m))))
             messages))
 
+(defun neoment-room--unread-anchor (room messages fully-read)
+  "Return the message of MESSAGES that the unread marker follows, or nil.
+FULLY-READ is the fully-read event id of ROOM.  A message whose effective
+id is FULLY-READ wins; otherwise the last of MESSAGES whose timestamp is at
+or before that of the FULLY-READ event, when that timestamp is known."
+  (when fully-read
+    (or (seq-find (lambda (m) (equal (neoment-message-effective-id m) fully-read))
+                  messages)
+        (let ((ts (neoment-room-event-timestamp room fully-read))
+              (anchor nil))
+          (when (numberp ts)
+            (dolist (m messages)
+              (when (<= (or (neoment-message-timestamp m) 0) ts)
+                (setq anchor m))))
+          anchor))))
+
 (defun neoment-room--message-lines (room message thread-root-id)
   "Return the lines of MESSAGE in ROOM as (TEXT . PROPERTIES) pairs.
 THREAD-ROOT-ID is the thread of the buffer, if any."
@@ -722,7 +738,8 @@ THREAD-ROOT-ID is the thread of the buffer, if any."
 With THREAD-ROOT-ID, render that thread instead."
   (let* ((room (neoment-get-room room-id))
          (messages (neoment-room--visible-messages room thread-root-id))
-         (fully-read (neoment-room-fully-read room))
+         (anchor (neoment-room--unread-anchor room messages
+                                              (neoment-room-fully-read room)))
          (last-date nil)
          (lines nil))
     (when messages
@@ -740,8 +757,7 @@ With THREAD-ROOT-ID, render that thread instead."
             (setq last-date date)
             (dolist (line (neoment-room--message-lines room message thread-root-id))
               (push line lines))
-            (when (and fully-read
-                       (equal (neoment-message-effective-id message) fully-read)
+            (when (and (eq message anchor)
                        (neoment-room--more-after-p rest))
               (push (cons (neoment-room--unread-marker) '(neoment-decoration t)) lines)))))
     ;; Tombstone

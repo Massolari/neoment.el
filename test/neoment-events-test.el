@@ -2042,6 +2042,17 @@ be left alone: the quote unchanged and the candidate kept."
                                                          (event_id . 42)
                                                          (key . "👍"))))))))))
 
+(ert-deftest neoment-events-reaction-non-string-key-ignored ()
+  (dolist (key '(42 "" nil))
+    (neoment-events-test-with-message
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event
+                   "m.reaction" :id "$re" :ts 2 :sender "@bob:s"
+                   :content `((m.relates_to . ((rel_type . "m.annotation")
+                                               (event_id . "$m")
+                                               (key . ,key)))))))
+      (should-not (neoment-message-reactions m)))))
+
 (defun neoment-events-test-redact (room id ts)
   "Redact event ID in ROOM at TS and return the handler's result."
   (neoment-events-handle
@@ -4321,7 +4332,8 @@ FIELDS is an alist of content fields such as ((shortcode . \":party:\"))."
                    '(("mxc://s/a" . ":party:"))))))
 
 (ert-deftest neoment-events-reaction-shortcode-invalid-ignored ()
-  (dolist (bad '("a\nb" "  " 42))
+  (dolist (bad (list "a\nb" "  " 42 (string ?a 127 ?b) (string ?a #x85 ?b)
+                    (string #x202e ?a ?b) (string ?a #x2066 ?b)))
     (neoment-events-test-with-message
       (neoment-events-handle-multiple
        room (list (neoment-events-test-custom-reaction

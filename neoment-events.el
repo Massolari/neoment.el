@@ -963,9 +963,9 @@ That is a C0 or C1 control, DEL, or a bidi control character.")
 (defun neoment-events--reaction-shortcode (content)
   "Return the valid shortcode of the reaction CONTENT, or nil.
 It is `shortcode', else `com.beeper.reaction.shortcode', trimmed.  A
-value that is not a string, is empty or holds a control character
-(C0, DEL, C1, or a bidi control that could reorder the reaction line) is
-ignored."
+value that is not a string, is empty or holds a control character is
+ignored: C0, DEL, C1, or a bidi control that could reorder the reaction
+line."
   (seq-some (lambda (field)
               (let ((value (alist-get field content)))
                 (when (stringp value)

@@ -2368,6 +2368,49 @@ be left alone: the quote unchanged and the candidate kept."
       (should-not (neoment-events-member-message
                    "!r:s" (neoment-events-test-member "weird" "@t:s" "@t:s"))))))
 
+;;;; Non-string display names (issue #76)
+
+(ert-deftest neoment-events-membership-non-string-displayname ()
+  (neoment-events-test
+    (cl-flet ((text (prev content)
+                ;; As in `neoment-events-handle': store the name, then
+                ;; build the text.
+                (let ((event (neoment-events-test-member
+                              "join" "@t:s" "@t:s" prev content)))
+                  (neoment-events--store-member-name room event nil)
+                  (let ((message (neoment-events-member-message "!r:s" event)))
+                    (and message (neoment-message-content message))))))
+      ;; String -> number: the name is removed.
+      (neoment-test-set-member-name "!r:s" "@t:s" "Bob")
+      (should (equal (text '((membership . "join") (displayname . "Bob"))
+                           '((displayname . 5)))
+                     "Membership: @t:s removed their display name"))
+      (should-not (car (gethash "@t:s" (neoment-room-member-names room))))
+      ;; Number -> string: the name is set, with no "from".
+      (should (equal (text '((membership . "join") (displayname . 5))
+                           '((displayname . "T")))
+                     "Membership: T changed display name to T"))
+      ;; Non-string on both sides, same avatar: unchanged.
+      (should-not (text '((membership . "join") (displayname . 5)
+                          (avatar_url . "mxc://s/a"))
+                        '((displayname . t) (avatar_url . "mxc://s/a"))))
+      ;; Non-string -> none: unchanged.
+      (should-not (text '((membership . "join") (displayname . (("a"))))
+                        nil))
+      (should-not (text `((membership . "join") (displayname . ,(vector "a")))
+                        nil)))
+    ;; Through the dispatcher: the message is added and nothing signals.
+    (neoment-test-set-member-name "!r:s" "@bob:s" "Bob")
+    (neoment-events-handle
+     room (neoment-test-event "m.room.member" :id "$m76" :ts 2000
+                              :sender "@bob:s" :state-key "@bob:s"
+                              :content '((membership . "join") (displayname . 5))
+                              :unsigned '((prev_content . ((membership . "join")
+                                                           (displayname . "Bob"))))))
+    (should (equal (neoment-events-test-state-text room "$m76")
+                   "Membership: @bob:s removed their display name"))
+    (should (equal (neoment-display-name "@bob:s" "!r:s") "@bob:s"))))
+
 (ert-deftest neoment-events-member-add-remove ()
   (neoment-events-test
     (neoment-events-handle room (neoment-events-test-member "join" "@a:s" "@a:s" nil '((displayname . "A"))))
@@ -2475,6 +2518,26 @@ PREV-NAME, when non-nil, is the previous join's display name."
       (neoment-events-test-profile "@x:s" '(:error (:status 404 :error "nope")))
       (should (equal (neoment-display-name "@bob:s" "!i:s") "Bob I"))
       (should-not (neoment-has-display-name "@x:s" "!i:s")))))
+
+(ert-deftest neoment-events-invited-member-non-string-displayname ()
+  (neoment-events-test
+    (let ((invited (neoment-get-invited-room "!i:s")))
+      (neoment-events-handle-invited
+       invited (neoment-test-event "m.room.member" :sender "@bob:s" :state-key "@bob:s"
+                                   :content '((membership . "join") (displayname . 5))))
+      (neoment-events-handle-invited
+       invited (neoment-test-event "m.room.member" :sender "@carol:s" :state-key "@carol:s"
+                                   :content '((membership . "join") (displayname . "Carol"))))
+      (should (equal (neoment-room-display-name "!i:s") "@bob:s, Carol"))
+      (should (equal (assoc "@bob:s" (neoment-invited-room-members invited))
+                     '("@bob:s" . "@bob:s")))
+      ;; A non-string `state_key' adds no member, and saving still works.
+      (should (neoment-events-handle-invited
+               invited (neoment-test-event "m.room.member" :sender "@x:s" :state-key 5
+                                           :content '((membership . "join")))))
+      (should-not (assoc 5 (neoment-invited-room-members invited)))
+      (should (equal (length (neoment-invited-room-members invited)) 2))
+      (should (stringp (neoment-json-encode (neoment-storage-cache-json)))))))
 
 (ert-deftest neoment-events-room-name-from-members ()
   (neoment-events-test
@@ -3862,6 +3925,29 @@ The room also saw the older message `$old' while it was tracked."
       (should (equal (neoment-invited-room-alias (neoment-has-invited-room "!i:s"))
                      "#dev:s"))
       (should (equal (neoment-room-display-name "!i:s") "#dev:s")))))
+
+(ert-deftest neoment-storage-cache-invited-non-string-member-name ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-test-with-http (lambda (_) 'pending)
+      ;; A cache written before issue #76 may hold a non-string name.
+      (neoment-storage-load-cache-json
+       '((sync_token . "s1")
+         (invited_rooms . ((!i:s . ((id . "!i:s")
+                                    (members . ((@bob:s . 5)
+                                                (@carol:s . "Carol")))))))))
+      (should (equal (neoment-room-display-name "!i:s") "@bob:s, Carol")))))
+
+(ert-deftest neoment-storage-cache-invited-member-name-round-trip ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-test-with-http (lambda (_) 'pending)
+      (neoment-events-handle-invited
+       (neoment-get-invited-room "!i:s")
+       (neoment-test-event "m.room.member" :sender "@bob:s" :state-key "@bob:s"
+                           :content '((membership . "join") (displayname . "Bob I"))))
+      (neoment-events-test-cache-round-trip)
+      (should (equal (neoment-display-name "@bob:s" "!i:s") "Bob I")))))
 
 (ert-deftest neoment-storage-cache-unread-activity-round-trip ()
   (let ((neoment--client nil))

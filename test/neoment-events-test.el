@@ -2506,7 +2506,8 @@ PREV-NAME, when non-nil, is the previous join's display name."
        invited (neoment-test-event "m.room.member" :sender "@carol:s" :state-key "@carol:s"
                                    :content '((membership . "join") (displayname . "Carol"))))
       (should (equal (neoment-room-display-name "!i:s") "@bob:s, Carol"))
-      (should (stringp (neoment-display-name "@bob:s" "!i:s")))
+      (should (equal (assoc "@bob:s" (neoment-invited-room-members invited))
+                     '("@bob:s" . "@bob:s")))
       ;; A non-string `state_key' adds no member, and saving still works.
       (should (neoment-events-handle-invited
                invited (neoment-test-event "m.room.member" :sender "@x:s" :state-key 5

@@ -26,7 +26,7 @@ Out of scope: `avatar_url` in member events is only compared with `equal`, never
 
 ### Modified Capabilities
 
-- `matrix-events`: a new requirement that a non-string `displayname` (current or previous) counts as absent when the membership text is chosen and built.
+- `matrix-events`: a new requirement that a non-string `displayname` (current or previous) counts as absent when the membership text is chosen and built, and the Unchanged join requirement states that a display name that is absent or not a string counts as absent when the names are compared.
 - `matrix-sync`: the invited rooms requirement states that a joined member uses its `displayname` only when it is a string, otherwise its id, and that member events with a non-string `state_key` are ignored.
 - `session-management`: a new requirement that loading an invited room from the cache uses the member id for a saved name that is not a string.
 

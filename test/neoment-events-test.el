@@ -2837,6 +2837,51 @@ the reply relation.  PROPS may also hold :target, the replied event id
       (should (neoment-message-was-redacted quote))
       (should-not (neoment-message-attachment quote)))))
 
+;; A quote filled from the room's message takes its edit state, as a
+;; live edit applied to the quote of an unloaded message would set it.
+(ert-deftest neoment-events-reply-quote-filled-keeps-edit-state ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle
+       room (neoment-events-test-text "question" :id "$orig" :ts 5 :sender "@bob:s"))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e" "$orig" "new" 20 "@bob:s"))
+      (should (equal (neoment-message-content quote) "new"))
+      (should (equal (neoment-message-id quote) "$orig"))
+      (should (equal (neoment-message-edit-data quote)
+                     '(:id "$orig" :timestamp 20 :edit-id "$e")))
+      ;; Redacting the only edit reverts the room's $orig: the quote,
+      ;; filled from the unedited message again, records no edit.
+      (neoment-events-test-redact room "$e" 30)
+      (should (equal (neoment-message-content (neoment-room-get-message room "$orig"))
+                     "question"))
+      (should (equal (neoment-message-content quote) "question"))
+      (should (equal (neoment-message-id quote) "$orig"))
+      (should-not (neoment-message-edit-data quote)))))
+
+;; Once the room drops $orig, the edit state taken from it still orders
+;; later live edits of the quote.
+(ert-deftest neoment-events-reply-quote-filled-ignores-older-edit ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle
+       room (neoment-events-test-text "question" :id "$orig" :ts 5 :sender "@bob:s"))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e" "$orig" "new" 20 "@bob:s"))
+      (should (equal (neoment-message-content quote) "new"))
+      ;; The untracked room keeps only its last message, $reply then $n.
+      (neoment-room-set-tracked room nil)
+      (neoment-events-handle room (neoment-events-test-text "later" :id "$n" :ts 25))
+      (should (equal (hash-table-keys (neoment-room-messages room)) '("$n")))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e0" "$orig" "older" 15 "@bob:s"))
+      (should (equal (neoment-message-content quote) "new"))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e2" "$orig" "newer" 30 "@bob:s"))
+      (should (equal (neoment-message-content quote) "newer")))))
+
 ;; $orig is known only through the fetched quote.
 (ert-deftest neoment-events-reply-quote-unloaded-target ()
   (neoment-events-test
@@ -3138,6 +3183,56 @@ The replacement's top-level content mentions @dan:s."
       (neoment-room-set-tracked room nil)
       (neoment-events-test-redact room "$e" 30)
       (should (equal (neoment-message-content quote) "question")))))
+
+(defconst neoment-events-test-fetched-orig-bundled-edit
+  `(:ok ((type . "m.room.message") (event_id . "$orig") (sender . "@bob:s")
+         (origin_server_ts . 5) (content . ((msgtype . "m.text") (body . "question")))
+         (unsigned . ((m.relations
+                       . ((m.replace
+                           . ,(neoment-events-test-edit "$e" "$orig" "new" 20 "@bob:s"))))))))
+  "Fetch result of $orig from @bob:s, bundling its edit $e to \"new\" at ts 20.")
+
+;; The fetched quote records the bundled edit it shows, and keeps the
+;; edited event's own id and timestamp.
+(ert-deftest neoment-events-reply-quote-fetched-bundled-edit-state ()
+  (neoment-events-test
+    (let ((quote (neoment-message-replying-to
+                  (neoment-events-test-reply-fetch
+                   neoment-events-test-fetched-orig-bundled-edit))))
+      (should (equal (neoment-message-content quote) "new"))
+      (should (equal (neoment-message-id quote) "$orig"))
+      (should (equal (neoment-message-timestamp quote) 5))
+      (should (equal (neoment-message-edit-data quote)
+                     '(:id "$orig" :timestamp 20 :edit-id "$e")))
+      (should (equal (plist-get (neoment-message-original quote) :content)
+                     "question")))))
+
+;; A live edit older than the bundled edit does not change the quote.
+(ert-deftest neoment-events-reply-quote-fetched-bundled-edit-ordering ()
+  (neoment-events-test
+    (let ((quote (neoment-message-replying-to
+                  (neoment-events-test-reply-fetch
+                   neoment-events-test-fetched-orig-bundled-edit))))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e0" "$orig" "older" 15 "@bob:s"))
+      (should (equal (neoment-message-content quote) "new"))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e2" "$orig" "newer" 30 "@bob:s"))
+      (should (equal (neoment-message-content quote) "newer"))
+      (should (equal (neoment-message-id quote) "$orig")))))
+
+;; Redacting the bundled edit reverts the fetched quote.
+(ert-deftest neoment-events-reply-quote-fetched-bundled-edit-redacted ()
+  (neoment-events-test
+    (let ((quote (neoment-message-replying-to
+                  (neoment-events-test-reply-fetch
+                   neoment-events-test-fetched-orig-bundled-edit))))
+      (neoment-events-test-changed
+        (neoment-events-test-redact room "$e" 30)
+        (should (equal (neoment-message-content quote) "question"))
+        (should (equal (neoment-message-id quote) "$orig"))
+        (should-not (neoment-message-edit-data quote))
+        (should (member "!r:s" changed))))))
 
 ;; A quote whose fetch failed is filled when its message is loaded.
 (ert-deftest neoment-events-reply-quote-failed-fetch-filled-on-load ()

@@ -208,17 +208,32 @@ fallback \"* \" is not formatted content."
          formatted)))
 
 (defun neoment-events--event-message-fields (room-id event)
-  "Return the message plist of the fields shown for EVENT of ROOM-ID."
-  (let ((replacement (neoment-events--get event 'unsigned 'm.relations 'm.replace)))
-    (neoment-events-event-to-message
-     room-id
-     (if (and replacement
-              (neoment-events--replacement-content (alist-get 'content replacement))
-              (not (neoment-events--redacted-p event))
-              (neoment-events--same-sender-p (alist-get 'sender replacement)
-                                             (alist-get 'sender event)))
-         replacement
-       event))))
+  "Return the message of the fields shown for EVENT of ROOM-ID.
+A valid edit bundled in EVENT gives the shown fields.  The message then
+records that edit as a live edit does: it takes the edit's id, its edit
+data, and EVENT's version as its `original', and keeps EVENT's timestamp."
+  (let ((message (neoment-events-event-to-message room-id event))
+        (replacement (neoment-events--get event 'unsigned 'm.relations 'm.replace)))
+    (when (and replacement
+               (neoment-events--replacement-content (alist-get 'content replacement))
+               (not (neoment-events--redacted-p event))
+               (neoment-events--same-sender-p (alist-get 'sender replacement)
+                                              (alist-get 'sender event)))
+      (let ((edited (neoment-events-event-to-message room-id replacement)))
+        (neoment-events--save-original message)
+        (setf (neoment-message-content message) (neoment-message-content edited)
+              (neoment-message-formatted-content message)
+              (neoment-message-formatted-content edited)
+              (neoment-message-mentions message) (neoment-message-mentions edited)
+              ;; Without a usable attachment, the edit keeps the old one.
+              (neoment-message-attachment message)
+              (or (neoment-message-attachment edited)
+                  (neoment-message-attachment message))
+              (neoment-message-edit-data message)
+              (list :id (alist-get 'event_id event)
+                    :timestamp (or (alist-get 'origin_server_ts replacement) 0))
+              (neoment-message-id message) (alist-get 'event_id replacement))))
+    message))
 
 (defun neoment-events--fill-message (target source)
   "Copy the displayed fields of message SOURCE into TARGET.

@@ -382,6 +382,21 @@ message, and is otherwise left alone.  An invalid EVENT-ID is left alone."
                           :edit-id (alist-get 'event_id source))))))))
       (neoment-client-mark-room-changed room-id))))
 
+(defun neoment-events--copy-reply-edits (room event-id)
+  "Copy the remembered edits of message EVENT-ID of ROOM into its quote.
+For a change to the stored message's edits that changes nothing shown:
+the quote keeps them for when the room no longer stores the message, and
+the room is not marked changed.  A quote still waiting for its fetch is
+filled from the message later, and is left alone."
+  (when-let* ((message (neoment-room-get-message room event-id))
+              (entry (gethash (concat (neoment-room-id room) " " event-id)
+                              neoment-events--reply-cache))
+              (quote (plist-get entry :message))
+              ((not (neoment-message-placeholder quote))))
+    ;; A copy: the quote and the message each forget entries.
+    (setf (neoment-message-edits quote)
+          (copy-sequence (neoment-message-edits message)))))
+
 (defun neoment-events--revert-reply-edit (room edit-id)
   "Revert the cached quotes of ROOM that show the redacted edit EDIT-ID.
 Only the quote of a message ROOM does not store is reverted: a stored
@@ -771,7 +786,9 @@ falls back to when the applied edit is redacted.")
 An entry with the same id is replaced.  The list stays sorted newest
 first and keeps at most `neoment-events--max-remembered-edits' entries."
   (when (neoment-events--event-id-p edit-id)
-    (let ((entries (cons (list :edit-id edit-id :timestamp ts
+    ;; A non-number timestamp would make every later sort fail.
+    (let ((entries (cons (list :edit-id edit-id
+                               :timestamp (if (numberp ts) ts 0)
                                :new-content new-content)
                          (seq-remove (lambda (entry)
                                        (equal (plist-get entry :edit-id) edit-id))
@@ -923,9 +940,13 @@ yet, so history never increments a server count."
           ;; to it in an untracked room.
           (neoment-events--remember-edit target (alist-get 'event_id event)
                                          event-ts new-content)
-          (unless (and (neoment-message-edit-data target)
-                       (>= (plist-get (neoment-message-edit-data target) :timestamp)
-                           event-ts))
+          (if (and (neoment-message-edit-data target)
+                   (>= (plist-get (neoment-message-edit-data target) :timestamp)
+                       event-ts))
+              ;; Not applied: nothing shown changes, but the quote must
+              ;; remember the edit too.
+              (progn (neoment-events--copy-reply-edits room target-id)
+                     nil)
             (neoment-events--apply-edit target new-content target-id event-ts
                                         (alist-get 'event_id event))
             (neoment-events--refresh-reply room target-id)
@@ -1104,8 +1125,10 @@ The target is the first valid id among the top-level `redacts' and
                  (edited (neoment-room-get-message room edited-id)))
             ;; Whether or not it was applied, a redacted edit is never
             ;; shown again, even after the room is untracked.
-            (when edited
-              (neoment-events--forget-edit edited redacts))
+            ;; The quote forgets it too, even when that changes nothing
+            ;; shown, as it may outlive the stored message.
+            (when (and edited (neoment-events--forget-edit edited redacts))
+              (neoment-events--copy-reply-edits room edited-id))
             ;; Only the applied edit reverts the message: one from the
             ;; message's own sender, never of a state message, and never
             ;; of a redacted message (whose redaction placeholder must

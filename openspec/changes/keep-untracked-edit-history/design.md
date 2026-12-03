@@ -56,11 +56,14 @@ For quotes, `neoment-events--revert-reply-edit` does this for each matching quot
 
 - Untracked branch of `handle-redaction`: when no kept message has the id `redacts`, and it is not a reaction, remove `redacts` from the `edits` of the kept messages as well, next to the existing `revert-reply-edit` call. The return value stays nil, because nothing shown changed.
 - Tracked edit branch: when the redaction target is an edit of a stored message, remove `redacts` from `edited`'s list whether or not it was the applied edit. Today, redacting an edit that was not applied only clears the raw event's content, so the list would keep that edit and could bring it back after the room is untracked.
+- In both tracked cases, when `edited` forgot the edit, its cached quote's list is replaced by a copy of `edited`'s list (`neoment-events--copy-reply-edits`) without marking the room changed, since nothing shown changed. Otherwise the quote would keep the redacted edit and could revert to it once the room no longer stores `edited`.
 - `neoment-events--apply-redaction` sets `edits` to nil, next to clearing `edit-data`. This works for messages and for quotes.
 
 ### D5: Quotes copy the list from the room's message
 
 `neoment-events--fill-message` copies `(copy-sequence (neoment-message-edits source))` into the quote, just as it already copies `original`. So when the room later drops the message, the quote can still revert to the room's earlier edit. This is why the expected result of the existing test `neoment-events-reply-quote-loaded-then-unloaded-redacted-edit` changes from `question` to `new` (the spec's MODIFIED requirement "Reply quotes follow edits and redactions"). The list must be copied because both objects remove entries in place.
+
+Every change to a stored message's list reaches its quote: an applied edit or a revert refills the quote with `refresh-reply`, while an edit that is remembered but not applied (an older edit arriving late) and a forgotten unapplied edit (D4) only copy the list into the quote with `neoment-events--copy-reply-edits`, which does not mark the room changed. `remember-edit` stores a non-number timestamp as 0, so a malformed `origin_server_ts` can never make a later sort of the list fail.
 
 ## Risks / Trade-offs
 

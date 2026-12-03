@@ -45,7 +45,7 @@ Redacting a valid edit that is not the one shown SHALL change nothing shown, and
 - **THEN** the quote shows `v2` after the first redaction and `question` after the second
 
 ### Requirement: Remembered edits are bounded and belong to their message
-Each message and each reply quote SHALL remember at most its 8 newest valid edits, by timestamp, and SHALL NOT save them to the cache on disk. Redacting the message SHALL forget its edits. When an untracked room replaces its kept message with a newer message, the newer message SHALL start with no remembered edits.
+Each message and each reply quote SHALL remember at most its 8 newest valid edits, by timestamp, and SHALL NOT save them to the cache on disk. Redacting the message SHALL forget its edits. When an untracked room replaces its kept message with a newer message, the newer message SHALL start with no remembered edits. An edit whose `origin_server_ts` is not a number SHALL be remembered with the timestamp 0, so that remembering later edits never fails.
 
 #### Scenario: Only the newest edits are remembered
 - **WHEN** an untracked room keeps `$h` with content `hello`, `$h` receives 9 valid edits with timestamps 1 to 9 and bodies `v1` to `v9`, and then the redactions of `$e9` down to `$e2` arrive in that order
@@ -102,6 +102,14 @@ A reply's quote SHALL show the replied message's current version. When a receive
 #### Scenario: Quote filled from the room keeps the room's earlier edits
 - **WHEN** the room's `$orig` with content `question` was edited by `$e` (`new`) and `$e2` (`newer`), the quote of `$orig` was filled from it showing `newer`, the room is untracked and no longer keeps `$orig`, and a redaction of `$e2` arrives
 - **THEN** the quote shows `new`
+
+#### Scenario: Quote of a loaded message remembers a late older edit
+- **WHEN** the room's `$orig` with content `question` shows `$e2` (ts 7, `newer`) and its quote was filled from it, `$e1` (ts 6, `new`) arrives late, the room is untracked and no longer keeps `$orig`, and a redaction of `$e2` arrives
+- **THEN** the quote shows `newer` after `$e1` arrives, the room is not marked as changed by `$e1`, and the quote shows `new` after the redaction
+
+#### Scenario: Quote of a loaded message forgets a redacted older edit
+- **WHEN** the tracked room's `$orig` with content `question` was edited by `$e` (ts 6, `new`) and then `$e2` (ts 7, `newer`) while quoted, `$e` is redacted, the room is untracked and no longer keeps `$orig`, and a redaction of `$e2` arrives
+- **THEN** the redaction of `$e` does not mark the room as changed, and the quote shows `question` after the redaction of `$e2`
 
 #### Scenario: Invalid edit does not change the quote
 - **WHEN** `$reply` quotes `$orig` from `@bob:s` and `@mallory:s` sends an edit of `$orig`

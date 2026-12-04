@@ -102,6 +102,16 @@ PROPS keys are :id, :sender, :ts, :content, :state-key, :unsigned."
       (setq event (append event `((unsigned . ,(plist-get props :unsigned))))))
     event))
 
+(defun neoment-test-pending-reaction (room id ts)
+  "Handle a reaction ID at TS in ROOM whose target is missing, so it is pending."
+  (neoment-events-handle
+   room (neoment-test-event "m.reaction" :id id :ts ts :sender "@bob:s"
+                            :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                        (event_id . "$missing")
+                                                        (key . "+"))))))
+  (should (gethash "$missing" (neoment-room-pending-events room)))
+  (should-not (gethash id (neoment-room-events room))))
+
 (defun neoment-test-margin (line)
   "Return the left-margin string of LINE, or nil when it has none.
 LINE is a rendered room line; its margin comes from a display property

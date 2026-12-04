@@ -290,6 +290,7 @@ Each alist maps a name (string) to non-nil when folded."
                                           (plist-get r :is-local)))))
                          :null))
       (fully_read . ,(or (neoment-room-fully-read room) :null))
+      (fully_read_ts . ,(or (neoment-room-fully-read-timestamp room) :null))
       (summary . ,(let ((summary (neoment-room-summary room)))
                     (if summary
                         `((heroes . ,(vconcat (plist-get summary :heroes)))
@@ -372,6 +373,11 @@ aliases is then treated as no explicit name."
                :creators-known (neoment-storage--parse-bool
                                 (alist-get 'creators_known data))
                :is-tracked nil)))
+    (let ((fully-read (alist-get 'fully_read data))
+          (fully-read-ts (alist-get 'fully_read_ts data)))
+      ;; A cache from an older version has no fully_read_ts key.
+      (when (and (stringp fully-read) (numberp fully-read-ts))
+        (setf (neoment-room-fully-read-ts room) (cons fully-read fully-read-ts))))
     (let ((receipt (alist-get 'read_receipt data)))
       (when receipt
         (setq receipt (neoment-storage--alist-to-plist receipt))

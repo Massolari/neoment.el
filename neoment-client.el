@@ -37,7 +37,8 @@
 
 (defun neoment-room--make-recent-event-ids ()
   "Return an empty set of recent event ids.
-The set is a cons (TABLE . RING): TABLE holds the ids and RING their
+The set is a cons (TABLE . RING): TABLE maps each id to the event's
+`origin_server_ts', or t when unknown, and RING holds the ids in
 insertion order, oldest first."
   (cons (make-hash-table :test 'equal)
         (make-ring neoment-room-recent-event-ids-capacity)))
@@ -75,6 +76,9 @@ insertion order, oldest first."
   unread-activity                       ; plist (:timestamp :event-id :age)
   is-direct is-favorite is-lowpriority
   space-rooms typing fully-read
+  ;; (EVENT-ID . TS) of the fully read event, used only while EVENT-ID is
+  ;; `fully-read', see `neoment-room-set-fully-read'.
+  fully-read-ts
   (unread-notifications 0) (unread-highlights 0)
   joined-member-count unread
   read-receipt                          ; plist (:event-id :ts :event-ts :is-local)
@@ -266,19 +270,30 @@ An untracked room only keeps its newest non-state message."
   "Return non-nil when ROOM remembers the recent event id ID."
   (gethash id (car (neoment-room-recent-event-ids room))))
 
-(defun neoment-room-remember-event-id (room id)
-  "Remember the event id ID in ROOM, forgetting the oldest id at capacity."
+(defun neoment-room-remember-event-id (room id &optional ts)
+  "Remember the event id ID in ROOM, forgetting the oldest id at capacity.
+TS is the event's `origin_server_ts'.  When it is a number it is kept
+with ID, see `neoment-room-remembered-event-timestamp'."
   (let* ((set (neoment-room-recent-event-ids room))
          (table (car set))
-         (order (cdr set)))
-    (unless (gethash id table)
+         (order (cdr set))
+         (value (if (numberp ts) ts t)))
+    (if (gethash id table)
+        (when (numberp ts)
+          (puthash id value table))
       ;; A full ring overwrites its oldest slot on insert, so only the
       ;; table needs the oldest id removed.
       (when (>= (ring-length order) (ring-size order))
         (remhash (ring-ref order (1- (ring-length order))) table))
       (ring-insert order id)
-      (puthash id t table))
+      (puthash id value table))
     id))
+
+(defun neoment-room-remembered-event-timestamp (room id)
+  "Return the timestamp remembered with the recent event id ID in ROOM.
+Return nil when ID is not remembered or was remembered without one."
+  (let ((value (gethash id (car (neoment-room-recent-event-ids room)))))
+    (and (numberp value) value)))
 
 (defun neoment-room-forget-event-ids (room)
   "Forget every recent event id remembered by ROOM."
@@ -291,15 +306,17 @@ An untracked room only keeps its newest non-state message."
 (defun neoment-room--remember-tracked-event-ids (room)
   "Remember the ids of the newest raw events of tracked ROOM.
 At most `neoment-room-recent-event-ids-capacity' ids are kept, newest
-by `origin_server_ts', so events seen while tracked are still ignored
-when delivered again after the room stops being tracked."
+by `origin_server_ts', with their timestamps, so events seen while
+tracked are still ignored when delivered again after the room stops
+being tracked, and their timestamps can still be looked up."
   (let ((events nil))
     (maphash (lambda (id event)
-               (push (cons (or (alist-get 'origin_server_ts event) 0) id) events))
+               (let ((ts (alist-get 'origin_server_ts event)))
+                 (push (list (if (numberp ts) ts 0) id ts) events)))
              (neoment-room-events room))
     (setq events (sort events (lambda (a b) (> (car a) (car b)))))
     (dolist (entry (nreverse (seq-take events neoment-room-recent-event-ids-capacity)))
-      (neoment-room-remember-event-id room (cdr entry)))))
+      (neoment-room-remember-event-id room (nth 1 entry) (nth 2 entry)))))
 
 (defun neoment-room-set-tracked (room tracked)
   "Set whether ROOM is TRACKED (open in a buffer)."
@@ -564,14 +581,69 @@ Hero names are looked up in ROOM-ID."
                               (neoment-rooms)))
           (mapcar #'neoment-invited-room-id (neoment-invited-rooms))))
 
+(defun neoment-room--pending-event-timestamp (room id)
+  "Return the timestamp of the pending event ID in ROOM, or nil."
+  (catch 'found
+    (maphash (lambda (_target events)
+               (dolist (event events)
+                 (when (equal (alist-get 'event_id event) id)
+                   (let ((ts (alist-get 'origin_server_ts event)))
+                     (when (numberp ts)
+                       (throw 'found ts))))))
+             (neoment-room-pending-events room))
+    nil))
+
 (defun neoment-room-event-timestamp (room id)
-  "Return the timestamp of the event ID in ROOM, or nil when not loaded.
+  "Return the timestamp of the event ID in ROOM, or nil when not known.
 Look in the raw events table first, which holds edit events under their
-own id, then in the messages."
+own id, then in the pending events, then in the messages, then in the
+recent event ids remembered while ROOM is untracked."
   (when id
     (or (alist-get 'origin_server_ts (gethash id (neoment-room-events room)))
+        (neoment-room--pending-event-timestamp room id)
         (when-let* ((message (neoment-room-find-message room id)))
-          (neoment-message-timestamp message)))))
+          (neoment-message-timestamp message))
+        (neoment-room-remembered-event-timestamp room id))))
+
+(defun neoment-room--kept-timestamp-for (room id)
+  "Return the kept fully read timestamp of ROOM when it belongs to ID."
+  (let ((kept (neoment-room-fully-read-ts room)))
+    (and id kept (equal (car kept) id) (cdr kept))))
+
+(defun neoment-room-kept-fully-read-timestamp (room)
+  "Return the kept timestamp of the fully read event of ROOM, or nil.
+It is used only while it belongs to the current fully read event id."
+  (neoment-room--kept-timestamp-for room (neoment-room-fully-read room)))
+
+(defun neoment-room-set-fully-read (room id &optional ts)
+  "Set the fully read marker of ROOM to the event ID.
+Keep the timestamp of ID: TS when it is a number, else the one found by
+`neoment-room-event-timestamp', else the one already kept for ID.  When
+none is known, drop the kept timestamp."
+  (let ((ts (or (and (numberp ts) ts)
+                (let ((live (neoment-room-event-timestamp room id)))
+                  (and (numberp live) live))
+                (neoment-room--kept-timestamp-for room id))))
+    (setf (neoment-room-fully-read room) id
+          (neoment-room-fully-read-ts room) (and id ts (cons id ts)))))
+
+(defun neoment-room-fully-read-timestamp (room)
+  "Return the timestamp of the fully read event of ROOM, or nil.
+Prefer the loaded or pending event, else use the kept timestamp."
+  (let ((live (neoment-room-event-timestamp room (neoment-room-fully-read room))))
+    (if (numberp live)
+        live
+      (neoment-room-kept-fully-read-timestamp room))))
+
+(defun neoment-room-record-fully-read-event (room event)
+  "Keep the timestamp of EVENT when it is the fully read event of ROOM."
+  (let ((id (alist-get 'event_id event))
+        (ts (alist-get 'origin_server_ts event))
+        (kept (neoment-room-fully-read-ts room)))
+    (when (and id (numberp ts)
+               (equal id (neoment-room-fully-read room))
+               (not (equal (car kept) id)))
+      (setf (neoment-room-fully-read-ts room) (cons id ts)))))
 
 (defun neoment-room--marker-covers-p (room activity id fallback-ts)
   "Return non-nil when the marker on event ID is at or after ACTIVITY.
@@ -588,7 +660,8 @@ of ID is not loaded, compare FALLBACK-TS instead, if non-nil."
 ROOM is unread when marked so, or when it has unread activity and neither
 its read receipt nor its fully read marker is at or after it.  When the
 receipt's event is not loaded, use the event timestamp recorded with the
-receipt, else the time the receipt was sent."
+receipt, else the time the receipt was sent.  When the fully read event
+is not loaded or pending, use its kept timestamp, if any."
   (or (eq (neoment-room-unread room) t)
       (let ((activity (neoment-room-unread-activity room))
             (receipt (neoment-room-read-receipt room)))
@@ -597,14 +670,16 @@ receipt, else the time the receipt was sent."
                    room activity (plist-get receipt :event-id)
                    (or (plist-get receipt :event-ts) (plist-get receipt :ts))))
              (not (neoment-room--marker-covers-p
-                   room activity (neoment-room-fully-read room) nil))))))
+                   room activity (neoment-room-fully-read room)
+                   (neoment-room-kept-fully-read-timestamp room)))))))
 
 (defun neoment-room-set-read-receipt (room receipt)
   "Set the read RECEIPT of ROOM.
 When ROOM has no fully read marker, use the receipt's event."
   (setf (neoment-room-read-receipt room) receipt)
   (unless (neoment-room-fully-read room)
-    (setf (neoment-room-fully-read room) (plist-get receipt :event-id))))
+    (neoment-room-set-fully-read room (plist-get receipt :event-id)
+                                 (plist-get receipt :event-ts))))
 
 (defun neoment-room-other-members (room)
   "Return an alist (ID . NAME) of the members of ROOM except the user."

@@ -486,7 +486,7 @@ ids.  CALLBACK, if non-nil, receives the result."
         (read (or (plist-get markers :read) (plist-get markers :read-private))))
     (when room
       (when fully-read
-        (setf (neoment-room-fully-read room) fully-read))
+        (neoment-room-set-fully-read room fully-read))
       (when read
         (let ((event-ts (neoment-room-event-timestamp room read)))
           (setf (neoment-room-read-receipt room)

@@ -1332,6 +1332,9 @@ when the room changed in a way that needs a re-render."
   (let ((id (alist-get 'event_id event))
         (type (alist-get 'type event))
         (content (alist-get 'content event)))
+    ;; Before the duplicate check, so that an event seen again still
+    ;; fills in a missing fully read timestamp.
+    (neoment-room-record-fully-read-event room event)
     (if (and id (not neoment-events--state-block)
              (if (neoment-room-is-tracked room)
                  (gethash id (neoment-room-events room))
@@ -1347,10 +1350,11 @@ when the room changed in a way that needs a re-render."
             (puthash id t (neoment-room-state-ids room))))
          ((neoment-room-is-tracked room)
           (puthash id event (neoment-room-events room)))
-         (t (neoment-room-remember-event-id room id))))
+         (t (neoment-room-remember-event-id
+             room id (alist-get 'origin_server_ts event)))))
       (pcase type
         ("m.fully_read"
-         (setf (neoment-room-fully-read room) (alist-get 'event_id content))
+         (neoment-room-set-fully-read room (alist-get 'event_id content))
          t)
         ("m.marked_unread"
          (setf (neoment-room-unread room) (eq (alist-get 'unread content) t))

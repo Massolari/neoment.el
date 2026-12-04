@@ -173,7 +173,7 @@ receives the result and the sent content."
                     (neoment-http-error-message (plist-get result :error))))
          (let ((room (neoment-has-room room-id)))
            (when (and room (plist-get result :ok))
-             (setf (neoment-room-fully-read room) (plist-get result :ok)))))
+             (neoment-room-set-fully-read room (plist-get result :ok)))))
        (when callback (funcall callback result content))))))
 
 ;;;; Mention completion

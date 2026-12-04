@@ -705,11 +705,12 @@ THREAD-ROOT-ID is the thread; WINDOW is the room window."
 (defun neoment-room-upload ()
   "Upload a file and compose a message with it."
   (interactive)
-  (let ((file (expand-file-name (read-file-name "Enter file path: " nil nil t))))
-    (if (not (file-regular-p file))
-        (neoment-notify--error (concat "File does not exist: " file))
-      (neoment-media--upload-and-compose file neoment--room-id neoment--thread-root-id
-                                         (selected-window)))))
+  (when (neoment-room--ensure-can-post neoment--room-id)
+    (let ((file (expand-file-name (read-file-name "Enter file path: " nil nil t))))
+      (if (not (file-regular-p file))
+          (neoment-notify--error (concat "File does not exist: " file))
+        (neoment-media--upload-and-compose file neoment--room-id neoment--thread-root-id
+                                           (selected-window))))))
 
 ;;;; Clipboard
 
@@ -787,13 +788,14 @@ Return nil on success, or the error message."
 (defun neoment-room-upload-clipboard-image ()
   "Upload the clipboard image and compose a message with it."
   (interactive)
-  (let* ((file (make-temp-file "neoment-clipboard-" nil ".png"))
-         (error-message (neoment-media-clipboard-png file)))
-    (if error-message
-        (progn (ignore-errors (delete-file file))
-               (neoment-notify--error error-message))
-      (neoment-media--upload-and-compose file neoment--room-id neoment--thread-root-id
-                                         (selected-window)))))
+  (when (neoment-room--ensure-can-post neoment--room-id)
+    (let* ((file (make-temp-file "neoment-clipboard-" nil ".png"))
+           (error-message (neoment-media-clipboard-png file)))
+      (if error-message
+          (progn (ignore-errors (delete-file file))
+                 (neoment-notify--error error-message))
+        (neoment-media--upload-and-compose file neoment--room-id neoment--thread-root-id
+                                           (selected-window))))))
 
 ;;;; Hover popups
 

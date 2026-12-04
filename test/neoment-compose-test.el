@@ -39,7 +39,11 @@
                      "*neoment-compose: Editing message on dev*"))
       (should (equal (neoment-compose-buffer-name "!r:s" nil (list :type 'reply :message msg)
                                                   '(:filename "a.png"))
-                     "*neoment-compose: Replying to Alice with the attachment a.png*")))))
+                     "*neoment-compose: Replying to Alice with the attachment a.png*"))
+      (dolist (filename '(nil "" 5))
+        (should (equal (neoment-compose-buffer-name "!r:s" nil nil
+                                                    (list :url "mxc://s/a" :filename filename))
+                       "*neoment-compose: Sending to dev with an attachment*"))))))
 
 (ert-deftest neoment-compose-edit-prefill-and-cancel ()
   (neoment-compose-test
@@ -186,11 +190,48 @@
     (should (equal (neoment-compose-msgtype 3) "m.file"))
     (should (equal (neoment-compose-msgtype :false) "m.file"))
     (should (equal (neoment-compose-msgtype '(:a 1)) "m.file"))
+    ;; The attachment type wins over the mimetype (issue #98).
+    (should (equal (neoment-compose-msgtype nil 'image) "m.image"))
+    (should (equal (neoment-compose-msgtype nil 'video) "m.video"))
+    (should (equal (neoment-compose-msgtype nil 'audio) "m.audio"))
+    (should (equal (neoment-compose-msgtype "image/png" 'file) "m.file"))
+    ;; Any other type falls back to the mimetype.
+    (should (equal (neoment-compose-msgtype "video/mp4" 'location) "m.video"))
+    (should (equal (neoment-compose-msgtype "video/mp4" "m.image") "m.video"))
+    (should (equal (neoment-compose-msgtype "video/mp4" nil) "m.video"))
     ;; Every payload serialises.
     (should (stringp (neoment-json-encode
                       (neoment-compose-message-content
                        "hi @alice:s" :reply-to "$r" :thread-root-id "$t" :replace "$m"
                        :attachment '(:filename "a" :url "mxc://s/a" :mimetype "image/png")))))))
+
+;;;; Attachment type and filename (issue #98)
+
+(ert-deftest neoment-compose-attachment-type-without-filename ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content
+              "cap" :attachment '(:type image :url "mxc://s/a"))))
+      (should (equal (alist-get 'msgtype c) "m.image"))
+      (should (equal (alist-get 'url c) "mxc://s/a"))
+      (should-not (assq 'filename c))
+      (should-not (string-search "\"filename\"" (neoment-json-encode c))))
+    ;; An empty or malformed filename is left out too.
+    (dolist (name '("" 5 :false (:a 1)))
+      (let ((c (neoment-compose-message-content
+                "cap" :attachment `(:filename ,name :url "mxc://s/a"
+                                              :mimetype "image/png"))))
+        (should (equal (alist-get 'msgtype c) "m.image"))
+        (should-not (assq 'filename c))
+        (should-not (string-search "\"filename\"" (neoment-json-encode c)))))
+    ;; An edit leaves it out of `m.new_content'.
+    (let* ((c (neoment-compose-message-content
+               "new caption" :replace "$m"
+               :attachment '(:type image :url "mxc://s/a")))
+           (new (alist-get 'm.new_content c)))
+      (should (equal (alist-get 'msgtype new) "m.image"))
+      (should-not (assq 'filename new))
+      (should-not (string-search "\"filename\"" (neoment-json-encode c)))
+      (neoment-compose-test-should-be-text-fallback c))))
 
 ;;;; Edit with an attachment (issue #73)
 
@@ -548,6 +589,142 @@ so exactly TEXT is sent.  Return the sent content."
       (should-not (alist-get 'm.relates_to (alist-get 'm.new_content content)))
       (should (equal (alist-get 'm.relates_to content)
                      '((rel_type . "m.replace") (event_id . "$m")))))))
+
+;;;; Attachment with a blank caption (issue #112)
+
+(defun neoment-compose-test-should-be-bare-attachment (c name)
+  "Check that C has body NAME, no HTML, and serialises."
+  (should (equal (alist-get 'body c) name))
+  (should-not (assq 'format c))
+  (should-not (assq 'formatted_body c))
+  (should (stringp (neoment-json-encode c))))
+
+(ert-deftest neoment-compose-attachment-blank-caption ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content
+              "" :attachment '(:filename "a.png" :url "mxc://s/a"
+                                         :mimetype "image/png" :size 5))))
+      (should (equal (alist-get 'msgtype c) "m.image"))
+      (should (equal (alist-get 'filename c) "a.png"))
+      (neoment-compose-test-should-be-bare-attachment c "a.png"))
+    ;; Whitespace and newlines only count as blank.
+    (let ((c (neoment-compose-message-content
+              "  \n\t \n" :attachment '(:filename "r.pdf" :url "mxc://s/f"
+                                                  :mimetype "application/pdf"))))
+      (should (equal (alist-get 'msgtype c) "m.file"))
+      (neoment-compose-test-should-be-bare-attachment c "r.pdf"))
+    ;; A real caption keeps its HTML.
+    (let ((c (neoment-compose-message-content
+              "look **here**" :attachment '(:filename "a.png" :url "mxc://s/a"
+                                                      :mimetype "image/png"))))
+      (should (equal (alist-get 'body c) "look **here**"))
+      (should (equal (alist-get 'format c) "org.matrix.custom.html"))
+      (should (string-match-p "<strong>here</strong>" (alist-get 'formatted_body c)))
+      (should (stringp (neoment-json-encode c))))
+    ;; No usable filename.
+    (dolist (attachment '((:url "mxc://s/x" :mimetype "image/png")
+                          (:filename "" :url "mxc://s/x")
+                          (:filename " " :url "mxc://s/x")
+                          (:filename " \n\t" :url "mxc://s/x")
+                          (:filename :null :url "mxc://s/x")))
+      (let ((c (neoment-compose-message-content "" :attachment attachment)))
+        (should (equal (alist-get 'body c) "attachment"))
+        (should-not (assq 'format c))
+        (should-not (assq 'formatted_body c))))))
+
+(ert-deftest neoment-compose-attachment-blank-caption-no-mentions ()
+  ;; The filename is not scanned for mentions.
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content
+              " " :room-id "!r:s"
+              :attachment '(:filename "@alice:s" :url "mxc://s/a"))))
+      (neoment-compose-test-should-be-bare-attachment c "@alice:s")
+      (should-not (assq 'm.mentions c)))))
+
+(ert-deftest neoment-compose-edit-attachment-blank-caption ()
+  (neoment-compose-test
+    (let* ((c (neoment-compose-message-content
+               "" :replace "$m"
+               :attachment '(:filename "r.pdf" :url "mxc://s/f"
+                                       :mimetype "application/pdf" :size 10)))
+           (new (alist-get 'm.new_content c)))
+      (should (equal (alist-get 'body c) "* r.pdf"))
+      (should (equal (alist-get 'msgtype c) "m.text"))
+      (should (equal (alist-get 'msgtype new) "m.file"))
+      (should (assq 'm.mentions new))
+      (should (equal (alist-get 'm.relates_to c)
+                     '((rel_type . "m.replace") (event_id . "$m"))))
+      (neoment-compose-test-should-be-bare-attachment new "r.pdf")
+      (should (stringp (neoment-json-encode c))))))
+
+(ert-deftest neoment-compose-reply-attachment-blank-caption ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content
+              "" :reply-to "$r" :reply-sender "@alice:s"
+              :attachment '(:filename "a.png" :url "mxc://s/a" :mimetype "image/png"))))
+      (neoment-compose-test-should-be-bare-attachment c "a.png")
+      (should (equal (alist-get 'm.mentions c) '((user_ids . ["@alice:s"]))))
+      (should (equal (alist-get 'm.relates_to c)
+                     '((m.in_reply_to . ((event_id . "$r")))))))))
+
+(ert-deftest neoment-compose-thread-attachment-blank-caption ()
+  (neoment-compose-test
+    ;; Thread message that is not a real reply: falls back.
+    (let ((c (neoment-compose-message-content
+              "" :thread-root-id "$t"
+              :attachment '(:filename "a.png" :url "mxc://s/a" :mimetype "image/png"))))
+      (should (equal (alist-get 'msgtype c) "m.image"))
+      (neoment-compose-test-should-be-bare-attachment c "a.png")
+      (should (equal (alist-get 'm.relates_to c)
+                     '((rel_type . "m.thread") (event_id . "$t") (is_falling_back . t)))))
+    ;; A real reply inside a thread is not a fallback.
+    (let ((c (neoment-compose-message-content
+              "  " :thread-root-id "$t" :reply-to "$r"
+              :attachment '(:filename "r.pdf" :url "mxc://s/f"
+                                      :mimetype "application/pdf"))))
+      (should (equal (alist-get 'msgtype c) "m.file"))
+      (neoment-compose-test-should-be-bare-attachment c "r.pdf")
+      (should (equal (alist-get 'm.relates_to c)
+                     '((rel_type . "m.thread") (event_id . "$t")
+                       (m.in_reply_to . ((event_id . "$r")))))))))
+
+(ert-deftest neoment-compose-send-attachment-empty-buffer ()
+  (neoment-compose-test
+    (let ((sent nil))
+      (cl-letf (((symbol-function 'neoment-api-send-event)
+                 (lambda (_room-id _type content &optional _callback)
+                   (setq sent content))))
+        (save-window-excursion
+          (let ((buffer (neoment-compose-open
+                         "!r:s" :attachment '(:filename "a.png" :url "mxc://s/a"
+                                                        :mimetype "image/png" :size 5))))
+            (with-current-buffer buffer
+              (neoment-compose-send-and-close))
+            (should-not (buffer-live-p buffer)))))
+      (should sent)
+      (should (equal (alist-get 'msgtype sent) "m.image"))
+      (should (equal (alist-get 'filename sent) "a.png"))
+      (neoment-compose-test-should-be-bare-attachment sent "a.png"))))
+
+;;;; Send permission
+
+(ert-deftest neoment-compose-send-refused-after-permission-lost ()
+  (neoment-compose-test
+    (save-window-excursion
+      (let ((buffer (neoment-compose-open "!r:s")))
+        (unwind-protect
+            (with-current-buffer buffer
+              (insert "hello")
+              ;; The power levels change while the user writes.
+              (setf (neoment-room-power-levels room)
+                    (neoment-power-levels-from-content '((events_default . 50))))
+              (neoment-compose-send-and-close)
+              (should (buffer-live-p buffer))
+              (should (equal (buffer-string) "hello"))
+              (should-not neoment-test--requests)
+              (should (neoment-test-message-p
+                       "You do not have permission to post to this room")))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
 
 (provide 'neoment-compose-test)
 ;;; neoment-compose-test.el ends here

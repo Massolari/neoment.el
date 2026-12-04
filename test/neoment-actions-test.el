@@ -358,6 +358,71 @@ content character and the next `forward-char' moves it."
         (should (equal (alist-get 'msgtype json) "m.file"))
         (should (equal (alist-get 'info json) '((mimetype . :null) (size . :null))))))))
 
+;; Issue #98: the forwarded msgtype comes from the attachment type, and
+;; a missing or malformed filename is left out instead of sent as `{}'.
+(ert-deftest neoment-actions-forward-type-without-filename ()
+  (dolist (filename '(nil 5))
+    (neoment-actions-test
+      (let ((target (neoment-get-room "!t:s")))
+        (setf (neoment-room-name target) "target")
+        (puthash "@me:s" t (neoment-room-members target)))
+      (neoment-actions-test-msg "$i" "@alice:s" "a picture" 0
+                                :attachment (list :type 'image :mxc-url "mxc://s/pic"))
+      (neoment-actions-test-render)
+      (neoment-actions-test-goto "a picture")
+      ;; A malformed saved filename, set after rendering so only
+      ;; forwarding sees it.
+      (when filename
+        (let ((message (neoment-room-message-at-point)))
+          (setf (neoment-message-attachment message)
+                (plist-put (copy-sequence (neoment-message-attachment message))
+                           :filename filename))))
+      (let* ((send (symbol-function 'neoment-compose-send))
+             (sent :none))
+        (cl-letf (((symbol-function 'neoment-room-open) #'ignore)
+                  ((symbol-function 'neoment-compose-send)
+                   (lambda (&rest args)
+                     (setq sent (plist-get (cddr args) :attachment))
+                     (apply send args)))
+                  (neoment-room-picker-function
+                   (lambda (_items callback _p) (funcall callback "!t:s"))))
+          (neoment-room-forward))
+        ;; Forward itself passes the type and no malformed filename.
+        (should (eq (plist-get sent :type) 'image))
+        (should-not (plist-get sent :filename)))
+      (let ((json (plist-get (car neoment-test--requests) :json)))
+        (should (equal (alist-get 'url json) "mxc://s/pic"))
+        (should (equal (alist-get 'msgtype json) "m.image"))
+        (should-not (assq 'filename json))
+        (should-not (string-search "\"filename\"" (neoment-json-encode json)))))))
+
+;; Issue #98: a sticker parsed from its event, with no mimetype and no
+;; filename, forwards as an `m.image' without a `filename' key.
+(ert-deftest neoment-actions-forward-parsed-sticker ()
+  (neoment-actions-test
+    (let ((target (neoment-get-room "!t:s")))
+      (setf (neoment-room-name target) "target")
+      (puthash "@me:s" t (neoment-room-members target)))
+    (neoment-events-handle
+     (neoment-get-room "!r:s")
+     (neoment-test-event "m.sticker" :id "$st" :ts (* 1000 1795424400)
+                         :content '((body . "a sticker") (url . "mxc://s/st"))))
+    (let ((attachment (neoment-message-attachment
+                       (neoment-room-get-message (neoment-get-room "!r:s") "$st"))))
+      (should (eq (plist-get attachment :type) 'image))
+      (should-not (plist-get attachment :mimetype))
+      (should-not (plist-get attachment :filename)))
+    (neoment-actions-test-render)
+    (neoment-actions-test-goto "a sticker")
+    (cl-letf (((symbol-function 'neoment-room-open) #'ignore)
+              (neoment-room-picker-function
+               (lambda (_items callback _p) (funcall callback "!t:s"))))
+      (neoment-room-forward))
+    (let ((json (plist-get (car neoment-test--requests) :json)))
+      (should (equal (alist-get 'url json) "mxc://s/st"))
+      (should (equal (alist-get 'msgtype json) "m.image"))
+      (should-not (assq 'filename json)))))
+
 (ert-deftest neoment-actions-show-event ()
   (neoment-actions-test
     (neoment-actions-test-standard)
@@ -505,6 +570,209 @@ content character and the next `forward-char' moves it."
                    ("l" . neoment-toggle-rooms-list) ("q" . neoment-room-quit)
                    ("g" . revert-buffer) ("?" . describe-mode)))
     (should (eq (keymap-lookup neoment-room-mode-map key) command))))
+
+;;;; Send permission
+
+(defun neoment-actions-test-read-only (&optional events)
+  "Make room !r:s refuse messages to the user, with EVENTS levels."
+  (setf (neoment-room-power-levels (neoment-get-room "!r:s"))
+        (list :users '(("@me:s" . 0)) :users-default nil
+              :events events :events-default 50)))
+
+(defconst neoment-actions-test-no-post
+  "You do not have permission to post to this room")
+
+(ert-deftest neoment-actions-compose-refused-in-read-only-room ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-read-only)
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-compose-open)
+                 (lambda (&rest args) (push args opened))))
+        (neoment-room-compose)
+        (should (neoment-test-message-p neoment-actions-test-no-post))
+        (neoment-actions-test-goto "hello")
+        (setq neoment-test--messages nil)
+        (neoment-room-reply)
+        (should (neoment-test-message-p neoment-actions-test-no-post))
+        (neoment-actions-test-goto "mine")
+        (setq neoment-test--messages nil)
+        (neoment-room-edit)
+        (should (neoment-test-message-p neoment-actions-test-no-post))
+        ;; t on a message with no thread would start one.
+        (setq neoment-test--messages nil)
+        (neoment-room-open-thread)
+        (should (neoment-test-message-p neoment-actions-test-no-post)))
+      (should-not opened)
+      (should (eq (neoment-test-message-level
+                   (concat "[Neoment] " neoment-actions-test-no-post))
+                  'error)))))
+
+(ert-deftest neoment-actions-compose-really-opens-no-buffer-in-read-only-room ()
+  (neoment-actions-test
+    (neoment-actions-test-read-only)
+    (let ((before (buffer-list)))
+      (neoment-room-compose)
+      (should-not (seq-find (lambda (b) (string-prefix-p "*neoment-compose" (buffer-name b)))
+                            (buffer-list)))
+      (should (equal (length before) (length (buffer-list)))))))
+
+(ert-deftest neoment-actions-read-thread-in-read-only-room ()
+  (neoment-actions-test
+    (neoment-actions-test-read-only)
+    (neoment-actions-test-msg "$root" "@alice:s" "root" 0 :thread-replies-count 1)
+    (neoment-actions-test-msg "$t1" "@bob:s" "in thread" 1 :thread-root-id "$root")
+    (neoment-actions-test-render)
+    (neoment-actions-test-goto "root")
+    (let ((thread (progn (neoment-room-open-thread) (current-buffer))))
+      (unwind-protect
+          (progn
+            (should (equal neoment--thread-root-id "$root"))
+            (should-not (neoment-test-message-p neoment-actions-test-no-post))
+            (neoment-actions-test-render)
+            (should (string-search neoment-actions-test-no-post (buffer-string))))
+        (kill-buffer thread)))))
+
+(ert-deftest neoment-actions-compose-opens-in-allowed-room ()
+  (neoment-actions-test
+    (setf (neoment-room-power-levels room)
+          '(:users (("@me:s" . 50)) :users-default nil :events nil :events-default 50))
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-compose-open)
+                 (lambda (&rest args) (push args opened))))
+        (neoment-room-compose))
+      (should (equal opened '(("!r:s" :thread-root-id nil))))
+      (should-not neoment-test--messages))))
+
+(ert-deftest neoment-actions-react-refused-without-permission ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-read-only)
+    (neoment-actions-test-goto "line1")
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "👍")))
+      (neoment-room-react-text))
+    (should-not neoment-test--requests)
+    (should (neoment-test-message-p "You do not have permission to react in this room"))))
+
+(ert-deftest neoment-actions-react-allowed-by-event-level ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-read-only '(("m.reaction" . 0)))
+    (neoment-actions-test-goto "line1")
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "👍")))
+      (neoment-room-react-text))
+    (should (string-match-p "/send/m.reaction/"
+                            (plist-get (car neoment-test--requests) :url)))))
+
+(ert-deftest neoment-actions-remove-own-reaction-without-permission ()
+  ;; No `m.reaction' permission, but redactions are allowed.
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-read-only '(("m.room.redaction" . 0)))
+    (neoment-actions-test-goto "hello")
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "👍")))
+      (neoment-room-react-text))
+    (let ((req (car neoment-test--requests)))
+      (should (string-match-p "/redact/%24re/neoment-el-" (plist-get req :url))))
+    (should-not (neoment-test-message-p "You do not have permission to react in this room"))))
+
+(ert-deftest neoment-actions-compose-in-thread-buffer-refused-in-read-only-room ()
+  (neoment-actions-test
+    (neoment-actions-test-read-only)
+    (neoment-actions-test-msg "$root" "@alice:s" "root" 0 :thread-replies-count 1)
+    (setq neoment--thread-root-id "$root")
+    (neoment-actions-test-render)
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-compose-open)
+                 (lambda (&rest args) (push args opened))))
+        (call-interactively (keymap-lookup neoment-room-mode-map "RET")))
+      (should-not opened)
+      (should (neoment-test-message-p neoment-actions-test-no-post)))))
+
+(ert-deftest neoment-actions-react-emoji-refused-before-prompting ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-read-only)
+    (neoment-actions-test-goto "line1")
+    (let ((prompted nil))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _) (setq prompted t) nil))
+                ((symbol-function 'read-string)
+                 (lambda (&rest _) (setq prompted t) "")))
+        (neoment-room-react-emoji)
+        (neoment-room-react-text))
+      (should-not prompted)
+      (should-not neoment-test--requests)
+      (should (neoment-test-message-p "You do not have permission to react in this room")))))
+
+(ert-deftest neoment-actions-react-prompts-with-own-reaction-in-read-only-room ()
+  ;; The user may want to remove the own reaction, so `A' still asks.
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-read-only)
+    (neoment-actions-test-goto "hello")
+    (let ((prompted nil))
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _) (setq prompted t) "")))
+        (neoment-room-react-text))
+      (should prompted)
+      (should-not (neoment-test-message-p
+                   "You do not have permission to react in this room")))))
+
+(ert-deftest neoment-actions-remove-own-reaction-without-redaction-permission ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-read-only '(("m.reaction" . 0) ("m.room.redaction" . 50)))
+    (neoment-actions-test-goto "hello")
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "👍")))
+      (neoment-room-react-text))
+    (should-not neoment-test--requests)
+    (should (neoment-test-message-p
+             "You do not have permission to remove reactions in this room"))))
+
+(ert-deftest neoment-actions-toggle-reaction-at-point-without-permission ()
+  "RET on a reaction bubble respects the reaction and redaction levels."
+  (neoment-actions-test
+    (neoment-actions-test-msg "$a" "@alice:s" "hello" 0
+                              :reactions '(("👍" ("$re" . "@me:s"))
+                                           ("mxc://s/a" ("$rc" . "@bob:s")))
+                              :reaction-shortcodes '(("mxc://s/a" . ":party:")))
+    (neoment-actions-test-read-only)
+    (neoment-actions-test-render)
+    ;; Joining someone else's custom reaction needs `m.reaction'.
+    (goto-char (point-min))
+    (search-forward ":party:")
+    (backward-char 2)
+    (should-not (neoment-actions-test-press-ret))
+    (should (neoment-test-message-p "You do not have permission to react in this room"))
+    ;; Removing the own reaction needs `m.room.redaction'.
+    (setq neoment-test--messages nil)
+    (goto-char (point-min))
+    (search-forward "👍")
+    (backward-char 1)
+    (should-not (neoment-actions-test-press-ret))
+    (should (neoment-test-message-p
+             "You do not have permission to remove reactions in this room"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-actions-forward-skips-read-only-rooms ()
+  (neoment-actions-test
+    (dolist (spec '(("!dev:s" . "dev2") ("!ann:s" . "announcements")))
+      (let ((r (neoment-get-room (car spec))))
+        (setf (neoment-room-name r) (cdr spec))
+        (puthash "@me:s" t (neoment-room-members r))))
+    (setf (neoment-room-power-levels (neoment-get-room "!ann:s"))
+          '(:users nil :users-default nil :events nil :events-default 50))
+    (neoment-actions-test-msg "$a" "@alice:s" "hello" 0)
+    (neoment-actions-test-render)
+    (neoment-actions-test-goto "hello")
+    (let (offered)
+      (cl-letf (((symbol-function 'neoment-rooms-pick)
+                 (lambda (ids &rest _) (setq offered ids))))
+        (neoment-room-forward))
+      (should (member "!dev:s" offered))
+      (should (member "!r:s" offered))
+      (should-not (member "!ann:s" offered)))))
 
 (provide 'neoment-actions-test)
 ;;; neoment-actions-test.el ends here

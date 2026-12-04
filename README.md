@@ -112,6 +112,15 @@ Resting the cursor for half a second on a reaction or an emoticon shows a popup 
 link, the echo area shows the link's URL, in GUI and terminal frames. Spoilers show nothing
 until you press `o`. Mouse hover still shows the URL as a tooltip.
 
+In a room where your power level is too low to post (an announcement room, for example), the
+buffer ends with `You do not have permission to post to this room`. `RET`, `r`, `e`, `u`, `U`
+and starting a thread with `t` show that message instead of opening a compose buffer, and `w`
+does not offer such rooms. When reactions are not allowed, `a` and `A` show `You do not have
+permission to react in this room` before asking for a reaction, unless the message already has
+one of yours: picking a reaction you already added still removes it. Removing a reaction needs
+permission to redact; without it, `You do not have permission to remove reactions in this room`
+is shown.
+
 A custom emoji reaction (an `mxc://` key) never shows its URL. Its bubble reads its shortcode,
 such as `:party:` (cut to 24 characters), or the image icon when the sender gave none. In GUI
 frames, the emoji image is drawn over that label, one line tall, once it is downloaded; the label

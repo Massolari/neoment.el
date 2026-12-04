@@ -105,7 +105,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `i` | `neoment-room-show-info` |
 | `N` | `neoment-room-notification-settings` |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
-| `q` / `g` | `neoment-room-quit` / `revert-buffer` |
+| `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
 
 Resting the cursor for half a second on a reaction or an emoticon shows a popup with its name
 (and who reacted). The popup uses `posframe` in GUI frames and the echo area otherwise. On a

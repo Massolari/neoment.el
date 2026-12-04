@@ -99,12 +99,13 @@ outer content stays an `m.text' fallback.  A thread message is marked
 `is_falling_back' only when it is not a real reply.
 With ATTACHMENT and a blank BODY (see `string-blank-p'), the body is
 the attachment's `:filename', or \"attachment\" when that is not a
-non-empty string, also in an edit's \"* \" fallback; the content then
-has no `format' or `formatted_body' and the body names no mentions."
+non-blank string, also in an edit's \"* \" fallback; the content then
+has no `format' or `formatted_body', and the filename is not scanned
+for mentions."
   (let* ((blank-caption (and attachment (string-blank-p (or body ""))))
          (body (if blank-caption
                    (let ((name (plist-get attachment :filename)))
-                     (if (and (stringp name) (not (string-empty-p name)))
+                     (if (and (stringp name) (not (string-blank-p name)))
                          name
                        "attachment"))
                  body))

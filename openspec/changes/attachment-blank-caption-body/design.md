@@ -17,7 +17,7 @@ All `m.room.message` content is built by `neoment-compose-message-content` (neom
 ## Decisions
 
 - **Fix in `neoment-compose-message-content`, not in `neoment-compose-send-and-close`.** One place covers compose, forward and edit. The alternative (substituting the filename in send-and-close) would miss forwarding and still emit `formatted_body`.
-- **Blank = `string-blank-p`**, the same test send-and-close uses, so whitespace-only captions count as blank. Effective body = the attachment's `:filename` when it is a non-empty string, otherwise `"attachment"` (the generic name the media-attachments spec already uses for nameless attachments).
+- **Blank = `string-blank-p`**, the same test send-and-close uses, so whitespace-only captions count as blank. Effective body = the attachment's `:filename` when it is a non-blank string, otherwise `"attachment"` (the generic name the media-attachments spec already uses for nameless attachments).
 - **Compute the effective body once, early**, and use it for `body` and the edit fallback `"* " + body`. When the caption is blank, skip the HTML/mention step and build the base content without `format`/`formatted_body`, rather than deleting the keys afterwards (which would also need the existing `copy-alist` care for shared backquote constants). Mentions from `reply-sender`/`kept-mentions` still apply; the filename is not scanned for mentions.
 - Without an attachment nothing changes (a blank body cannot be sent from compose anyway).
 

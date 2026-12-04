@@ -583,6 +583,8 @@ so exactly TEXT is sent.  Return the sent content."
     ;; No usable filename.
     (dolist (attachment '((:url "mxc://s/x" :mimetype "image/png")
                           (:filename "" :url "mxc://s/x")
+                          (:filename " " :url "mxc://s/x")
+                          (:filename " \n\t" :url "mxc://s/x")
                           (:filename :null :url "mxc://s/x")))
       (let ((c (neoment-compose-message-content "" :attachment attachment)))
         (should (equal (alist-get 'body c) "attachment"))
@@ -623,6 +625,27 @@ so exactly TEXT is sent.  Return the sent content."
       (should (equal (alist-get 'm.mentions c) '((user_ids . ["@alice:s"]))))
       (should (equal (alist-get 'm.relates_to c)
                      '((m.in_reply_to . ((event_id . "$r")))))))))
+
+(ert-deftest neoment-compose-thread-attachment-blank-caption ()
+  (neoment-compose-test
+    ;; Thread message that is not a real reply: falls back.
+    (let ((c (neoment-compose-message-content
+              "" :thread-root-id "$t"
+              :attachment '(:filename "a.png" :url "mxc://s/a" :mimetype "image/png"))))
+      (should (equal (alist-get 'msgtype c) "m.image"))
+      (neoment-compose-test-should-be-bare-attachment c "a.png")
+      (should (equal (alist-get 'm.relates_to c)
+                     '((rel_type . "m.thread") (event_id . "$t") (is_falling_back . t)))))
+    ;; A real reply inside a thread is not a fallback.
+    (let ((c (neoment-compose-message-content
+              "  " :thread-root-id "$t" :reply-to "$r"
+              :attachment '(:filename "r.pdf" :url "mxc://s/f"
+                                      :mimetype "application/pdf"))))
+      (should (equal (alist-get 'msgtype c) "m.file"))
+      (neoment-compose-test-should-be-bare-attachment c "r.pdf")
+      (should (equal (alist-get 'm.relates_to c)
+                     '((rel_type . "m.thread") (event_id . "$t")
+                       (m.in_reply_to . ((event_id . "$r")))))))))
 
 (ert-deftest neoment-compose-send-attachment-empty-buffer ()
   (neoment-compose-test

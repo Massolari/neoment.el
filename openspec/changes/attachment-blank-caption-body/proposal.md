@@ -8,7 +8,7 @@ Compose lets the user send an attachment with a blank caption, and the event the
 
 - When an attachment message's caption is blank (empty or whitespace only, the same test compose already uses to decide whether there is anything to send), the content's `body` is the attachment's filename, and the content has no `format` or `formatted_body`.
 - The same applies to every path that builds attachment content: the compose buffer (`C-c C-c`), forwarding a message with an attachment, and an edit that carries an attachment (inside `m.new_content`, with the outer fallback `body` being `"* "` + filename).
-- If the attachment has no usable filename (not a non-empty string, which can happen when forwarding an event that lacked one), `body` falls back to `attachment`.
+- If the attachment has no usable filename (not a non-blank string, which can happen when forwarding an event that lacked one), `body` falls back to `attachment`.
 - A non-blank caption is unchanged: it stays the `body`, with the HTML `formatted_body`.
 
 ## Capabilities

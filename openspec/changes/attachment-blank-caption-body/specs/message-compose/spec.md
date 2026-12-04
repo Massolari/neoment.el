@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Attachment message
-With an attachment, `msgtype` SHALL come from the mimetype (`image/*` → `m.image`, `video/*` → `m.video`, `audio/*` → `m.audio`, otherwise `m.file`). It includes `filename`, `url` (mxc) and `info {mimetype, size}`. The typed text is the body (caption). When the caption is blank (empty or only whitespace), `body` SHALL be the attachment's filename (or `attachment` when it has no non-empty filename) and the content SHALL have no `format` or `formatted_body`.
+With an attachment, `msgtype` SHALL come from the mimetype (`image/*` → `m.image`, `video/*` → `m.video`, `audio/*` → `m.audio`, otherwise `m.file`). It includes `filename`, `url` (mxc) and `info {mimetype, size}`. The typed text is the body (caption). When the caption is blank (empty or only whitespace), `body` SHALL be the attachment's filename (or `attachment` when it has no non-blank filename) and the content SHALL have no `format` or `formatted_body`.
 
 #### Scenario: PDF upload
 - **WHEN** the attachment mimetype is `application/pdf`
@@ -28,7 +28,7 @@ With an attachment, `msgtype` SHALL come from the mimetype (`image/*` → `m.ima
 ## ADDED Requirements
 
 ### Requirement: Edit with an attachment and a blank caption
-An edit that carries an attachment and has a blank caption SHALL use the attachment's filename (or `attachment` when it has no non-empty filename) as the caption, both as `m.new_content.body` and in the outer fallback `body` `"* "`+caption, and `m.new_content` SHALL have no `format` or `formatted_body`.
+An edit that carries an attachment and has a blank caption SHALL use the attachment's filename (or `attachment` when it has no non-blank filename) as the caption, both as `m.new_content.body` and in the outer fallback `body` `"* "`+caption, and `m.new_content` SHALL have no `format` or `formatted_body`.
 
 #### Scenario: Edit with a blank caption
 - **WHEN** a message is edited to a blank caption with the attachment `r.pdf`

@@ -396,6 +396,33 @@ content character and the next `forward-char' moves it."
         (should-not (assq 'filename json))
         (should-not (string-search "\"filename\"" (neoment-json-encode json)))))))
 
+;; Issue #98: a sticker parsed from its event, with no mimetype and no
+;; filename, forwards as an `m.image' without a `filename' key.
+(ert-deftest neoment-actions-forward-parsed-sticker ()
+  (neoment-actions-test
+    (let ((target (neoment-get-room "!t:s")))
+      (setf (neoment-room-name target) "target")
+      (puthash "@me:s" t (neoment-room-members target)))
+    (neoment-events-handle
+     (neoment-get-room "!r:s")
+     (neoment-test-event "m.sticker" :id "$st" :ts (* 1000 1795424400)
+                         :content '((body . "a sticker") (url . "mxc://s/st"))))
+    (let ((attachment (neoment-message-attachment
+                       (neoment-room-get-message (neoment-get-room "!r:s") "$st"))))
+      (should (eq (plist-get attachment :type) 'image))
+      (should-not (plist-get attachment :mimetype))
+      (should-not (plist-get attachment :filename)))
+    (neoment-actions-test-render)
+    (neoment-actions-test-goto "a sticker")
+    (cl-letf (((symbol-function 'neoment-room-open) #'ignore)
+              (neoment-room-picker-function
+               (lambda (_items callback _p) (funcall callback "!t:s"))))
+      (neoment-room-forward))
+    (let ((json (plist-get (car neoment-test--requests) :json)))
+      (should (equal (alist-get 'url json) "mxc://s/st"))
+      (should (equal (alist-get 'msgtype json) "m.image"))
+      (should-not (assq 'filename json)))))
+
 (ert-deftest neoment-actions-show-event ()
   (neoment-actions-test
     (neoment-actions-test-standard)

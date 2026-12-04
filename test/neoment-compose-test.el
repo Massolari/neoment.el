@@ -39,7 +39,11 @@
                      "*neoment-compose: Editing message on dev*"))
       (should (equal (neoment-compose-buffer-name "!r:s" nil (list :type 'reply :message msg)
                                                   '(:filename "a.png"))
-                     "*neoment-compose: Replying to Alice with the attachment a.png*")))))
+                     "*neoment-compose: Replying to Alice with the attachment a.png*"))
+      (dolist (filename '(nil "" 5))
+        (should (equal (neoment-compose-buffer-name "!r:s" nil nil
+                                                    (list :url "mxc://s/a" :filename filename))
+                       "*neoment-compose: Sending to dev with an attachment*"))))))
 
 (ert-deftest neoment-compose-edit-prefill-and-cancel ()
   (neoment-compose-test

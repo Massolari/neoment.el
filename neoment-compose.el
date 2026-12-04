@@ -103,11 +103,11 @@ possibly empty, goes in `m.new_content', which has no `m.relates_to',
 and the top-level `m.mentions' always lists the mentions absent from
 REPLACED-MENTIONS, possibly none.  REPLACED-MENTIONS is ignored unless
 it is a list.  With REPLACE, ATTACHMENT goes in `m.new_content' and the
-outer content stays an `m.text' fallback.  ATTACHMENT has :url,
-:mimetype, :size, and optionally :type, which gives the msgtype as in
-`neoment-compose-msgtype', and :filename, sent only when it is a
-non-empty string.  A thread message is marked
-`is_falling_back' only when it is not a real reply."
+outer content stays an `m.text' fallback.  ATTACHMENT has :url and
+these optional keys: :mimetype and :size, each sent as null when
+missing; :type, which gives the msgtype as in `neoment-compose-msgtype';
+and :filename, sent only when it is a non-empty string.  A thread
+message is marked `is_falling_back' only when it is not a real reply."
   (let* ((html (neoment-compose--html-with-mentions body room-id))
          (mentions (cdr html))
          (content `((msgtype . "m.text")
@@ -269,9 +269,12 @@ THREAD-ROOT-ID, RELATION and ATTACHMENT are as in `neoment-compose-open'."
                         (concat "Sending to thread in " room)
                       (concat "Sending to " room))))))
     (concat "*neoment-compose: " name
-            (if attachment
-                (concat " with the attachment " (plist-get attachment :filename))
-              "")
+            (cond
+             ((not attachment) "")
+             ((let ((filename (plist-get attachment :filename)))
+                (and (stringp filename) (not (string-empty-p filename))
+                     (concat " with the attachment " filename))))
+             (t " with an attachment"))
             "*")))
 
 (cl-defun neoment-compose-open (room-id &key thread-root-id relation attachment)

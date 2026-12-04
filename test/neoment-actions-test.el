@@ -358,6 +358,44 @@ content character and the next `forward-char' moves it."
         (should (equal (alist-get 'msgtype json) "m.file"))
         (should (equal (alist-get 'info json) '((mimetype . :null) (size . :null))))))))
 
+;; Issue #98: the forwarded msgtype comes from the attachment type, and
+;; a missing or malformed filename is left out instead of sent as `{}'.
+(ert-deftest neoment-actions-forward-type-without-filename ()
+  (dolist (filename '(nil 5))
+    (neoment-actions-test
+      (let ((target (neoment-get-room "!t:s")))
+        (setf (neoment-room-name target) "target")
+        (puthash "@me:s" t (neoment-room-members target)))
+      (neoment-actions-test-msg "$i" "@alice:s" "a picture" 0
+                                :attachment (list :type 'image :mxc-url "mxc://s/pic"))
+      (neoment-actions-test-render)
+      (neoment-actions-test-goto "a picture")
+      ;; A malformed saved filename, set after rendering so only
+      ;; forwarding sees it.
+      (when filename
+        (let ((message (neoment-room-message-at-point)))
+          (setf (neoment-message-attachment message)
+                (plist-put (copy-sequence (neoment-message-attachment message))
+                           :filename filename))))
+      (let* ((send (symbol-function 'neoment-compose-send))
+             (sent :none))
+        (cl-letf (((symbol-function 'neoment-room-open) #'ignore)
+                  ((symbol-function 'neoment-compose-send)
+                   (lambda (&rest args)
+                     (setq sent (plist-get (cddr args) :attachment))
+                     (apply send args)))
+                  (neoment-room-picker-function
+                   (lambda (_items callback _p) (funcall callback "!t:s"))))
+          (neoment-room-forward))
+        ;; Forward itself passes the type and no malformed filename.
+        (should (eq (plist-get sent :type) 'image))
+        (should-not (plist-get sent :filename)))
+      (let ((json (plist-get (car neoment-test--requests) :json)))
+        (should (equal (alist-get 'url json) "mxc://s/pic"))
+        (should (equal (alist-get 'msgtype json) "m.image"))
+        (should-not (assq 'filename json))
+        (should-not (string-search "\"filename\"" (neoment-json-encode json)))))))
+
 (ert-deftest neoment-actions-show-event ()
   (neoment-actions-test
     (neoment-actions-test-standard)

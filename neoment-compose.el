@@ -42,18 +42,26 @@
   "Plist (:type reply|replace :message MESSAGE), or nil.")
 
 (defvar-local neoment-compose--attachment nil
-  "Attachment plist (:filename :url :mimetype :size), or nil.")
+  "Attachment plist (:filename :url :mimetype :size :type), or nil.
+:type and :filename are optional, see `neoment-compose-message-content'.")
 
 (defvar-local neoment-compose--room-window nil
   "The window of the room the compose buffer belongs to.")
 
 ;;;; Message content
 
-(defun neoment-compose-msgtype (mimetype)
-  "Return the msgtype of an attachment with MIMETYPE.
-A MIMETYPE that is not a string, such as a malformed value saved before
-attachment info was validated, gives \"m.file\"."
+(defun neoment-compose-msgtype (mimetype &optional type)
+  "Return the msgtype of an attachment with MIMETYPE and TYPE.
+TYPE, one of the symbols `image', `video', `audio' or `file', gives the
+matching msgtype.  Any other TYPE, such as nil, `location' or a string,
+falls back to MIMETYPE.  A MIMETYPE that is not a string, such as a
+malformed value saved before attachment info was validated, gives
+\"m.file\"."
   (cond
+   ((eq type 'image) "m.image")
+   ((eq type 'video) "m.video")
+   ((eq type 'audio) "m.audio")
+   ((eq type 'file) "m.file")
    ((not (stringp mimetype)) "m.file")
    ((string-prefix-p "image/" mimetype) "m.image")
    ((string-prefix-p "video/" mimetype) "m.video")
@@ -95,7 +103,10 @@ possibly empty, goes in `m.new_content', which has no `m.relates_to',
 and the top-level `m.mentions' always lists the mentions absent from
 REPLACED-MENTIONS, possibly none.  REPLACED-MENTIONS is ignored unless
 it is a list.  With REPLACE, ATTACHMENT goes in `m.new_content' and the
-outer content stays an `m.text' fallback.  A thread message is marked
+outer content stays an `m.text' fallback.  ATTACHMENT has :url,
+:mimetype, :size, and optionally :type, which gives the msgtype as in
+`neoment-compose-msgtype', and :filename, sent only when it is a
+non-empty string.  A thread message is marked
 `is_falling_back' only when it is not a real reply."
   (let* ((html (neoment-compose--html-with-mentions body room-id))
          (mentions (cdr html))
@@ -121,10 +132,14 @@ outer content stays an `m.text' fallback.  A thread message is marked
       ;; Copy first: the pairs above may be shared backquote constants.
       (setq content (copy-alist content))
       (setf (alist-get 'msgtype content)
-            (neoment-compose-msgtype (plist-get attachment :mimetype)))
+            (neoment-compose-msgtype (plist-get attachment :mimetype)
+                                     (plist-get attachment :type)))
+      (let ((filename (plist-get attachment :filename)))
+        ;; A nil value would be written as `{}', so leave the key out.
+        (when (and (stringp filename) (not (string-empty-p filename)))
+          (setq content (append content `((filename . ,filename))))))
       (setq content (append content
-                            `((filename . ,(plist-get attachment :filename))
-                              (url . ,(plist-get attachment :url))
+                            `((url . ,(plist-get attachment :url))
                               (info . ((mimetype . ,(or (plist-get attachment :mimetype) :null))
                                        (size . ,(or (plist-get attachment :size) :null))))))))
     (if replace

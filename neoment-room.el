@@ -1536,10 +1536,12 @@ With a mouse EVENT, act on the bubble that was clicked."
            (neoment-compose-send
             target (neoment-room--body-text message)
             :attachment (and (neoment-events-mxc-p mxc)
-                             (list :filename (plist-get attachment :filename)
+                             (list :type (plist-get attachment :type)
                                    :url mxc
                                    ;; Saved messages may hold values from
                                    ;; before attachment info was validated.
+                                   :filename (let ((f (plist-get attachment :filename)))
+                                               (and (stringp f) f))
                                    :mimetype (let ((m (plist-get attachment :mimetype)))
                                                (and (stringp m) m))
                                    :size (let ((n (plist-get attachment :size)))

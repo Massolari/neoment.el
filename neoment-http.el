@@ -61,21 +61,37 @@ becomes nil and false becomes `:false'.  An empty STRING gives nil."
     (json-parse-string string :object-type 'alist :array-type 'list
                        :null-object nil :false-object :false)))
 
+(defun neoment-json--alist-p (object)
+  "Return non-nil when OBJECT is a non-empty alist with string or symbol keys."
+  (and (consp object)
+       (seq-every-p (lambda (element)
+                      (and (consp element)
+                           (or (stringp (car element))
+                               (and (symbolp (car element)) (car element)))))
+                    object)))
+
 (defun neoment-json--normalize (object)
-  "Return OBJECT with string alist keys turned into symbols."
+  "Return OBJECT ready for `json-serialize'.
+A non-empty list is an object only when it is an alist whose keys are
+strings or non-nil symbols: string keys are turned into symbols.  Any
+other non-empty list is an array and becomes a vector.  Values and
+array elements are normalized recursively; nil stays the empty object."
   (cond
    ((vectorp object) (vconcat (mapcar #'neoment-json--normalize object)))
-   ((and (consp object) (consp (car object)))
+   ((neoment-json--alist-p object)
     (mapcar (lambda (pair)
               (cons (if (stringp (car pair)) (intern (car pair)) (car pair))
                     (neoment-json--normalize (cdr pair))))
             object))
+   ((consp object) (vconcat (mapcar #'neoment-json--normalize object)))
    (t object)))
 
 (defun neoment-json-encode (object)
   "Serialize OBJECT to a JSON string.
 Objects are alists (symbol or string keys; nil is the empty object),
-arrays are vectors, `:false' is false, `:null' is null and t is true."
+arrays are vectors or lists that are not alists (so the output of
+`neoment-json-decode' can be encoded again), `:false' is false, `:null'
+is null and t is true."
   (json-serialize (neoment-json--normalize object)
                   :null-object :null :false-object :false))
 

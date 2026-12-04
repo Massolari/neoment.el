@@ -177,6 +177,33 @@
       (should (null (alist-get 'b back)))
       (should (eq (alist-get 'c back) t)))))
 
+(defun neoment-test-json-round-trip (json)
+  "Return JSON decoded and encoded again."
+  (neoment-json-encode (neoment-json-decode json)))
+
+(ert-deftest neoment-json-encode-decoded-array-of-objects ()
+  (let ((json "{\"c\":{\"m.url_previews\":[{\"matched_url\":\"https://t.me/iv?rhash=x&url=y\"}]}}"))
+    (should (equal (neoment-test-json-round-trip json) json))))
+
+(ert-deftest neoment-json-encode-decoded-arrays-of-scalars ()
+  (dolist (json '("[\"@a:s\",\"@b:s\"]" "[1,2]" "[true,false]"
+                  "{\"user_ids\":[\"@a:s\",\"@b:s\"],\"n\":[1,2],\"b\":[true,false]}"))
+    (should (equal (neoment-test-json-round-trip json) json))))
+
+(ert-deftest neoment-json-encode-decoded-nested-arrays ()
+  (let ((json "{\"a\":[{\"b\":[{\"c\":1},{\"c\":2}],\"d\":\"x\"},{\"b\":[{\"e\":[\"y\",\"z\"]}]}]}"))
+    (should (equal (neoment-test-json-round-trip json) json))))
+
+(ert-deftest neoment-json-encode-hand-built-input-unchanged ()
+  (should (equal (neoment-json-encode '(("Work" . t) ("Home" . :false) (open . t)))
+                 "{\"Work\":true,\"Home\":false,\"open\":true}"))
+  (should (equal (neoment-json-encode
+                  `((actions . ["notify"])
+                    (conditions . [((kind . "event_match") (key . "room_id")
+                                    (pattern . "!r:s"))])))
+                 (concat "{\"actions\":[\"notify\"],\"conditions\":[{\"kind\":\"event_match\","
+                         "\"key\":\"room_id\",\"pattern\":\"!r:s\"}]}"))))
+
 ;;;; HTTP
 
 (defmacro neoment-test-with-plz (responder &rest body)

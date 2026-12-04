@@ -689,11 +689,14 @@ With THREAD-ROOT-ID, the root and the replies of that thread."
   "Return the message of MESSAGES that the unread marker follows, or nil.
 FULLY-READ is the fully-read event id of ROOM.  A message whose effective
 id is FULLY-READ wins; otherwise the last of MESSAGES whose timestamp is at
-or before that of the FULLY-READ event, when that timestamp is known."
+or before that of the FULLY-READ event, when that timestamp is known.
+For the fully-read event of ROOM, the kept timestamp counts as known."
   (when fully-read
     (or (seq-find (lambda (m) (equal (neoment-message-effective-id m) fully-read))
                   messages)
-        (let ((ts (neoment-room-event-timestamp room fully-read))
+        (let ((ts (if (equal fully-read (neoment-room-fully-read room))
+                      (neoment-room-fully-read-timestamp room)
+                    (neoment-room-event-timestamp room fully-read)))
               (anchor nil))
           (when (numberp ts)
             (dolist (m messages)
@@ -816,6 +819,15 @@ With THREAD-ROOT-ID, render that thread instead."
             (push (cons (propertize line 'face 'neoment-tombstone)
                         '(neoment-tombstone t))
                   lines)))))
+    ;; Read-only notice, left out when the tombstone already tells the
+    ;; user where to go.
+    (unless (or (neoment-room-tombstone room)
+                (neoment-room-can-send-p room "m.room.message"))
+      (push (cons "" '(neoment-decoration t)) lines)
+      (push (cons (propertize neoment-no-post-permission-message
+                              'face 'neoment-comment)
+                  '(neoment-decoration t))
+            lines))
     ;; Typing
     (let ((typing (neoment-room-typing room)))
       (when typing
@@ -1275,6 +1287,47 @@ CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
                  (puthash user (cons (and (stringp name) name) 0) names))))
            (neoment-room-refresh room-id)))))))
 
+(defun neoment-room--fetch-power-levels (room-id)
+  "Fetch the power levels and creators of ROOM-ID when they are unknown.
+Each is fetched on its own: the creators when no `m.room.create' was
+seen yet, and the power levels when they are unknown.  A `404' for the
+power levels records empty power levels; other errors leave them
+unknown, silently.  Data arriving after a sync already set them is
+dropped.  The buffers of ROOM-ID re-render once they are known."
+  (let ((room (neoment-has-room room-id)))
+    (when (and room (not (neoment-room-creators-known room)))
+      ;; The creators include the create event's sender, so ask for the
+      ;; whole event.  A server that ignores `format' returns the
+      ;; content alone, which then gives the additional creators only.
+      (neoment-api-request
+       'get (neoment-api-room-path room-id "state" "m.room.create" "")
+       :query '((format . "event"))
+       :callback
+       (lambda (result)
+         (let* ((room (neoment-has-room room-id))
+                (data (plist-get result :ok))
+                (event (if (assq 'content data) data `((content . ,data)))))
+           (when (and room (consp data)
+                      (not (neoment-room-creators-known room)))
+             (let ((creators (neoment-creators-from-create-event event)))
+               (setf (neoment-room-creators-known room) t)
+               (unless (equal creators (neoment-room-creators room))
+                 (setf (neoment-room-creators room) creators)
+                 (neoment-room-refresh room-id))))))))
+    (when (and room (null (neoment-room-power-levels room)))
+      (neoment-api-request
+       'get (neoment-api-room-path room-id "state" "m.room.power_levels" "")
+       :callback
+       (lambda (result)
+         (let ((room (neoment-has-room room-id))
+               (err (plist-get result :error)))
+           (when (and room (null (neoment-room-power-levels room))
+                      (or (not err) (eql (plist-get err :status) 404)))
+             (setf (neoment-room-power-levels room)
+                   (neoment-power-levels-from-content
+                    (and (not err) (plist-get result :ok))))
+             (neoment-room-refresh room-id))))))))
+
 (defun neoment-room--setup-buffer (buffer room-id &optional thread-root-id initial)
   "Prepare BUFFER for ROOM-ID (or its THREAD-ROOT-ID) with INITIAL text."
   (with-current-buffer buffer
@@ -1292,6 +1345,7 @@ CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
         (progn
           (switch-to-buffer existing)
           (with-current-buffer existing (neoment-room-render-buffer))
+          (neoment-room--fetch-power-levels room-id)
           existing)
       (let ((buffer (generate-new-buffer (neoment-room-buffer-name room-id))))
         (neoment-room--setup-buffer buffer room-id)
@@ -1299,6 +1353,7 @@ CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
         (neoment-room-set-tracked (neoment-get-room room-id) t)
         (neoment-room-load-more room-id buffer)
         (neoment-room--fetch-members room-id)
+        (neoment-room--fetch-power-levels room-id)
         (neoment-rooms-schedule-refresh)
         buffer))))
 
@@ -1361,17 +1416,26 @@ unless SILENT."
 (declare-function neoment-room-upload-clipboard-image "neoment-media")
 (declare-function neoment-room-toggle-image-zoom "neoment-media")
 
+(defun neoment-room--ensure-can-post (room-id)
+  "Return non-nil when the user may send messages in ROOM-ID.
+Otherwise show an error and return nil."
+  (or (neoment-room-can-send-p (neoment-has-room room-id) "m.room.message")
+      (progn (neoment-notify--error neoment-no-post-permission-message)
+             nil)))
+
 (defun neoment-room-compose ()
   "Write a new message (to the thread, in a thread buffer)."
   (interactive)
-  (require 'neoment-compose)
-  (neoment-compose-open neoment--room-id :thread-root-id neoment--thread-root-id))
+  (when (neoment-room--ensure-can-post neoment--room-id)
+    (require 'neoment-compose)
+    (neoment-compose-open neoment--room-id
+                          :thread-root-id neoment--thread-root-id)))
 
 (defun neoment-room-reply ()
   "Reply to the message under the cursor."
   (interactive)
   (let ((message (neoment-room-message-at-point)))
-    (when message
+    (when (and message (neoment-room--ensure-can-post neoment--room-id))
       (require 'neoment-compose)
       (neoment-compose-open neoment--room-id
                             :thread-root-id neoment--thread-root-id
@@ -1382,12 +1446,14 @@ unless SILENT."
   (interactive)
   (let ((message (neoment-room-message-at-point)))
     (when message
-      (if (not (equal (neoment-message-sender message) (neoment-user-id)))
-          (neoment-notify--error "You can only edit your own messages")
+      (cond
+       ((not (equal (neoment-message-sender message) (neoment-user-id)))
+        (neoment-notify--error "You can only edit your own messages"))
+       ((neoment-room--ensure-can-post neoment--room-id)
         (require 'neoment-compose)
         (neoment-compose-open neoment--room-id
                               :thread-root-id neoment--thread-root-id
-                              :relation (list :type 'replace :message message))))))
+                              :relation (list :type 'replace :message message)))))))
 
 (defun neoment-room-open-thread-buffer (room-id root-id)
   "Show the thread ROOT-ID of ROOM-ID in a window to the right."
@@ -1421,11 +1487,12 @@ unless SILENT."
                               (> (neoment-message-thread-replies-count message) 0))
                          (neoment-message-effective-id message)
                        (neoment-message-thread-root-id message))))
-        (if root-id
-            (neoment-room-open-thread-buffer neoment--room-id root-id)
+        (cond
+         (root-id (neoment-room-open-thread-buffer neoment--room-id root-id))
+         ((neoment-room--ensure-can-post neoment--room-id)
           (require 'neoment-compose)
           (neoment-compose-open neoment--room-id
-                                :thread-root-id (neoment-message-effective-id message)))))))
+                                :thread-root-id (neoment-message-effective-id message))))))))
 
 (declare-function neoment-emoji-list "neoment-emoji")
 
@@ -1435,14 +1502,22 @@ unless SILENT."
          (user (neoment-user-id))
          (own (seq-find (lambda (entry) (equal (cdr entry) user))
                         (cdr (assoc key (neoment-message-reactions message))))))
-    (if own
-        (neoment-api-redact room-id (car own) nil
-                            (lambda (result)
-                              (if (plist-get result :error)
-                                  (neoment-notify--error
-                                   (concat "Error removing reaction: "
-                                           (neoment-http-error-message (plist-get result :error))))
-                                (neoment-room-refresh room-id))))
+    (cond
+     ((and own (not (neoment-room-can-send-p (neoment-has-room room-id)
+                                             "m.room.redaction")))
+      (neoment-notify--error
+       "You do not have permission to remove reactions in this room"))
+     (own
+      (neoment-api-redact room-id (car own) nil
+                          (lambda (result)
+                            (if (plist-get result :error)
+                                (neoment-notify--error
+                                 (concat "Error removing reaction: "
+                                         (neoment-http-error-message (plist-get result :error))))
+                              (neoment-room-refresh room-id)))))
+     ((not (neoment-room-can-send-p (neoment-has-room room-id) "m.reaction"))
+      (neoment-notify--error "You do not have permission to react in this room"))
+     (t
       (neoment-api-send-event
        room-id "m.reaction"
        (let ((shortcode (and (neoment-events-mxc-p key)
@@ -1458,7 +1533,21 @@ unless SILENT."
              (neoment-notify--error
               (concat "Error sending reaction: "
                       (neoment-http-error-message (plist-get result :error))))
-           (neoment-room-refresh room-id)))))))
+           (neoment-room-refresh room-id))))))))
+
+(defun neoment-room--ensure-can-react (message)
+  "Return non-nil when the user may toggle a reaction on MESSAGE.
+Otherwise show an error and return nil.  The user may when the room
+allows `m.reaction', or when MESSAGE has a reaction of the user, which
+the user may want to remove."
+  (let ((user (neoment-user-id)))
+    (or (neoment-room-can-send-p (neoment-has-room neoment--room-id) "m.reaction")
+        (seq-some (lambda (entry)
+                    (seq-some (lambda (pair) (equal (cdr pair) user)) (cdr entry)))
+                  (neoment-message-reactions message))
+        (progn
+          (neoment-notify--error "You do not have permission to react in this room")
+          nil))))
 
 (defun neoment-room-toggle-reaction-at-point (&optional event)
   "Toggle the user's reaction with the key of the bubble under the cursor.
@@ -1475,7 +1564,7 @@ With a mouse EVENT, act on the bubble that was clicked."
   "React to the message under the cursor with an emoji."
   (interactive)
   (let ((message (neoment-room-message-at-point)))
-    (when message
+    (when (and message (neoment-room--ensure-can-react message))
       (require 'neoment-emoji)
       (let* ((table (neoment-emoji-list))
              (choice (completing-read "Select reaction: " table nil t))
@@ -1487,7 +1576,7 @@ With a mouse EVENT, act on the bubble that was clicked."
   "React to the message under the cursor with free text."
   (interactive)
   (let ((message (neoment-room-message-at-point)))
-    (when message
+    (when (and message (neoment-room--ensure-can-react message))
       (let ((text (read-string "Enter reaction: ")))
         (unless (string-empty-p text)
           (neoment-room-react message text))))))
@@ -1528,7 +1617,10 @@ With a mouse EVENT, act on the bubble that was clicked."
     (when message
       (require 'neoment-compose)
       (neoment-rooms-pick
-       (mapcar #'neoment-room-id (neoment-rooms--member-rooms))
+       (mapcar #'neoment-room-id
+               (seq-filter (lambda (room)
+                             (neoment-room-can-send-p room "m.room.message"))
+                           (neoment-rooms--member-rooms)))
        "Forward to room: "
        (lambda (target)
          (let* ((attachment (neoment-message-attachment message))

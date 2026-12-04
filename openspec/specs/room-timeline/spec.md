@@ -175,7 +175,7 @@ After the message whose id equals `fully_read`, if any visible non-redacted, non
 - **THEN** its line starts with `─` at column 0 of the text area and has no `├` and no leading spaces
 
 ### Requirement: Unread marker fallback
-When no rendered message has the `fully_read` id as its effective id (the original id of an edited message), the "New messages" marker SHALL go after the newest rendered message whose timestamp is at or before that of the `fully_read` event, when that timestamp is known. When it is unknown, or no rendered message is at or before it, no marker SHALL be shown. The marker still requires a visible non-redacted, non-state message after it.
+When no rendered message has the `fully_read` id as its effective id (the original id of an edited message), the "New messages" marker SHALL go after the newest rendered message whose timestamp is at or before that of the `fully_read` event, when that timestamp is known (event loaded, pending, or timestamp kept). When it is unknown, or no rendered message is at or before it, no marker SHALL be shown. The marker still requires a visible non-redacted, non-state message after it.
 
 #### Scenario: Fully-read event has no message
 - **GIVEN** messages A (09:00) and C (09:10) are rendered, and a loaded reaction event R sent at 09:05 has no message of its own
@@ -197,8 +197,18 @@ When no rendered message has the `fully_read` id as its effective id (the origin
 - **WHEN** `fully_read` is T's id
 - **THEN** the main buffer shows the "New messages" marker after A and before C
 
+#### Scenario: Fully-read event is pending
+- **GIVEN** messages A (09:00) and C (09:10) are rendered, and a reaction R sent at 09:05 is held as pending because its target has not arrived
+- **WHEN** `fully_read` is R's id
+- **THEN** the "New messages" marker appears after A and before C
+
+#### Scenario: Fully-read event not loaded but its timestamp was kept
+- **GIVEN** messages A (09:00) and C (09:10) are rendered, the reaction R is not loaded, and 09:05 was kept as R's timestamp
+- **WHEN** `fully_read` is R's id
+- **THEN** the "New messages" marker appears after A and before C
+
 #### Scenario: Fully-read event is unknown
-- **WHEN** `fully_read` is an id with no loaded event and no message
+- **WHEN** `fully_read` is an id with no loaded or pending event, no message and no kept timestamp
 - **THEN** no "New messages" marker is shown
 
 #### Scenario: Fully-read event is older than every rendered message

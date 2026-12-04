@@ -107,13 +107,29 @@ outer content stays an `m.text' fallback.  ATTACHMENT has :url and
 these optional keys: :mimetype and :size, each sent as null when
 missing; :type, which gives the msgtype as in `neoment-compose-msgtype';
 and :filename, sent only when it is a non-empty string.  A thread
-message is marked `is_falling_back' only when it is not a real reply."
-  (let* ((html (neoment-compose--html-with-mentions body room-id))
+message is marked `is_falling_back' only when it is not a real reply.
+With ATTACHMENT and a blank BODY (see `string-blank-p'), the body is
+the attachment's `:filename', or \"attachment\" when that is not a
+non-blank string, also in an edit's \"* \" fallback; the content then
+has no `format' or `formatted_body', and the filename is not scanned
+for mentions."
+  (let* ((blank-caption (and attachment (string-blank-p (or body ""))))
+         (body (if blank-caption
+                   (let ((name (plist-get attachment :filename)))
+                     (if (and (stringp name) (not (string-blank-p name)))
+                         name
+                       "attachment"))
+                 body))
+         (html (unless blank-caption
+                 (neoment-compose--html-with-mentions body room-id)))
          (mentions (cdr html))
-         (content `((msgtype . "m.text")
-                    (body . ,body)
-                    (format . "org.matrix.custom.html")
-                    (formatted_body . ,(car html)))))
+         (content (if blank-caption
+                      `((msgtype . "m.text")
+                        (body . ,body))
+                    `((msgtype . "m.text")
+                      (body . ,body)
+                      (format . "org.matrix.custom.html")
+                      (formatted_body . ,(car html))))))
     (when (and reply-sender
                (not (equal reply-sender (neoment-user-id)))
                (not (member reply-sender mentions)))
@@ -188,7 +204,7 @@ receives the result and the sent content."
                     (neoment-http-error-message (plist-get result :error))))
          (let ((room (neoment-has-room room-id)))
            (when (and room (plist-get result :ok))
-             (setf (neoment-room-fully-read room) (plist-get result :ok)))))
+             (neoment-room-set-fully-read room (plist-get result :ok)))))
        (when callback (funcall callback result content))))))
 
 ;;;; Mention completion
@@ -342,7 +358,14 @@ Nothing happens when the message is empty and there is no attachment."
   (interactive)
   (let ((body (string-join (split-string (buffer-string) "\n") "\n"))
         (attachment neoment-compose--attachment))
-    (unless (and (null attachment) (string-blank-p body))
+    (cond
+     ((and (null attachment) (string-blank-p body)))
+     ;; Permission may have been lost since the buffer was opened: keep
+     ;; the buffer and its text.
+     ((not (neoment-room-can-send-p (neoment-has-room neoment--room-id)
+                                    "m.room.message"))
+      (neoment-notify--error neoment-no-post-permission-message))
+     (t
       (let* ((relation neoment-compose--relation)
              (message (plist-get relation :message))
              (editing (eq (plist-get relation :type) 'replace))
@@ -380,7 +403,7 @@ Nothing happens when the message is empty and there is no attachment."
                                   (append (neoment-json-get content 'm.new_content
                                                             'm.mentions 'user_ids)
                                           nil)))))))
-      (neoment-compose--close))))
+      (neoment-compose--close)))))
 
 (provide 'neoment-compose)
 ;;; neoment-compose.el ends here

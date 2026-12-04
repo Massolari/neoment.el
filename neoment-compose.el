@@ -42,18 +42,26 @@
   "Plist (:type reply|replace :message MESSAGE), or nil.")
 
 (defvar-local neoment-compose--attachment nil
-  "Attachment plist (:filename :url :mimetype :size), or nil.")
+  "Attachment plist (:filename :url :mimetype :size :type), or nil.
+:type and :filename are optional, see `neoment-compose-message-content'.")
 
 (defvar-local neoment-compose--room-window nil
   "The window of the room the compose buffer belongs to.")
 
 ;;;; Message content
 
-(defun neoment-compose-msgtype (mimetype)
-  "Return the msgtype of an attachment with MIMETYPE.
-A MIMETYPE that is not a string, such as a malformed value saved before
-attachment info was validated, gives \"m.file\"."
+(defun neoment-compose-msgtype (mimetype &optional type)
+  "Return the msgtype of an attachment with MIMETYPE and TYPE.
+TYPE, one of the symbols `image', `video', `audio' or `file', gives the
+matching msgtype.  Any other TYPE, such as nil, `location' or a string,
+falls back to MIMETYPE.  A MIMETYPE that is not a string, such as a
+malformed value saved before attachment info was validated, gives
+\"m.file\"."
   (cond
+   ((eq type 'image) "m.image")
+   ((eq type 'video) "m.video")
+   ((eq type 'audio) "m.audio")
+   ((eq type 'file) "m.file")
    ((not (stringp mimetype)) "m.file")
    ((string-prefix-p "image/" mimetype) "m.image")
    ((string-prefix-p "video/" mimetype) "m.video")
@@ -95,8 +103,11 @@ possibly empty, goes in `m.new_content', which has no `m.relates_to',
 and the top-level `m.mentions' always lists the mentions absent from
 REPLACED-MENTIONS, possibly none.  REPLACED-MENTIONS is ignored unless
 it is a list.  With REPLACE, ATTACHMENT goes in `m.new_content' and the
-outer content stays an `m.text' fallback.  A thread message is marked
-`is_falling_back' only when it is not a real reply.
+outer content stays an `m.text' fallback.  ATTACHMENT has :url and
+these optional keys: :mimetype and :size, each sent as null when
+missing; :type, which gives the msgtype as in `neoment-compose-msgtype';
+and :filename, sent only when it is a non-empty string.  A thread
+message is marked `is_falling_back' only when it is not a real reply.
 With ATTACHMENT and a blank BODY (see `string-blank-p'), the body is
 the attachment's `:filename', or \"attachment\" when that is not a
 non-blank string, also in an edit's \"* \" fallback; the content then
@@ -137,10 +148,14 @@ for mentions."
       ;; Copy first: the pairs above may be shared backquote constants.
       (setq content (copy-alist content))
       (setf (alist-get 'msgtype content)
-            (neoment-compose-msgtype (plist-get attachment :mimetype)))
+            (neoment-compose-msgtype (plist-get attachment :mimetype)
+                                     (plist-get attachment :type)))
+      (let ((filename (plist-get attachment :filename)))
+        ;; A nil value would be written as `{}', so leave the key out.
+        (when (and (stringp filename) (not (string-empty-p filename)))
+          (setq content (append content `((filename . ,filename))))))
       (setq content (append content
-                            `((filename . ,(plist-get attachment :filename))
-                              (url . ,(plist-get attachment :url))
+                            `((url . ,(plist-get attachment :url))
                               (info . ((mimetype . ,(or (plist-get attachment :mimetype) :null))
                                        (size . ,(or (plist-get attachment :size) :null))))))))
     (if replace
@@ -270,9 +285,12 @@ THREAD-ROOT-ID, RELATION and ATTACHMENT are as in `neoment-compose-open'."
                         (concat "Sending to thread in " room)
                       (concat "Sending to " room))))))
     (concat "*neoment-compose: " name
-            (if attachment
-                (concat " with the attachment " (plist-get attachment :filename))
-              "")
+            (cond
+             ((not attachment) "")
+             ((let ((filename (plist-get attachment :filename)))
+                (and (stringp filename) (not (string-empty-p filename))
+                     (concat " with the attachment " filename))))
+             (t " with an attachment"))
             "*")))
 
 (cl-defun neoment-compose-open (room-id &key thread-root-id relation attachment)

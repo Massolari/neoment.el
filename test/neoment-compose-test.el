@@ -39,7 +39,11 @@
                      "*neoment-compose: Editing message on dev*"))
       (should (equal (neoment-compose-buffer-name "!r:s" nil (list :type 'reply :message msg)
                                                   '(:filename "a.png"))
-                     "*neoment-compose: Replying to Alice with the attachment a.png*")))))
+                     "*neoment-compose: Replying to Alice with the attachment a.png*"))
+      (dolist (filename '(nil "" 5))
+        (should (equal (neoment-compose-buffer-name "!r:s" nil nil
+                                                    (list :url "mxc://s/a" :filename filename))
+                       "*neoment-compose: Sending to dev with an attachment*"))))))
 
 (ert-deftest neoment-compose-edit-prefill-and-cancel ()
   (neoment-compose-test
@@ -186,11 +190,48 @@
     (should (equal (neoment-compose-msgtype 3) "m.file"))
     (should (equal (neoment-compose-msgtype :false) "m.file"))
     (should (equal (neoment-compose-msgtype '(:a 1)) "m.file"))
+    ;; The attachment type wins over the mimetype (issue #98).
+    (should (equal (neoment-compose-msgtype nil 'image) "m.image"))
+    (should (equal (neoment-compose-msgtype nil 'video) "m.video"))
+    (should (equal (neoment-compose-msgtype nil 'audio) "m.audio"))
+    (should (equal (neoment-compose-msgtype "image/png" 'file) "m.file"))
+    ;; Any other type falls back to the mimetype.
+    (should (equal (neoment-compose-msgtype "video/mp4" 'location) "m.video"))
+    (should (equal (neoment-compose-msgtype "video/mp4" "m.image") "m.video"))
+    (should (equal (neoment-compose-msgtype "video/mp4" nil) "m.video"))
     ;; Every payload serialises.
     (should (stringp (neoment-json-encode
                       (neoment-compose-message-content
                        "hi @alice:s" :reply-to "$r" :thread-root-id "$t" :replace "$m"
                        :attachment '(:filename "a" :url "mxc://s/a" :mimetype "image/png")))))))
+
+;;;; Attachment type and filename (issue #98)
+
+(ert-deftest neoment-compose-attachment-type-without-filename ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content
+              "cap" :attachment '(:type image :url "mxc://s/a"))))
+      (should (equal (alist-get 'msgtype c) "m.image"))
+      (should (equal (alist-get 'url c) "mxc://s/a"))
+      (should-not (assq 'filename c))
+      (should-not (string-search "\"filename\"" (neoment-json-encode c))))
+    ;; An empty or malformed filename is left out too.
+    (dolist (name '("" 5 :false (:a 1)))
+      (let ((c (neoment-compose-message-content
+                "cap" :attachment `(:filename ,name :url "mxc://s/a"
+                                              :mimetype "image/png"))))
+        (should (equal (alist-get 'msgtype c) "m.image"))
+        (should-not (assq 'filename c))
+        (should-not (string-search "\"filename\"" (neoment-json-encode c)))))
+    ;; An edit leaves it out of `m.new_content'.
+    (let* ((c (neoment-compose-message-content
+               "new caption" :replace "$m"
+               :attachment '(:type image :url "mxc://s/a")))
+           (new (alist-get 'm.new_content c)))
+      (should (equal (alist-get 'msgtype new) "m.image"))
+      (should-not (assq 'filename new))
+      (should-not (string-search "\"filename\"" (neoment-json-encode c)))
+      (neoment-compose-test-should-be-text-fallback c))))
 
 ;;;; Edit with an attachment (issue #73)
 

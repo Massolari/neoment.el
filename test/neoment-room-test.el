@@ -452,6 +452,155 @@ NAME that ends on a glyph boundary."
       (should (string-prefix-p "─" marker))
       (should (= (string-width marker) 60)))))
 
+;;;; Unread marker fallback
+
+(defun neoment-room-test-raw (room id ts &optional type)
+  "Store a raw event ID of TYPE (default a reaction) at TS in ROOM."
+  (puthash id `((event_id . ,id) (type . ,(or type "m.reaction"))
+                (origin_server_ts . ,ts))
+           (neoment-room-events room)))
+
+(defun neoment-room-test-marker-between (room-id before after &optional thread)
+  "Return non-nil when ROOM-ID (THREAD) shows the marker between BEFORE and AFTER.
+BEFORE and AFTER are substrings of the lines around the marker."
+  (let* ((lines (neoment-room-test-displayed room-id thread))
+         (i (seq-position lines nil
+                          (lambda (l _) (string-search "New messages" l)))))
+    (and i (> i 0)
+         (string-search before (nth (1- i) lines))
+         (string-search after (nth (1+ i) lines)))))
+
+(defmacro neoment-room-test-anchor (&rest body)
+  "Run BODY with messages A (09:00) and C (09:10) of a fresh test room.
+BODY sees `room', `a', `c' and `messages' (the list of A and C)."
+  (declare (indent 0) (debug t))
+  `(neoment-room-test
+     (let* ((a (neoment-room-test-msg room "$a" "@alice:s" "a" (neoment-room-test-ts 9 0 0)))
+            (c (neoment-room-test-msg room "$c" "@bob:s" "c" (neoment-room-test-ts 9 10 0)))
+            (messages (list a c)))
+       (ignore a c messages)
+       ,@body)))
+
+(ert-deftest neoment-room-unread-anchor-exact-and-nil ()
+  (neoment-room-test-anchor
+    (should (eq (neoment-room--unread-anchor room messages "$c") c))
+    (should-not (neoment-room--unread-anchor room messages nil))))
+
+(ert-deftest neoment-room-unread-anchor-reaction-and-tie ()
+  (neoment-room-test-anchor
+    ;; A reaction between the two messages.
+    (neoment-room-test-raw room "$r" (neoment-room-test-ts 9 5 0))
+    (should (eq (neoment-room--unread-anchor room messages "$r") a))
+    ;; A tie goes to the message.
+    (neoment-room-test-raw room "$tie" (neoment-room-test-ts 9 10 0))
+    (should (eq (neoment-room--unread-anchor room messages "$tie") c))))
+
+(ert-deftest neoment-room-unread-anchor-unknown-and-older ()
+  (neoment-room-test-anchor
+    (should-not (neoment-room--unread-anchor room messages "$unknown"))
+    ;; A raw event older than every message.
+    (neoment-room-test-raw room "$old" (neoment-room-test-ts 8 0 0))
+    (should-not (neoment-room--unread-anchor room messages "$old"))))
+
+(defmacro neoment-room-test-edited-anchor (&rest body)
+  "Run BODY with message A (09:00) edited by event $e and C (09:10).
+BODY sees `room', `a', `c' and `messages' (the list of A and C)."
+  (declare (indent 0) (debug t))
+  `(neoment-room-test
+     (let* ((a (neoment-room-test-msg room "$a" "@alice:s" "a" (neoment-room-test-ts 9 0 0)
+                                      :edit-data '(:id "$a" :timestamp 1)))
+            (c (neoment-room-test-msg room "$c" "@bob:s" "c" (neoment-room-test-ts 9 10 0)))
+            (messages (list a c)))
+       (ignore a c messages)
+       ;; The stored message carries the latest edit's id.
+       (setf (neoment-message-id a) "$e")
+       ,@body)))
+
+(ert-deftest neoment-room-unread-anchor-edit-without-raw-event ()
+  ;; With no raw event for $e, `neoment-room-event-timestamp' falls back to
+  ;; `neoment-room-find-message', which matches `neoment-message-id' and
+  ;; yields A's own timestamp.
+  (neoment-room-test-edited-anchor
+    (should (eq (neoment-room--unread-anchor room messages "$e") a))))
+
+(ert-deftest neoment-room-unread-anchor-edit-with-raw-event ()
+  (neoment-room-test-edited-anchor
+    (neoment-room-test-raw room "$e" (neoment-room-test-ts 9 7 0) "m.room.message")
+    (should (eq (neoment-room--unread-anchor room messages "$e") a))))
+
+(ert-deftest neoment-room-render-marker-fallback-reaction ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "first" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$c" "@bob:s" "second" (neoment-room-test-ts 9 10 0))
+    (neoment-room-test-raw room "$r" (neoment-room-test-ts 9 5 0))
+    (setf (neoment-room-fully-read room) "$r")
+    (should (neoment-room-test-marker-between "!r:s" "first" "second"))))
+
+(ert-deftest neoment-room-render-marker-fallback-edit ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "first" (neoment-room-test-ts 9 0 0)
+                           :edit-data '(:id "$a" :timestamp 1))
+    ;; The stored message carries the latest edit's id.
+    (setf (neoment-message-id (gethash "$a" (neoment-room-messages room))) "$e")
+    (neoment-room-test-raw room "$e" (neoment-room-test-ts 9 7 0) "m.room.message")
+    (neoment-room-test-msg room "$c" "@bob:s" "second" (neoment-room-test-ts 9 10 0))
+    (setf (neoment-room-fully-read room) "$e")
+    (should (neoment-room-test-marker-between "!r:s" "first" "second"))))
+
+(ert-deftest neoment-room-render-marker-fallback-thread-reply ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "first" (neoment-room-test-ts 9 0 0)
+                           :thread-replies-count 2)
+    (neoment-room-test-msg room "$t" "@bob:s" "reply one" (neoment-room-test-ts 9 5 0)
+                           :thread-root-id "$a")
+    (neoment-room-test-msg room "$u" "@carol:s" "reply two" (neoment-room-test-ts 9 6 0)
+                           :thread-root-id "$a")
+    (neoment-room-test-msg room "$c" "@bob:s" "second" (neoment-room-test-ts 9 10 0))
+    (setf (neoment-room-fully-read room) "$t")
+    ;; Main buffer: T is hidden, so the marker falls back to A.
+    (should (neoment-room-test-marker-between "!r:s" "replies" "second"))
+    ;; Thread buffer: T is shown, so the marker follows it exactly.
+    (should (neoment-room-test-marker-between "!r:s" "reply one" "reply two" "$a"))))
+
+(ert-deftest neoment-room-render-marker-fallback-thread-main-event ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "first" (neoment-room-test-ts 9 0 0)
+                           :thread-replies-count 2)
+    (neoment-room-test-msg room "$t" "@bob:s" "reply one" (neoment-room-test-ts 9 5 0)
+                           :thread-root-id "$a")
+    (neoment-room-test-msg room "$u" "@carol:s" "reply two" (neoment-room-test-ts 9 6 0)
+                           :thread-root-id "$a")
+    ;; A main-timeline message between the two replies.
+    (neoment-room-test-msg room "$m" "@dave:s" "middle" (neoment-room-test-ts 9 5 30))
+    (setf (neoment-room-fully-read room) "$m")
+    ;; Thread buffer: M is not shown, so the marker follows the newest reply
+    ;; at or before it.
+    (should (neoment-room-test-marker-between "!r:s" "reply one" "reply two" "$a"))))
+
+(ert-deftest neoment-room-render-marker-fallback-unknown ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "first" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$c" "@bob:s" "second" (neoment-room-test-ts 9 10 0))
+    (setf (neoment-room-fully-read room) "$unknown")
+    (should-not (string-search "New messages" (neoment-room-test-plain "!r:s")))))
+
+(ert-deftest neoment-room-render-marker-fallback-older ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "first" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$c" "@bob:s" "second" (neoment-room-test-ts 9 10 0))
+    (neoment-room-test-raw room "$old" (neoment-room-test-ts 8 0 0))
+    (setf (neoment-room-fully-read room) "$old")
+    (should-not (string-search "New messages" (neoment-room-test-plain "!r:s")))))
+
+(ert-deftest neoment-room-render-marker-fallback-only-state-after ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "first" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$j" "@carol:s" "Membership: Carol joined the room"
+                           (neoment-room-test-ts 9 10 0) :is-state t)
+    (neoment-room-test-raw room "$r" (neoment-room-test-ts 9 5 0))
+    (setf (neoment-room-fully-read room) "$r")
+    (should-not (string-search "New messages" (neoment-room-test-plain "!r:s")))))
+
 (ert-deftest neoment-room-render-tombstone-and-reply-placeholder ()
   (neoment-room-test
     (neoment-room-test-msg room "$1" "@alice:s" "a" (neoment-room-test-ts 9 0 0)

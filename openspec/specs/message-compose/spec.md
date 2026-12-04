@@ -151,12 +151,54 @@ When the server accepts an edit, the edited message's stored mentions SHALL beco
 - **WHEN** the server rejects an edit that adds `@alice:s` to a message whose mentions are `["@bob:s"]`
 - **THEN** the message's stored mentions stay `["@bob:s"]`
 
+### Requirement: Edit of a reply whose replied message is not loaded
+When the replied-to message of the reply being edited is not loaded yet, the edit SHALL keep in `m.new_content.m.mentions` the edited version's mentions whose user ids do not appear in the edited version's body text. They go after the new body mentions, without duplicates and never the current user. Being already mentioned, they SHALL NOT be in the top-level `m.mentions`.
+
+#### Scenario: Edit of a reply whose replied message is not loaded
+- **WHEN** the user edits their reply `ok`, whose mentions are `["@bob:s"]`, to `fixed` while the replied message is not loaded yet
+- **THEN** `m.new_content.m.mentions.user_ids` is `["@bob:s"]` and the top-level `m.mentions.user_ids` is `[]`
+
+#### Scenario: Unloaded reply edit keeps the sender after body mentions
+- **WHEN** the user edits their reply `ok`, whose mentions are `["@bob:s"]`, to `hi @alice:s` (known display name) while the replied message is not loaded yet
+- **THEN** `m.new_content.m.mentions.user_ids` is `["@alice:s", "@bob:s"]` and the top-level `m.mentions.user_ids` is `["@alice:s"]`
+
+#### Scenario: Unloaded reply edit drops a removed body mention
+- **WHEN** the user edits their reply `hi @alice:s`, whose mentions are `["@alice:s", "@bob:s"]`, to `hi` while the replied message is not loaded yet
+- **THEN** `m.new_content.m.mentions.user_ids` is `["@bob:s"]` and the top-level `m.mentions.user_ids` is `[]`
+
+#### Scenario: Unloaded reply edit with no mentions
+- **WHEN** the user edits their reply, whose mentions are empty, to `fixed` while the replied message is not loaded yet
+- **THEN** `m.new_content.m.mentions.user_ids` is `[]` and the top-level `m.mentions.user_ids` is `[]`
+
+#### Scenario: Later edit after the replied message loads
+- **WHEN** the user edits their reply, whose mentions are `["@bob:s"]`, while the replied message from `@bob:s` is not loaded, the server accepts it, the replied message then loads, and the user edits the reply again
+- **THEN** the second edit's top-level `m.mentions.user_ids` is `[]` and its `m.new_content.m.mentions.user_ids` is `["@bob:s"]`
+
 ### Requirement: Attachment message
 With an attachment, `msgtype` SHALL come from the mimetype (`image/*` → `m.image`, `video/*` → `m.video`, `audio/*` → `m.audio`, otherwise `m.file`). It includes `filename`, `url` (mxc) and `info {mimetype, size}`. The typed text is the body (caption).
 
 #### Scenario: PDF upload
 - **WHEN** the attachment mimetype is `application/pdf`
 - **THEN** `msgtype` is `m.file`
+
+### Requirement: Edit with an attachment
+An edit that carries an attachment SHALL put the attachment's `msgtype` (from its mimetype, as for an attachment message), `filename`, `url` and `info {mimetype, size}` inside `m.new_content`, with the caption content. The outer content SHALL stay the text fallback of an edit: `msgtype` `m.text`, `body` `"* "`+caption, the top-level `m.mentions` and the `m.replace` relation, without `filename`, `url` or `info`.
+
+#### Scenario: Edit replaces the attachment
+- **WHEN** a message is edited to the caption `new caption` with the attachment `r.pdf` (`mxc://s/f`, `application/pdf`, size 10)
+- **THEN** `m.new_content` has `msgtype` `m.file`, `body` `new caption`, `filename` `r.pdf`, `url` `mxc://s/f` and `info` `{mimetype:"application/pdf", size:10}`
+
+#### Scenario: Outer content is a text fallback
+- **WHEN** a message is edited to the caption `new caption` with an `image/png` attachment
+- **THEN** the outer content has `msgtype` `m.text`, `body` `* new caption`, `m.relates_to` `{rel_type:"m.replace", event_id:<edited id>}`, and no `filename`, `url` or `info`
+
+#### Scenario: Received by neoment
+- **WHEN** neoment receives such an edit of a message it shows
+- **THEN** the message shows the new caption and the new attachment
+
+#### Scenario: Attachment without mimetype or size
+- **WHEN** a message is edited with an attachment that has no mimetype or size
+- **THEN** `m.new_content` has `msgtype` `m.file` and `info` with `mimetype` and `size` null, and the content serializes to JSON
 
 ### Requirement: Own message not new
 After a successful send, the room's `fully_read` SHALL be set to the returned event id, so the user's own message never shows as new.

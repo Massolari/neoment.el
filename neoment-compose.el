@@ -79,20 +79,24 @@ Mentions of users with a known display name in ROOM-ID become links."
 
 (cl-defun neoment-compose-message-content (body &key room-id reply-to reply-sender
                                                 thread-root-id replace
-                                                replaced-mentions attachment)
+                                                replaced-mentions kept-mentions
+                                                attachment)
   "Return the `m.room.message' content for the markdown BODY.
 ROOM-ID is the room the message is sent to, whose display names the
 mention links use.  REPLY-TO is the event id replied to and
 REPLY-SENDER the user id of its sender, THREAD-ROOT-ID the thread,
 REPLACE the event id being edited, REPLACED-MENTIONS the user ids
-mentioned by the version being edited and ATTACHMENT a plist.
-`m.mentions' lists the body mentions, then REPLY-SENDER unless it is
-already listed or is the current user.  With REPLACE, that full list,
+mentioned by the version being edited, KEPT-MENTIONS user ids to keep
+mentioning although the body does not name them, and ATTACHMENT a
+plist.  `m.mentions' lists the body mentions, then REPLY-SENDER, then
+the strings in KEPT-MENTIONS, each unless it is already listed or is
+the current user.  With REPLACE, that full list,
 possibly empty, goes in `m.new_content', which has no `m.relates_to',
 and the top-level `m.mentions' always lists the mentions absent from
 REPLACED-MENTIONS, possibly none.  REPLACED-MENTIONS is ignored unless
-it is a list.  A thread message is marked `is_falling_back' only
-when it is not a real reply."
+it is a list.  With REPLACE, ATTACHMENT goes in `m.new_content' and the
+outer content stays an `m.text' fallback.  A thread message is marked
+`is_falling_back' only when it is not a real reply."
   (let* ((html (neoment-compose--html-with-mentions body room-id))
          (mentions (cdr html))
          (content `((msgtype . "m.text")
@@ -103,9 +107,26 @@ when it is not a real reply."
                (not (equal reply-sender (neoment-user-id)))
                (not (member reply-sender mentions)))
       (setq mentions (append mentions (list reply-sender))))
+    (dolist (user kept-mentions)
+      (when (and (stringp user)
+                 (not (equal user (neoment-user-id)))
+                 (not (member user mentions)))
+        (setq mentions (append mentions (list user)))))
     ;; An edit's `m.new_content' always has `m.mentions', like its top level.
     (when (or mentions replace)
       (setq content (append content `((m.mentions . ((user_ids . ,(vconcat mentions))))))))
+    ;; The attachment goes in the edited content, so an edit's outer
+    ;; content stays a plain text fallback.
+    (when attachment
+      ;; Copy first: the pairs above may be shared backquote constants.
+      (setq content (copy-alist content))
+      (setf (alist-get 'msgtype content)
+            (neoment-compose-msgtype (plist-get attachment :mimetype)))
+      (setq content (append content
+                            `((filename . ,(plist-get attachment :filename))
+                              (url . ,(plist-get attachment :url))
+                              (info . ((mimetype . ,(or (plist-get attachment :mimetype) :null))
+                                       (size . ,(or (plist-get attachment :size) :null))))))))
     (if replace
         ;; Receivers ignore `m.relates_to' in `m.new_content', so an edit
         ;; only has the `m.replace' relation.  The top-level `m.mentions'
@@ -126,24 +147,14 @@ when it is not a real reply."
           (setq relates (append relates `((m.in_reply_to . ((event_id . ,reply-to)))))))
         (when relates
           (setq content (append content `((m.relates_to . ,relates)))))))
-    (when attachment
-      ;; Copy first: the pairs above may be shared backquote constants.
-      (setq content (copy-alist content))
-      (setf (alist-get 'msgtype content)
-            (neoment-compose-msgtype (plist-get attachment :mimetype)))
-      (setq content (append content
-                            `((filename . ,(plist-get attachment :filename))
-                              (url . ,(plist-get attachment :url))
-                              (info . ((mimetype . ,(or (plist-get attachment :mimetype) :null))
-                                       (size . ,(or (plist-get attachment :size) :null))))))))
     content))
 
 (cl-defun neoment-compose-send (room-id body &key reply-to reply-sender
                                         thread-root-id replace replaced-mentions
-                                        attachment callback)
+                                        kept-mentions attachment callback)
   "Send BODY to ROOM-ID, see `neoment-compose-message-content'.
-REPLY-TO, REPLY-SENDER, THREAD-ROOT-ID, REPLACE, REPLACED-MENTIONS and
-ATTACHMENT are passed to it unchanged.
+REPLY-TO, REPLY-SENDER, THREAD-ROOT-ID, REPLACE, REPLACED-MENTIONS,
+KEPT-MENTIONS and ATTACHMENT are passed to it unchanged.
 On success the room's fully read marker moves to the new event, so
 the user's own message never shows as new.  CALLBACK, if non-nil,
 receives the result and the sent content."
@@ -151,7 +162,8 @@ receives the result and the sent content."
                   body :room-id room-id
                   :reply-to reply-to :reply-sender reply-sender
                   :thread-root-id thread-root-id :replace replace
-                  :replaced-mentions replaced-mentions :attachment attachment)))
+                  :replaced-mentions replaced-mentions
+                  :kept-mentions kept-mentions :attachment attachment)))
     (neoment-api-send-event
      room-id "m.room.message" content
      (lambda (result)
@@ -291,6 +303,21 @@ replace, :message MESSAGE).  ATTACHMENT is an uploaded file plist."
   (interactive)
   (neoment-compose--close))
 
+(defun neoment-compose--unnamed-mentions (message)
+  "Return the mentions of MESSAGE that its body does not name.
+They are the user ids in its stored mentions, when those are a list,
+that `neoment-markdown-mention-regexp' does not match in its content."
+  (let ((mentions (neoment-message-mentions message)))
+    (when (listp mentions)
+      (let ((named nil)
+            (body (or (neoment-message-content message) "")))
+        (save-match-data
+          (let ((start 0))
+            (while (string-match neoment-markdown-mention-regexp body start)
+              (push (match-string 0 body) named)
+              (setq start (match-end 0)))))
+        (seq-remove (lambda (user) (member user named)) mentions)))))
+
 (defun neoment-compose-send-and-close ()
   "Send the message and close the compose buffer.
 Nothing happens when the message is empty and there is no attachment."
@@ -317,6 +344,12 @@ Nothing happens when the message is empty and there is no attachment."
          ;; The mentions of the version shown, so an edit pings only
          ;; the users it adds.
          :replaced-mentions (and editing (neoment-message-mentions message))
+         ;; While the replied-to message is a placeholder its sender is
+         ;; unknown: keep the mentions the shown body does not name,
+         ;; which include that sender.
+         :kept-mentions (and editing replied
+                             (neoment-message-placeholder replied)
+                             (neoment-compose--unnamed-mentions message))
          :thread-root-id neoment-compose--thread-root-id
          :attachment attachment
          ;; Until the edit comes back through sync, the message keeps

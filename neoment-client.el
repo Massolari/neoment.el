@@ -94,7 +94,9 @@ insertion order, oldest first."
   "A message shown in a room timeline."
   id sender content formatted-content timestamp age
   edit-data                             ; plist (:id :timestamp), and :edit-id on quotes
-  original                              ; plist (:content :formatted-content :attachment), not persisted
+  original                              ; plist (:content :formatted-content :attachment :mentions), not persisted
+  edits                                 ; list of (:edit-id :timestamp :new-content),
+                                        ; newest first, not persisted
   was-redacted mentions
   replying-to                           ; `neoment-message' or nil
   reactions                             ; alist KEY -> list of (EVENT-ID . SENDER)

@@ -1572,6 +1572,145 @@ That is its margin string, then its text without invisible characters."
           (kill-buffer (car buffers))
           (kill-buffer (cdr buffers)))))))
 
+;;;; Quit shows another open room
+
+(defmacro neoment-room-test-with-rooms (names &rest body)
+  "Run BODY with room buffers for NAMES bound to the symbols in NAMES.
+Each name N gets room !N:s and a room buffer bound to N.  The buffers
+are made most recently used in reverse order of NAMES, so the first
+name is the most recent.  Network calls, read marking and the kill
+hook timers are stubbed; `opened' counts calls to `neoment-room-open'."
+  (declare (indent 1))
+  `(neoment-room-test
+     (let ((opened 0)
+           ,@(mapcar (lambda (name) (list name nil)) names))
+       ,@(mapcar
+          (lambda (name)
+            (let ((id (format "!%s:s" name)))
+              `(progn
+                 (setf (neoment-room-name (neoment-get-room ,id)) ,(symbol-name name))
+                 (neoment-room-set-tracked (neoment-get-room ,id) t)
+                 (setq ,name (generate-new-buffer ,(symbol-name name)))
+                 (neoment-room--setup-buffer ,name ,id))))
+          names)
+       (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore)
+                 ((symbol-function 'run-at-time) #'ignore))
+         (add-function :before (symbol-function 'neoment-room-open)
+                       (lambda (&rest _) (cl-incf opened)) '((name . count)))
+         (unwind-protect
+             (save-window-excursion
+               (delete-other-windows)
+               (dolist (buffer (reverse (list ,@names)))
+                 (switch-to-buffer buffer))
+               ,@body)
+           (remove-function (symbol-function 'neoment-room-open) 'count)
+           (dolist (buffer (list ,@names))
+             (when (buffer-live-p buffer) (kill-buffer buffer))))))))
+
+(ert-deftest neoment-room-next-buffer-most-recent ()
+  (neoment-room-test-with-rooms (a c b)
+    (with-current-buffer a
+      (should (eq (neoment-room--next-buffer) c)))))
+
+(ert-deftest neoment-room-next-buffer-skips-shown ()
+  (neoment-room-test-with-rooms (a c b)
+    (set-window-buffer (split-window) c)
+    (with-current-buffer a
+      (should (eq (neoment-room--next-buffer) b)))))
+
+(ert-deftest neoment-room-next-buffer-all-shown ()
+  (neoment-room-test-with-rooms (a c b)
+    (set-window-buffer (split-window) c)
+    (set-window-buffer (split-window) b)
+    (with-current-buffer a
+      (should (eq (neoment-room--next-buffer) c)))))
+
+(ert-deftest neoment-room-next-buffer-skips-threads ()
+  (neoment-room-test-with-rooms (a b)
+    (with-current-buffer b (setq neoment--thread-root-id "$t"))
+    (with-current-buffer a
+      (should-not (neoment-room--next-buffer)))))
+
+(ert-deftest neoment-room-next-buffer-only-room ()
+  (neoment-room-test-with-rooms (a)
+    (with-current-buffer a
+      (should-not (neoment-room--next-buffer)))))
+
+(ert-deftest neoment-room-quit-shows-next-room ()
+  (neoment-room-test-with-rooms (a c b)
+    (let ((window (selected-window)))
+      (with-current-buffer a (neoment-room-quit))
+      (should-not (buffer-live-p a))
+      (should (eq (window-buffer window) c))
+      (should (eq (selected-window) window))
+      (should (= opened 1))
+      ;; Rendered, not left at the setup placeholder.
+      (should-not (equal (with-current-buffer c (buffer-string)) "Loading...")))))
+
+(ert-deftest neoment-room-quit-skips-shown-rooms ()
+  (neoment-room-test-with-rooms (a c b)
+    (let ((window (selected-window)))
+      (set-window-buffer (split-window) c)
+      (with-current-buffer a (neoment-room-quit))
+      (should (eq (window-buffer window) b)))))
+
+(ert-deftest neoment-room-quit-all-shown ()
+  (neoment-room-test-with-rooms (a c b)
+    (let ((window (selected-window))
+          (window-c (split-window)))
+      (set-window-buffer window-c c)
+      (set-window-buffer (split-window) b)
+      (with-current-buffer a (neoment-room-quit))
+      (should-not (buffer-live-p a))
+      (should (eq (window-buffer window) c))
+      (should (eq (window-buffer window-c) c)))))
+
+(ert-deftest neoment-room-quit-last-room ()
+  (neoment-room-test-with-rooms (a)
+    (with-current-buffer a (neoment-room-quit))
+    (should-not (buffer-live-p a))
+    (should (= opened 0))))
+
+(ert-deftest neoment-room-quit-skips-threads ()
+  (neoment-room-test-with-rooms (a b)
+    (with-current-buffer b (setq neoment--thread-root-id "$t"))
+    (let ((window (selected-window)))
+      (with-current-buffer a (neoment-room-quit))
+      (should-not (buffer-live-p a))
+      (should (= opened 0))
+      ;; Emacs's choice stands; the thread buffer B was shown before A.
+      (should (eq (window-buffer window) b)))))
+
+(ert-deftest neoment-room-quit-in-thread ()
+  (neoment-room-test-with-rooms (a b)
+    (with-current-buffer a (setq neoment--thread-root-id "$t"))
+    (with-current-buffer a (neoment-room-quit))
+    (should-not (buffer-live-p a))
+    (should (= opened 0))))
+
+(ert-deftest neoment-room-quit-kill-refused ()
+  (neoment-room-test-with-rooms (a b)
+    (let ((kill-buffer-query-functions (list #'ignore)))
+      (with-current-buffer a (neoment-room-quit)))
+    (should (buffer-live-p a))
+    (should (= opened 0))))
+
+(ert-deftest neoment-room-quit-window-deleted ()
+  (neoment-room-test-with-rooms (a b)
+    (split-window)
+    (let ((window (selected-window)))
+      (set-window-dedicated-p window t)
+      (with-current-buffer a (neoment-room-quit))
+      (should-not (buffer-live-p a))
+      (should-not (window-live-p window))
+      (should (= opened 0)))))
+
+(ert-deftest neoment-room-kill-buffer-does-not-show-next-room ()
+  (neoment-room-test-with-rooms (a b)
+    (kill-buffer a)
+    (should-not (buffer-live-p a))
+    (should (= opened 0))))
+
 ;;;; Send permission
 
 (defun neoment-room-test-read-only (room)

@@ -1357,10 +1357,46 @@ dropped.  The buffers of ROOM-ID re-render once they are known."
         (neoment-rooms-schedule-refresh)
         buffer))))
 
+(defun neoment-room--next-buffer ()
+  "Return the room buffer to show after quitting the current one, or nil.
+Candidates are the live room buffers, not thread buffers, other than
+the current buffer, most recently used first.  Return the most
+recently used one that no other window of the selected frame shows,
+or, when every one is shown, the most recently used of them."
+  (let* ((current (current-buffer))
+         (candidates
+          (seq-filter (lambda (buffer)
+                        (and (not (eq buffer current))
+                             (eq (buffer-local-value 'major-mode buffer)
+                                 'neoment-room-mode)
+                             (null (buffer-local-value 'neoment--thread-root-id
+                                                       buffer))))
+                      (buffer-list))))
+    (or (seq-find (lambda (buffer)
+                    (not (get-buffer-window buffer (selected-frame))))
+                  candidates)
+        (car candidates))))
+
 (defun neoment-room-quit ()
-  "Kill the current room buffer."
+  "Kill the current room buffer and show another open room in its window.
+The room shown is the most recently used open room buffer that no
+other window of the selected frame shows, or, when every one is
+shown, the most recently used of them.  When no other room buffer is open, or in
+a thread buffer, Emacs chooses the buffer shown, as for any killed
+buffer."
   (interactive)
-  (kill-buffer (current-buffer)))
+  (let ((buffer (current-buffer)))
+    (if neoment--thread-root-id
+        (kill-buffer buffer)
+      (let ((next (neoment-room--next-buffer))
+            (window (selected-window)))
+        (kill-buffer buffer)
+        (when (and next
+                   (not (buffer-live-p buffer))
+                   (buffer-live-p next)
+                   (window-live-p window))
+          (select-window window)
+          (neoment-room-open (buffer-local-value 'neoment--room-id next)))))))
 
 (defun neoment-room-load-previous ()
   "Load more history in the current room."

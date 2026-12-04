@@ -137,6 +137,55 @@
       ;; No line carries a wrap prefix.
       (should-not (text-property-not-all 0 (length text) 'wrap-prefix nil text)))))
 
+(ert-deftest neoment-room-reaction-label-rules ()
+  (let ((neoment-icons neoment-default-icons))
+    (should (equal (neoment-room--reaction-label "👍" nil) "👍"))
+    (should (equal (neoment-room--reaction-label "custom" '(("custom" . "x"))) "custom"))
+    (should (equal (neoment-room--reaction-label "mxc://s/a" '(("mxc://s/a" . "party")))
+                   ":party:"))
+    (should (equal (neoment-room--reaction-label "mxc://s/a" '(("mxc://s/a" . ":party:")))
+                   ":party:"))
+    (should (equal (neoment-room--reaction-label
+                    "mxc://s/a" '(("mxc://s/a" . "this_is_a_very_long_emote_name")))
+                   (concat (substring ":this_is_a_very_long_emote_name:" 0 23) "…")))
+    (should (= (length (neoment-room--reaction-label
+                        "mxc://s/a" '(("mxc://s/a" . "this_is_a_very_long_emote_name"))))
+               24))
+    (should (equal (neoment-room--reaction-label "mxc://s/a" nil) (neoment-icon 'image)))))
+
+(ert-deftest neoment-room-render-custom-reaction-label ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "hi" (neoment-room-test-ts 9 0 0)
+                           :reactions '(("mxc://matrix.org/rWyM" ("$r1" . "@bob:s") ("$r2" . "@carol:s"))
+                                        ("mxc://s/b" ("$r3" . "@bob:s") ("$r4" . "@carol:s")
+                                         ("$r5" . "@dave:s"))
+                                        ("👍" ("$r6" . "@bob:s")))
+                           :reaction-shortcodes '(("mxc://matrix.org/rWyM" . ":fire_cat:")))
+    (let* ((text (neoment-room-render "!r:s"))
+           (plain (substring-no-properties text)))
+      (should (string-search
+               (concat (neoment-room-test-bubble ":fire_cat: 2")
+                       (neoment-room-test-bubble (concat (neoment-icon 'image) " 3"))
+                       (neoment-room-test-bubble "👍"))
+               plain))
+      (should-not (string-search "mxc://" plain))
+      (should-not (string-search "rWyM" plain))
+      ;; The image property covers the label, not the count.
+      (let ((start (string-search ":fire_cat:" text)))
+        (should (equal (get-text-property start 'neoment-reaction-image text)
+                       "mxc://matrix.org/rWyM"))
+        (should (equal (next-single-property-change start 'neoment-reaction-image text)
+                       (+ start (length ":fire_cat:"))))
+        (should (equal (get-text-property start 'neoment-reaction text)
+                       '(:key "mxc://matrix.org/rWyM" :senders ("@bob:s" "@carol:s")
+                              :shortcode ":fire_cat:")))
+        ;; The count is still part of the bubble.
+        (should (get-text-property (+ start (length ":fire_cat: ")) 'neoment-reaction text)))
+      (let ((icon (string-search (concat (neoment-icon 'image) " 3") text)))
+        (should (equal (get-text-property icon 'neoment-reaction-image text) "mxc://s/b"))
+        (should-not (plist-member (get-text-property icon 'neoment-reaction text) :shortcode)))
+      (should-not (get-text-property (string-search "👍" text) 'neoment-reaction-image text)))))
+
 (ert-deftest neoment-room-render-name-rules ()
   (neoment-room-test
     (neoment-test-set-member-name "!r:s" "@long:s" "ABCDEFGHIJKLMNOPQRSTUVWXY")

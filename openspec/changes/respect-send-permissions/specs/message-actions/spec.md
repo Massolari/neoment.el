@@ -40,11 +40,19 @@ When the user cannot send `m.reaction` in the room and the message at point has 
 - **WHEN** the user picks 👍 with `a` on a message they already reacted 👍 to, in a room where they cannot send `m.reaction` but can send `m.room.redaction`
 - **THEN** their reaction event is redacted
 
+#### Scenario: Join a reaction from its bubble in a room that forbids reactions
+- **WHEN** the user presses `RET` on the bubble of a reaction they have not added, in a room where they cannot send `m.reaction`
+- **THEN** `You do not have permission to react in this room` is shown and no event is sent
+
 ### Requirement: Removing own reaction
-Picking, with `a` or `A`, a key the user already reacted with SHALL redact that reaction when the user can send `m.room.redaction` in the room. Otherwise the client SHALL show `You do not have permission to remove reactions in this room` and send nothing.
+Picking, with `a` or `A`, a key the user already reacted with, or pressing `RET` on a bubble of their own reaction, SHALL redact that reaction when the user can send `m.room.redaction` in the room. Otherwise the client SHALL show `You do not have permission to remove reactions in this room` and send nothing.
 
 #### Scenario: Remove own reaction without redaction permission
 - **WHEN** the user picks 👍 with `a` on a message they already reacted 👍 to, in a room where they cannot send `m.room.redaction`
+- **THEN** `You do not have permission to remove reactions in this room` is shown and nothing is sent
+
+#### Scenario: Remove own reaction from its bubble without redaction permission
+- **WHEN** the user presses `RET` on the bubble of their own reaction, in a room where they cannot send `m.room.redaction`
 - **THEN** `You do not have permission to remove reactions in this room` is shown and nothing is sent
 
 ## MODIFIED Requirements

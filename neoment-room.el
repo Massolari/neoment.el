@@ -597,22 +597,65 @@ since every render restyles every message."
       (add-face-text-property 0 (length line) 'neoment-comment t line))
     line))
 
+(defvar-keymap neoment-room-reaction-map
+  :doc "Keymap on reaction bubbles in room buffers."
+  "RET" #'neoment-room-toggle-reaction-at-point
+  "<mouse-1>" #'neoment-room-toggle-reaction-at-point)
+
+(defconst neoment-room--reaction-label-width 24
+  "Maximum width of a custom reaction label.")
+
+(defun neoment-room--shortcode-label (shortcode)
+  "Return SHORTCODE with its leading and trailing `:' wrapped in `:'."
+  (concat ":" (string-trim shortcode ":+" ":+") ":"))
+
+(defun neoment-room--reaction-label (key shortcodes)
+  "Return the label of the reaction KEY given the alist SHORTCODES.
+A key that is not an mxc URI is its own label.  An mxc key shows its
+shortcode wrapped in `:' and cut to `neoment-room--reaction-label-width'
+characters, or the image icon when it has none."
+  (if (not (neoment-events-mxc-p key))
+      key
+    (let ((shortcode (cdr (assoc key shortcodes))))
+      (if (not shortcode)
+          (neoment-icon 'image)
+        (let ((label (neoment-room--shortcode-label shortcode)))
+          (if (> (length label) neoment-room--reaction-label-width)
+              (concat (substring label 0 (1- neoment-room--reaction-label-width)) "…")
+            label))))))
+
 (defun neoment-room--reaction-line (message)
-  "Return the reaction bubbles of MESSAGE, or nil."
-  (let ((user (neoment-user-id)))
+  "Return the reaction bubbles of MESSAGE, or nil.
+The label of an mxc key carries the property `neoment-reaction-image',
+whose value is the key, so an image can be drawn over it."
+  (let ((user (neoment-user-id))
+        (shortcodes (neoment-message-reaction-shortcodes message)))
     (when (neoment-message-reactions message)
       (mapconcat
        (lambda (pair)
          (let* ((key (car pair))
                 (entries (cdr pair))
                 (senders (mapcar #'cdr entries))
+                (shortcode (cdr (assoc key shortcodes)))
+                (label (neoment-room--reaction-label key shortcodes))
                 (bubble (neoment-faces-bubble
-                         (if (> (length entries) 1)
-                             (format "%s %d" key (length entries))
-                           key)
+                         (concat (if (neoment-events-mxc-p key)
+                                     (propertize label 'neoment-reaction-image key)
+                                   label)
+                                 (if (> (length entries) 1)
+                                     (format " %d" (length entries))
+                                   ""))
                          (member user senders))))
+           ;; The keymap covers the bubble's own characters only:
+           ;; front-sticky so RET works on its first character,
+           ;; rear-nonsticky so it does not leak past its end.
            (propertize bubble 'neoment-decoration t
-                       'neoment-reaction (list :key key :senders senders))))
+                       'keymap neoment-room-reaction-map
+                       'front-sticky '(keymap)
+                       'rear-nonsticky '(keymap)
+                       'neoment-reaction
+                       (append (list :key key :senders senders)
+                               (and shortcode (list :shortcode shortcode))))))
        (neoment-message-reactions message) ""))))
 
 (defun neoment-room--thread-bubble (count)
@@ -1474,9 +1517,14 @@ Otherwise show an error and return nil."
      (t
       (neoment-api-send-event
        room-id "m.reaction"
-       `((m.relates_to . ((rel_type . "m.annotation")
-                          (event_id . ,(neoment-message-effective-id message))
-                          (key . ,key))))
+       (let ((shortcode (and (neoment-events-mxc-p key)
+                             (cdr (assoc key (neoment-message-reaction-shortcodes message))))))
+         `((m.relates_to . ((rel_type . "m.annotation")
+                            (event_id . ,(neoment-message-effective-id message))
+                            (key . ,key)))
+           ,@(and shortcode
+                  `((shortcode . ,shortcode)
+                    (com.beeper.reaction.shortcode . ,shortcode)))))
        (lambda (result)
          (if (plist-get result :error)
              (neoment-notify--error
@@ -1497,6 +1545,17 @@ the user may want to remove."
         (progn
           (neoment-notify--error "You do not have permission to react in this room")
           nil))))
+
+(defun neoment-room-toggle-reaction-at-point (&optional event)
+  "Toggle the user's reaction with the key of the bubble under the cursor.
+With a mouse EVENT, act on the bubble that was clicked."
+  (interactive (list last-nonmenu-event))
+  (when (mouse-event-p event)
+    (mouse-set-point event))
+  (let ((reaction (get-text-property (point) 'neoment-reaction))
+        (message (neoment-room-message-at-point)))
+    (when (and reaction message)
+      (neoment-room-react message (plist-get reaction :key)))))
 
 (defun neoment-room-react-emoji ()
   "React to the message under the cursor with an emoji."

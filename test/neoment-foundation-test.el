@@ -204,6 +204,31 @@
                  (concat "{\"actions\":[\"notify\"],\"conditions\":[{\"kind\":\"event_match\","
                          "\"key\":\"room_id\",\"pattern\":\"!r:s\"}]}"))))
 
+(ert-deftest neoment-json-encode-decoded-empty-objects-in-arrays ()
+  (should (equal (neoment-test-json-round-trip "{\"a\":[{},{\"b\":1}]}")
+                 "{\"a\":[{},{\"b\":1}]}"))
+  ;; null inside an array decodes to nil, which encodes as the empty object.
+  (should (equal (neoment-test-json-round-trip "{\"a\":[null]}")
+                 "{\"a\":[{}]}")))
+
+(ert-deftest neoment-json-encode-decoded-nil-key ()
+  ;; The key "nil" decodes to the symbol nil.
+  (should (equal (neoment-test-json-round-trip "{\"nil\":1}") "{\"nil\":1}"))
+  (should (equal (neoment-test-json-round-trip "{\"a\":{\"nil\":\"x\",\"b\":2}}")
+                 "{\"a\":{\"nil\":\"x\",\"b\":2}}")))
+
+(ert-deftest neoment-json-encode-array-of-arrays-ambiguity ()
+  ;; Documented limitation (design.md Decision 3): an array of arrays that
+  ;; start with a string looks like an alist and becomes an object.
+  (should (equal (neoment-test-json-round-trip "{\"x\":[[\"a\",\"b\"]]}")
+                 "{\"x\":{\"a\":[\"b\"]}}"))
+  (should (equal (neoment-test-json-round-trip "[[null,1]]") "{\"nil\":[1]}")))
+
+(ert-deftest neoment-json-encode-improper-list-errors ()
+  (dolist (object '((1 2 . 3) ((a . 1) . 2) ((a . (1 . 2)))))
+    (let ((err (should-error (neoment-json-encode object) :type 'error)))
+      (should (string-prefix-p "Cannot encode" (cadr err))))))
+
 ;;;; HTTP
 
 (defmacro neoment-test-with-plz (responder &rest body)

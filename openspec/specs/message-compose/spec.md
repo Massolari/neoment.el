@@ -175,11 +175,27 @@ When the replied-to message of the reply being edited is not loaded yet, the edi
 - **THEN** the second edit's top-level `m.mentions.user_ids` is `[]` and its `m.new_content.m.mentions.user_ids` is `["@bob:s"]`
 
 ### Requirement: Attachment message
-With an attachment, `msgtype` SHALL come from the mimetype (`image/*` → `m.image`, `video/*` → `m.video`, `audio/*` → `m.audio`, otherwise `m.file`). It includes `filename`, `url` (mxc) and `info {mimetype, size}`. The typed text is the body (caption).
+With an attachment, `msgtype` SHALL come from the mimetype (`image/*` → `m.image`, `video/*` → `m.video`, `audio/*` → `m.audio`, otherwise `m.file`). It includes `filename`, `url` (mxc) and `info {mimetype, size}`. The typed text is the body (caption). When the caption is blank (empty or only whitespace), `body` SHALL be the attachment's filename (or `attachment` when it has no non-blank filename) and the content SHALL have no `format` or `formatted_body`.
 
 #### Scenario: PDF upload
 - **WHEN** the attachment mimetype is `application/pdf`
 - **THEN** `msgtype` is `m.file`
+
+#### Scenario: Attachment sent without a caption
+- **WHEN** the user sends the attachment `a.png` (`image/png`) from an empty compose buffer
+- **THEN** the content has `msgtype` `m.image`, `body` `a.png`, `filename` `a.png`, and no `format` or `formatted_body`
+
+#### Scenario: Whitespace-only caption counts as blank
+- **WHEN** the user sends the attachment `r.pdf` with a caption made only of spaces and newlines
+- **THEN** the content has `body` `r.pdf` and no `format` or `formatted_body`
+
+#### Scenario: Attachment with a caption
+- **WHEN** the user sends the attachment `a.png` with the caption `look **here**`
+- **THEN** the content has `body` `look **here**`, `format` `org.matrix.custom.html` and a `formatted_body` with the HTML of the caption
+
+#### Scenario: Attachment without a filename
+- **WHEN** a message with an attachment that has no filename and a blank body is forwarded
+- **THEN** the content has `body` `attachment` and no `format` or `formatted_body`
 
 ### Requirement: Edit with an attachment
 An edit that carries an attachment SHALL put the attachment's `msgtype` (from its mimetype, as for an attachment message), `filename`, `url` and `info {mimetype, size}` inside `m.new_content`, with the caption content. The outer content SHALL stay the text fallback of an edit: `msgtype` `m.text`, `body` `"* "`+caption, the top-level `m.mentions` and the `m.replace` relation, without `filename`, `url` or `info`.
@@ -199,6 +215,13 @@ An edit that carries an attachment SHALL put the attachment's `msgtype` (from it
 #### Scenario: Attachment without mimetype or size
 - **WHEN** a message is edited with an attachment that has no mimetype or size
 - **THEN** `m.new_content` has `msgtype` `m.file` and `info` with `mimetype` and `size` null, and the content serializes to JSON
+
+### Requirement: Edit with an attachment and a blank caption
+An edit that carries an attachment and has a blank caption SHALL use the attachment's filename (or `attachment` when it has no non-blank filename) as the caption, both as `m.new_content.body` and in the outer fallback `body` `"* "`+caption, and `m.new_content` SHALL have no `format` or `formatted_body`.
+
+#### Scenario: Edit with a blank caption
+- **WHEN** a message is edited to a blank caption with the attachment `r.pdf`
+- **THEN** `m.new_content` has `body` `r.pdf` and no `format` or `formatted_body`, and the outer content has `body` `* r.pdf`
 
 ### Requirement: Own message not new
 After a successful send, the room's `fully_read` SHALL be set to the returned event id, so the user's own message never shows as new.

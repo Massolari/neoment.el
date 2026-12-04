@@ -96,13 +96,29 @@ and the top-level `m.mentions' always lists the mentions absent from
 REPLACED-MENTIONS, possibly none.  REPLACED-MENTIONS is ignored unless
 it is a list.  With REPLACE, ATTACHMENT goes in `m.new_content' and the
 outer content stays an `m.text' fallback.  A thread message is marked
-`is_falling_back' only when it is not a real reply."
-  (let* ((html (neoment-compose--html-with-mentions body room-id))
+`is_falling_back' only when it is not a real reply.
+With ATTACHMENT and a blank BODY (see `string-blank-p'), the body is
+the attachment's `:filename', or \"attachment\" when that is not a
+non-blank string, also in an edit's \"* \" fallback; the content then
+has no `format' or `formatted_body', and the filename is not scanned
+for mentions."
+  (let* ((blank-caption (and attachment (string-blank-p (or body ""))))
+         (body (if blank-caption
+                   (let ((name (plist-get attachment :filename)))
+                     (if (and (stringp name) (not (string-blank-p name)))
+                         name
+                       "attachment"))
+                 body))
+         (html (unless blank-caption
+                 (neoment-compose--html-with-mentions body room-id)))
          (mentions (cdr html))
-         (content `((msgtype . "m.text")
-                    (body . ,body)
-                    (format . "org.matrix.custom.html")
-                    (formatted_body . ,(car html)))))
+         (content (if blank-caption
+                      `((msgtype . "m.text")
+                        (body . ,body))
+                    `((msgtype . "m.text")
+                      (body . ,body)
+                      (format . "org.matrix.custom.html")
+                      (formatted_body . ,(car html))))))
     (when (and reply-sender
                (not (equal reply-sender (neoment-user-id)))
                (not (member reply-sender mentions)))

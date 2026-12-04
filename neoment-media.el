@@ -213,12 +213,119 @@ TICK.  MARKER is released."
       (delete-region pos (or (next-single-property-change pos 'neoment-image)
                              (point-max))))))
 
+(defvar-local neoment-media--reaction-images nil
+  "Hash table of the sized reaction images, keyed by (KEY . LINE-HEIGHT).
+A value of `invalid' marks a file that cannot be shown.")
+
+(defvar-local neoment-media--reaction-images-height nil
+  "Line height the images in `neoment-media--reaction-images' were sized for.")
+
+(defun neoment-media--reaction-image (file key window)
+  "Return the image of FILE for the reaction KEY in WINDOW, or nil.
+The image is one text line tall, at most 4 columns wide and centred on
+the line.  It is nil when Emacs cannot display the type of FILE.
+The size follows the font of WINDOW's buffer, so `text-scale-mode'
+counts.  Images are cached in the buffer by KEY and that line height."
+  (let* ((height (window-default-font-height window))
+         (cache-key (cons key height)))
+    (unless (and neoment-media--reaction-images
+                 (eql neoment-media--reaction-images-height height))
+      (setq neoment-media--reaction-images (make-hash-table :test 'equal)
+            neoment-media--reaction-images-height height))
+    (let ((cached (gethash cache-key neoment-media--reaction-images 'none)))
+      (cond
+       ((eq cached 'invalid) nil)
+       ((not (eq cached 'none)) cached)
+       (t
+        (let* ((type (ignore-errors (image-type-from-file-header file)))
+               (image (and type (image-type-available-p type)
+                           (ignore-errors
+                             (create-image file type nil
+                                           :height height
+                                           :max-width (* 4 (window-font-width window))
+                                           :ascent 'center))))
+               ;; `create-image' loads lazily: load it now, so a file
+               ;; whose data is broken keeps the label, not an empty box.
+               (image (and image
+                           (ignore-errors (image-size image t (window-frame window)))
+                           image)))
+          (puthash cache-key (or image 'invalid) neoment-media--reaction-images)
+          image))))))
+
+(defun neoment-media--apply-reaction-image (buffer tick key file)
+  "Draw the image FILE over every label of the reaction KEY in BUFFER.
+Nothing happens when BUFFER is dead, was re-rendered since TICK, or the
+image cannot be shown.  The buffer text does not change."
+  (when (and (buffer-live-p buffer)
+             (= tick (buffer-local-value 'neoment-media--render-tick buffer)))
+    (with-current-buffer buffer
+      (when-let* ((window (neoment-media--image-window buffer))
+                  ((display-graphic-p (window-frame window)))
+                  ((buffer-local-value 'neoment-reaction-images buffer))
+                  (image (neoment-media--reaction-image file key window)))
+        (let ((pos (point-min))
+              (end nil))
+          (with-silent-modifications
+            (while (setq pos (next-single-property-change pos 'neoment-reaction-image))
+              (setq end (or (next-single-property-change pos 'neoment-reaction-image)
+                            (point-max)))
+              (when (equal (get-text-property pos 'neoment-reaction-image) key)
+                (put-text-property pos end 'display image))
+              (setq pos end))))))))
+
+(defvar neoment-media--failed-reaction-images (make-hash-table :test 'equal)
+  "Set of the custom reaction keys whose image download failed for good.
+They are not requested again for inline display this session.")
+
+(defun neoment-media--permanent-failure-p (err)
+  "Return non-nil if the download error ERR will not go away on a retry.
+That is an HTTP 4xx status other than 408 (timeout) and 429 (rate
+limit); network errors and 5xx statuses may be transient."
+  (let ((status (plist-get err :status)))
+    (and (integerp status) (<= 400 status 499) (not (memq status '(408 429))))))
+
+(defun neoment-media--add-reaction-images (buffer tick)
+  "Request the image of each custom reaction key shown in BUFFER.
+Each image is drawn as soon as it is available, unless BUFFER was
+re-rendered since TICK.  Failures leave the text labels, and a key whose
+download failed for good is not requested again."
+  (let ((keys nil)
+        (pos (point-min)))
+    (while (setq pos (next-single-property-change pos 'neoment-reaction-image))
+      (let ((key (get-text-property pos 'neoment-reaction-image)))
+        (when (and key (not (member key keys))
+                   (not (gethash key neoment-media--failed-reaction-images)))
+          (push key keys))))
+    (dolist (key (nreverse keys))
+      (ignore-errors
+        (neoment-media-image-file
+         key (lambda (result)
+               (cond
+                ((plist-get result :ok)
+                 (neoment-media--apply-reaction-image
+                  buffer tick key (plist-get result :ok)))
+                ((neoment-media--permanent-failure-p (plist-get result :error))
+                 (puthash key t neoment-media--failed-reaction-images)))))))))
+
+(defun neoment-media--rescale-reaction-images ()
+  "Size the custom reaction images of the current buffer to its font again.
+Run from `text-scale-mode-hook'; cached files are drawn at once."
+  (when-let* ((window (neoment-media--image-window (current-buffer))))
+    (when (and neoment-reaction-images
+               (display-graphic-p (window-frame window)))
+      (neoment-media--add-reaction-images (current-buffer) neoment-media--render-tick))))
+
 (defun neoment-media-add-images ()
-  "Add the inline images of the current room buffer (GUI frames only)."
+  "Add the inline images of the current room buffer (GUI frames only).
+Custom reactions get their image too when `neoment-reaction-images'
+is non-nil."
   (cl-incf neoment-media--render-tick)
   (neoment-media--remove-images)
   (let ((window (neoment-media--image-window (current-buffer))))
     (when (and window (display-graphic-p (window-frame window)) (display-images-p))
+      (when neoment-reaction-images
+        (add-hook 'text-scale-mode-hook #'neoment-media--rescale-reaction-images nil t)
+        (neoment-media--add-reaction-images (current-buffer) neoment-media--render-tick))
       (let ((buffer (current-buffer))
             (tick neoment-media--render-tick)
             (room (neoment-get-room neoment--room-id))
@@ -339,7 +446,13 @@ platform cannot reach its control channel (Windows)."
      ((and emoticon (neoment-events-mxc-p (plist-get emoticon :url)))
       (list (plist-get emoticon :url) (plist-get emoticon :title) 'emoticon))
      ((and reaction (neoment-events-mxc-p (plist-get reaction :key)))
-      (list (plist-get reaction :key) (plist-get reaction :key) 'reaction)))))
+      (let* ((shortcode (plist-get reaction :shortcode))
+             (name (and shortcode (string-trim shortcode ":+" ":+"))))
+        (list (plist-get reaction :key)
+              (if (and name (not (string-empty-p name)))
+                  name
+                (plist-get reaction :key))
+              'reaction))))))
 
 (defconst neoment-media--mimetype-extensions
   '(("video/mp4" . ".mp4")
@@ -693,6 +806,17 @@ Return nil on success, or the error message."
 (defvar-local neoment-media--popup-pos nil
   "Position the popup was shown for.")
 
+(defvar neoment-media--popup-image nil
+  "The animated image shown in the popup, or nil.")
+
+(defun neoment-media--stop-popup-animation ()
+  "Stop the animation of the popup image, if any."
+  (when neoment-media--popup-image
+    (let ((timer (image-animate-timer neoment-media--popup-image)))
+      (when (timerp timer)
+        (cancel-timer timer)))
+    (setq neoment-media--popup-image nil)))
+
 (defconst neoment-media--posframe-buffer " *neoment-popup*"
   "Buffer of the posframe popup.")
 
@@ -704,8 +828,13 @@ Reaction senders are named as in the current buffer's room."
     (cond
      (reaction
       (require 'neoment-emoji)
-      (let ((key (plist-get reaction :key)))
-        (concat (propertize (or (neoment-emoji-label key) key) 'face 'bold)
+      (let* ((key (plist-get reaction :key))
+             (shortcode (plist-get reaction :shortcode))
+             (title (cond
+                     ((not (neoment-events-mxc-p key)) (or (neoment-emoji-label key) key))
+                     (shortcode (neoment-room--shortcode-label shortcode))
+                     (t "Custom emoji"))))
+        (concat (propertize title 'face 'bold)
                 "\n\n"
                 (let ((room-id neoment--room-id))
                   (mapconcat (lambda (id) (neoment-display-name id room-id))
@@ -722,10 +851,13 @@ emoticons return nil because they have their own popup."
     (plist-get props 'neoment-link)))
 
 (defun neoment-media-shutdown ()
-  "Cancel the popup timer and delete the mpv process and the popup buffers."
+  "Cancel the popup timer and delete the mpv process and the popup buffers.
+Failed reaction images are forgotten, so the next session tries again."
   (when (timerp neoment-media--popup-timer)
     (cancel-timer neoment-media--popup-timer))
   (setq neoment-media--popup-timer nil)
+  (clrhash neoment-media--failed-reaction-images)
+  (neoment-media--stop-popup-animation)
   (dolist (process (process-list))
     (when (string-prefix-p "neoment-mpv" (process-name process))
       (delete-process process)))
@@ -734,7 +866,8 @@ emoticons return nil because they have their own popup."
       (kill-buffer buffer))))
 
 (defun neoment-media--hide-popup ()
-  "Hide the popup."
+  "Hide the popup and stop its animation."
+  (neoment-media--stop-popup-animation)
   (when (and (featurep 'posframe) (get-buffer neoment-media--posframe-buffer))
     (posframe-hide neoment-media--posframe-buffer)))
 
@@ -769,6 +902,10 @@ show nothing."
                                         (create-image (plist-get result :ok) nil nil
                                                       :max-height (* 8 (frame-char-height))))))
                            (when image
+                             (neoment-media--stop-popup-animation)
+                             (when (image-multi-frame-p image)
+                               (setq neoment-media--popup-image image)
+                               (image-animate image 0 t))
                              (posframe-show neoment-media--posframe-buffer
                                             :string (concat text "\n"
                                                             (propertize " " 'display image))

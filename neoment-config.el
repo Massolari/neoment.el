@@ -111,6 +111,12 @@ URL of links are invisible.  When nil they are shown in the
 the buffer with \\[revert-buffer] after changing it."
   :type 'boolean)
 
+(defcustom neoment-reaction-images t
+  "Whether custom emoji reactions show their image in GUI frames.
+When nil, or in a terminal frame, they show their shortcode or the
+image icon.  A change takes effect on the next render."
+  :type 'boolean)
+
 (defcustom neoment-rooms-display-last-message 'message
   "How the room list shows the last message of each room."
   :type '(choice (const :tag "Do not show" no)

@@ -201,6 +201,7 @@ Each alist maps a name (string) to non-nil when folded."
                                                (sender . ,(cdr r))))
                                            (cdr pair)))))
                           (neoment-message-reactions message)))
+    (reaction_shortcodes . ,(neoment-message-reaction-shortcodes message))
     (attachment . ,(if (neoment-message-attachment message)
                        (neoment-storage--plist-to-alist
                         (neoment-message-attachment message))
@@ -234,6 +235,9 @@ Each alist maps a name (string) to non-nil when folded."
                                                 (alist-get 'sender r)))
                                         (cdr pair))))
                         (alist-get 'reactions data))
+     :reaction-shortcodes (mapcar (lambda (pair)
+                                    (cons (symbol-name (car pair)) (cdr pair)))
+                                  (alist-get 'reaction_shortcodes data))
      :attachment attachment
      :is-state (neoment-storage--parse-bool (alist-get 'is_state data))
      :thread-root-id (alist-get 'thread_root_id data)

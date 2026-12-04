@@ -100,6 +100,7 @@ insertion order, oldest first."
   was-redacted mentions
   replying-to                           ; `neoment-message' or nil
   reactions                             ; alist KEY -> list of (EVENT-ID . SENDER)
+  reaction-shortcodes                   ; alist mxc KEY -> SHORTCODE
   attachment                            ; plist
   is-state thread-root-id thread-replies-count
   placeholder)

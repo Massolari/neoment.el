@@ -34,6 +34,7 @@
 (require 'neoment-http)
 (require 'neoment-notify)
 (require 'neoment-markdown)
+(require 'neoment-emoji)
 
 (defvar-local neoment-compose--thread-root-id nil
   "Thread the message goes to, if any.")
@@ -238,6 +239,77 @@ receives the result and the sent content."
             (lambda (id) (concat " " (neoment-display-name id room-id)))
             :exclusive 'no))))
 
+;;;; Emoji completion
+
+(defconst neoment-compose--emoji-regexp
+  "\\(?:^\\|[[:space:]]\\):\\([a-zA-Z0-9][a-zA-Z0-9_+-]+\\)"
+  "Regexp of an emoji name being typed, as in `:joy'.
+The `:' starts the line or follows whitespace, and is followed by a
+letter or digit and at least one more name character, so emoticons
+such as `:-D' do not match.  Group 1 is the name to complete.")
+
+(defvar neoment-compose--emoji-names nil
+  "Cache of the emoji names, as (TABLE ALIST NAMES).
+TABLE is the list returned by `neoment-emoji-list', ALIST maps each
+name of TABLE to its emoji and NAMES is the list of names.")
+
+(defun neoment-compose--emoji-cache ()
+  "Return the cache of the emoji names, built for the current table."
+  (let ((table (neoment-emoji-list)))
+    (unless (eq (car neoment-compose--emoji-names) table)
+      (let ((alist (mapcar (pcase-lambda (`(,label . ,emoji))
+                             ;; The label is "EMOJI :name:".
+                             (cons (substring label (+ 2 (length emoji)) -1) emoji))
+                           table)))
+        (setq neoment-compose--emoji-names
+              (list table alist (mapcar #'car alist)))))
+    neoment-compose--emoji-names))
+
+(defun neoment-compose--emoji (name)
+  "Return the emoji named NAME in the whole emoji table, or nil."
+  (cdr (assoc name (nth 1 (neoment-compose--emoji-cache)))))
+
+(defun neoment-compose--emoji-table (string pred action)
+  "Complete the emoji name STRING, as a completion table.
+PRED and ACTION are those of a completion table.  The table holds every
+emoji name and matches STRING as a prefix, like a plain list, so each
+completion style filters it in its own way and it narrows when a
+completion UI queries it again with a longer STRING.  Matching a word
+inside the name, as `joy' in `face_with_tears_of_joy', comes from the
+`substring' style of the `neoment-emoji' category."
+  (if (eq action 'metadata)
+      '(metadata (category . neoment-emoji))
+    (complete-with-action action (nth 2 (neoment-compose--emoji-cache))
+                          string pred)))
+
+;; Match the typed text anywhere in the name by default.
+(add-to-list 'completion-category-defaults '(neoment-emoji (styles substring)))
+
+(defun neoment-compose-emoji-capf ()
+  "Complete the emoji name before point, as in `:joy'.
+The completed text is the name after the `:'.  Candidates are shown as
+`:name:' with the emoji, and choosing one replaces the `:' and the name
+with the emoji itself."
+  (when (looking-back neoment-compose--emoji-regexp (line-beginning-position))
+    (let ((start (match-beginning 1))
+          (end (save-excursion (skip-chars-forward "a-zA-Z0-9_+-") (point))))
+      (list start end #'neoment-compose--emoji-table
+            :affixation-function
+            (lambda (names)
+              (mapcar (lambda (name)
+                        (list name ":" (concat ": " (neoment-compose--emoji name))))
+                      names))
+            :annotation-function
+            (lambda (name) (concat " " (neoment-compose--emoji name)))
+            :exit-function
+            (lambda (name status)
+              (let ((emoji (neoment-compose--emoji name)))
+                (when (and emoji (memq status '(finished exact sole))
+                           (looking-back (concat ":" (regexp-quote name) ":?")
+                                         (line-beginning-position)))
+                  (replace-match emoji t t))))
+            :exclusive 'no))))
+
 ;;;; Mode
 
 (defconst neoment-compose-font-lock-keywords
@@ -264,12 +336,15 @@ cancel with \\[neoment-compose-cancel].
 
 \\{neoment-compose-mode-map}"
   (setq-local font-lock-defaults '(neoment-compose-font-lock-keywords)
-              window-size-fixed 'height)
+              window-size-fixed 'height
+              ;; Emoji names are completed as in `:JOY'.
+              completion-ignore-case t)
   (when (fboundp 'display-line-numbers-mode)
     (display-line-numbers-mode -1))
   (visual-line-mode 1)
   (hl-line-mode 1)
-  (add-hook 'completion-at-point-functions #'neoment-compose-mention-capf nil t))
+  (add-hook 'completion-at-point-functions #'neoment-compose-mention-capf nil t)
+  (add-hook 'completion-at-point-functions #'neoment-compose-emoji-capf nil t))
 
 (defun neoment-compose-buffer-name (room-id &optional thread-root-id relation attachment)
   "Return the compose buffer name for ROOM-ID.

@@ -113,6 +113,154 @@
       (should (equal (sort (all-completions "" (nth 2 (neoment-compose-mention-capf))) #'string<)
                      '("@alice:s" "@bob:s"))))))
 
+;;;; Emoji completion
+
+(defun neoment-compose-test-emoji-choose (candidate)
+  "Choose CANDIDATE of the emoji completion at point, as a completion UI does."
+  (let* ((capf (neoment-compose-emoji-capf))
+         (exit (plist-get (nthcdr 3 capf) :exit-function)))
+    (should (member candidate (completion-all-completions
+                               (buffer-substring (nth 0 capf) (nth 1 capf))
+                               (nth 2 capf) nil (- (point) (nth 0 capf)))))
+    (delete-region (nth 0 capf) (nth 1 capf))
+    (goto-char (nth 0 capf))
+    (insert candidate)
+    (funcall exit candidate 'finished)))
+
+(defun neoment-compose-test-emoji-all (styles)
+  "Return the emoji completions of the name before point under STYLES."
+  (let* ((capf (neoment-compose-emoji-capf))
+         (completion-styles styles)
+         (all (completion-all-completions
+               (buffer-substring (nth 0 capf) (nth 1 capf))
+               (nth 2 capf) nil (- (point) (nth 0 capf)))))
+    ;; Drop the base size at the end of the list.
+    (when all (setcdr (last all) nil))
+    all))
+
+(ert-deftest neoment-compose-emoji-completion ()
+  (with-temp-buffer
+    (neoment-compose-mode)
+    (insert "lol :joy")
+    (let* ((capf (neoment-compose-emoji-capf))
+           (props (nthcdr 3 capf))
+           (annotate (plist-get props :annotation-function))
+           (affix (plist-get props :affixation-function)))
+      ;; The completed text is the name after the `:'.
+      (should (= (nth 0 capf) 6))
+      (should (= (nth 1 capf) (point)))
+      (should (equal (funcall annotate "face_with_tears_of_joy") " 😂"))
+      (should (equal (funcall annotate "cat_with_tears_of_joy") " 😹"))
+      ;; Shown as `:<name>:' with the emoji.
+      (should (equal (funcall affix '("face_with_tears_of_joy" "cat_with_tears_of_joy"))
+                     '(("face_with_tears_of_joy" ":" ": 😂")
+                       ("cat_with_tears_of_joy" ":" ": 😹"))))
+      (should (eq (plist-get props :exclusive) 'no))
+      (should (equal (completion-metadata-get
+                      (completion-metadata "" (nth 2 capf) nil) 'category)
+                     'neoment-emoji)))
+    ;; A word inside the name matches under every common style.
+    (dolist (styles '((basic) (substring) (partial-completion) (flex) (emacs22)
+                      (basic partial-completion emacs22)))
+      (let ((all (neoment-compose-test-emoji-all styles)))
+        (should (member "face_with_tears_of_joy" all))
+        (should (member "cat_with_tears_of_joy" all))))
+    ;; Case does not matter.
+    (insert " :JOY")
+    (should (member "face_with_tears_of_joy" (neoment-compose-test-emoji-all '(basic))))
+    ;; At the start of a line.
+    (erase-buffer)
+    (insert ":smi")
+    (let ((all (neoment-compose-test-emoji-all '(basic))))
+      (should all)
+      (should (cl-every (lambda (c) (string-search "smi" c)) all)))))
+
+(ert-deftest neoment-compose-emoji-table ()
+  "The table holds every name, and narrows on the string it is given."
+  (with-temp-buffer
+    (neoment-compose-mode)
+    (insert "lol :joy")
+    (let ((table (nth 2 (neoment-compose-emoji-capf))))
+      ;; Styles such as orderless query the table with "" and filter it.
+      (let ((all (all-completions "" table)))
+        (should (member "face_with_tears_of_joy" all))
+        (should (member "thumbs_up" all)))
+      ;; A UI queries the same table again as the user keeps typing.
+      (should (member "joystick" (all-completions "joy" table)))
+      (should-not (all-completions "joy_cat" table))
+      ;; Completion never shortens the typed text.
+      (should (equal (try-completion "thumbs_u" table) "thumbs_up"))
+      (should (eq (try-completion "thumbs_up" table) t))
+      (should (equal (try-completion "joy" table) "joystick"))
+      (should (equal (completion-try-completion "joy" table nil 3) '("joy" . 3)))
+      (should (test-completion "red_heart" table))
+      (should-not (test-completion "red_he" table)))))
+
+(ert-deftest neoment-compose-emoji-insert ()
+  (with-temp-buffer
+    (neoment-compose-mode)
+    (insert "nice :thumbs")
+    (neoment-compose-test-emoji-choose "thumbs_up")
+    (should (equal (buffer-string) "nice 👍"))
+    (erase-buffer)
+    (insert ":red_he")
+    (neoment-compose-test-emoji-choose "red_heart")
+    (should (equal (buffer-string) (string #x2764 #xFE0F)))
+    ;; With point inside the name, the whole name is replaced.
+    (erase-buffer)
+    (insert "nice :thumbs_up")
+    (goto-char 10)
+    (let ((capf (neoment-compose-emoji-capf)))
+      (should (= (nth 0 capf) 7))
+      (should (= (nth 1 capf) (point-max))))
+    (neoment-compose-test-emoji-choose "thumbs_up")
+    (should (equal (buffer-string) "nice 👍"))))
+
+(ert-deftest neoment-compose-emoji-completion-at-point ()
+  "`completion-at-point' inserts the emoji, not the shortcode."
+  (cl-letf (((symbol-function 'minibuffer-message) #'ignore))
+    (dolist (styles '((basic partial-completion emacs22) (substring) (basic)
+                      (partial-completion) (flex)))
+      (let ((completion-styles styles))
+        (with-temp-buffer
+          (neoment-compose-mode)
+          (insert "hey :face_exhal")
+          (completion-at-point)
+          (should (equal (buffer-string)
+                         (concat "hey " (string #x1F62E #x200D #x1F4A8))))
+          ;; With several matches the typed text stays.
+          (erase-buffer)
+          (insert "lol :joy")
+          (completion-at-point)
+          (should (equal (buffer-string) "lol :joy"))
+          ;; Point inside the name.
+          (erase-buffer)
+          (insert "nice :thumbs_up")
+          (goto-char 10)
+          (completion-at-point)
+          (should (equal (buffer-string) "nice 👍")))))))
+
+(ert-deftest neoment-compose-emoji-trigger ()
+  (with-temp-buffer
+    (neoment-compose-mode)
+    (dolist (text '("10:30" "at 10:30" "https://ex" "see https://ex" ":D" "hi :D" "hi :)" ":)"
+                    "a :j" "x:joy" ":-D" "hi :-P" "hi :-O" "a :--"))
+      (erase-buffer)
+      (insert text)
+      (should-not (neoment-compose-emoji-capf)))))
+
+(ert-deftest neoment-compose-mention-with-emoji-capf ()
+  "Mention completion still applies with emoji completion registered."
+  (neoment-compose-test
+    (with-temp-buffer
+      (neoment-compose-mode)
+      (setq neoment--room-id "!r:s")
+      (should (memq #'neoment-compose-emoji-capf completion-at-point-functions))
+      (insert "hi @ali")
+      (should-not (neoment-compose-emoji-capf))
+      (completion-at-point)
+      (should (equal (buffer-string) "hi @alice:s")))))
+
 ;;;; 6.5 Payloads
 
 (ert-deftest neoment-compose-complete-by-room-name ()

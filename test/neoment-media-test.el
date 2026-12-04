@@ -1294,7 +1294,7 @@ The result is remembered, so later renders do not load it again."
     (let ((text (neoment-media-popup-text
                  (list 'neoment-reaction '(:key "😄" :senders ("@a:s" "@b:s"))))))
       (should (equal (substring-no-properties text)
-                     "😄 :smiling_face_with_open_mouth_and_smiling_eyes:\n\nAlice\nBob"))
+                     "😄 :grinning_face_with_smiling_eyes:\n\nAlice\nBob"))
       (should (eq (get-text-property 0 'face text) 'bold)))
     (should (equal (substring-no-properties
                     (neoment-media-popup-text (list 'neoment-reaction '(:key "custom" :senders ("@a:s")))))

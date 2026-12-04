@@ -270,10 +270,76 @@ content character and the next `forward-char' moves it."
 (ert-deftest neoment-actions-emoji-table ()
   (let ((neoment-emoji--table nil))
     (let ((table (neoment-emoji-list)))
-      (should (> (length table) 500))
-      (should (equal (cdr (assoc "😄 :smiling_face_with_open_mouth_and_smiling_eyes:" table)) "😄"))
-      (should (equal (neoment-emoji-label "😄") "😄 :smiling_face_with_open_mouth_and_smiling_eyes:"))
+      (should (> (length table) 1000))
+      ;; CLDR group order: smileys first.
+      (should (equal (car table) '("😀 :grinning_face:" . "😀")))
+      ;; Multi-code-point emoji are kept.
+      (should (equal (cdr (assoc "😮‍💨 :face_exhaling:" table))
+                     (string #x1F62E #x200D #x1F4A8)))
+      (should (equal (cdr (assoc "😄 :grinning_face_with_smiling_eyes:" table)) "😄"))
+      (should (equal (neoment-emoji-label "😄") "😄 :grinning_face_with_smiling_eyes:"))
+      (should (equal (neoment-emoji-label "🇧🇷") "🇧🇷 :flag_brazil:"))
       (should-not (neoment-emoji-label "custom")))))
+
+(ert-deftest neoment-actions-emoji-label-for ()
+  (should (equal (neoment-emoji-label-for "flag: Brazil" "🇧🇷") "🇧🇷 :flag_brazil:"))
+  (should (equal (neoment-emoji-label-for "face exhaling" (string #x1F62E #x200D #x1F4A8))
+                 "😮‍💨 :face_exhaling:")))
+
+(ert-deftest neoment-actions-emoji-table-fallback ()
+  "Without the `C-x 8 e' data the table comes from `ucs-names'."
+  (let ((neoment-emoji--table nil))
+    (require 'emoji)
+    (cl-letf (((symbol-function 'emoji--init) (lambda (&rest _) (error "No emoji data"))))
+      (let ((table (neoment-emoji-list)))
+        (should (> (length table) 500))
+        (should (rassoc "👍" table))
+        (should (equal (neoment-emoji-label "👍") "👍 :thumbs_up_sign:"))))
+    (setq neoment-emoji--table nil)))
+
+(ert-deftest neoment-actions-emoji-heart ()
+  "The heart is the standard ❤️ (U+2764 U+FE0F) other clients send."
+  (let ((neoment-emoji--table nil)
+        (heart (string #x2764 #xFE0F)))
+    (should (equal (cdr (assoc "❤️ :red_heart:" (neoment-emoji-list))) heart))
+    (should (equal (neoment-emoji-label heart) "❤️ :red_heart:"))))
+
+(ert-deftest neoment-actions-react-emoji-joins-heart ()
+  "Reacting with the picker's heart joins another client's ❤️ bubble."
+  (let ((heart (string #x2764 #xFE0F)))
+    (neoment-actions-test
+      (neoment-actions-test-msg "$a" "@alice:s" "hello" 0
+                                :reactions `((,heart ("$rh" . "@bob:s"))))
+      (neoment-actions-test-render)
+      (neoment-actions-test-goto "hello")
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "❤️ :red_heart:")))
+        (neoment-room-react-emoji))
+      (should (equal (plist-get (car (last neoment-test--requests)) :json)
+                     `((m.relates_to . ((rel_type . "m.annotation") (event_id . "$a")
+                                        (key . ,heart))))))
+      ;; The sync then adds our reaction under the key we sent.
+      (let* ((message (neoment-room-get-message room "$a"))
+             (key (cdr (assq 'key (alist-get 'm.relates_to
+                                              (plist-get (car (last neoment-test--requests))
+                                                         :json)))))
+             (entry (assoc key (neoment-message-reactions message))))
+        (if entry
+            (setcdr entry (append (cdr entry) '(("$new" . "@me:s"))))
+          (setf (neoment-message-reactions message)
+                (append (neoment-message-reactions message)
+                        `((,key ("$new" . "@me:s")))))))
+      (neoment-actions-test-render)
+      (goto-char (point-min))
+      (search-forward heart)
+      (let ((keys nil) (pos (line-beginning-position)))
+        (while (< pos (line-end-position))
+          (let ((k (get-text-property pos 'neoment-reaction)))
+            (when k (cl-pushnew k keys :test #'equal)))
+          (setq pos (1+ pos)))
+        (should (= (length keys) 1))
+        (should (string-search (concat heart " 2")
+                               (buffer-substring (line-beginning-position)
+                                                 (line-end-position))))))))
 
 ;;;; 7.4 Redact, read marker, forward, event
 

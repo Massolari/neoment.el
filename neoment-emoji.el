@@ -19,49 +19,79 @@
 
 ;;; Commentary:
 
-;; The emoji offered as reactions, built lazily from `ucs-names' and
-;; filtered to the emoji code blocks.  Labels look like
-;; "😄 :grinning_face_with_smiling_eyes:".  Names follow Unicode, not
-;; GitHub shortcodes.
+;; The emoji table shared by the reaction picker, the reaction popup
+;; label and compose emoji completion.  It is built lazily from the
+;; data Emacs uses for `C-x 8 e' (`emoji.el', CLDR names, CLDR group
+;; order), so keys are the standard emoji strings, including variation
+;; selectors and multi-code-point sequences.  When that data is not
+;; available, single-code-point emoji from `ucs-names' are used
+;; instead.  Labels look like "😄 :grinning_face_with_smiling_eyes:".
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'mule-util)
 
-(defconst neoment-emoji-ranges
-  '((#x2600 . #x27BF) (#x1F300 . #x1F5FF) (#x1F600 . #x1F64F)
-    (#x1F680 . #x1F6FF) (#x1F900 . #x1F9FF) (#x1FA70 . #x1FAFF))
-  "Code point ranges considered emoji.")
+(declare-function emoji--init "emoji" (&optional force inhibit-adjust))
+(defvar emoji--all-bases)
 
 (defvar neoment-emoji--table nil
   "Cached list of (LABEL . EMOJI).")
 
-(defun neoment-emoji--in-ranges-p (char)
-  "Return non-nil when CHAR is in `neoment-emoji-ranges'."
-  (cl-some (lambda (range) (<= (car range) char (cdr range))) neoment-emoji-ranges))
+(defun neoment-emoji-label-for (name emoji)
+  "Return the label of the EMOJI string named NAME."
+  (format "%s :%s:" emoji (replace-regexp-in-string
+                           "[^a-z0-9]+" "_" (downcase name))))
 
-(defun neoment-emoji-label-for (name char)
-  "Return the label of the emoji CHAR named NAME."
-  (format "%c :%s:" char (replace-regexp-in-string
-                          "[^a-z0-9]+" "_" (downcase name))))
+(defun neoment-emoji--bases ()
+  "Return the `C-x 8 e' emoji as a list of (NAME . EMOJI), or nil.
+The list is in CLDR group order.  It is nil when `emoji.el' or its
+data cannot be loaded."
+  (when (and (require 'emoji nil t) (fboundp 'emoji--init))
+    (condition-case nil
+        (progn
+          (emoji--init)
+          (when (and (boundp 'emoji--all-bases)
+                     (hash-table-p emoji--all-bases)
+                     (> (hash-table-count emoji--all-bases) 0))
+            (let ((entries nil))
+              (maphash (lambda (name emoji)
+                         (when (and (stringp name) (stringp emoji)
+                                    (> (length emoji) 0))
+                           (push (cons name emoji) entries)))
+                       emoji--all-bases)
+              (nreverse entries))))
+      (error nil))))
+
+(defun neoment-emoji--fallback ()
+  "Return the single-code-point emoji of function `ucs-names' as (NAME . EMOJI).
+The list is sorted by code point, with one entry per character."
+  (let ((entries nil))
+    (maphash (lambda (name char)
+               (when (eq (aref char-script-table char) 'emoji)
+                 (push (cons char name) entries)))
+             (ucs-names))
+    (mapcar (lambda (e) (cons (cdr e) (char-to-string (car e))))
+            (cl-remove-duplicates
+             (sort entries (lambda (a b) (< (car a) (car b))))
+             :key #'car :from-end t))))
 
 (defun neoment-emoji-list ()
-  "Return the reaction emoji as a list of (LABEL . EMOJI), sorted by code point."
+  "Return the emoji table as a list of (LABEL . EMOJI).
+In a graphic frame, emoji whose first character cannot be displayed
+are left out."
   (or neoment-emoji--table
       (let ((graphic (display-graphic-p))
-            (entries nil))
-        (maphash (lambda (name char)
-                   (when (and (neoment-emoji--in-ranges-p char)
-                              (or (not graphic) (char-displayable-p char)))
-                     (push (cons char name) entries)))
-                 (ucs-names))
-        (setq entries (sort (delete-dups entries) (lambda (a b) (< (car a) (car b)))))
-        (setq neoment-emoji--table
-              (mapcar (lambda (e)
-                        (cons (neoment-emoji-label-for (cdr e) (car e))
-                              (char-to-string (car e))))
-                      (cl-remove-duplicates entries :key #'car :from-end t))))))
+            (seen (make-hash-table :test #'equal))
+            (table nil))
+        (pcase-dolist (`(,name . ,emoji) (or (neoment-emoji--bases)
+                                            (neoment-emoji--fallback)))
+          (when (or (not graphic) (char-displayable-p (aref emoji 0)))
+            (let ((label (neoment-emoji-label-for name emoji)))
+              (unless (gethash label seen)
+                (puthash label t seen)
+                (push (cons label emoji) table)))))
+        (setq neoment-emoji--table (nreverse table)))))
 
 (defun neoment-emoji-label (key)
   "Return the label of the reaction KEY, or nil when it is not in the table."

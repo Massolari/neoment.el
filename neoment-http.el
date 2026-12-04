@@ -61,21 +61,48 @@ becomes nil and false becomes `:false'.  An empty STRING gives nil."
     (json-parse-string string :object-type 'alist :array-type 'list
                        :null-object nil :false-object :false)))
 
+(defun neoment-json--alist-p (object)
+  "Return non-nil when OBJECT is a non-empty proper list of conses.
+Each element's car must be a string or a symbol (nil included, since
+`neoment-json-decode' turns the key \"nil\" into the symbol nil)."
+  (and (consp object)
+       (proper-list-p object)
+       (seq-every-p (lambda (element)
+                      (and (consp element)
+                           (or (stringp (car element))
+                               (symbolp (car element)))))
+                    object)))
+
 (defun neoment-json--normalize (object)
-  "Return OBJECT with string alist keys turned into symbols."
+  "Return OBJECT ready for `json-serialize'.
+A non-empty list is an object when `neoment-json--alist-p' accepts it:
+string keys are turned into symbols.  Any other non-empty proper list
+is an array and becomes a vector.  Values and array elements are
+normalized recursively; nil stays the empty object.  An improper list
+that is not an alist signals an error."
   (cond
    ((vectorp object) (vconcat (mapcar #'neoment-json--normalize object)))
-   ((and (consp object) (consp (car object)))
+   ((neoment-json--alist-p object)
     (mapcar (lambda (pair)
               (cons (if (stringp (car pair)) (intern (car pair)) (car pair))
                     (neoment-json--normalize (cdr pair))))
             object))
+   ((consp object)
+    (unless (proper-list-p object)
+      (error "Cannot encode %S as JSON" object))
+    (vconcat (mapcar #'neoment-json--normalize object)))
    (t object)))
 
 (defun neoment-json-encode (object)
   "Serialize OBJECT to a JSON string.
 Objects are alists (symbol or string keys; nil is the empty object),
-arrays are vectors, `:false' is false, `:null' is null and t is true."
+arrays are vectors or lists that are not alists (so the output of
+`neoment-json-decode' can be encoded again), `:false' is false, `:null'
+is null and t is true.  Plists are not accepted: a list such as
+\(:a 1 :b 2) is not an alist, so it is treated as an array and
+`json-serialize' rejects its keyword elements.  Convert plists with
+`neoment-storage--plist-to-alist' first.  An improper list that is not
+an alist signals an error."
   (json-serialize (neoment-json--normalize object)
                   :null-object :null :false-object :false))
 

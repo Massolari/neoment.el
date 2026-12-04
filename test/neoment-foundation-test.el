@@ -177,6 +177,58 @@
       (should (null (alist-get 'b back)))
       (should (eq (alist-get 'c back) t)))))
 
+(defun neoment-test-json-round-trip (json)
+  "Return JSON decoded and encoded again."
+  (neoment-json-encode (neoment-json-decode json)))
+
+(ert-deftest neoment-json-encode-decoded-array-of-objects ()
+  (let ((json "{\"c\":{\"m.url_previews\":[{\"matched_url\":\"https://t.me/iv?rhash=x&url=y\"}]}}"))
+    (should (equal (neoment-test-json-round-trip json) json))))
+
+(ert-deftest neoment-json-encode-decoded-arrays-of-scalars ()
+  (dolist (json '("[\"@a:s\",\"@b:s\"]" "[1,2]" "[true,false]"
+                  "{\"user_ids\":[\"@a:s\",\"@b:s\"],\"n\":[1,2],\"b\":[true,false]}"))
+    (should (equal (neoment-test-json-round-trip json) json))))
+
+(ert-deftest neoment-json-encode-decoded-nested-arrays ()
+  (let ((json "{\"a\":[{\"b\":[{\"c\":1},{\"c\":2}],\"d\":\"x\"},{\"b\":[{\"e\":[\"y\",\"z\"]}]}]}"))
+    (should (equal (neoment-test-json-round-trip json) json))))
+
+(ert-deftest neoment-json-encode-hand-built-input-unchanged ()
+  (should (equal (neoment-json-encode '(("Work" . t) ("Home" . :false) (open . t)))
+                 "{\"Work\":true,\"Home\":false,\"open\":true}"))
+  (should (equal (neoment-json-encode
+                  `((actions . ["notify"])
+                    (conditions . [((kind . "event_match") (key . "room_id")
+                                    (pattern . "!r:s"))])))
+                 (concat "{\"actions\":[\"notify\"],\"conditions\":[{\"kind\":\"event_match\","
+                         "\"key\":\"room_id\",\"pattern\":\"!r:s\"}]}"))))
+
+(ert-deftest neoment-json-encode-decoded-empty-objects-in-arrays ()
+  (should (equal (neoment-test-json-round-trip "{\"a\":[{},{\"b\":1}]}")
+                 "{\"a\":[{},{\"b\":1}]}"))
+  ;; null inside an array decodes to nil, which encodes as the empty object.
+  (should (equal (neoment-test-json-round-trip "{\"a\":[null]}")
+                 "{\"a\":[{}]}")))
+
+(ert-deftest neoment-json-encode-decoded-nil-key ()
+  ;; The key "nil" decodes to the symbol nil.
+  (should (equal (neoment-test-json-round-trip "{\"nil\":1}") "{\"nil\":1}"))
+  (should (equal (neoment-test-json-round-trip "{\"a\":{\"nil\":\"x\",\"b\":2}}")
+                 "{\"a\":{\"nil\":\"x\",\"b\":2}}")))
+
+(ert-deftest neoment-json-encode-array-of-arrays-ambiguity ()
+  ;; Documented limitation (design.md Decision 3): an array of arrays that
+  ;; start with a string looks like an alist and becomes an object.
+  (should (equal (neoment-test-json-round-trip "{\"x\":[[\"a\",\"b\"]]}")
+                 "{\"x\":{\"a\":[\"b\"]}}"))
+  (should (equal (neoment-test-json-round-trip "[[null,1]]") "{\"nil\":[1]}")))
+
+(ert-deftest neoment-json-encode-improper-list-errors ()
+  (dolist (object '((1 2 . 3) ((a . 1) . 2) ((a . (1 . 2)))))
+    (let ((err (should-error (neoment-json-encode object) :type 'error)))
+      (should (string-prefix-p "Cannot encode" (cadr err))))))
+
 ;;;; HTTP
 
 (defmacro neoment-test-with-plz (responder &rest body)

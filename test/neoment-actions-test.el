@@ -504,6 +504,33 @@ content character and the next `forward-char' moves it."
       (should (string-search "\"body\": \"hello\"" (buffer-string)))
       (kill-buffer))))
 
+(ert-deftest neoment-actions-show-event-with-arrays ()
+  ;; Decoded form of an event holding arrays of objects and of strings
+  ;; (issue #135).
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (puthash "$a" '((type . "m.room.message") (event_id . "$a")
+                    (content . ((body . "hello")
+                                (m.url_previews
+                                 ((matched_url . "https://t.me/iv?rhash=x&url=y")))
+                                (m.mentions . ((user_ids "@a:s" "@b:s"))))))
+             (neoment-room-events room))
+    (neoment-actions-test-goto "hello")
+    (save-window-excursion
+      (call-interactively (keymap-lookup neoment-room-mode-map "V"))
+      (should (equal header-line-format "Event: $a"))
+      (let ((text (buffer-string)))
+        (should (string-match-p
+                 (concat "\"m\\.url_previews\": \\[[ \t\n]*{[ \t\n]*"
+                         "\"matched_url\": \"https://t\\.me/iv\\?rhash=x&url=y\""
+                         "[ \t\n]*}[ \t\n]*\\]")
+                 text))
+        (should (string-match-p
+                 (concat "\"user_ids\": \\[[ \t\n]*\"@a:s\",[ \t\n]*"
+                         "\"@b:s\"[ \t\n]*\\]")
+                 text)))
+      (kill-buffer))))
+
 ;;;; 7.5 Go to replied
 
 (ert-deftest neoment-actions-goto-replied ()

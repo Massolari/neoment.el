@@ -59,6 +59,7 @@ Downloads write \"data\" to the requested output file."
              ;; Their GUI code paths need a real font, absent in batch.
              ((symbol-function 'window-default-font-height) (lambda (&rest _) 16))
              ((symbol-function 'window-font-width) (lambda (&rest _) 8))
+             ((symbol-function 'image-size) (lambda (&rest _) '(16 . 16)))
              ((symbol-function 'create-image)
               (lambda (file _type _data &rest props) (append (list 'image :file file) props))))
      ,@body))
@@ -1013,7 +1014,8 @@ Downloads write \"data\" to the requested output file."
         (with-temp-file png (set-buffer-multibyte nil) (insert neoment-media-test-png))
         (with-temp-file text (insert "not an image")))
       (with-temp-buffer
-        (cl-letf (((symbol-function 'image-type-available-p) (lambda (type) (eq type 'png))))
+        (cl-letf (((symbol-function 'image-type-available-p) (lambda (type) (eq type 'png)))
+                  ((symbol-function 'image-size) (lambda (&rest _) '(1 . 1))))
           (let ((image (neoment-media--reaction-image png "mxc://s/a" (selected-window))))
             (should (eq (car image) 'image))
             (should (= (plist-get (cdr image) :height) (window-default-font-height)))
@@ -1046,7 +1048,8 @@ With MODE `hit', every request answers at once with a cached file; with
 Messages go to `neoment-media-test--echoed'."
   (declare (indent 1))
   `(let ((neoment-media-test--reaction-requests nil)
-         (neoment-media-test--echoed nil))
+         (neoment-media-test--echoed nil)
+         (neoment-media--failed-reaction-images (make-hash-table :test 'equal)))
      (cl-letf (((symbol-function 'neoment-media-image-file)
                 (lambda (mxc callback)
                   (push (cons mxc callback) neoment-media-test--reaction-requests)
@@ -1227,6 +1230,58 @@ Messages go to `neoment-media-test--echoed'."
               (should-not neoment-media-test--reaction-requests)
               (should (equal (neoment-media-test-label-displays) '(nil nil)))
               (kill-buffer buffer))))))))
+
+(ert-deftest neoment-media-reaction-image-broken-file ()
+  "A file whose header looks fine but whose data does not load keeps the label.
+The result is remembered, so later renders do not load it again."
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (neoment-media-test-reactions 'hit
+          (let ((loads 0))
+            (cl-letf (((symbol-function 'image-size)
+                       (lambda (&rest _) (cl-incf loads) (error "Invalid image"))))
+              (let ((buffer (neoment-media-test-buffer (neoment-media-test-reaction-messages))))
+                (unwind-protect
+                    (progn
+                      (should (equal (neoment-media-test-label-displays) '(nil nil)))
+                      (should (= loads 1))
+                      (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
+                        (neoment-room-render-buffer))
+                      (should (equal (neoment-media-test-label-displays) '(nil nil)))
+                      (should (= loads 1))
+                      (should-not neoment-media-test--echoed))
+                  (kill-buffer buffer))))))))))
+
+(ert-deftest neoment-media-reaction-image-permanent-failure-remembered ()
+  "A 4xx download failure is not requested again; transient ones are."
+  (dolist (case '(((:status 404) . t) ((:status 403) . t)
+                  ((:status 429) . nil) ((:status 408) . nil)
+                  ((:status 502) . nil) ((:status nil :curl-code 7) . nil)))
+    (neoment-media-test
+      (save-window-excursion
+        (neoment-media-test-gui
+          (neoment-media-test-reactions 'pending
+            (let ((buffer (neoment-media-test-buffer (neoment-media-test-reaction-messages))))
+              (unwind-protect
+                  (progn
+                    (should (= (length neoment-media-test--reaction-requests) 1))
+                    (funcall (cdr (car neoment-media-test--reaction-requests))
+                             (list :error (car case)))
+                    (setq neoment-media-test--reaction-requests nil)
+                    (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
+                      (neoment-room-render-buffer))
+                    (should (equal (null neoment-media-test--reaction-requests)
+                                   (cdr case)))
+                    ;; A text-scale change does not retry it either.
+                    (when (cdr case)
+                      (run-hooks 'text-scale-mode-hook)
+                      (should-not neoment-media-test--reaction-requests))
+                    ;; Shutdown forgets it, for the next session.
+                    (neoment-media-shutdown)
+                    (should (zerop (hash-table-count
+                                    neoment-media--failed-reaction-images))))
+                (kill-buffer buffer)))))))))
 
 ;;;; 8.6 Popups
 

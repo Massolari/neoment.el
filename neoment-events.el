@@ -1278,6 +1278,17 @@ arrived redacted shows the text of a redacted message instead."
       ("m.room.tombstone"
        (format "%s upgraded the room" sender)))))
 
+(defun neoment-events--set-room-state (room event is-history getter setter compute)
+  "Set a state slot of ROOM from the state EVENT, which adds no message.
+GETTER and SETTER read and write the slot, and COMPUTE returns its new
+value.  Nothing changes for paginated history (IS-HISTORY non-nil) or a
+state key other than \"\".  Return non-nil when the slot changed."
+  (unless (or is-history (not (equal (alist-get 'state_key event) "")))
+    (let ((value (funcall compute)))
+      (unless (equal value (funcall getter room))
+        (funcall setter room value)
+        t))))
+
 (defun neoment-events-handle (room event &optional is-history)
   "Apply EVENT to ROOM.
 IS-HISTORY is non-nil for paginated history.  It turns off
@@ -1340,6 +1351,16 @@ when the room changed in a way that needs a re-render."
          t)
         ("m.room.canonical_alias"
          (neoment-events--handle-canonical-alias room event is-history))
+        ("m.room.power_levels"
+         (neoment-events--set-room-state
+          room event is-history #'neoment-room-power-levels
+          (lambda (r v) (setf (neoment-room-power-levels r) v))
+          (lambda () (neoment-power-levels-from-content content))))
+        ("m.room.create"
+         (neoment-events--set-room-state
+          room event is-history #'neoment-room-creators
+          (lambda (r v) (setf (neoment-room-creators r) v))
+          (lambda () (neoment-creators-from-create-event event))))
         ("m.room.member"
          (let* ((target (alist-get 'state_key event))
                 (old-name (neoment-events--stored-name room target))

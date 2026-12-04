@@ -81,6 +81,9 @@ insertion order, oldest first."
   avatar-url is-tracked
   summary                               ; plist (:heroes :joined :invited)
   (sender-faces (make-hash-table :test 'equal))
+  power-levels                          ; nil = unknown, else plist, see
+                                        ; `neoment-power-levels-from-content'
+  creators                              ; user ids of a version 12+ room
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 
@@ -608,6 +611,78 @@ When ROOM has no fully read marker, use the receipt's event."
     (mapcar (lambda (id) (cons id (neoment-display-name id room-id)))
             (seq-remove (lambda (id) (equal id user))
                         (neoment-room-members-list room)))))
+
+;;;; Power levels
+
+(defconst neoment-no-post-permission-message
+  "You do not have permission to post to this room"
+  "Notice and error shown where the user cannot send messages.")
+
+(defun neoment--power-level (value)
+  "Return VALUE as a power level, or nil when it is not one.
+Integers and strings holding an integer count as levels."
+  (cond
+   ((integerp value) value)
+   ((and (stringp value)
+         (string-match-p "\\`[+-]?[0-9]+\\'" value))
+    (string-to-number value))))
+
+(defun neoment--power-level-map (value)
+  "Return the parsed JSON object VALUE as an alist (STRING . LEVEL).
+Entries whose level is not a power level are dropped."
+  (and (consp value)
+       (delq nil (mapcar (lambda (pair)
+                           (and (consp pair)
+                                (symbolp (car pair))
+                                (car pair)
+                                (let ((level (neoment--power-level (cdr pair))))
+                                  (and level (cons (symbol-name (car pair)) level)))))
+                         value))))
+
+(defun neoment-power-levels-from-content (content)
+  "Return the power levels of the `m.room.power_levels' CONTENT.
+The result is a plist (:users ALIST :users-default N :events ALIST
+:events-default N), whose alists map strings to integers.  Values that
+are not power levels are absent.  Even an empty CONTENT gives a plist,
+which means known power levels."
+  (let ((content (and (consp content) content)))
+    (list :users (neoment--power-level-map (alist-get 'users content))
+          :users-default (neoment--power-level (alist-get 'users_default content))
+          :events (neoment--power-level-map (alist-get 'events content))
+          :events-default (neoment--power-level (alist-get 'events_default content)))))
+
+(defun neoment-creators-from-create-event (event)
+  "Return the privileged creators of the `m.room.create' EVENT.
+They are the sender and the `additional_creators' when the room version
+is an integer string of 12 or more, and nil otherwise."
+  (let* ((content (alist-get 'content event))
+         (version (and (consp content) (alist-get 'room_version content))))
+    (when (and (stringp version)
+               (string-match-p "\\`[0-9]+\\'" version)
+               (>= (string-to-number version) 12))
+      (let ((additional (alist-get 'additional_creators content)))
+        (delete-dups
+         (seq-filter #'stringp
+                     (cons (alist-get 'sender event)
+                           (and (listp additional) additional))))))))
+
+(defun neoment-room-can-send-p (room event-type)
+  "Return non-nil when the user may send events of EVENT-TYPE in ROOM.
+The user may when the power levels of ROOM are unknown, when the user
+is one of its creators, or when the user's level reaches the level the
+event type requires.  The user's level is `users[USER]', else
+`users_default', else 0; the required level is `events[EVENT-TYPE]',
+else `events_default', else 0."
+  (let ((levels (and room (neoment-room-power-levels room)))
+        (user (neoment-user-id)))
+    (or (null levels)
+        (and user (member user (neoment-room-creators room)) t)
+        (>= (or (cdr (assoc user (plist-get levels :users)))
+                (plist-get levels :users-default)
+                0)
+            (or (cdr (assoc event-type (plist-get levels :events)))
+                (plist-get levels :events-default)
+                0)))))
 
 (provide 'neoment-client)
 ;;; neoment-client.el ends here

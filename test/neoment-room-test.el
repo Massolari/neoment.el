@@ -1491,5 +1491,171 @@ That is its margin string, then its text without invisible characters."
           (kill-buffer (car buffers))
           (kill-buffer (cdr buffers)))))))
 
+;;;; Send permission
+
+(defun neoment-room-test-read-only (room)
+  "Make ROOM require level 50 for messages, with the user at level 0."
+  (setf (neoment-room-power-levels room)
+        '(:users (("@me:s" . 0)) :users-default nil
+          :events nil :events-default 50)))
+
+(defconst neoment-room-test-notice "You do not have permission to post to this room")
+
+(ert-deftest neoment-room-render-read-only-notice ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "a" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-read-only room)
+    (let* ((text (neoment-room-render "!r:s"))
+           (lines (split-string (substring-no-properties text) "\n")))
+      (should (equal (last lines 2) (list "" neoment-room-test-notice)))
+      ;; Column 0 of the text area: no margin on the notice lines.
+      (let ((pos (string-search neoment-room-test-notice text)))
+        (should-not (get-text-property pos 'display text))
+        (should (eq (get-text-property pos 'face text) 'neoment-comment))
+        (should (get-text-property pos 'neoment-decoration text))
+        (should (get-text-property (1- pos) 'neoment-decoration text))))))
+
+(ert-deftest neoment-room-render-read-only-notice-before-typing ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "a" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-read-only room)
+    (setf (neoment-room-typing room) '("@alice:s"))
+    (should (equal (last (neoment-room-test-displayed "!r:s") 3)
+                   (list "" neoment-room-test-notice "Typing: Alice")))))
+
+(ert-deftest neoment-room-render-read-only-notice-goes-on-permission ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "a" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-read-only room)
+    (should (string-search neoment-room-test-notice (neoment-room-test-plain "!r:s")))
+    (should (neoment-events-handle
+             room (neoment-test-event "m.room.power_levels" :state-key "" :ts 2000
+                                      :content '((events_default . 50)
+                                                 (users . ((@me:s . 50)))))))
+    (should-not (string-search neoment-room-test-notice
+                               (neoment-room-test-plain "!r:s")))))
+
+(ert-deftest neoment-room-render-read-only-notice-not-when-tombstoned ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "a" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-read-only room)
+    (setf (neoment-room-tombstone room) '(:body "This room has been upgraded"))
+    (let ((text (neoment-room-test-plain "!r:s")))
+      (should (string-search "This room has been upgraded" text))
+      (should-not (string-search neoment-room-test-notice text)))))
+
+(ert-deftest neoment-room-render-no-notice-when-allowed ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "a" (neoment-room-test-ts 9 0 0))
+    (should-not (string-search neoment-room-test-notice (neoment-room-test-plain "!r:s")))
+    (setf (neoment-room-power-levels room)
+          '(:users nil :users-default nil :events nil :events-default nil))
+    (should-not (string-search neoment-room-test-notice (neoment-room-test-plain "!r:s")))))
+
+(defmacro neoment-room-test-with-api (handler &rest body)
+  "Run BODY with `neoment-api-request' answered by HANDLER.
+HANDLER is called with the path and returns the callback's result.
+The paths requested are collected in `requests'; refreshed room ids in
+`refreshed'."
+  (declare (indent 1))
+  `(let ((requests nil)
+         (refreshed nil))
+     (cl-letf (((symbol-function 'neoment-api-request)
+                (lambda (_method path &rest args)
+                  (push (cons path (plist-get args :query)) requests)
+                  (funcall (plist-get args :callback) (funcall ,handler path))))
+               ((symbol-function 'neoment-room-refresh)
+                (lambda (room-id) (push room-id refreshed))))
+       ,@body)))
+
+(defconst neoment-room-test-power-path
+  "/_matrix/client/v3/rooms/%21r%3As/state/m.room.power_levels/")
+
+(defconst neoment-room-test-create-path
+  "/_matrix/client/v3/rooms/%21r%3As/state/m.room.create/")
+
+(ert-deftest neoment-room-fetch-power-levels-success ()
+  (neoment-room-test
+    (neoment-room-test-with-api
+        (lambda (path)
+          (if (string-suffix-p "m.room.power_levels/" path)
+              '(:ok ((events_default . 50) (users . ((@me:s . 0)))))
+            '(:ok ((type . "m.room.create") (sender . "@a:s") (state_key . "")
+                   (content . ((room_version . "12")))))))
+      (neoment-room--fetch-power-levels "!r:s")
+      (should (member (cons neoment-room-test-power-path nil) requests))
+      (should (member (cons neoment-room-test-create-path '((format . "event")))
+                      requests))
+      (should (equal (plist-get (neoment-room-power-levels room) :events-default) 50))
+      (should (equal (neoment-room-creators room) '("@a:s")))
+      (should-not (neoment-room-can-send-p room "m.room.message"))
+      (should (member "!r:s" refreshed))
+      (should (string-search neoment-room-test-notice (neoment-room-test-plain "!r:s"))))))
+
+(ert-deftest neoment-room-fetch-create-content-only ()
+  (neoment-room-test
+    (neoment-room-test-with-api
+        (lambda (path)
+          (if (string-suffix-p "m.room.power_levels/" path)
+              '(:ok ((events_default . 50)))
+            '(:ok ((room_version . "12") (additional_creators "@me:s")))))
+      (neoment-room--fetch-power-levels "!r:s")
+      (should (equal (neoment-room-creators room) '("@me:s")))
+      (should (neoment-room-can-send-p room "m.room.message")))))
+
+(ert-deftest neoment-room-fetch-power-levels-404 ()
+  (neoment-room-test
+    (neoment-room-test-with-api
+        (lambda (_) '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Not found")))
+      (neoment-room--fetch-power-levels "!r:s")
+      (should (neoment-room-power-levels room))
+      (should (neoment-room-can-send-p room "m.room.message"))
+      (should (member "!r:s" refreshed))
+      (should-not neoment-test--messages))))
+
+(ert-deftest neoment-room-fetch-power-levels-other-error ()
+  (neoment-room-test
+    (neoment-room-test-with-api
+        (lambda (_) '(:error (:status 500 :error "Oops")))
+      (neoment-room--fetch-power-levels "!r:s")
+      (should-not (neoment-room-power-levels room))
+      (should-not (neoment-room-creators room))
+      (should-not refreshed)
+      (should-not neoment-test--messages))))
+
+(ert-deftest neoment-room-fetch-power-levels-skipped-when-known ()
+  (neoment-room-test
+    (setf (neoment-room-power-levels room)
+          '(:users nil :users-default nil :events nil :events-default nil))
+    (neoment-room-test-with-api (lambda (_) '(:ok nil))
+      (neoment-room--fetch-power-levels "!r:s")
+      (should-not requests))))
+
+(ert-deftest neoment-room-fetch-power-levels-keeps-sync-value ()
+  (neoment-room-test
+    (let ((sync-levels '(:users nil :users-default nil :events nil :events-default 0))
+          (callbacks nil))
+      (cl-letf (((symbol-function 'neoment-api-request)
+                 (lambda (_method _path &rest args)
+                   (push (plist-get args :callback) callbacks))))
+        (neoment-room--fetch-power-levels "!r:s"))
+      ;; A sync event lands while the requests are in flight.
+      (setf (neoment-room-power-levels room) sync-levels)
+      (dolist (cb callbacks) (funcall cb '(:ok ((events_default . 50)))))
+      (should (equal (neoment-room-power-levels room) sync-levels)))))
+
+(ert-deftest neoment-room-open-fetches-unknown-power-levels ()
+  (neoment-room-test
+    (let ((fetched nil))
+      (cl-letf (((symbol-function 'neoment-room--fetch-power-levels)
+                 (lambda (room-id) (push room-id fetched)))
+                ((symbol-function 'neoment-room--fetch-members) #'ignore)
+                ((symbol-function 'neoment-room-load-more) #'ignore)
+                ((symbol-function 'neoment-room-mark-read) #'ignore))
+        (save-window-excursion
+          (let ((buffer (neoment-room-open "!r:s")))
+            (unwind-protect (should (equal fetched '("!r:s")))
+              (kill-buffer buffer))))))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

@@ -291,7 +291,21 @@ Each alist maps a name (string) to non-nil when folded."
                         `((heroes . ,(vconcat (plist-get summary :heroes)))
                           (joined . ,(or (plist-get summary :joined) 0))
                           (invited . ,(or (plist-get summary :invited) 0)))
-                      :null))))))
+                      :null)))
+      (power_levels . ,(neoment-storage--power-levels-to-json
+                        (neoment-room-power-levels room)))
+      (creators . ,(vconcat (neoment-room-creators room))))))
+
+(defun neoment-storage--power-levels-to-json (levels)
+  "Return the power LEVELS of a room as JSON, or `:null' when unknown.
+All four keys are always written, so that empty but known power levels
+do not decode to nil."
+  (if (null levels)
+      :null
+    `((users . ,(plist-get levels :users))
+      (users_default . ,(or (plist-get levels :users-default) :null))
+      (events . ,(plist-get levels :events))
+      (events_default . ,(or (plist-get levels :events-default) :null)))))
 
 (defun neoment-storage--room-name-from-json (data)
   "Return the explicit name of the room in DATA, or its id when it has none.
@@ -342,6 +356,12 @@ aliases is then treated as no explicit name."
                                (list :heroes (alist-get 'heroes summary)
                                      :joined (alist-get 'joined summary)
                                      :invited (alist-get 'invited summary))))
+               ;; A cache from an older version has no power_levels key,
+               ;; and null means unknown: both load as unknown.
+               :power-levels (let ((levels (alist-get 'power_levels data)))
+                               (and (consp levels)
+                                    (neoment-power-levels-from-content levels)))
+               :creators (cl-remove-if-not #'stringp (alist-get 'creators data))
                :is-tracked nil)))
     (let ((receipt (alist-get 'read_receipt data)))
       (when receipt

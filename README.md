@@ -112,6 +112,12 @@ Resting the cursor for half a second on a reaction or an emoticon shows a popup 
 link, the echo area shows the link's URL, in GUI and terminal frames. Spoilers show nothing
 until you press `o`. Mouse hover still shows the URL as a tooltip.
 
+In a room where your power level is too low to post (an announcement room, for example), the
+buffer ends with `You do not have permission to post to this room`. `RET`, `r`, `e`, `u`, `U`
+and starting a thread with `t` show that message instead of opening a compose buffer, and `w`
+does not offer such rooms. When reactions are not allowed, `a` and `A` show `You do not have
+permission to react in this room`, but still remove a reaction you already added.
+
 ### Audio player (`*neoment-player*`)
 
 Opening an audio attachment with `o` plays it with `mpv` (Windows and systems without `mpv`

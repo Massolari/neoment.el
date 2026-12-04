@@ -1357,10 +1357,12 @@ when the room changed in a way that needs a re-render."
           (lambda (r v) (setf (neoment-room-power-levels r) v))
           (lambda () (neoment-power-levels-from-content content))))
         ("m.room.create"
-         (neoment-events--set-room-state
-          room event is-history #'neoment-room-creators
-          (lambda (r v) (setf (neoment-room-creators r) v))
-          (lambda () (neoment-creators-from-create-event event))))
+         (prog1 (neoment-events--set-room-state
+                 room event is-history #'neoment-room-creators
+                 (lambda (r v) (setf (neoment-room-creators r) v))
+                 (lambda () (neoment-creators-from-create-event event)))
+           (unless (or is-history (not (equal (alist-get 'state_key event) "")))
+             (setf (neoment-room-creators-known room) t))))
         ("m.room.member"
          (let* ((target (alist-get 'state_key event))
                 (old-name (neoment-events--stored-name room target))

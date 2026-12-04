@@ -9,6 +9,10 @@ When the user cannot send `m.room.message` in a room that is not tombstoned, its
 - **WHEN** a room's power levels require 50 for `m.room.message` and the user's level is 0
 - **THEN** the room buffer ends with an empty line and `You do not have permission to post to this room`, starting at column 0 of the text area
 
+#### Scenario: Read-only thread buffer
+- **WHEN** the room is read-only for the user and a thread buffer of it is rendered
+- **THEN** the thread buffer ends with an empty line and `You do not have permission to post to this room`
+
 #### Scenario: Read-only room with typing users
 - **WHEN** the room is read-only for the user and Alice is typing
 - **THEN** the notice is followed by the last line `Typing: Alice`

@@ -116,7 +116,10 @@ In a room where your power level is too low to post (an announcement room, for e
 buffer ends with `You do not have permission to post to this room`. `RET`, `r`, `e`, `u`, `U`
 and starting a thread with `t` show that message instead of opening a compose buffer, and `w`
 does not offer such rooms. When reactions are not allowed, `a` and `A` show `You do not have
-permission to react in this room`, but still remove a reaction you already added.
+permission to react in this room` before asking for a reaction, unless the message already has
+one of yours: picking a reaction you already added still removes it. Removing a reaction needs
+permission to redact; without it, `You do not have permission to remove reactions in this room`
+is shown.
 
 ### Audio player (`*neoment-player*`)
 

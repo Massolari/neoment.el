@@ -294,7 +294,8 @@ Each alist maps a name (string) to non-nil when folded."
                       :null)))
       (power_levels . ,(neoment-storage--power-levels-to-json
                         (neoment-room-power-levels room)))
-      (creators . ,(vconcat (neoment-room-creators room))))))
+      (creators . ,(vconcat (neoment-room-creators room)))
+      (creators_known . ,(neoment-storage--bool (neoment-room-creators-known room))))))
 
 (defun neoment-storage--power-levels-to-json (levels)
   "Return the power LEVELS of a room as JSON, or `:null' when unknown.
@@ -362,6 +363,10 @@ aliases is then treated as no explicit name."
                                (and (consp levels)
                                     (neoment-power-levels-from-content levels)))
                :creators (cl-remove-if-not #'stringp (alist-get 'creators data))
+               ;; A cache from an older version has no creators_known
+               ;; key: its creators are unknown and get fetched on open.
+               :creators-known (neoment-storage--parse-bool
+                                (alist-get 'creators_known data))
                :is-tracked nil)))
     (let ((receipt (alist-get 'read_receipt data)))
       (when receipt

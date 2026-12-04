@@ -1243,12 +1243,13 @@ CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
 
 (defun neoment-room--fetch-power-levels (room-id)
   "Fetch the power levels and creators of ROOM-ID when they are unknown.
-A `404' for the power levels records empty power levels; other errors
-leave them unknown, silently.  Data arriving after a sync already set
-the power levels is dropped.  The buffers of ROOM-ID re-render once
-the power levels are known."
+Each is fetched on its own: the creators when no `m.room.create' was
+seen yet, and the power levels when they are unknown.  A `404' for the
+power levels records empty power levels; other errors leave them
+unknown, silently.  Data arriving after a sync already set them is
+dropped.  The buffers of ROOM-ID re-render once they are known."
   (let ((room (neoment-has-room room-id)))
-    (when (and room (null (neoment-room-power-levels room)))
+    (when (and room (not (neoment-room-creators-known room)))
       ;; The creators include the create event's sender, so ask for the
       ;; whole event.  A server that ignores `format' returns the
       ;; content alone, which then gives the additional creators only.
@@ -1259,12 +1260,15 @@ the power levels are known."
        (lambda (result)
          (let* ((room (neoment-has-room room-id))
                 (data (plist-get result :ok))
-                (event (if (assq 'content data) data `((content . ,data))))
-                (creators (and (consp data)
-                               (neoment-creators-from-create-event event))))
-           (when (and room creators (null (neoment-room-creators room)))
-             (setf (neoment-room-creators room) creators)
-             (neoment-room-refresh room-id)))))
+                (event (if (assq 'content data) data `((content . ,data)))))
+           (when (and room (consp data)
+                      (not (neoment-room-creators-known room)))
+             (let ((creators (neoment-creators-from-create-event event)))
+               (setf (neoment-room-creators-known room) t)
+               (unless (equal creators (neoment-room-creators room))
+                 (setf (neoment-room-creators room) creators)
+                 (neoment-room-refresh room-id))))))))
+    (when (and room (null (neoment-room-power-levels room)))
       (neoment-api-request
        'get (neoment-api-room-path room-id "state" "m.room.power_levels" "")
        :callback
@@ -1453,6 +1457,10 @@ Otherwise show an error and return nil."
          (own (seq-find (lambda (entry) (equal (cdr entry) user))
                         (cdr (assoc key (neoment-message-reactions message))))))
     (cond
+     ((and own (not (neoment-room-can-send-p (neoment-has-room room-id)
+                                             "m.room.redaction")))
+      (neoment-notify--error
+       "You do not have permission to remove reactions in this room"))
      (own
       (neoment-api-redact room-id (car own) nil
                           (lambda (result)
@@ -1476,11 +1484,25 @@ Otherwise show an error and return nil."
                       (neoment-http-error-message (plist-get result :error))))
            (neoment-room-refresh room-id))))))))
 
+(defun neoment-room--ensure-can-react (message)
+  "Return non-nil when the user may toggle a reaction on MESSAGE.
+Otherwise show an error and return nil.  The user may when the room
+allows `m.reaction', or when MESSAGE has a reaction of the user, which
+the user may want to remove."
+  (let ((user (neoment-user-id)))
+    (or (neoment-room-can-send-p (neoment-has-room neoment--room-id) "m.reaction")
+        (seq-some (lambda (entry)
+                    (seq-some (lambda (pair) (equal (cdr pair) user)) (cdr entry)))
+                  (neoment-message-reactions message))
+        (progn
+          (neoment-notify--error "You do not have permission to react in this room")
+          nil))))
+
 (defun neoment-room-react-emoji ()
   "React to the message under the cursor with an emoji."
   (interactive)
   (let ((message (neoment-room-message-at-point)))
-    (when message
+    (when (and message (neoment-room--ensure-can-react message))
       (require 'neoment-emoji)
       (let* ((table (neoment-emoji-list))
              (choice (completing-read "Select reaction: " table nil t))
@@ -1492,7 +1514,7 @@ Otherwise show an error and return nil."
   "React to the message under the cursor with free text."
   (interactive)
   (let ((message (neoment-room-message-at-point)))
-    (when message
+    (when (and message (neoment-room--ensure-can-react message))
       (let ((text (read-string "Enter reaction: ")))
         (unless (string-empty-p text)
           (neoment-room-react message text))))))

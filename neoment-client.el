@@ -84,6 +84,7 @@ insertion order, oldest first."
   power-levels                          ; nil = unknown, else plist, see
                                         ; `neoment-power-levels-from-content'
   creators                              ; user ids of a version 12+ room
+  creators-known                        ; non-nil once `m.room.create' was seen
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 
@@ -620,12 +621,14 @@ When ROOM has no fully read marker, use the receipt's event."
 
 (defun neoment--power-level (value)
   "Return VALUE as a power level, or nil when it is not one.
-Integers and strings holding an integer count as levels."
+Integers and strings holding an integer, surrounding whitespace
+aside, count as levels."
   (cond
    ((integerp value) value)
-   ((and (stringp value)
-         (string-match-p "\\`[+-]?[0-9]+\\'" value))
-    (string-to-number value))))
+   ((stringp value)
+    (let ((trimmed (string-trim value)))
+      (and (string-match-p "\\`[+-]?[0-9]+\\'" trimmed)
+           (string-to-number trimmed))))))
 
 (defun neoment--power-level-map (value)
   "Return the parsed JSON object VALUE as an alist (STRING . LEVEL).

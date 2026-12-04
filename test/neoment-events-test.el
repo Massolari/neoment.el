@@ -4812,6 +4812,13 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                  '(:users (("@me:s" . 50)) :users-default nil
                    :events nil :events-default -5))))
 
+(ert-deftest neoment-power-levels-normalize-padded-string-levels ()
+  (should (equal (neoment-power-levels-from-content
+                  (neoment-events-test-json
+                   "{\"users\": {\"@me:s\": \" 50 \"}, \"events_default\": \"\\t60\\n\"}"))
+                 '(:users (("@me:s" . 50)) :users-default nil
+                   :events nil :events-default 60))))
+
 (ert-deftest neoment-power-levels-normalize-malformed-levels ()
   (should (equal (neoment-power-levels-from-content
                   (neoment-events-test-json
@@ -4942,6 +4949,40 @@ Each element of EDITS is (ID BODY TS).  Return the room."
     (should (neoment-room-power-levels room))
     (should (neoment-room-can-send-p room "m.room.message"))))
 
+;; Redaction keeps the keys the algorithm preserves, such as
+;; `events_default' and `users', and only drops the others.
+(ert-deftest neoment-events-redacted-power-levels-keep-remaining-content ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.power_levels" :state-key "" :ts 1000
+                              :content '((events_default . 0)
+                                         (notifications . ((room . 50))))))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.power_levels" :state-key "" :ts 2000
+                              :content '((events_default . 50)
+                                         (users . ((@me:s . 0))))
+                              :unsigned '((redacted_because . ((type . "m.room.redaction"))))))
+    (should (equal (plist-get (neoment-room-power-levels room) :events-default) 50))
+    (should-not (neoment-room-can-send-p room "m.room.message"))))
+
+(ert-deftest neoment-events-create-marks-creators-known ()
+  (neoment-events-test
+    (should-not (neoment-room-creators-known room))
+    ;; A pre-12 room has no creators, but they are known.
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.create" :sender "@a:s" :state-key ""
+                                 :content '((room_version . "10"))))
+    (should (neoment-room-creators-known room))
+    (should-not (neoment-room-creators room))))
+
+(ert-deftest neoment-events-history-create-leaves-creators-unknown ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.create" :sender "@a:s" :state-key ""
+                                 :content '((room_version . "12")))
+                           t)
+    (should-not (neoment-room-creators-known room))))
+
 (defun neoment-events-test-round-trip (room)
   "Return ROOM after saving it to JSON and loading it back."
   (neoment-storage--room-from-json
@@ -4982,6 +5023,22 @@ Each element of EDITS is (ID BODY TS).  Return the room."
     (setf (neoment-room-creators room) '("@a:s"))
     (should (equal (neoment-room-creators (neoment-events-test-round-trip room))
                    '("@a:s")))))
+
+(ert-deftest neoment-storage-creators-known-round-trip ()
+  (neoment-events-test
+    (should-not (neoment-room-creators-known (neoment-events-test-round-trip room)))
+    (setf (neoment-room-creators-known room) t)
+    (should (neoment-room-creators-known (neoment-events-test-round-trip room)))))
+
+(ert-deftest neoment-storage-older-cache-has-unknown-creators ()
+  ;; A cache written before creators were tracked as known.
+  (neoment-events-test
+    (let ((restored (neoment-storage--room-from-json
+                     (neoment-json-decode
+                      "{\"id\": \"!r:s\", \"power_levels\": {\"events_default\": 50},
+                        \"creators\": []}"))))
+      (should (neoment-room-power-levels restored))
+      (should-not (neoment-room-creators-known restored)))))
 
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

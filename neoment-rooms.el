@@ -768,7 +768,7 @@ Show a message and return nil when there is none, unless SILENT."
 
 (defconst neoment-rooms--refreshed-state-types
   '("m.room.tombstone" "m.room.name" "m.room.topic" "m.room.avatar"
-    "m.room.canonical_alias" "m.space.child")
+    "m.room.canonical_alias" "m.space.child" "m.room.power_levels" "m.room.create")
   "State event types applied by `neoment-rooms-refresh-room-state'.")
 
 (defun neoment-rooms--state-snapshot (room)
@@ -776,7 +776,9 @@ Show a message and return nil when there is none, unless SILENT."
   (list (neoment-room-name room) (neoment-room-topic room)
         (neoment-room-avatar-url room) (neoment-room-aliases room)
         (neoment-room-tombstone room)
-        (copy-sequence (neoment-room-space-rooms room))))
+        (copy-sequence (neoment-room-space-rooms room))
+        (neoment-room-power-levels room) (neoment-room-creators room)
+        (neoment-room-creators-known room)))
 
 (defun neoment-rooms-refresh-room-state ()
   "Fetch the state of the room at point again."

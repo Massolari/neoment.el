@@ -29,6 +29,16 @@
 - [x] 5.5 Filter `neoment-room-forward` candidates with `neoment-room-can-send-p … "m.room.message"`; verify with an ERT test that a read-only room is not offered to `neoment-rooms-pick`
 - [x] 5.6 Add a short note to the "Room and thread buffers" section of `README.md` saying that rooms where the user cannot post show a notice and refuse compose/upload/react; verify the README renders and the wording matches the spec messages
 
-## 6. Integration check
+## 6. Review follow-ups
 
-- [x] 6.1 Run `make compile lint test` and verify all pass; run `openspec validate respect-send-permissions --strict` and verify it passes
+- [x] 6.1 Track a `creators-known` flag (set by a current `m.room.create` from sync, state refresh or fetch; saved as `creators_known`, unknown for older caches) and fetch `m.room.create` on open whenever creators are unknown, independently of power levels; verify with ERT tests for levels known but creators unknown, an older room version marking them known, errors, a sync racing the fetch, the cache round-trip and an older cache
+- [x] 6.2 Refuse removing an own reaction without `m.room.redaction` permission (`You do not have permission to remove reactions in this room`); verify with an ERT test
+- [x] 6.3 Word the redacted power-levels rule as "replaced by its remaining content"; verify with an ERT test where a redacted event keeps `events_default`
+- [x] 6.4 Make `a` and `A` refuse before prompting when `m.reaction` is not allowed and the message has no reaction of the user; verify with ERT tests for both cases
+- [x] 6.5 Apply `m.room.power_levels` and `m.room.create` in the room list's state refresh and include them in its snapshot; verify with an ERT test that the room buffer refreshes
+- [x] 6.6 Trim string power levels before parsing; verify with an ERT test
+- [x] 6.7 Add ERT tests for the thread buffer notice, `RET` in a thread buffer of a read-only room, reopening an existing buffer with unknown levels, and a timeline power-levels change through `neoment-sync--process-joined`
+
+## 7. Integration check
+
+- [x] 7.1 Run `make compile lint test` and verify all pass; run `openspec validate respect-send-permissions --strict` and verify it passes

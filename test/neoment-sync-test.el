@@ -520,6 +520,28 @@ BEFORE is evaluated just before the throw."
       ""))
     (should (equal (neoment-room-topic (neoment-has-room "!r:s")) "Hello"))))
 
+;; A power-levels change in the timeline counts as a room change, so
+;; the room buffer re-renders its read-only notice.
+(ert-deftest neoment-sync-timeline-power-levels-change-updates-room ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (let* ((data (neoment-json-get
+                  (neoment-sync-test-state-sync
+                   ""
+                   "{\"type\":\"m.room.power_levels\",\"event_id\":\"$p\",
+                     \"sender\":\"@a:s\",\"state_key\":\"\",
+                     \"origin_server_ts\":2000,
+                     \"content\":{\"events_default\":50,\"users\":{\"@me:s\":0}}}")
+                  'rooms 'join))
+           (updated (neoment-sync--process-joined data))
+           (room (neoment-has-room "!r:s")))
+      (should (member "!r:s" updated))
+      (should (equal (plist-get (neoment-room-power-levels room) :events-default) 50))
+      (should-not (neoment-room-can-send-p room "m.room.message"))
+      (should (zerop (hash-table-count (neoment-room-messages room))))
+      ;; The same content again is no change.
+      (should-not (neoment-sync--process-joined-room
+                   "!r:s" (cdar data))))))
+
 ;; Issue #67: a malformed attachment info does not fail the batch.
 (ert-deftest neoment-sync-malformed-attachment-info-continues ()
   (neoment-sync-test (lambda (_) 'pending)

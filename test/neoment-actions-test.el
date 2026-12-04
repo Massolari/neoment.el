@@ -509,15 +509,70 @@ content character and the next `forward-char' moves it."
                             (plist-get (car neoment-test--requests) :url)))))
 
 (ert-deftest neoment-actions-remove-own-reaction-without-permission ()
+  ;; No `m.reaction' permission, but redactions are allowed.
   (neoment-actions-test
     (neoment-actions-test-standard)
-    (neoment-actions-test-read-only)
+    (neoment-actions-test-read-only '(("m.room.redaction" . 0)))
     (neoment-actions-test-goto "hello")
     (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "👍")))
       (neoment-room-react-text))
     (let ((req (car neoment-test--requests)))
       (should (string-match-p "/redact/%24re/neoment-el-" (plist-get req :url))))
     (should-not (neoment-test-message-p "You do not have permission to react in this room"))))
+
+(ert-deftest neoment-actions-compose-in-thread-buffer-refused-in-read-only-room ()
+  (neoment-actions-test
+    (neoment-actions-test-read-only)
+    (neoment-actions-test-msg "$root" "@alice:s" "root" 0 :thread-replies-count 1)
+    (setq neoment--thread-root-id "$root")
+    (neoment-actions-test-render)
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-compose-open)
+                 (lambda (&rest args) (push args opened))))
+        (call-interactively (keymap-lookup neoment-room-mode-map "RET")))
+      (should-not opened)
+      (should (neoment-test-message-p neoment-actions-test-no-post)))))
+
+(ert-deftest neoment-actions-react-emoji-refused-before-prompting ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-read-only)
+    (neoment-actions-test-goto "line1")
+    (let ((prompted nil))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _) (setq prompted t) nil))
+                ((symbol-function 'read-string)
+                 (lambda (&rest _) (setq prompted t) "")))
+        (neoment-room-react-emoji)
+        (neoment-room-react-text))
+      (should-not prompted)
+      (should-not neoment-test--requests)
+      (should (neoment-test-message-p "You do not have permission to react in this room")))))
+
+(ert-deftest neoment-actions-react-prompts-with-own-reaction-in-read-only-room ()
+  ;; The user may want to remove the own reaction, so `A' still asks.
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-read-only)
+    (neoment-actions-test-goto "hello")
+    (let ((prompted nil))
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _) (setq prompted t) "")))
+        (neoment-room-react-text))
+      (should prompted)
+      (should-not (neoment-test-message-p
+                   "You do not have permission to react in this room")))))
+
+(ert-deftest neoment-actions-remove-own-reaction-without-redaction-permission ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-read-only '(("m.reaction" . 0) ("m.room.redaction" . 50)))
+    (neoment-actions-test-goto "hello")
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "👍")))
+      (neoment-room-react-text))
+    (should-not neoment-test--requests)
+    (should (neoment-test-message-p
+             "You do not have permission to remove reactions in this room"))))
 
 (ert-deftest neoment-actions-forward-skips-read-only-rooms ()
   (neoment-actions-test

@@ -169,13 +169,15 @@ through to the room keys):
 
 Type `@` and use `completion-at-point` (`C-M-i`) to mention room members.
 
-Type `:` and at least two characters of an emoji name (at the start of a line or after a space,
-as in `lol :joy`), then use `completion-at-point` to insert an emoji. Candidates are the emoji
-whose name contains the typed text, shown as `:face_with_tears_of_joy:` with the emoji beside
-them; choosing one replaces the typed `:joy` with the emoji itself (😂), not the shortcode. Names
-are the CLDR names used by `C-x 8 e`, the same as in the reaction picker (`a`). The completion
-function is `neoment-compose-emoji-capf`; its completion category is named neoment-emoji, so
-`completion-category-overrides` can give it its own completion style.
+Type `:` and at least two characters of an emoji name, starting with a letter or digit (at the
+start of a line or after a space, as in `lol :joy`), then use `completion-at-point` to insert an
+emoji. Candidates are the emoji whose name contains the typed text, shown as
+`:face_with_tears_of_joy:` with the emoji beside them (UIs that only show annotations show the
+bare name and the emoji); choosing one replaces the typed `:joy` with the emoji itself (😂), not
+the shortcode. Names are the CLDR names used by `C-x 8 e`, the same as in the reaction picker
+(`a`). The completion function is `neoment-compose-emoji-capf`; its completion category is named
+neoment-emoji and uses the `substring` style first by default, so a word inside the name
+matches. `completion-category-overrides` can give it another completion style.
 
 ### Spaces (`neoment-space-mode-map`) and room information (`neoment-room-info-mode-map`)
 

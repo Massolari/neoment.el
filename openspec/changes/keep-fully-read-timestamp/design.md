@@ -4,7 +4,8 @@
 
 See proposal.md - Why. Relevant current state:
 
-- `neoment-room-event-timestamp` (`neoment-client.el:563`) looks only in `neoment-room-events` and the messages. `neoment-events--add-pending` (`neoment-events.el:756`) `remhash`es the event from `neoment-room-events` and stores it in `neoment-room-pending-events`, a hash of TARGET-ID to a list of raw events.
+- `neoment-room-event-timestamp` (`neoment-client.el:563`) looks only in `neoment-room-events` and the messages.
+- An untracked room keeps no raw events, only a bounded set of recent event ids (`neoment-room-recent-event-ids`, a hash table plus a ring, capacity 256) to drop duplicates. On untrack it is filled with the ids of the newest raw events. It is not saved to disk. `neoment-events--add-pending` (`neoment-events.el:756`) `remhash`es the event from `neoment-room-events` and stores it in `neoment-room-pending-events`, a hash of TARGET-ID to a list of raw events.
 - `neoment-room-set-tracked` (`neoment-client.el:300`) clears `events`, `pending-events` and all messages but the last one when the room buffer closes. Storage (`neoment-storage.el:292`, `:343`) saves `fully_read` and only the last message.
 - In a sync, room account data (`m.fully_read`) is applied before the state block and the timeline (`neoment-sync.el:146-160`). So when another client moves the marker to an event in the same sync, the event is not known yet when `fully_read` changes.
 - `fully_read` is written in five places: the `m.fully_read` handler (`neoment-events.el:1342`), `neoment-api-set-read-markers` (`neoment-http.el:489`), the send callback (`neoment-compose.el:176`), `neoment-room-set-read-receipt` (`neoment-client.el:603`) and storage load. Tests also `setf` it directly.
@@ -53,7 +54,7 @@ Alternative: hook only `neoment-events-handle-multiple`. Rejected: `neoment-even
 
 ### 5. Storage: `fully_read_ts` next to `fully_read`
 
-Save `fully_read_ts` as the kept TS when its id equals `fully_read`, else `:null`. On load, when `fully_read` is a string and `fully_read_ts` is a number, set the slot to `(fully_read . fully_read_ts)`. Anything else (missing key from old caches, null, wrong type) leaves it nil. Load sets the slot directly instead of calling the setter, because there is nothing to look up in a freshly loaded room.
+Save `fully_read_ts` as `neoment-room-fully-read-timestamp` (the live timestamp, else the kept TS when its id equals `fully_read`), else `:null` (see decision 8). On load, when `fully_read` is a string and `fully_read_ts` is a number, set the slot to `(fully_read . fully_read_ts)`. Anything else (missing key from old caches, null, wrong type) leaves it nil. Load sets the slot directly instead of calling the setter, because there is nothing to look up in a freshly loaded room.
 
 Alternative: save the cons as an object. Rejected: the id would duplicate `fully_read`, and a flat number matches how other fields are stored.
 
@@ -61,10 +62,23 @@ Alternative: save the cons as an object. Rejected: the id would duplicate `fully
 
 Replace its `neoment-room-event-timestamp room fully-read` call with `neoment-room-fully-read-timestamp`, used only when FULLY-READ is the room's `fully-read` (always true at the one call site, `neoment-room.el:785`). Keep the FULLY-READ argument so the existing tests keep working.
 
+### 7. Remember the timestamp with each recent event id
+
+The recent event ids table of an untracked room maps each id to its `origin_server_ts` (a number) instead of `t`; `t` stays for events without a numeric one. `neoment-room-remember-event-id` takes an optional TS, and fills it in when the id is already remembered without one. Both writers pass it: the untracked branch of `neoment-events-handle` and `neoment-room--remember-tracked-event-ids` on untrack. `neoment-room-event-timestamp` falls back to `neoment-room-remembered-event-timestamp` last.
+
+This covers the case the arrival hook cannot: an untracked room (or one whose buffer was closed) saw a reaction or edit `$r` in sync N, and in sync N+1 another client moves `fully_read` to `$r`. The setter's live lookup now finds the remembered timestamp, and the arrival hook is not needed (`$r` is a duplicate there anyway). It costs nothing in memory: same table, same 256 bound, a number in place of `t`. Membership tests (`neoment-room-seen-event-id-p`) keep working because any value is non-nil. Not persisted, as before. Pending events are not in the raw events table on untrack, so they are not remembered; for them the kept cons (decision 2) is what survives.
+
+Alternative: document the case as a non-goal. Rejected, the fix is local and small.
+
+### 8. Storage saves the best known timestamp
+
+Storage saves `neoment-room-fully-read-timestamp` (live, else kept) rather than only the kept TS, so a marker set directly while its event is loaded still saves a timestamp.
+
 ## Risks / Trade-offs
 
 - [Kept timestamp is tied to an id that is later redacted] → The marker only orders messages by time, and `origin_server_ts` of a redacted event does not change, so the kept value stays correct.
 - [Another client moves `fully_read` to an event this client never receives] → Same as today: no marker, the predicate ignores `fully_read`. Recovered when history loads that event. The `/event` fetch was left out on purpose (Non-Goals).
+- [Remembered ids are bounded] → After 256 newer events, an old `$r` is forgotten with its timestamp. Moving `fully_read` to it then behaves as an unknown event, recovered when history loads it.
 - [Old caches] → No `fully_read_ts`, so behaviour is unchanged until the marker or its event is seen again.
 - [Extra work per handled event] → One `equal` string comparison against `fully-read`. Negligible.
 - No UI or key binding changes. Nothing new depends on the mouse.

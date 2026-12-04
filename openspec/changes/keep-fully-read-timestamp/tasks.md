@@ -17,11 +17,18 @@
 
 - [x] 3.1 In `neoment-storage.el`, save `fully_read_ts` (the kept TS when its id equals `fully_read`, else `:null`) next to `fully_read`, and on load set the slot to `(fully_read . fully_read_ts)` only when `fully_read` is a string and `fully_read_ts` is a number. Verify with tests next to the existing storage round-trip test in `test/neoment-events-test.el`: a room with a kept timestamp round-trips through `neoment-json-encode`/`neoment-json-decode` and counts as read against a matching unread activity; a room without one saves a null; data without the key, with null, or with a string value loads with no kept timestamp and no error.
 
-## 4. Specs and integration
+## 4. Review follow-up
 
-- [x] 4.1 Run `make compile lint test` and verify everything passes with no warnings.
-- [x] 4.2 Run `openspec validate keep-fully-read-timestamp` and verify it reports no errors (the main specs already fail `--strict` on long requirement texts, and the modified "Unread rule" was already over 500 characters).
-- [x] 4.3 Check that the "Compact room cache" list in `openspec/specs/session-management/spec.md` is consistent with the new "Cached fully-read marker" requirement after sync (it currently omits `fully_read`); note it in the PR if left for archive.
+- [x] 4.1 Remember `origin_server_ts` with each recent event id of an untracked room (design.md decision 7): `neoment-room-remember-event-id` takes an optional TS, both writers pass it, and `neoment-room-event-timestamp` falls back to `neoment-room-remembered-event-timestamp`. Verify with tests: the table keeps and fills in timestamps without growing; `fully_read` moved in a later sync to a reaction seen earlier while untracked, or while tracked before the buffer closed, keeps its timestamp.
+- [x] 4.2 Save `neoment-room-fully-read-timestamp` (live, else kept) as `fully_read_ts`. Verify with a storage test where only the loaded event knows the timestamp.
+- [x] 4.3 Share the "kept TS for this id" check between the setter and `neoment-room-kept-fully-read-timestamp` through `neoment-room--kept-timestamp-for`.
+- [x] 4.4 Add tests: the arrival hook records the timestamp for an event in a state block and in a history page; an `m.fully_read` echo after `neoment-room-set-tracked room nil` keeps the kept cons. Move the duplicated pending-reaction test helper into `test/test-helper.el`.
+
+## 5. Specs and integration
+
+- [x] 5.1 Run `make compile lint test` and verify everything passes with no warnings.
+- [x] 5.2 Run `openspec validate keep-fully-read-timestamp` and verify it reports no errors (the main specs already fail `--strict` on long requirement texts, and the modified "Unread rule" was already over 500 characters).
+- [x] 5.3 Check that the "Compact room cache" list in `openspec/specs/session-management/spec.md` is consistent with the new "Cached fully-read marker" requirement after sync (it currently omits `fully_read`); note it in the PR if left for archive.
 
 ## Workflow follow-up
 

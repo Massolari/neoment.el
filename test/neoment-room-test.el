@@ -577,21 +577,11 @@ BODY sees `room', `a', `c' and `messages' (the list of A and C)."
     ;; at or before it.
     (should (neoment-room-test-marker-between "!r:s" "reply one" "reply two" "$a"))))
 
-(defun neoment-room-test-pending-reaction (room id ts)
-  "Handle a reaction ID at TS in ROOM whose target is missing, so it is pending."
-  (neoment-events-handle
-   room `((event_id . ,id) (type . "m.reaction") (sender . "@bob:s")
-          (origin_server_ts . ,ts)
-          (content . ((m.relates_to . ((rel_type . "m.annotation")
-                                       (event_id . "$missing")
-                                       (key . "+")))))))
-  (should (gethash "$missing" (neoment-room-pending-events room))))
-
 (ert-deftest neoment-room-render-marker-fallback-pending ()
   (neoment-room-test
     (neoment-room-test-msg room "$a" "@alice:s" "first" (neoment-room-test-ts 9 0 0))
     (neoment-room-test-msg room "$c" "@bob:s" "second" (neoment-room-test-ts 9 10 0))
-    (neoment-room-test-pending-reaction room "$r" (neoment-room-test-ts 9 5 0))
+    (neoment-test-pending-reaction room "$r" (neoment-room-test-ts 9 5 0))
     (setf (neoment-room-fully-read room) "$r")
     (should (neoment-room-test-marker-between "!r:s" "first" "second"))))
 
@@ -607,7 +597,7 @@ BODY sees `room', `a', `c' and `messages' (the list of A and C)."
     ;; The marker moves to R, then R arrives, then the buffer closes.
     (neoment-events-handle
      room '((type . "m.fully_read") (content . ((event_id . "$r")))))
-    (neoment-room-test-pending-reaction room "$r" (neoment-room-test-ts 9 5 0))
+    (neoment-test-pending-reaction room "$r" (neoment-room-test-ts 9 5 0))
     (neoment-room-set-tracked room nil)
     (neoment-room-set-tracked room t)
     (should-not (neoment-room-event-timestamp room "$r"))

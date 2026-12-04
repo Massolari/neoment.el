@@ -290,7 +290,7 @@ Each alist maps a name (string) to non-nil when folded."
                                           (plist-get r :is-local)))))
                          :null))
       (fully_read . ,(or (neoment-room-fully-read room) :null))
-      (fully_read_ts . ,(or (neoment-room-kept-fully-read-timestamp room) :null))
+      (fully_read_ts . ,(or (neoment-room-fully-read-timestamp room) :null))
       (summary . ,(let ((summary (neoment-room-summary room)))
                     (if summary
                         `((heroes . ,(vconcat (plist-get summary :heroes)))

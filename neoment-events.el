@@ -1339,7 +1339,8 @@ when the room changed in a way that needs a re-render."
             (puthash id t (neoment-room-state-ids room))))
          ((neoment-room-is-tracked room)
           (puthash id event (neoment-room-events room)))
-         (t (neoment-room-remember-event-id room id))))
+         (t (neoment-room-remember-event-id
+             room id (alist-get 'origin_server_ts event)))))
       (pcase type
         ("m.fully_read"
          (neoment-room-set-fully-read room (alist-get 'event_id content))

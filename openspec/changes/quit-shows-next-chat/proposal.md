@@ -20,7 +20,7 @@ None.
 
 ### Modified Capabilities
 
-- `message-actions`: a new "Quit shows another open room" requirement, next to the unchanged "Room info and quit" one, says that `q` in a room buffer shows another open room buffer in the window, with scenarios for rooms already visible elsewhere, for every room being visible, and for the no-other-room fallback.
+- `message-actions`: the "Room info and quit" requirement is modified to say that `q` in a room buffer shows another open room buffer in the window, with scenarios for rooms already visible elsewhere, for every room being visible, and for the no-other-room fallback.
 
 ## Impact
 

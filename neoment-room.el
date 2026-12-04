@@ -1305,13 +1305,13 @@ CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
 (defun neoment-room--next-buffer ()
   "Return the room buffer to show after quitting the current one, or nil.
 Candidates are the live room buffers, not thread buffers, other than
-the current buffer, most recently used first.  Return the first one
-no window of the selected frame shows, else the first one."
+the current buffer, most recently used first.  Return the most
+recently used one that no other window of the selected frame shows,
+or, when every one is shown, the most recently used of them."
   (let* ((current (current-buffer))
          (candidates
           (seq-filter (lambda (buffer)
                         (and (not (eq buffer current))
-                             (buffer-live-p buffer)
                              (eq (buffer-local-value 'major-mode buffer)
                                  'neoment-room-mode)
                              (null (buffer-local-value 'neoment--thread-root-id
@@ -1325,8 +1325,8 @@ no window of the selected frame shows, else the first one."
 (defun neoment-room-quit ()
   "Kill the current room buffer and show another open room in its window.
 The room shown is the most recently used open room buffer that no
-other window of the frame shows, or, when every one is shown, the
-most recently used of them.  When no other room buffer is open, or in
+other window of the selected frame shows, or, when every one is
+shown, the most recently used of them.  When no other room buffer is open, or in
 a thread buffer, Emacs chooses the buffer shown, as for any killed
 buffer."
   (interactive)

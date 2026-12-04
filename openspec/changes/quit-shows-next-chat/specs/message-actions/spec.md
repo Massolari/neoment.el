@@ -1,9 +1,17 @@
 # Spec Delta
 
-## ADDED Requirements
+## MODIFIED Requirements
 
-### Requirement: Quit shows another open room
-After `q` kills a room buffer (not a thread buffer), the window it was in SHALL show another open room buffer: the most recently used one that no other window of the frame shows, or, when every other open room buffer is shown in another window, the most recently used of them. Only when no other room buffer is open SHALL Emacs choose the buffer shown, as for any killed buffer.
+### Requirement: Room info and quit
+`i` SHALL open or focus room info in a window to the right, 50 columns wide. `q` SHALL kill the room buffer; in a room (not thread) buffer its window SHALL then show the most recently used other open room buffer, preferring one no other window of the selected frame shows. With no other room buffer open, Emacs chooses the buffer shown. `P` SHALL load more history.
+
+#### Scenario: Quit
+- **WHEN** the user presses `q` in a room buffer and no thread buffer of that room is open
+- **THEN** the room buffer is killed and the room is untracked
+
+#### Scenario: Quit with a thread buffer open
+- **WHEN** the user presses `q` in a room buffer while a thread buffer of that room is open
+- **THEN** the room buffer is killed, the room stays tracked, and the room list no longer shows the room under Buffers
 
 #### Scenario: Quit shows another open room
 - **WHEN** room buffers for rooms A, B and C are open, C was used more recently than B, only A is shown, and the user presses `q` in A
@@ -19,7 +27,7 @@ After `q` kills a room buffer (not a thread buffer), the window it was in SHALL 
 
 #### Scenario: Quit skips thread buffers
 - **WHEN** a room buffer for room A and a thread buffer of room B are the only Neoment room or thread buffers, and the user presses `q` in A
-- **THEN** A is killed and the window does not show the thread buffer; Emacs chooses the buffer shown
+- **THEN** A is killed, no room is opened in its place, and Emacs chooses the buffer shown, which may be the thread buffer
 
 #### Scenario: Quit the last room buffer
 - **WHEN** the only open room buffer is shown and the user presses `q` in it

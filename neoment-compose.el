@@ -340,7 +340,14 @@ Nothing happens when the message is empty and there is no attachment."
   (interactive)
   (let ((body (string-join (split-string (buffer-string) "\n") "\n"))
         (attachment neoment-compose--attachment))
-    (unless (and (null attachment) (string-blank-p body))
+    (cond
+     ((and (null attachment) (string-blank-p body)))
+     ;; Permission may have been lost since the buffer was opened: keep
+     ;; the buffer and its text.
+     ((not (neoment-room-can-send-p (neoment-has-room neoment--room-id)
+                                    "m.room.message"))
+      (neoment-notify--error neoment-no-post-permission-message))
+     (t
       (let* ((relation neoment-compose--relation)
              (message (plist-get relation :message))
              (editing (eq (plist-get relation :type) 'replace))
@@ -378,7 +385,7 @@ Nothing happens when the message is empty and there is no attachment."
                                   (append (neoment-json-get content 'm.new_content
                                                             'm.mentions 'user_ids)
                                           nil)))))))
-      (neoment-compose--close))))
+      (neoment-compose--close)))))
 
 (provide 'neoment-compose)
 ;;; neoment-compose.el ends here

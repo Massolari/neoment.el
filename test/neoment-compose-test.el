@@ -665,5 +665,25 @@ so exactly TEXT is sent.  Return the sent content."
       (should (equal (alist-get 'filename sent) "a.png"))
       (neoment-compose-test-should-be-bare-attachment sent "a.png"))))
 
+;;;; Send permission
+
+(ert-deftest neoment-compose-send-refused-after-permission-lost ()
+  (neoment-compose-test
+    (save-window-excursion
+      (let ((buffer (neoment-compose-open "!r:s")))
+        (unwind-protect
+            (with-current-buffer buffer
+              (insert "hello")
+              ;; The power levels change while the user writes.
+              (setf (neoment-room-power-levels room)
+                    (neoment-power-levels-from-content '((events_default . 50))))
+              (neoment-compose-send-and-close)
+              (should (buffer-live-p buffer))
+              (should (equal (buffer-string) "hello"))
+              (should-not neoment-test--requests)
+              (should (neoment-test-message-p
+                       "You do not have permission to post to this room")))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
+
 (provide 'neoment-compose-test)
 ;;; neoment-compose-test.el ends here

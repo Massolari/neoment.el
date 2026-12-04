@@ -625,6 +625,32 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
       (should (neoment-test-message-p "No new state for dev"))
       (should (equal (neoment-room-avatar-url room) "mxc://s/a")))))
 
+;; `u' applies `m.room.power_levels' and `m.room.create' and
+;; re-renders the room buffer when they change.
+(ert-deftest neoment-rooms-refresh-state-power-levels ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1))
+          (refreshed nil))
+      (cl-letf (((symbol-function 'neoment-room-refresh)
+                 (lambda (room-id) (push room-id refreshed))))
+        (neoment-test-with-http
+            (lambda (_) '(:ok (((type . "m.room.power_levels") (event_id . "$p")
+                                (sender . "@a:s") (state_key . "")
+                                (content . ((events_default . 50)
+                                            (users . ((@me:s . 0))))))
+                               ((type . "m.room.create") (event_id . "$c")
+                                (sender . "@a:s") (state_key . "")
+                                (content . ((room_version . "12")))))))
+          (neoment-rooms-test-at "dev 1m"
+            (neoment-rooms-refresh-room-state))))
+      (should (neoment-test-message-p "State updated for dev"))
+      (should (equal refreshed '("!r:s")))
+      (should (equal (plist-get (neoment-room-power-levels room) :events-default) 50))
+      (should (equal (neoment-room-creators room) '("@a:s")))
+      (should (neoment-room-creators-known room))
+      (should-not (neoment-room-can-send-p room "m.room.message"))
+      (should (zerop (hash-table-count (neoment-room-messages room)))))))
+
 (ert-deftest neoment-rooms-refresh-state-rerenders-room-info ()
   (neoment-rooms-test
     (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))

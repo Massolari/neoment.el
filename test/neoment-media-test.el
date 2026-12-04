@@ -1497,5 +1497,32 @@ Also check that *Messages* gains no line, unless LOGGED-OK."
                     t)
                    ":party:"))))
 
+;;;; Send permission
+
+(ert-deftest neoment-media-upload-refused-in-read-only-room ()
+  (neoment-media-test
+    (setf (neoment-room-power-levels room)
+          '(:users nil :users-default nil :events nil :events-default 50))
+    (with-temp-buffer
+      (setq neoment--room-id "!r:s")
+      (let ((asked nil) (uploaded nil) (clipboard nil))
+        (cl-letf (((symbol-function 'read-file-name)
+                   (lambda (&rest _) (setq asked t) "/tmp/x"))
+                  ((symbol-function 'neoment-media--upload-and-compose)
+                   (lambda (&rest _) (setq uploaded t)))
+                  ((symbol-function 'neoment-media-clipboard-png)
+                   (lambda (&rest _) (setq clipboard t) nil)))
+          (neoment-room-upload)
+          (neoment-room-upload-clipboard-image))
+        (should-not asked)
+        (should-not clipboard)
+        (should-not uploaded)
+        (should-not neoment-test--requests)
+        (should (equal (length (seq-filter
+                                (lambda (m)
+                                  (equal m "[Neoment] You do not have permission to post to this room"))
+                                neoment-test--messages))
+                       2))))))
+
 (provide 'neoment-media-test)
 ;;; neoment-media-test.el ends here

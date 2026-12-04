@@ -689,11 +689,14 @@ With THREAD-ROOT-ID, the root and the replies of that thread."
   "Return the message of MESSAGES that the unread marker follows, or nil.
 FULLY-READ is the fully-read event id of ROOM.  A message whose effective
 id is FULLY-READ wins; otherwise the last of MESSAGES whose timestamp is at
-or before that of the FULLY-READ event, when that timestamp is known."
+or before that of the FULLY-READ event, when that timestamp is known.
+For the fully-read event of ROOM, the kept timestamp counts as known."
   (when fully-read
     (or (seq-find (lambda (m) (equal (neoment-message-effective-id m) fully-read))
                   messages)
-        (let ((ts (neoment-room-event-timestamp room fully-read))
+        (let ((ts (if (equal fully-read (neoment-room-fully-read room))
+                      (neoment-room-fully-read-timestamp room)
+                    (neoment-room-event-timestamp room fully-read)))
               (anchor nil))
           (when (numberp ts)
             (dolist (m messages)

@@ -165,6 +165,120 @@
     (should-not (neoment-room-event-timestamp room "$unknown"))
     (should-not (neoment-room-event-timestamp room nil))))
 
+;;;; Issue #118: the fully read timestamp
+
+(defun neoment-events-test-pending-reaction (room id ts)
+  "Handle a reaction ID at TS in ROOM whose target is missing, so it is pending."
+  (neoment-events-handle room (neoment-events-test-reaction id "$missing" "+" ts))
+  (should (gethash "$missing" (neoment-room-pending-events room)))
+  (should-not (gethash id (neoment-room-events room))))
+
+(ert-deftest neoment-client-event-timestamp-pending ()
+  (neoment-events-test
+    (neoment-events-test-pending-reaction room "$r" 105)
+    (should (= (neoment-room-event-timestamp room "$r") 105))))
+
+(ert-deftest neoment-client-unread-fully-read-pending ()
+  (neoment-events-test-unread
+    (neoment-events-test-pending-reaction room "$r" 150)
+    (setf (neoment-room-fully-read room) "$r")
+    (should-not (neoment-room-unread-p room))))
+
+(ert-deftest neoment-client-unread-fully-read-kept-timestamp ()
+  (neoment-events-test-unread
+    (neoment-room-set-fully-read room "$r" 150)
+    (should-not (neoment-room-event-timestamp room "$r"))
+    (should-not (neoment-room-unread-p room))
+    ;; A kept timestamp for another id is ignored.
+    (setf (neoment-room-fully-read room) "$x")
+    (should (neoment-room-unread-p room))
+    (should-not (neoment-room-fully-read-timestamp room))))
+
+(ert-deftest neoment-client-set-read-receipt-keeps-event-ts ()
+  (neoment-events-test-unread
+    (neoment-room-set-read-receipt room '(:event-id "$e" :ts 50 :event-ts 150))
+    (should (equal (neoment-room-fully-read room) "$e"))
+    (should (equal (neoment-room-fully-read-ts room) '("$e" . 150)))
+    ;; Without the receipt's event-ts, the kept fully read timestamp counts.
+    (setf (neoment-room-read-receipt room) '(:event-id "$e" :ts 50))
+    (should-not (neoment-room-unread-p room))))
+
+(ert-deftest neoment-client-set-fully-read-records-timestamp ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-text "a" :id "$a" :ts 10))
+    (neoment-events-handle room (neoment-events-test-reaction "$r" "$a" "+" 15))
+    ;; Loaded reaction.
+    (neoment-events-handle
+     room (neoment-test-event "m.fully_read" :content '((event_id . "$r"))))
+    (should (equal (neoment-room-fully-read-ts room) '("$r" . 15)))
+    ;; Pending reaction.
+    (neoment-events-test-pending-reaction room "$p" 20)
+    (neoment-api-set-read-markers "!r:s" '(:fully-read "$p"))
+    (should (equal (neoment-room-fully-read-ts room) '("$p" . 20)))
+    ;; The kept one is reused for the same id once the event is gone.
+    (clrhash (neoment-room-pending-events room))
+    (neoment-room-set-fully-read room "$p")
+    (should (equal (neoment-room-fully-read-ts room) '("$p" . 20)))
+    ;; An unknown id drops it.
+    (neoment-room-set-fully-read room "$x")
+    (should (equal (neoment-room-fully-read room) "$x"))
+    (should-not (neoment-room-fully-read-ts room))
+    ;; A non-numeric timestamp is not kept.
+    (neoment-room-set-fully-read room "$y" "late")
+    (should-not (neoment-room-fully-read-ts room))))
+
+(ert-deftest neoment-compose-send-sets-fully-read-ts ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-text "a" :id "$sent" :ts 30))
+    (neoment-test-with-http (lambda (_) '(:ok ((event_id . "$sent"))))
+      (neoment-compose-send "!r:s" "hi"))
+    (should (equal (neoment-room-fully-read room) "$sent"))
+    (should (equal (neoment-room-fully-read-ts room) '("$sent" . 30)))))
+
+(defun neoment-events-test-sync-fully-read (room-id)
+  "Process a sync of ROOM-ID moving fully_read to reaction $r sent at 105.
+Its timeline holds message $a at 10, the reaction to it and message $c at 110."
+  (neoment-sync--process-joined-room
+   room-id
+   `((account_data
+      . ((events . (((type . "m.fully_read") (content . ((event_id . "$r"))))))))
+     (timeline
+      . ((events . (,(neoment-events-test-text "a" :id "$a" :ts 10)
+                    ,(neoment-events-test-reaction "$r" "$a" "+" 105)
+                    ,(neoment-events-test-text "c" :id "$c" :ts 110))))))))
+
+(ert-deftest neoment-events-fully-read-arrives-after-marker ()
+  ;; Tracked room.
+  (neoment-events-test
+    (neoment-events-test-sync-fully-read "!r:s")
+    (should (equal (neoment-room-fully-read-ts room) '("$r" . 105)))
+    ;; It survives closing the buffer.
+    (neoment-room-set-tracked room nil)
+    (should-not (neoment-room-event-timestamp room "$r"))
+    (should (equal (neoment-room-fully-read-ts room) '("$r" . 105)))
+    (setf (neoment-room-unread-activity room)
+          '(:timestamp 100 :event-id "$act" :age 0))
+    (should-not (neoment-room-unread-p room))
+    (setf (neoment-room-unread-activity room)
+          '(:timestamp 110 :event-id "$c" :age 0))
+    (should (neoment-room-unread-p room)))
+  ;; Untracked room.
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (neoment-events-test-sync-fully-read "!r:s")
+    (should (equal (neoment-room-fully-read-ts room) '("$r" . 105)))))
+
+(ert-deftest neoment-events-fully-read-seen-again-fills-timestamp ()
+  (neoment-events-test
+    (let ((reaction (neoment-events-test-reaction "$r" "$missing" "+" 105)))
+      (neoment-events-handle room reaction)
+      ;; The marker is set directly, so no timestamp is kept.
+      (setf (neoment-room-fully-read room) "$r")
+      (clrhash (neoment-room-pending-events room))
+      (should-not (neoment-room-fully-read-timestamp room))
+      (neoment-events-handle room reaction t)
+      (should (equal (neoment-room-fully-read-ts room) '("$r" . 105))))))
+
 ;; A receipt on an edit event resolves to the edit's own timestamp,
 ;; not the edited message's.
 (ert-deftest neoment-client-unread-receipt-on-edit-event ()
@@ -4014,6 +4128,59 @@ The room also saw the older message `$old' while it was tracked."
                            (neoment-room-last-activity back)))
             (should (equal (plist-get (neoment-room-unread-activity back) :event-id)
                            "$b"))))))))
+
+(ert-deftest neoment-storage-cache-fully-read-ts-round-trip ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-test-with-http (lambda (_) 'pending)
+      (let ((room (neoment-get-room "!r:s")))
+        (puthash "@me:s" t (neoment-room-members room))
+        (setf (neoment-room-unread-activity room) '(:timestamp 100 :event-id "$a" :age 0))
+        (neoment-room-set-fully-read room "$r" 105)
+        (let* ((data (neoment-events-test-cache-round-trip))
+               (saved (cdr (assq '!r:s (alist-get 'rooms data))))
+               (back (neoment-has-room "!r:s")))
+          (should (equal (alist-get 'fully_read saved) "$r"))
+          (should (equal (alist-get 'fully_read_ts saved) 105))
+          (should (equal (neoment-room-fully-read back) "$r"))
+          (should (equal (neoment-room-fully-read-ts back) '("$r" . 105)))
+          (should-not (neoment-room-unread-p back))
+          (setf (neoment-room-unread-activity back)
+                '(:timestamp 110 :event-id "$c" :age 0))
+          (should (neoment-room-unread-p back)))))))
+
+(ert-deftest neoment-storage-cache-fully-read-ts-null ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-test-with-http (lambda (_) 'pending)
+      (let ((room (neoment-get-room "!r:s")))
+        (neoment-room-set-fully-read room "$r")
+        ;; A kept timestamp for another id is not saved.
+        (setf (neoment-room-fully-read-ts room) '("$old" . 5))
+        (let* ((data (neoment-events-test-cache-round-trip))
+               (saved (cdr (assq '!r:s (alist-get 'rooms data)))))
+          (should (equal (alist-get 'fully_read saved) "$r"))
+          (should (assq 'fully_read_ts saved))
+          (should (null (alist-get 'fully_read_ts saved)))
+          (should-not (neoment-room-fully-read-ts (neoment-has-room "!r:s"))))))))
+
+(ert-deftest neoment-storage-cache-fully-read-ts-missing-or-invalid ()
+  (let ((neoment--client nil))
+    (neoment-test-with-http (lambda (_) 'pending)
+      (dolist (extra '(nil ((fully_read_ts)) ((fully_read_ts . "105"))))
+        (neoment-test-new-client)
+        (neoment-storage-load-cache-json
+         `((sync_token . "s1")
+           (rooms . ((!r:s . ((id . "!r:s") (fully_read . "$r") ,@extra))))))
+        (let ((back (neoment-has-room "!r:s")))
+          (should (equal (neoment-room-fully-read back) "$r"))
+          (should-not (neoment-room-fully-read-ts back))))
+      ;; fully_read_ts without fully_read is ignored.
+      (neoment-test-new-client)
+      (neoment-storage-load-cache-json
+       '((sync_token . "s1")
+         (rooms . ((!r:s . ((id . "!r:s") (fully_read_ts . 105)))))))
+      (should-not (neoment-room-fully-read-ts (neoment-has-room "!r:s"))))))
 
 ;; Issue #18: an edited last message must survive a save/load cycle.
 (ert-deftest neoment-storage-cache-edited-message-key ()

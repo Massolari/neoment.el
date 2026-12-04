@@ -34,6 +34,7 @@
 (require 'neoment-http)
 (require 'neoment-notify)
 (require 'neoment-markdown)
+(require 'neoment-emoji)
 
 (defvar-local neoment-compose--thread-root-id nil
   "Thread the message goes to, if any.")
@@ -223,6 +224,61 @@ receives the result and the sent content."
             (lambda (id) (concat " " (neoment-display-name id room-id)))
             :exclusive 'no))))
 
+;;;; Emoji completion
+
+(defconst neoment-compose--emoji-regexp
+  "\\(?:^\\|[[:space:]]\\)\\(:[a-zA-Z0-9_+-]\\{2,\\}\\)"
+  "Regexp of an emoji name being typed: `:' and two or more name characters.
+The `:' starts the line or follows whitespace.  Group 1 is the text to
+complete.")
+
+(defun neoment-compose--emoji-candidates (query)
+  "Return an alist (CANDIDATE . EMOJI) of the emoji whose name has QUERY.
+CANDIDATE is the `:name:' part of the label.  QUERY is matched without
+case, after the same normalization as the names."
+  (let ((query (replace-regexp-in-string "[^a-z0-9]+" "_" (downcase query)))
+        (candidates nil))
+    (pcase-dolist (`(,label . ,emoji) (neoment-emoji-list))
+      (let ((name (substring label (1+ (length emoji)))))
+        (when (string-search query name)
+          (push (cons name emoji) candidates))))
+    (nreverse candidates)))
+
+(defun neoment-compose-emoji-capf ()
+  "Complete the emoji name before point, as in `:joy'.
+Choosing a candidate replaces the typed name with the emoji itself."
+  (when (looking-back neoment-compose--emoji-regexp (line-beginning-position))
+    (let* ((start (match-beginning 1))
+           (end (point))
+           (candidates (neoment-compose--emoji-candidates
+                        (buffer-substring-no-properties (1+ start) end))))
+      (list start end
+            (lambda (string pred action)
+              (let ((all (all-completions "" candidates pred)))
+                (pcase action
+                  ('metadata '(metadata (category . neoment-emoji)))
+                  (`(boundaries . ,_) nil)
+                  ('lambda (and (member string all) t))
+                  ('t all)
+                  ;; The candidates are already filtered: keep the typed
+                  ;; text unless a single candidate is left.
+                  (_ (cond ((null all) nil)
+                           ((cdr all) string)
+                           ((equal (car all) string) t)
+                           (t (car all)))))))
+            :annotation-function
+            (lambda (name) (concat " " (cdr (assoc name candidates))))
+            :exit-function
+            (lambda (name status)
+              (let ((emoji (cdr (assoc name candidates))))
+                (when (and emoji (memq status '(finished exact sole)))
+                  (cond ((looking-back (regexp-quote name) (line-beginning-position))
+                         (replace-match emoji t t))
+                        ((looking-back (regexp-quote (string-remove-suffix ":" name))
+                                       (line-beginning-position))
+                         (replace-match emoji t t))))))
+            :exclusive 'no))))
+
 ;;;; Mode
 
 (defconst neoment-compose-font-lock-keywords
@@ -254,7 +310,8 @@ cancel with \\[neoment-compose-cancel].
     (display-line-numbers-mode -1))
   (visual-line-mode 1)
   (hl-line-mode 1)
-  (add-hook 'completion-at-point-functions #'neoment-compose-mention-capf nil t))
+  (add-hook 'completion-at-point-functions #'neoment-compose-mention-capf nil t)
+  (add-hook 'completion-at-point-functions #'neoment-compose-emoji-capf nil t))
 
 (defun neoment-compose-buffer-name (room-id &optional thread-root-id relation attachment)
   "Return the compose buffer name for ROOM-ID.

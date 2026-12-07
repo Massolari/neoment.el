@@ -64,6 +64,36 @@
         (should (eq (selected-window) room-window))
         (should (one-window-p))))))
 
+;; Issue #126: an edit of an attachment is prefilled with its caption
+;; only, and its buffer names the attachment.
+(ert-deftest neoment-compose-edit-attachment-prefill ()
+  (neoment-compose-test
+    (save-window-excursion
+      (let ((attachment '(:type image :url "mxc://s/a" :filename "a.png"
+                                :mimetype "image/png")))
+        (dolist (case '(("nice view" . "nice view") ("a.png" . "")))
+          (let* ((msg (neoment-message--create :id "$m" :sender "@me:s"
+                                               :content (car case)
+                                               :attachment attachment))
+                 (buffer (neoment-compose-open
+                          "!r:s" :relation (list :type 'replace :message msg)
+                          :attachment attachment)))
+            (unwind-protect
+                (with-current-buffer buffer
+                  (should (equal (buffer-string) (cdr case)))
+                  (should (equal neoment-compose--attachment attachment))
+                  (should (equal (buffer-name)
+                                 "*neoment-compose: Editing message on dev with the attachment a.png*")))
+              (kill-buffer buffer))))
+        ;; Without an attachment the file-name-like content is prefilled.
+        (let* ((msg (neoment-message--create :id "$m" :sender "@me:s" :content "a.png"))
+               (buffer (neoment-compose-open
+                        "!r:s" :relation (list :type 'replace :message msg))))
+          (unwind-protect
+              (with-current-buffer buffer
+                (should (equal (buffer-string) "a.png")))
+            (kill-buffer buffer)))))))
+
 (ert-deftest neoment-compose-empty-send-does-nothing ()
   (neoment-compose-test
     (save-window-excursion
@@ -634,6 +664,47 @@ MEMBERS is a list of (ID . NAME), where a nil NAME means no known name."
       (should (equal (alist-get 'info new) '((mimetype . :null) (size . :null))))
       (neoment-compose-test-should-be-text-fallback c)
       (should (stringp (neoment-json-encode c))))))
+
+;;;; Optional attachment info (issue #126)
+
+(ert-deftest neoment-compose-attachment-info-upload-only ()
+  "A freshly uploaded attachment has exactly `mimetype' and `size'."
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content
+              "cap" :attachment '(:filename "a.png" :url "mxc://s/a"
+                                            :mimetype "image/png" :size 5))))
+      (should (equal (alist-get 'info c) '((mimetype . "image/png") (size . 5)))))))
+
+(ert-deftest neoment-compose-attachment-info-dimensions-thumbnail ()
+  (neoment-compose-test
+    (let* ((c (neoment-compose-message-content
+               "cap" :attachment '(:type video :filename "v.mp4" :url "mxc://s/v"
+                                         :mimetype "video/mp4" :size 100
+                                         :width 640 :height 480 :duration 5000
+                                         :thumbnail (:mxc-url "mxc://s/t" :width 320
+                                                              :height 240
+                                                              :mimetype "image/jpeg"))))
+           (info (alist-get 'info c))
+           (json (neoment-json-encode c)))
+      (should (equal info '((mimetype . "video/mp4") (size . 100)
+                            (w . 640) (h . 480) (duration . 5000)
+                            (thumbnail_url . "mxc://s/t")
+                            (thumbnail_info . ((w . 320) (h . 240)
+                                               (mimetype . "image/jpeg"))))))
+      (should-not (string-search "{}" json))
+      (should (string-search "\"thumbnail_url\":\"mxc://s/t\"" json)))
+    ;; A thumbnail with only an mxc url has no `thumbnail_info'; one
+    ;; without an mxc url is left out.
+    (let ((info (alist-get 'info (neoment-compose-message-content
+                                  "cap" :attachment '(:url "mxc://s/v"
+                                                           :thumbnail (:mxc-url "mxc://s/t"))))))
+      (should (equal (alist-get 'thumbnail_url info) "mxc://s/t"))
+      (should-not (assq 'thumbnail_info info)))
+    (let ((c (neoment-compose-message-content
+              "cap" :attachment '(:url "mxc://s/v"
+                                       :thumbnail (:mxc-url "https://x/t" :width 3)))))
+      (should (equal (alist-get 'info c) '((mimetype . :null) (size . :null))))
+      (should-not (string-search "{}" (neoment-json-encode c))))))
 
 (ert-deftest neoment-compose-reply-uses-effective-id ()
   (neoment-compose-test

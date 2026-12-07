@@ -427,6 +427,12 @@ NAME that ends on a glyph boundary."
                            nil)))
       (should (equal (bubble '(:type image :mimetype "image/png") "cat.png")
                      (cons (neoment-room-test-bubble (concat (neoment-icon 'image) "  Image: cat.png")) nil)))
+      ;; An empty filename counts as none, as in the edit prefill.
+      (should (equal (bubble '(:type image :filename "" :mimetype "image/png") "cat.png")
+                     (cons (neoment-room-test-bubble (concat (neoment-icon 'image) "  Image: cat.png")) nil)))
+      (should (equal (bubble '(:type image :filename "" :mimetype "image/png") "look at this")
+                     (cons (neoment-room-test-bubble (concat (neoment-icon 'image) "  Image"))
+                           "look at this")))
       (should (equal (bubble '(:type image :mimetype "image/png") "look at this")
                      (cons (neoment-room-test-bubble (concat (neoment-icon 'image) "  Image"))
                            "look at this")))

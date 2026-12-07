@@ -509,7 +509,9 @@ ignored; anything else, including a non-string GEO, gives nil."
 `info' is read only when it is an object.  Its `w' and `h' are kept only
 when they are positive integers, `size' and `duration' only when they
 are non-negative integers, and `mimetype' only when it is a string; any
-other value, or an `info' that is not an object, gives nil."
+other value, or an `info' that is not an object, gives nil.
+An image and a video keep `w', `h' and the thumbnail (see
+`neoment-events--thumbnail'), so an edit or forward can send them again."
   (if (eq type 'location)
       (list :type 'location
             :url (neoment-events--geo-url (alist-get 'geo_uri content))
@@ -532,12 +534,16 @@ other value, or an `info' that is not an object, gives nil."
                              :url url
                              :filename (alist-get 'filename content))))
       (pcase type
-        ('image (append attachment (list :height height :width width)))
+        ('image (append attachment
+                        (list :size size :height height :width width
+                              :thumbnail (neoment-events--thumbnail content))))
         ('file (append attachment (list :size size)))
         ('audio (append attachment (list :size size :duration duration)))
         ('video (append attachment
                         (list :size size
                               :duration duration
+                              :height height
+                              :width width
                               :thumbnail (neoment-events--thumbnail content))))
         (_ attachment)))))
 

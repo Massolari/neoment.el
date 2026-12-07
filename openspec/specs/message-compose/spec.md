@@ -31,11 +31,19 @@ Each gets the suffix ` with the attachment <filename>` inside the closing `*` wh
 - **THEN** the buffer is named `*neoment-compose: Sending to dev*`
 
 ### Requirement: Initial content
-Edit mode SHALL prefill the message `content` (non-empty lines) with point at the end. Other modes start empty and focused. The buffer SHALL have markdown highlighting.
+Edit mode SHALL prefill the message `content` (non-empty lines) with point at the end. When the edit carries an attachment whose filename equals the message `content`, the content is not a caption and the buffer SHALL start empty. Other modes start empty and focused. The buffer SHALL have markdown highlighting.
 
 #### Scenario: Edit prefill
 - **WHEN** the user edits a message with content `hello\nworld`
 - **THEN** the compose buffer contains those two lines and point is at the end
+
+#### Scenario: Edit of an attachment with a caption
+- **WHEN** the user edits an attachment message with filename `a.png` and content `nice view`
+- **THEN** the compose buffer contains `nice view`
+
+#### Scenario: Edit of an attachment without a caption
+- **WHEN** the user edits an attachment message with filename `a.png` and content `a.png`
+- **THEN** the compose buffer is empty
 
 ### Requirement: Mention completion
 After `@`, `completion-at-point` SHALL offer the room's members except the user, matched case-insensitively against user id or display name. Each candidate SHALL show the user id with the display name beside it. Choosing one SHALL insert the user id. The display name SHALL be the member's display name in the compose buffer's room. Completion SHALL keep the typed text when several members match, and the offered list SHALL narrow as the typed text grows.
@@ -195,7 +203,7 @@ When the replied-to message of the reply being edited is not loaded yet, the edi
 - **THEN** the second edit's top-level `m.mentions.user_ids` is `[]` and its `m.new_content.m.mentions.user_ids` is `["@bob:s"]`
 
 ### Requirement: Attachment message
-With an attachment, `msgtype` SHALL come from the attachment type when it is `image`, `video`, `audio` or `file` (→ `m.image`, `m.video`, `m.audio`, `m.file`), and otherwise from the mimetype (`image/*` → `m.image`, `video/*` → `m.video`, `audio/*` → `m.audio`, otherwise `m.file`). It includes `filename` (see Attachment filename), `url` (mxc) and `info {mimetype, size}`. The typed text is the body (caption). When the caption is blank (empty or only whitespace), `body` SHALL be the attachment's filename (or `attachment` when it has no non-blank filename) and the content SHALL have no `format` or `formatted_body`.
+With an attachment, `msgtype` SHALL come from the attachment type when it is `image`, `video`, `audio` or `file`, else from the mimetype (`image/*`, `video/*`, `audio/*`, else `m.file`). The content has `filename` (see Attachment filename), the mxc `url` and `info {mimetype, size}`, plus `w`, `h`, `duration`, `thumbnail_url` and `thumbnail_info` only when present. The typed text is the caption; when blank, `body` SHALL be the filename (or `attachment`), with no `format` or `formatted_body`.
 
 #### Scenario: PDF upload
 - **WHEN** the attachment mimetype is `application/pdf`
@@ -229,8 +237,16 @@ With an attachment, `msgtype` SHALL come from the attachment type when it is `im
 - **WHEN** a message with an attachment that has no filename and a blank body is forwarded
 - **THEN** the content has `body` `attachment` and no `format` or `formatted_body`
 
+#### Scenario: Uploaded file has only mimetype and size
+- **WHEN** the user sends a freshly uploaded attachment
+- **THEN** `info` has exactly the keys `mimetype` and `size`
+
+#### Scenario: Attachment with dimensions and a thumbnail
+- **WHEN** the attachment has width 640, height 480, duration 5000 and a thumbnail `mxc://s/t` of 320x240 `image/jpeg`
+- **THEN** `info` has `w` 640, `h` 480, `duration` 5000, `thumbnail_url` `mxc://s/t` and `thumbnail_info` `{w:320, h:240, mimetype:"image/jpeg"}`
+
 ### Requirement: Edit with an attachment
-An edit that carries an attachment SHALL put the attachment's `msgtype` (from its type or mimetype, as for an attachment message), `filename` (only when present, see Attachment filename), `url` and `info {mimetype, size}` inside `m.new_content`, with the caption content. The outer content SHALL stay the text fallback of an edit: `msgtype` `m.text`, `body` `"* "`+caption, the top-level `m.mentions` and the `m.replace` relation, without `filename`, `url` or `info`.
+An edit that carries an attachment SHALL put in `m.new_content` the caption content with the attachment's `msgtype` (as for an attachment message), `filename` (only when present), `url` and `info`: `mimetype` and `size`, plus the optional fields of "Attachment message" when present. The outer content SHALL stay the text fallback of an edit: `msgtype` `m.text`, `body` `"* "`+caption, the top-level `m.mentions` and the `m.replace` relation, without `filename`, `url` or `info`.
 
 #### Scenario: Edit replaces the attachment
 - **WHEN** a message is edited to the caption `new caption` with the attachment `r.pdf` (`mxc://s/f`, `application/pdf`, size 10)
@@ -247,6 +263,10 @@ An edit that carries an attachment SHALL put the attachment's `msgtype` (from it
 #### Scenario: Attachment without mimetype or size
 - **WHEN** a message is edited with an attachment that has no type, mimetype or size
 - **THEN** `m.new_content` has `msgtype` `m.file` and `info` with `mimetype` and `size` null, and the content serializes to JSON
+
+#### Scenario: Edit keeps the optional info
+- **WHEN** a message is edited with a video attachment that has width 1280, height 720, duration 5000 and a thumbnail `mxc://s/t`
+- **THEN** `m.new_content.info` has `mimetype`, `size`, `w` 1280, `h` 720, `duration` 5000 and `thumbnail_url` `mxc://s/t`
 
 ### Requirement: Edit with an attachment and a blank caption
 An edit that carries an attachment and has a blank caption SHALL use the attachment's filename (or `attachment` when it has no non-blank filename) as the caption, both as `m.new_content.body` and in the outer fallback `body` `"* "`+caption, and `m.new_content` SHALL have no `format` or `formatted_body`.
@@ -268,3 +288,10 @@ An attachment message, or the `m.new_content` of an edit with an attachment, SHA
 #### Scenario: No filename
 - **WHEN** the attachment has no filename (absent, nil, empty, or not a string)
 - **THEN** the content has no `filename` key, and its JSON never contains `"filename":{}`
+
+### Requirement: Edit of an attachment with a cleared caption
+When the user clears the prefilled caption of an edit that carries an attachment, the edit SHALL keep the attachment and use its filename as the body, as for any blank caption (see "Edit with an attachment and a blank caption").
+
+#### Scenario: Remove a caption
+- **WHEN** the user edits their attachment message `a.png` with caption `old`, deletes all the text and sends
+- **THEN** `m.new_content` has `msgtype` `m.image`, `body` `a.png`, `filename` `a.png`, the original `url`, and no `format` or `formatted_body`, and the outer content has `body` `* a.png`

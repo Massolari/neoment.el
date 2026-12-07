@@ -489,6 +489,297 @@ content character and the next `forward-char' moves it."
       (should (equal (alist-get 'msgtype json) "m.image"))
       (should-not (assq 'filename json)))))
 
+;;;; Attachment conversion, forward and edit (issue #126)
+
+(defun neoment-actions-test-goto-id (id)
+  "Move to the message ID."
+  (goto-char (point-min))
+  (let ((match (text-property-search-forward 'neoment-message id #'equal)))
+    (should match)
+    (goto-char (prop-match-beginning match))))
+
+(defun neoment-actions-test-own-event (id content)
+  "Handle the user's own `m.room.message' ID with CONTENT and render."
+  (neoment-events-handle
+   (neoment-get-room "!r:s")
+   (neoment-test-event "m.room.message" :id id :sender "@me:s"
+                       :ts (* 1000 1795424400) :content content))
+  (neoment-actions-test-render))
+
+(defun neoment-actions-test-edit-send (id text)
+  "Edit the message ID, replace the prefill with TEXT, send it.
+Return the sent content."
+  (neoment-actions-test-goto-id id)
+  (setq neoment-test--requests nil)
+  (let ((buffer (neoment-room-edit)))
+    (should (bufferp buffer))
+    (with-current-buffer buffer
+      (erase-buffer)
+      (insert text)
+      (neoment-compose-send-and-close))
+    (should-not (buffer-live-p buffer))
+    (plist-get (car neoment-test--requests) :json)))
+
+(defun neoment-actions-test-edit-prefill (id)
+  "Open the edit of the message ID and return its buffer text and name."
+  (neoment-actions-test-goto-id id)
+  (let ((buffer (neoment-room-edit)))
+    (prog1 (with-current-buffer buffer (cons (buffer-string) (buffer-name)))
+      (kill-buffer buffer))))
+
+(ert-deftest neoment-actions-compose-attachment ()
+  ;; A full video attachment keeps its info, with the mxc as :url.
+  (should (equal (neoment-room--compose-attachment
+                  '(:type video :mimetype "video/mp4" :mxc-url "mxc://s/v"
+                          :url "https://h/v" :filename "v.mp4" :size 100
+                          :duration 5000
+                          :thumbnail (:type image :filename "thumbnail"
+                                            :url "https://h/t" :mxc-url "mxc://s/t"
+                                            :height 240 :width 320
+                                            :mimetype "image/jpeg")))
+                 '(:type video :url "mxc://s/v" :filename "v.mp4"
+                         :mimetype "video/mp4" :size 100 :width nil :height nil
+                         :duration 5000
+                         :thumbnail (:mxc-url "mxc://s/t" :width 320 :height 240
+                                              :mimetype "image/jpeg"))))
+  ;; A location has no mxc url.
+  (should-not (neoment-room--compose-attachment
+               '(:type location :url "https://maps/x" :thumbnail nil)
+               "geo"))
+  (should-not (neoment-room--compose-attachment nil "a.png"))
+  ;; Malformed saved values are dropped without an error.
+  (let ((a (neoment-room--compose-attachment
+            '(:type image :mxc-url "mxc://s/a" :filename 5 :mimetype 3
+                    :width "640" :height 0 :duration -1 :size 1.5
+                    :thumbnail (:mxc-url "https://x/t" :width 3)))))
+    (should (equal (plist-get a :url) "mxc://s/a"))
+    (dolist (key '(:filename :mimetype :width :height :duration :size :thumbnail))
+      (should-not (plist-get a key))))
+  (should (equal (plist-get (neoment-room--compose-attachment
+                             '(:type video :mxc-url "mxc://s/v"
+                                     :thumbnail (:mxc-url "mxc://s/t" :width "3"
+                                                          :height -2 :mimetype 7)))
+                            :thumbnail)
+                 '(:mxc-url "mxc://s/t" :width nil :height nil :mimetype nil)))
+  ;; BODY becomes the filename only when it looks like one.
+  (let ((attachment '(:type image :mxc-url "mxc://s/a" :mimetype "image/png")))
+    (should (equal (plist-get (neoment-room--compose-attachment attachment "cat.png")
+                              :filename)
+                   "cat.png"))
+    (should-not (plist-get (neoment-room--compose-attachment attachment "look at this")
+                           :filename))
+    (should-not (plist-get (neoment-room--compose-attachment attachment) :filename))
+    ;; A real filename wins over BODY.
+    (should (equal (plist-get (neoment-room--compose-attachment
+                               (append '(:filename "a.png") attachment) "cat.png")
+                              :filename)
+                   "a.png"))))
+
+(ert-deftest neoment-actions-forward-keeps-dimensions ()
+  (neoment-actions-test
+    (let ((target (neoment-get-room "!t:s")))
+      (setf (neoment-room-name target) "target")
+      (puthash "@me:s" t (neoment-room-members target)))
+    (neoment-events-handle
+     (neoment-get-room "!r:s")
+     (neoment-test-event "m.room.message" :id "$i" :ts (* 1000 1795424400)
+                         :content '((msgtype . "m.image") (body . "a view")
+                                    (url . "mxc://s/a")
+                                    (info . ((mimetype . "image/png") (size . 10)
+                                             (w . 640) (h . 480))))))
+    (neoment-actions-test-render)
+    (neoment-actions-test-goto-id "$i")
+    (cl-letf (((symbol-function 'neoment-room-open) #'ignore)
+              (neoment-room-picker-function
+               (lambda (_items callback _p) (funcall callback "!t:s"))))
+      (neoment-room-forward))
+    (let ((json (plist-get (car neoment-test--requests) :json)))
+      (should (equal (alist-get 'url json) "mxc://s/a"))
+      (should (equal (alist-get 'info json)
+                     '((mimetype . "image/png") (size . 10) (w . 640) (h . 480)))))))
+
+;; Review of PR #147: a video keeps w, h and its thumbnail when edited.
+(ert-deftest neoment-actions-edit-video-keeps-info ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event
+     "$v" '((msgtype . "m.video") (body . "clip") (filename . "v.mp4")
+            (url . "mxc://s/v")
+            (info . ((mimetype . "video/mp4") (size . 2048) (duration . 5000)
+                     (w . 1280) (h . 720) (thumbnail_url . "mxc://s/t")
+                     (thumbnail_info . ((w . 320) (h . 180)
+                                        (mimetype . "image/jpeg")))))))
+    (let ((new (alist-get 'm.new_content
+                          (neoment-actions-test-edit-send "$v" "new clip"))))
+      (should (equal (alist-get 'msgtype new) "m.video"))
+      (should (equal (alist-get 'url new) "mxc://s/v"))
+      (should (equal (alist-get 'info new)
+                     '((mimetype . "video/mp4") (size . 2048) (w . 1280) (h . 720)
+                       (duration . 5000) (thumbnail_url . "mxc://s/t")
+                       (thumbnail_info . ((w . 320) (h . 180)
+                                          (mimetype . "image/jpeg")))))))))
+
+;; Review of PR #147: an image keeps its thumbnail when forwarded.
+(ert-deftest neoment-actions-forward-image-thumbnail ()
+  (neoment-actions-test
+    (let ((target (neoment-get-room "!t:s")))
+      (setf (neoment-room-name target) "target")
+      (puthash "@me:s" t (neoment-room-members target)))
+    (neoment-actions-test-own-event
+     "$i" '((msgtype . "m.image") (body . "a view") (url . "mxc://s/a")
+            (info . ((mimetype . "image/png") (size . 10) (w . 640) (h . 480)
+                     (thumbnail_url . "mxc://s/t")
+                     (thumbnail_info . ((w . 64) (h . 48)
+                                        (mimetype . "image/png")))))))
+    (neoment-actions-test-goto-id "$i")
+    (setq neoment-test--requests nil)
+    (cl-letf (((symbol-function 'neoment-room-open) #'ignore)
+              (neoment-room-picker-function
+               (lambda (_items callback _p) (funcall callback "!t:s"))))
+      (neoment-room-forward))
+    (should (equal (alist-get 'info (plist-get (car neoment-test--requests) :json))
+                   '((mimetype . "image/png") (size . 10) (w . 640) (h . 480)
+                     (thumbnail_url . "mxc://s/t")
+                     (thumbnail_info . ((w . 64) (h . 48)
+                                        (mimetype . "image/png"))))))))
+
+(ert-deftest neoment-actions-edit-location ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event
+     "$l" '((msgtype . "m.location") (body . "here") (geo_uri . "geo:1,2")))
+    (neoment-actions-test-goto-id "$l")
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-compose-open)
+                 (lambda (&rest args) (push args opened))))
+        (neoment-room-edit))
+      (should-not opened))
+    (should (neoment-test-message-p "Location messages cannot be edited"))))
+
+(ert-deftest neoment-actions-edit-passes-attachment ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event
+     "$i" '((msgtype . "m.image") (body . "old") (filename . "a.png")
+            (url . "mxc://s/a")
+            (info . ((mimetype . "image/png") (size . 10) (w . 640) (h . 480)))))
+    (neoment-actions-test-msg "$t" "@me:s" "plain" 3)
+    (neoment-actions-test-render)
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-compose-open)
+                 (lambda (room-id &rest args) (push (cons room-id args) opened))))
+        (neoment-actions-test-goto-id "$i")
+        (neoment-room-edit)
+        (should (equal (plist-get (cdar opened) :attachment)
+                       '(:type image :url "mxc://s/a" :filename "a.png"
+                               :mimetype "image/png" :size 10 :width 640
+                               :height 480 :duration nil :thumbnail nil)))
+        (neoment-actions-test-goto-id "$t")
+        (neoment-room-edit)
+        (should (eq (plist-get (plist-get (cdar opened) :relation) :type) 'replace))
+        (should-not (plist-get (cdar opened) :attachment))))))
+
+(ert-deftest neoment-actions-edit-image-caption ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event
+     "$i" '((msgtype . "m.image") (body . "old") (filename . "a.png")
+            (url . "mxc://s/a")
+            (info . ((mimetype . "image/png") (size . 10) (w . 640) (h . 480)))))
+    (should (equal (neoment-actions-test-edit-prefill "$i")
+                   '("old" . "*neoment-compose: Editing message on dev with the attachment a.png*")))
+    (let* ((json (neoment-actions-test-edit-send "$i" "new"))
+           (new (alist-get 'm.new_content json)))
+      (should (equal (alist-get 'msgtype new) "m.image"))
+      (should (equal (alist-get 'body new) "new"))
+      (should (equal (alist-get 'filename new) "a.png"))
+      (should (equal (alist-get 'url new) "mxc://s/a"))
+      (should (equal (alist-get 'info new)
+                     '((mimetype . "image/png") (size . 10) (w . 640) (h . 480))))
+      (should (equal (alist-get 'm.relates_to json)
+                     '((rel_type . "m.replace") (event_id . "$i")))))))
+
+(ert-deftest neoment-actions-edit-file-stays-file ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event
+     "$f" '((msgtype . "m.file") (body . "r.pdf") (filename . "r.pdf")
+            (url . "mxc://s/r") (info . ((mimetype . "application/pdf")))))
+    (let ((new (alist-get 'm.new_content
+                          (neoment-actions-test-edit-send "$f" "the report"))))
+      (should (equal (alist-get 'msgtype new) "m.file"))
+      (should (equal (alist-get 'url new) "mxc://s/r"))
+      (should (equal (alist-get 'info new)
+                     '((mimetype . "application/pdf") (size . :null)))))))
+
+(ert-deftest neoment-actions-edit-after-lost-attachment ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event
+     "$i" '((msgtype . "m.image") (body . "old") (filename . "a.png")
+            (url . "mxc://s/a")
+            (info . ((mimetype . "image/png") (size . 10)))))
+    ;; An earlier broken edit sent the image as plain text.
+    (neoment-events-handle
+     (neoment-get-room "!r:s")
+     (neoment-test-event "m.room.message" :id "$e" :sender "@me:s"
+                         :ts (* 1000 1795424460)
+                         :content '((msgtype . "m.text") (body . "* broken")
+                                    (m.new_content . ((msgtype . "m.text")
+                                                      (body . "broken")))
+                                    (m.relates_to . ((rel_type . "m.replace")
+                                                     (event_id . "$i"))))))
+    (neoment-actions-test-render)
+    (let ((message (neoment-room-get-message (neoment-get-room "!r:s") "$i")))
+      (should (equal (neoment-message-content message) "broken"))
+      (should (equal (plist-get (neoment-message-attachment message) :mxc-url)
+                     "mxc://s/a")))
+    (let ((new (alist-get 'm.new_content
+                          (neoment-actions-test-edit-send "$i" "fixed"))))
+      (should (equal (alist-get 'msgtype new) "m.image"))
+      (should (equal (alist-get 'body new) "fixed"))
+      (should (equal (alist-get 'url new) "mxc://s/a"))
+      (should (equal (alist-get 'info new) '((mimetype . "image/png") (size . 10)))))))
+
+(ert-deftest neoment-actions-edit-old-style-attachment ()
+  (neoment-actions-test
+    ;; No filename and the body is the file name: prefilled empty, and a
+    ;; cleared caption falls back to it.
+    (neoment-actions-test-own-event
+     "$c" '((msgtype . "m.image") (body . "cat.png") (url . "mxc://s/c")
+            (info . ((mimetype . "image/png")))))
+    (should (equal (neoment-actions-test-edit-prefill "$c")
+                   '("" . "*neoment-compose: Editing message on dev with the attachment cat.png*")))
+    (let* ((json (neoment-actions-test-edit-send "$c" ""))
+           (new (alist-get 'm.new_content json)))
+      (should (equal (alist-get 'body new) "cat.png"))
+      (should (equal (alist-get 'filename new) "cat.png"))
+      (should-not (assq 'format new))
+      (should-not (assq 'formatted_body new))
+      (should (equal (alist-get 'body json) "* cat.png")))))
+
+(ert-deftest neoment-actions-edit-no-filename-real-caption ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event
+     "$c" '((msgtype . "m.image") (body . "look at this") (url . "mxc://s/c")
+            (info . ((mimetype . "image/png")))))
+    (should (equal (car (neoment-actions-test-edit-prefill "$c")) "look at this"))
+    (let* ((json (neoment-actions-test-edit-send "$c" ""))
+           (new (alist-get 'm.new_content json)))
+      (should (equal (alist-get 'msgtype new) "m.image"))
+      (should (equal (alist-get 'body new) "attachment"))
+      (should-not (assq 'filename new))
+      (should-not (string-search "\"filename\"" (neoment-json-encode json))))))
+
+(ert-deftest neoment-actions-edit-remove-caption ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event
+     "$i" '((msgtype . "m.image") (body . "old") (filename . "a.png")
+            (url . "mxc://s/a") (info . ((mimetype . "image/png")))))
+    (let* ((json (neoment-actions-test-edit-send "$i" ""))
+           (new (alist-get 'm.new_content json)))
+      (should (equal (alist-get 'msgtype new) "m.image"))
+      (should (equal (alist-get 'body new) "a.png"))
+      (should (equal (alist-get 'filename new) "a.png"))
+      (should (equal (alist-get 'url new) "mxc://s/a"))
+      (should-not (assq 'format new))
+      (should-not (assq 'formatted_body new))
+      (should (equal (alist-get 'body json) "* a.png")))))
+
 (ert-deftest neoment-actions-show-event ()
   (neoment-actions-test
     (neoment-actions-test-standard)

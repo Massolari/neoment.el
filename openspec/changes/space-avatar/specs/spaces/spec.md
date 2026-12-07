@@ -1,0 +1,47 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: Space layout
+The buffer SHALL show, in order: the space name (title face), the space avatar line when one is shown (see Space avatar), an empty line, `Topic:` (bold), then the non-empty topic lines or `No topic`, an empty line, `Rooms:` (bold), then the tree. Each tree line is `<indent><icon>  <name> (<n> members)`, followed by ` - <first topic line...>` in the comment face when there is a topic. The root space comes first. Joined rooms carry an inline `Joined` bubble.
+
+#### Scenario: Unnamed child
+- **WHEN** a child has an empty name and is unknown locally
+- **THEN** it is shown as `(No Name)`
+
+#### Scenario: Empty space
+- **WHEN** the hierarchy has no children
+- **THEN** `  No rooms in this space` is shown
+
+## ADDED Requirements
+
+### Requirement: Space avatar
+In a graphical frame, the space buffer SHALL show the space's avatar on its own line right after the space name, at most 16 columns wide and 8 lines tall. The avatar is the `avatar_url` of the hierarchy's root entry, or else the locally known avatar of the space. Only `mxc://` avatars are downloaded. With no such avatar, in a terminal frame, or when the download fails, no avatar line and no placeholder text are shown. The buffer SHALL never show more than one avatar.
+
+#### Scenario: Avatar from the hierarchy
+- **WHEN** the space buffer of `!sp:s` is shown in a graphical frame and the hierarchy root entry has `avatar_url` `mxc://s/av`
+- **THEN** `mxc://s/av` is downloaded and its image appears on the line after the space name, before the empty line that precedes `Topic:`
+
+#### Scenario: Fallback to the local avatar
+- **WHEN** the hierarchy root entry has no `avatar_url` and the locally known space room has avatar `mxc://s/local`
+- **THEN** the image of `mxc://s/local` is shown
+
+#### Scenario: No avatar
+- **WHEN** neither the hierarchy root entry nor the local space room has an avatar
+- **THEN** the buffer shows the space name followed directly by the empty line and `Topic:`
+
+#### Scenario: Non-homeserver avatar
+- **WHEN** the avatar URL is `https://evil/x.png`
+- **THEN** nothing is downloaded and no avatar line is shown
+
+#### Scenario: Terminal frame
+- **WHEN** the space buffer is shown in a terminal frame
+- **THEN** no avatar is downloaded and no avatar line is shown
+
+#### Scenario: Download fails
+- **WHEN** downloading the avatar returns an error
+- **THEN** no avatar line is shown and the rest of the buffer is unchanged
+
+#### Scenario: Reload
+- **WHEN** the user presses `g` in a space buffer that shows an avatar
+- **THEN** after the reload the buffer shows exactly one avatar

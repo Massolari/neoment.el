@@ -131,7 +131,7 @@ The body SHALL be `formatted_content` converted to markdown, or else `content`, 
 - **THEN** the margin shows Bob's time and name and the text area shows `[Redacted]`, all in the comment face
 
 ### Requirement: Attachment bubbles
-An attachment SHALL render as a bordered bubble on the first body line, one of: `󰋩  Image[: f]`, `󰈙  File[: f] │ <size>`, `  Audio[: f] │ <dur> │ <size>`, `  Video[: f] │ <dur> │ <size>`, `󰍎  Location`. A caption (body) different from the filename goes on the next line. Size is `%.2f` + B/KB/MB/GB/TB (base 1024) or `?.? B`. Duration is `mm:ss`/`hh:mm:ss` or `--:--`.
+An attachment SHALL render as a bordered bubble on the first body line, one of: `󰋩  Image[: f]`, `󰈙  File[: f] │ <size>`, `  Audio[: f] │ <dur> │ <size>`, `  Video[: f] │ <dur> │ <size>`, `󰍎  Location`. An empty `filename` counts as none. A caption (body) different from the filename goes on the next line. Size is `%.2f` + B/KB/MB/GB/TB (base 1024) or `?.? B`. Duration is `mm:ss`/`hh:mm:ss` or `--:--`.
 
 #### Scenario: File size
 - **WHEN** a file attachment is 1536 bytes named `a.pdf`
@@ -148,6 +148,10 @@ An attachment SHALL render as a bordered bubble on the first body line, one of: 
 #### Scenario: No filename at all
 - **WHEN** an image has no filename and its body is `look at this`
 - **THEN** the bubble reads `󰋩  Image` and `look at this` appears on the next line
+
+#### Scenario: Empty filename counts as none
+- **WHEN** an image has `filename` `""` and its body is `cat.png` with mimetype `image/png`
+- **THEN** the bubble reads `󰋩  Image: cat.png` and no caption line is added, matching the attachment name of the edit prefill
 
 ### Requirement: Reaction line
 After the body, a line SHALL show one bubble per reaction key, `<key>` or `<key> <n>` when n > 1, with no spaces between bubbles. Keys the user reacted with SHALL use the active bubble faces.

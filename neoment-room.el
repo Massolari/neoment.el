@@ -202,7 +202,10 @@ the empty string."
 (defun neoment-room--attachment-bubble (attachment body)
   "Return (BUBBLE . CAPTION) for ATTACHMENT with message BODY.
 CAPTION is nil when there is none."
-  (let* ((filename (plist-get attachment :filename))
+  (let* ((filename (let ((name (plist-get attachment :filename)))
+                     ;; An empty filename counts as none, as in
+                     ;; `neoment-room--compose-attachment'.
+                     (and (stringp name) (not (string-empty-p name)) name)))
          (name-part "")
          (caption body))
     (cond

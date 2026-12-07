@@ -16,7 +16,7 @@ Edit mode SHALL prefill the message `content` (non-empty lines) with point at th
 - **THEN** the compose buffer is empty
 
 ### Requirement: Attachment message
-With an attachment, `msgtype` SHALL come from the attachment type when it is `image`, `video`, `audio` or `file` (→ `m.image`, `m.video`, `m.audio`, `m.file`), and otherwise from the mimetype (`image/*` → `m.image`, `video/*` → `m.video`, `audio/*` → `m.audio`, otherwise `m.file`). It includes `filename` (see Attachment filename), `url` (mxc) and `info {mimetype, size}`. `info` SHALL also include `w`, `h`, `duration`, `thumbnail_url` and `thumbnail_info` when the attachment has them, and leave them out otherwise. The typed text is the body (caption). When the caption is blank (empty or only whitespace), `body` SHALL be the attachment's filename (or `attachment` when it has no non-blank filename) and the content SHALL have no `format` or `formatted_body`.
+With an attachment, `msgtype` SHALL come from the attachment type when it is `image`, `video`, `audio` or `file`, else from the mimetype (`image/*`, `video/*`, `audio/*`, else `m.file`). The content has `filename` (see Attachment filename), the mxc `url` and `info {mimetype, size}`, plus `w`, `h`, `duration`, `thumbnail_url` and `thumbnail_info` only when present. The typed text is the caption; when blank, `body` SHALL be the filename (or `attachment`), with no `format` or `formatted_body`.
 
 #### Scenario: PDF upload
 - **WHEN** the attachment mimetype is `application/pdf`
@@ -57,6 +57,29 @@ With an attachment, `msgtype` SHALL come from the attachment type when it is `im
 #### Scenario: Attachment with dimensions and a thumbnail
 - **WHEN** the attachment has width 640, height 480, duration 5000 and a thumbnail `mxc://s/t` of 320x240 `image/jpeg`
 - **THEN** `info` has `w` 640, `h` 480, `duration` 5000, `thumbnail_url` `mxc://s/t` and `thumbnail_info` `{w:320, h:240, mimetype:"image/jpeg"}`
+
+### Requirement: Edit with an attachment
+An edit that carries an attachment SHALL put in `m.new_content` the caption content with the attachment's `msgtype` (as for an attachment message), `filename` (only when present), `url` and `info`: `mimetype` and `size`, plus the optional fields of "Attachment message" when present. The outer content SHALL stay the text fallback of an edit: `msgtype` `m.text`, `body` `"* "`+caption, the top-level `m.mentions` and the `m.replace` relation, without `filename`, `url` or `info`.
+
+#### Scenario: Edit replaces the attachment
+- **WHEN** a message is edited to the caption `new caption` with the attachment `r.pdf` (`mxc://s/f`, `application/pdf`, size 10)
+- **THEN** `m.new_content` has `msgtype` `m.file`, `body` `new caption`, `filename` `r.pdf`, `url` `mxc://s/f` and `info` `{mimetype:"application/pdf", size:10}`
+
+#### Scenario: Outer content is a text fallback
+- **WHEN** a message is edited to the caption `new caption` with an `image/png` attachment
+- **THEN** the outer content has `msgtype` `m.text`, `body` `* new caption`, `m.relates_to` `{rel_type:"m.replace", event_id:<edited id>}`, and no `filename`, `url` or `info`
+
+#### Scenario: Received by neoment
+- **WHEN** neoment receives such an edit of a message it shows
+- **THEN** the message shows the new caption and the new attachment
+
+#### Scenario: Attachment without mimetype or size
+- **WHEN** a message is edited with an attachment that has no type, mimetype or size
+- **THEN** `m.new_content` has `msgtype` `m.file` and `info` with `mimetype` and `size` null, and the content serializes to JSON
+
+#### Scenario: Edit keeps the optional info
+- **WHEN** a message is edited with a video attachment that has width 1280, height 720, duration 5000 and a thumbnail `mxc://s/t`
+- **THEN** `m.new_content.info` has `mimetype`, `size`, `w` 1280, `h` 720, `duration` 5000 and `thumbnail_url` `mxc://s/t`
 
 ## ADDED Requirements
 

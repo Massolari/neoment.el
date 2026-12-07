@@ -40,3 +40,5 @@
 - [Sticker edits stay broken: `e` on an own sticker sends an `m.room.message` `m.replace`, which servers and clients ignore because the event types differ.] → Not changed here. The message struct does not record the event type. Noted for a separate issue.
 - [The filename heuristic may treat a one-word caption like `notes.txt` on a `text/plain` file as the name.] → It matches what the timeline already shows. Sending it back as `filename` keeps the display identical.
 - [Forward now also sends `w`/`h`/`duration`/thumbnail.] → These are values from the original event, validated the same way. Other clients get better layout. Covered by the Forward scenario.
+- [A location whose `geo_uri` does not parse has a nil attachment, so `e` does not refuse it and the edit turns it into a text message.] → Accepted edge case: such a location shows no usable map link anyway.
+- [Image messages cached before this change have no `:size`, so editing or forwarding them sends `"size": null` until the cache is refreshed from the server.] → Harmless: `size` is optional for clients, and null is already sent for attachments without a size.

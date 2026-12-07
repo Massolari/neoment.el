@@ -35,6 +35,7 @@
 (require 'neoment-notify)
 (require 'neoment-markdown)
 (require 'neoment-emoji)
+(require 'neoment-events)
 
 (defvar-local neoment-compose--thread-root-id nil
   "Thread the message goes to, if any.")
@@ -104,7 +105,7 @@ as `w', `h' and `mimetype'."
       (let ((value (plist-get attachment (cdr field))))
         (when value
           (setq info (append info (list (cons (car field) value)))))))
-    (when (and (stringp thumbnail-url) (string-prefix-p "mxc://" thumbnail-url))
+    (when (neoment-events-mxc-p thumbnail-url)
       (let ((thumbnail-info nil))
         (dolist (field '((w . :width) (h . :height) (mimetype . :mimetype)))
           (let ((value (plist-get thumbnail (cdr field))))

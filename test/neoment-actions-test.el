@@ -598,6 +598,50 @@ Return the sent content."
       (should (equal (alist-get 'info json)
                      '((mimetype . "image/png") (size . 10) (w . 640) (h . 480)))))))
 
+;; Review of PR #147: a video keeps w, h and its thumbnail when edited.
+(ert-deftest neoment-actions-edit-video-keeps-info ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event
+     "$v" '((msgtype . "m.video") (body . "clip") (filename . "v.mp4")
+            (url . "mxc://s/v")
+            (info . ((mimetype . "video/mp4") (size . 2048) (duration . 5000)
+                     (w . 1280) (h . 720) (thumbnail_url . "mxc://s/t")
+                     (thumbnail_info . ((w . 320) (h . 180)
+                                        (mimetype . "image/jpeg")))))))
+    (let ((new (alist-get 'm.new_content
+                          (neoment-actions-test-edit-send "$v" "new clip"))))
+      (should (equal (alist-get 'msgtype new) "m.video"))
+      (should (equal (alist-get 'url new) "mxc://s/v"))
+      (should (equal (alist-get 'info new)
+                     '((mimetype . "video/mp4") (size . 2048) (w . 1280) (h . 720)
+                       (duration . 5000) (thumbnail_url . "mxc://s/t")
+                       (thumbnail_info . ((w . 320) (h . 180)
+                                          (mimetype . "image/jpeg")))))))))
+
+;; Review of PR #147: an image keeps its thumbnail when forwarded.
+(ert-deftest neoment-actions-forward-image-thumbnail ()
+  (neoment-actions-test
+    (let ((target (neoment-get-room "!t:s")))
+      (setf (neoment-room-name target) "target")
+      (puthash "@me:s" t (neoment-room-members target)))
+    (neoment-actions-test-own-event
+     "$i" '((msgtype . "m.image") (body . "a view") (url . "mxc://s/a")
+            (info . ((mimetype . "image/png") (size . 10) (w . 640) (h . 480)
+                     (thumbnail_url . "mxc://s/t")
+                     (thumbnail_info . ((w . 64) (h . 48)
+                                        (mimetype . "image/png")))))))
+    (neoment-actions-test-goto-id "$i")
+    (setq neoment-test--requests nil)
+    (cl-letf (((symbol-function 'neoment-room-open) #'ignore)
+              (neoment-room-picker-function
+               (lambda (_items callback _p) (funcall callback "!t:s"))))
+      (neoment-room-forward))
+    (should (equal (alist-get 'info (plist-get (car neoment-test--requests) :json))
+                   '((mimetype . "image/png") (size . 10) (w . 640) (h . 480)
+                     (thumbnail_url . "mxc://s/t")
+                     (thumbnail_info . ((w . 64) (h . 48)
+                                        (mimetype . "image/png"))))))))
+
 (ert-deftest neoment-actions-edit-location ()
   (neoment-actions-test
     (neoment-actions-test-own-event

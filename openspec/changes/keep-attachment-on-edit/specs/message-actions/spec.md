@@ -12,7 +12,7 @@
 - **THEN** `Location messages cannot be edited` is shown and no compose buffer opens
 
 ### Requirement: Forward
-`w` SHALL prompt `Forward to room: ` and send the message's content (markdown, derived from HTML when present) and its attachment (same `mxc_url`, no re-upload) to the chosen room. The forwarded attachment keeps the original attachment type, so its `msgtype` matches the original kind (a sticker is forwarded as `m.image`). Its `filename` is sent only when the original has a non-empty string filename. Its `info` keeps the original's attachment info as described in "Attachment info sent again". It then shows `Message forwarded to <room>` and opens that room.
+`w` SHALL prompt `Forward to room: ` and send the message's content (markdown, from HTML when present) and its attachment (same `mxc_url`, no re-upload) to the chosen room, then show `Message forwarded to <room>` and open that room. The attachment keeps its type, so `msgtype` matches the original kind (a sticker becomes `m.image`). `filename` is sent only when the original has a non-empty string one; `info` follows "Attachment info sent again".
 
 #### Scenario: Forward image
 - **WHEN** an image message is forwarded
@@ -29,6 +29,10 @@
 #### Scenario: Forward image keeps its dimensions
 - **WHEN** the user forwards an image message whose event had `info` `{mimetype:"image/png", size:10, w:640, h:480}`
 - **THEN** the forwarded content's `info` has `w` 640 and `h` 480
+
+#### Scenario: Forward image keeps its thumbnail
+- **WHEN** the user forwards an image message whose event had `info.thumbnail_url` `mxc://s/t` and `thumbnail_info` `{w:64, h:48, mimetype:"image/png"}`
+- **THEN** the forwarded content's `info` has that `thumbnail_url` and `thumbnail_info`
 
 ## ADDED Requirements
 
@@ -69,9 +73,9 @@ When the edited attachment has no `filename` and the message body counts as its 
 ### Requirement: Attachment info sent again
 When an attachment shown in the timeline is sent again, by an edit or a forward, its `info` SHALL keep `mimetype` only when it is a string and `size` only when it is a non-negative integer, else each is null. It SHALL also keep `w` and `h` when positive integers, `duration` when a non-negative integer, and `thumbnail_url` when the thumbnail has an mxc url, with `thumbnail_info` holding its valid `w`, `h` and `mimetype`. Other values SHALL be left out, never signal an error.
 
-#### Scenario: Video keeps duration and thumbnail
-- **WHEN** a video message with `info` `{mimetype:"video/mp4", size:100, duration:5000, thumbnail_url:"mxc://s/t", thumbnail_info:{w:320, h:240, mimetype:"image/jpeg"}}` is edited or forwarded
-- **THEN** the sent `info` has `duration` 5000, `thumbnail_url` `mxc://s/t` and `thumbnail_info` `{w:320, h:240, mimetype:"image/jpeg"}`
+#### Scenario: Video keeps its size, duration and thumbnail
+- **WHEN** a video message with `info` `{mimetype:"video/mp4", size:100, duration:5000, w:1280, h:720, thumbnail_url:"mxc://s/t", thumbnail_info:{w:320, h:240, mimetype:"image/jpeg"}}` is edited or forwarded
+- **THEN** the sent `info` has `w` 1280, `h` 720, `duration` 5000, `thumbnail_url` `mxc://s/t` and `thumbnail_info` `{w:320, h:240, mimetype:"image/jpeg"}`
 
 #### Scenario: Saved attachment with malformed extra info
 - **WHEN** a message whose saved image attachment has width `"640"` and duration `-1` is edited or forwarded

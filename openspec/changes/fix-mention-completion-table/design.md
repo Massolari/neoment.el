@@ -7,7 +7,7 @@ See proposal.md (Why) for the bug. Today `neoment-compose-mention-capf` matches 
 On `origin/main`, #136 fixed emoji completion the same way this change proposes. The region is the name after `:`, extended over name characters after point. The table is a plain prefix table (`complete-with-action action names string pred`). The `neoment-emoji` category defaults to `substring` in `completion-category-defaults`. An affixation function shows `:name:` with the emoji, and an exit function replaces the text with the emoji. `neoment-compose-mode` sets `completion-ignore-case`. This branch is behind `origin/main`, so it must merge it before implementation.
 
 I prototyped the approach with `emacs -Q --batch` (Emacs 32), using members `@jane:s` "Jane Smith", `@john:s` "John Smith" and `@bob:s` (no name):
-- With the new style: `hi @smith` stays, `hi @ja` becomes `hi @jane:s`, `hi @j` stays, `hi @bo` becomes `hi @bob:s`, and querying the table again with `jo` returns only John.
+- With the new style: `hi @smith` stays, `hi @ja` becomes `hi @jane:s`, `hi @j` stays, `hi @bo` becomes `hi @bob:s`, and querying the table again with `jo` returns only John. `hi @smith` staying did not prove that the members were listed: with `:exclusive 'no`, `completion-at-point` had skipped the mention capf (see Display) and the text stayed because nothing completed it.
 - With `basic` forced through `completion-category-overrides`: the same results.
 - With `substring`, `partial-completion` or `flex` forced: `hi @j` becomes `hi @j Smith`. Their merge inserts the common part of the display names, space included (see Risks).
 
@@ -49,7 +49,14 @@ Plain `substring` was not used as the default because its try-completion merges 
 On status `finished`, `exact` or `sole`, when `@` plus the candidate text sits just before point (`looking-back` bounded by the line start), the exit function replaces it with `@` plus the id part of the candidate, without text properties. The id is computed before the `looking-back`, so `split-string` or `string-match` cannot change the match data that `replace-match` uses (the prototype hit this). Through the `:exit-function`, the default UI, `completion-in-region` and corfu all run the same path.
 
 ### Display
-`:affixation-function` gives each candidate the prefix `@` and an empty suffix, so the list shows `@jane:s Jane Smith`. The name already sits in the candidate in the annotation face, so `:annotation-function` is dropped. `:exclusive 'no` stays, so the emoji capf and others still run when nothing matches.
+`:affixation-function` gives each candidate the prefix `@` and an empty suffix, so the list shows `@jane:s Jane Smith`. The name already sits in the candidate in the annotation face, so `:annotation-function` is dropped.
+
+### Exclusive only when a member matches
+The capf computes the style matches up front (`completion-all-completions` on the region text, the table and the point offset). It returns `:exclusive t` when any member matches, and `:exclusive 'no` when none match, so the emoji capf and others (such as ispell) still run when nothing matches.
+
+A plain `:exclusive 'no` does not work. `completion--capf-wrapper` skips a non-exclusive function when `try-completion` on its table finds nothing for the text. The table is a prefix table on ids, so `smith` has no prefix match, and `@smith` never listed the members: `completion-at-point` moved on to the next capf (ispell in the test setup) instead.
+- Alternative: keep `:exclusive 'no` and make the table answer `try-completion` with display-name matches. Rejected: it breaks the prefix table (see the candidates decision).
+- Alternative: always `:exclusive t`. Rejected: text after `@` that matches no member (for example an e-mail address) would block every other capf.
 
 ## Risks / Trade-offs
 

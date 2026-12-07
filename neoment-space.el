@@ -30,6 +30,8 @@
 (require 'neoment-faces)
 (require 'neoment-client)
 (require 'neoment-http)
+(require 'neoment-events)
+(require 'neoment-media)
 (require 'neoment-notify)
 (require 'neoment-rooms)
 
@@ -38,6 +40,15 @@
 
 (defvar-local neoment-space--hierarchy nil
   "The rooms of the last fetched hierarchy.")
+
+(defvar-local neoment-space--avatar nil
+  "Avatar URL of the space chosen by the latest render, or nil.")
+
+(defvar-local neoment-space--avatar-file nil
+  "Local file of the avatar image last shown in the buffer.")
+
+(defvar-local neoment-space--avatar-zoomed nil
+  "Non-nil when the avatar is shown at window size.")
 
 ;;;; Rendering
 
@@ -107,6 +118,64 @@ Each line carries the `neoment-space-item' property."
          (mapconcat #'identity tree "\n")
        (concat (or (car tree) "") (if tree "\n" "") "  No rooms in this space")))))
 
+;;;; Avatar
+
+(defun neoment-space--avatar-url (space-id rooms)
+  "Return the avatar URL of SPACE-ID from the hierarchy ROOMS, or nil.
+The root entry's non-empty `avatar_url' wins; otherwise the avatar of
+the locally known space room is used."
+  (let* ((root (or (seq-find (lambda (r) (equal (alist-get 'room_id r) space-id)) rooms)
+                   (car rooms)))
+         (url (alist-get 'avatar_url root))
+         (space (neoment-has-room space-id)))
+    (cond ((and (stringp url) (not (string-empty-p url))) url)
+          (space (neoment-room-avatar-url space)))))
+
+(defun neoment-space--avatar-shown-p ()
+  "Return the position of the avatar shown in the buffer, or nil."
+  (text-property-any (point-min) (point-max) 'neoment-space-avatar t))
+
+(defun neoment-space--show-avatar (mxc file)
+  "Show the avatar FILE of MXC on the line after the space name.
+Do nothing when MXC is no longer the avatar of the buffer, when an
+avatar is already shown, or when FILE cannot be made into an image."
+  (when (and (equal mxc neoment-space--avatar)
+             (not (neoment-space--avatar-shown-p)))
+    (let* ((window (get-buffer-window (current-buffer)))
+           (zoomed (and window neoment-space--avatar-zoomed))
+           (image (ignore-errors
+                    (create-image file nil nil
+                                  :max-width (if zoomed
+                                                 (window-body-width window t)
+                                               (* 16 (frame-char-width)))
+                                  :max-height (if zoomed
+                                                  (window-body-height window t)
+                                                (* 8 (frame-char-height)))))))
+      (when image
+        (setq neoment-space--avatar-file file)
+        (let ((inhibit-read-only t))
+          (save-excursion
+            (goto-char (point-min))
+            (forward-line 1)
+            ;; Before markers, so a point at the start of the line
+            ;; stays on the line it was on.
+            (insert-before-markers
+             (propertize " " 'display image 'neoment-space-avatar t) "\n")))))))
+
+(defun neoment-space--fetch-avatar (buffer)
+  "Download the avatar of the space in BUFFER and show it.
+Only `mxc://' avatars are downloaded, and only when BUFFER is shown in
+a window of a graphical frame."
+  (let ((mxc (buffer-local-value 'neoment-space--avatar buffer))
+        (window (get-buffer-window buffer)))
+    (when (and window (display-graphic-p (window-frame window))
+               (neoment-events-mxc-p mxc))
+      (neoment-media-image-file
+       mxc (lambda (result)
+             (when (and (plist-get result :ok) (buffer-live-p buffer))
+               (with-current-buffer buffer
+                 (neoment-space--show-avatar mxc (plist-get result :ok)))))))))
+
 ;;;; Buffer
 
 (defvar-keymap neoment-space-mode-map
@@ -115,6 +184,8 @@ Each line carries the `neoment-space-item' property."
   "RET" #'neoment-space-enter
   "q" #'neoment-space-quit
   "g" #'revert-buffer
+  "o" #'neoment-space-open-avatar
+  "z" #'neoment-space-toggle-avatar-zoom
   "f" #'neoment-pick-room
   "F" #'neoment-pick-open-room
   "l" #'neoment-toggle-rooms-list
@@ -129,8 +200,10 @@ Each line carries the `neoment-space-item' property."
   (hl-line-mode 1))
 
 (defun neoment-space--insert (text)
-  "Replace the buffer text with TEXT, keeping the line of point."
-  (let ((line (line-number-at-pos))
+  "Replace the buffer text with TEXT, keeping the line of point.
+An avatar line before point is not counted, since TEXT has none."
+  (let ((line (- (line-number-at-pos)
+                 (if (text-property-any (point-min) (point) 'neoment-space-avatar t) 1 0)))
         (inhibit-read-only t)
         (neoment--bubble-edges (neoment-faces-bubble-edges)))
     (erase-buffer)
@@ -156,7 +229,10 @@ Each line carries the `neoment-space-item' property."
              (setq neoment-space--hierarchy (alist-get 'rooms (plist-get result :ok)))
              (let ((neoment--bubble-edges (neoment-faces-bubble-edges)))
                (neoment-space--insert
-                (neoment-space-render space-id neoment-space--hierarchy))))))))))
+                (neoment-space-render space-id neoment-space--hierarchy)))
+             (setq neoment-space--avatar
+                   (neoment-space--avatar-url space-id neoment-space--hierarchy))
+             (neoment-space--fetch-avatar buffer))))))))
 
 (defun neoment-space-buffer-name (space-id)
   "Return the buffer name of SPACE-ID."
@@ -201,6 +277,37 @@ Each line carries the `neoment-space-item' property."
          ((or (plist-get item :is-space) (neoment-room-is-space id))
           (neoment-space-open id))
          (t (neoment-rooms-open-room id)))))))
+
+(defun neoment-space-open-avatar ()
+  "Open the space avatar with the attachment handler."
+  (interactive)
+  (let ((avatar neoment-space--avatar))
+    (if (not (neoment-events-mxc-p avatar))
+        (neoment-notify--message "No avatar image to open")
+      (let ((name (concat (neoment-media-sanitize (neoment-room-display-name neoment-space--id))
+                          ".png")))
+        (neoment-media-download
+         avatar name
+         (lambda (result)
+           (if (plist-get result :error)
+               (neoment-notify--error
+                (concat "Error fetching attachment: "
+                        (neoment-http-error-message (plist-get result :error))))
+             (funcall neoment-on-open-attachment-function (plist-get result :ok)
+                      (list :type 'image :mimetype "image/png"
+                            :url (neoment-events-mxc-to-url avatar) :mxc-url avatar
+                            :filename name :origin 'avatar)))))))))
+
+(defun neoment-space-toggle-avatar-zoom ()
+  "Toggle the space avatar between 16x8 and the window size."
+  (interactive)
+  (let ((pos (neoment-space--avatar-shown-p)))
+    (if (not pos)
+        (neoment-notify--message "No avatar image to zoom")
+      (setq neoment-space--avatar-zoomed (not neoment-space--avatar-zoomed))
+      (let ((inhibit-read-only t))
+        (delete-region pos (min (point-max) (+ pos 2))))
+      (neoment-space--show-avatar neoment-space--avatar neoment-space--avatar-file))))
 
 (defun neoment-space-quit ()
   "Kill the space buffer."

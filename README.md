@@ -173,12 +173,15 @@ Candidates are every member except you whose id or display name in the room cont
 text, ignoring case, shown as `@jane:s Jane Smith` (the name is dimmed and left out when unknown).
 A single match is completed; with several, the typed text is kept (or extended to the common
 start of their ids when they all start with it) and the list narrows as you type. Choosing a
-candidate replaces the typed text with the bare user id (`@jane:s`). The completion function is
+candidate replaces the typed text with the user id (`@jane:s`). The completion function is
 `neoment-compose-mention-capf`; its completion category is named neoment-user and uses the
-`neoment-mention` style by default, which matches anywhere in the candidate but never inserts a
-common part of several names. `completion-category-overrides` can give it another style:
-orderless works, but `substring`, `flex` and `partial-completion` can insert the common part of
-the names (`@j` becomes `@j Smith`).
+neoment-mention style by default, which matches anywhere in the candidate but never inserts a
+common part of several names. Because neoment adds this default to `completion-category-defaults`,
+it applies even when `completion-styles` is set to orderless; to use orderless here, add an entry
+for neoment-user to `completion-category-overrides`, as in
+`(add-to-list 'completion-category-overrides '(neoment-user (styles orderless)))`. Orderless
+works there, but `substring`, `flex` and `partial-completion` can insert the common part of the
+names (`@j` becomes `@j Smith`).
 
 Type `:` and at least two characters of an emoji name, starting with a letter or digit (at the
 start of a line or after a space, as in `lol :joy`), then use `completion-at-point` to insert an

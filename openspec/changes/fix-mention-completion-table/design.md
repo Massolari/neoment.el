@@ -28,8 +28,8 @@ I prototyped the approach with `emacs -Q --batch` (Emacs 32), using members `@ja
 ## Decisions
 
 ### Region after `@`, extended over mention characters after point
-The region starts after `@` (`looking-back "@\\([^[:space:]@]*\\)"`, group 1) and ends after the `[^[:space:]@]` characters that follow point. With the `@` inside the region, substring-style matching of `@smith` against `jane:s Jane Smith` can never succeed, and orderless reads a leading `@` as its annotation dispatcher. This also matches the emoji capf, which leaves the `:` out of its region.
-- Alternative: keep `@` in the region and put it in the candidates. Rejected for the two reasons above.
+The region starts after `@` (`looking-back "@\\([^[:space:]@]*\\)"`, group 1) and ends after the `[^[:space:]@]` characters that follow point. With the `@` inside the region, substring-style matching of `@smith` against `jane:s Jane Smith` can never succeed. (Orderless 1.x uses `&`, not `@`, as its annotation dispatcher, so the `@` would not change the orderless style, but it would still be a literal that no candidate contains.) This also matches the emoji capf, which leaves the `:` out of its region.
+- Alternative: keep `@` in the region and put it in the candidates. Rejected for the reason above.
 
 ### Candidates are `ID-without-@ [SPACE NAME]`, kept for the whole completion
 `neoment-compose--mention-candidates` returns one string per member of `neoment-room-other-members`. The string is the id without its `@`. When the name differs from the id, a space and the name follow, and the name part has the `completions-annotations` face. A table function (`neoment-compose--mention-table`) is a closure over that list. It answers `metadata` with `(category . neoment-user)` and every other action with `(complete-with-action action candidates string pred)`. That makes it a prefix table, like the emoji table. Prefix semantics run on the id, because the id comes first. Because ids are unique and contain no spaces, the common prefix of two candidates never extends past an id, so `basic` never inserts a space or part of a name.

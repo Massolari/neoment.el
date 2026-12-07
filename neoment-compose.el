@@ -214,12 +214,18 @@ receives the result and the sent content."
   "Return the mention candidates of the room of the compose buffer.
 There is one string per member except the user: the user id without
 its `@', then, when the member's display name in the room differs from
-the id, a space and the name in the `completions-annotations' face."
+the id, a space and the name in the `completions-annotations' face.
+Newlines, other control characters and runs of whitespace in the name
+become single spaces, so that a candidate fits on one line."
   (let ((room (neoment-has-room neoment--room-id)))
     (when room
       (mapcar (pcase-lambda (`(,id . ,name))
-                (let ((bare (string-remove-prefix "@" id)))
-                  (if (or (null name) (equal name id))
+                (let ((bare (string-remove-prefix "@" id))
+                      (name (and name (not (equal name id))
+                                 (string-trim
+                                  (replace-regexp-in-string
+                                   "[[:cntrl:][:blank:]]+" " " name)))))
+                  (if (or (null name) (string-empty-p name))
                       bare
                     (concat bare " "
                             (propertize name 'face 'completions-annotations)))))
@@ -255,9 +261,9 @@ the `substring' style."
 PRED and POINT are those of a completion style.  STRING is matched
 anywhere in the candidates, as by `substring'.  No match returns nil.
 A sole match returns t when it is STRING, and otherwise itself.  With
-several matches that all start with STRING, ignoring case, it returns
-what the `basic' style returns, their common prefix.  Otherwise STRING
-is kept as typed."
+several matches that all start with STRING, ignoring case when
+`completion-ignore-case' is non-nil, it returns what the `basic' style
+returns, their common prefix.  Otherwise STRING is kept as typed."
   (let* ((all (neoment-compose--mention-all-completions string table pred point))
          ;; Drop the base size in the last cdr.
          (matches (take (safe-length all) all)))
@@ -266,7 +272,7 @@ is kept as typed."
      ((null (cdr matches))
       (let ((match (substring-no-properties (car matches))))
         (if (string= match string) t (cons match (length match)))))
-     ((seq-every-p (lambda (match) (string-prefix-p string match t)) matches)
+     ((seq-every-p (lambda (match) (string-prefix-p string match completion-ignore-case)) matches)
       (completion-basic-try-completion string table pred point))
      (t (cons string point)))))
 

@@ -182,6 +182,42 @@ MEMBERS is a list of (ID . NAME), where a nil NAME means no known name."
     (should (equal (completion-try-completion "ja" (neoment-compose--mention-table) nil 2)
                    '("jane:s Jane Smith" . 17)))))
 
+(ert-deftest neoment-compose-mention-style-respects-case ()
+  "Without `completion-ignore-case', the common prefix is matched with case."
+  (neoment-compose-test-mentions
+      '(("@jane:s" . "Jane Smith") ("@janet:s" . "Janet Doe"))
+    (setq-local completion-ignore-case nil)
+    (let ((table (neoment-compose--mention-table)))
+      ;; Both names contain `Jan' but no id starts with it: the text stays.
+      (should (equal (neoment-compose-test-mention-all "Jan")
+                     '("jane:s Jane Smith" "janet:s Janet Doe")))
+      (should (equal (completion-try-completion "Jan" table nil 3) '("Jan" . 3)))
+      (should (equal (completion-try-completion "jan" table nil 3) '("jane" . 4))))))
+
+(ert-deftest neoment-compose-mention-name-flattened ()
+  "Control characters and whitespace runs in a name become single spaces."
+  (neoment-compose-test-mentions
+      '(("@x:s" . "Evil\nName") ("@y:s" . " Tab\t\t Bell\a ") ("@z:s" . "\n"))
+    (should (equal (mapcar #'substring-no-properties (neoment-compose--mention-candidates))
+                   '("x:s Evil Name" "y:s Tab Bell" "z:s")))
+    (insert "hi @evil")
+    (neoment-compose-test-mention-choose "x:s Evil Name")
+    (should (equal (buffer-string) "hi @x:s"))))
+
+(ert-deftest neoment-compose-mention-exit-no-op ()
+  "The exit function leaves the buffer alone when `@candidate' is not before point."
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (insert "hi @jane")
+    (let ((exit (plist-get (nthcdr 3 (neoment-compose-mention-capf)) :exit-function)))
+      (insert " other")
+      (funcall exit "jane:s Jane Smith" 'finished)
+      (should (equal (buffer-string) "hi @jane other"))
+      ;; Not a finished status.
+      (erase-buffer)
+      (insert "hi @jane:s Jane Smith")
+      (funcall exit "jane:s Jane Smith" 'unknown)
+      (should (equal (buffer-string) "hi @jane:s Jane Smith")))))
+
 (ert-deftest neoment-compose-mention-not-exclusive-without-match ()
   "Other completion functions run when no member matches."
   (neoment-compose-test-mentions neoment-compose-test-smiths

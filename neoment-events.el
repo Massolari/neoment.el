@@ -532,7 +532,7 @@ other value, or an `info' that is not an object, gives nil."
                              :url url
                              :filename (alist-get 'filename content))))
       (pcase type
-        ('image (append attachment (list :height height :width width)))
+        ('image (append attachment (list :size size :height height :width width)))
         ('file (append attachment (list :size size)))
         ('audio (append attachment (list :size size :duration duration)))
         ('video (append attachment

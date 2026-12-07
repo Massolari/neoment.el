@@ -1485,11 +1485,18 @@ Otherwise show an error and return nil."
       (cond
        ((not (equal (neoment-message-sender message) (neoment-user-id)))
         (neoment-notify--error "You can only edit your own messages"))
+       ;; Compose cannot send a `geo_uri', so an edit would turn the
+       ;; location into text.
+       ((eq (plist-get (neoment-message-attachment message) :type) 'location)
+        (neoment-notify--error "Location messages cannot be edited"))
        ((neoment-room--ensure-can-post neoment--room-id)
         (require 'neoment-compose)
         (neoment-compose-open neoment--room-id
                               :thread-root-id neoment--thread-root-id
-                              :relation (list :type 'replace :message message)))))))
+                              :relation (list :type 'replace :message message)
+                              :attachment (neoment-room--compose-attachment
+                                           (neoment-message-attachment message)
+                                           (neoment-message-content message))))))))
 
 (defun neoment-room-open-thread-buffer (room-id root-id)
   "Show the thread ROOT-ID of ROOM-ID in a window to the right."
@@ -1646,6 +1653,51 @@ With a mouse EVENT, act on the bubble that was clicked."
 
 (declare-function neoment-compose-send "neoment-compose")
 
+(defun neoment-room--compose-attachment (attachment &optional body)
+  "Return the compose attachment plist for the timeline ATTACHMENT, or nil.
+ATTACHMENT is a message attachment as built by `neoment-events'.  It
+gives nil unless its :mxc-url is an mxc URL, so a location has none.
+The result has :type, :url set to that mxc URL, and :filename,
+:mimetype, :size, :width, :height, :duration and :thumbnail, each kept
+only when valid: a string filename or mimetype, a non-negative integer
+size or duration, a positive integer width or height, and a thumbnail
+only with an mxc :mxc-url, keeping its valid :width, :height and
+:mimetype.  Saved messages may hold values from before attachment info
+was validated, so other values are dropped.  When the filename is not
+a non-empty string and BODY looks like a file name for the mimetype
+\(see `neoment-room-filename-p'), BODY is the filename."
+  (let ((mxc (plist-get attachment :mxc-url)))
+    (when (neoment-events-mxc-p mxc)
+      (let* ((valid (lambda (pred key)
+                      (let ((value (plist-get attachment key)))
+                        (and (funcall pred value) value))))
+             (positive (lambda (n) (and (integerp n) (> n 0))))
+             (filename (funcall valid #'stringp :filename))
+             (mimetype (funcall valid #'stringp :mimetype))
+             (thumbnail (plist-get attachment :thumbnail))
+             (thumbnail-mxc (and (listp thumbnail)
+                                 (plist-get thumbnail :mxc-url))))
+        (when (and (or (null filename) (string-empty-p filename))
+                   (neoment-room-filename-p mimetype body))
+          (setq filename body))
+        (list :type (plist-get attachment :type)
+              :url mxc
+              :filename filename
+              :mimetype mimetype
+              :size (funcall valid #'natnump :size)
+              :width (funcall valid positive :width)
+              :height (funcall valid positive :height)
+              :duration (funcall valid #'natnump :duration)
+              :thumbnail
+              (and (neoment-events-mxc-p thumbnail-mxc)
+                   (let ((w (plist-get thumbnail :width))
+                         (h (plist-get thumbnail :height))
+                         (m (plist-get thumbnail :mimetype)))
+                     (list :mxc-url thumbnail-mxc
+                           :width (and (funcall positive w) w)
+                           :height (and (funcall positive h) h)
+                           :mimetype (and (stringp m) m)))))))))
+
 (defun neoment-room-forward ()
   "Forward the message under the cursor to another room."
   (interactive)
@@ -1659,24 +1711,13 @@ With a mouse EVENT, act on the bubble that was clicked."
                            (neoment-rooms--member-rooms)))
        "Forward to room: "
        (lambda (target)
-         (let* ((attachment (neoment-message-attachment message))
-                (mxc (plist-get attachment :mxc-url)))
-           (neoment-compose-send
-            target (neoment-room--body-text message)
-            :attachment (and (neoment-events-mxc-p mxc)
-                             (list :type (plist-get attachment :type)
-                                   :url mxc
-                                   ;; Saved messages may hold values from
-                                   ;; before attachment info was validated.
-                                   :filename (let ((f (plist-get attachment :filename)))
-                                               (and (stringp f) f))
-                                   :mimetype (let ((m (plist-get attachment :mimetype)))
-                                               (and (stringp m) m))
-                                   :size (let ((n (plist-get attachment :size)))
-                                           (and (natnump n) n)))))
-           (neoment-notify--message
-            (format "Message forwarded to %s" (neoment-room-display-name target)))
-           (neoment-room-open target)))))))
+         (neoment-compose-send
+          target (neoment-room--body-text message)
+          :attachment (neoment-room--compose-attachment
+                       (neoment-message-attachment message)))
+         (neoment-notify--message
+          (format "Message forwarded to %s" (neoment-room-display-name target)))
+         (neoment-room-open target))))))
 
 (defun neoment-room-show-event ()
   "Show the raw event of the message under the cursor."

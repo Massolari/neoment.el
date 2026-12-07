@@ -44,7 +44,9 @@
 
 (defvar-local neoment-compose--attachment nil
   "Attachment plist (:filename :url :mimetype :size :type), or nil.
-:type and :filename are optional, see `neoment-compose-message-content'.")
+:type and :filename are optional, as are :width, :height, :duration and
+:thumbnail, a plist (:mxc-url :width :height :mimetype); see
+`neoment-compose-message-content'.")
 
 (defvar-local neoment-compose--room-window nil
   "The window of the room the compose buffer belongs to.")
@@ -86,6 +88,35 @@ Mentions of users with a known display name in ROOM-ID become links."
                          user (neoment-markdown--escape name))))))
           (nreverse mentions))))
 
+(defun neoment-compose--attachment-info (attachment)
+  "Return the `info' object of ATTACHMENT, a plist.
+`mimetype' and `size' are always present, null when missing.  `w',
+`h' and `duration' come from :width, :height and :duration, and are
+present only when non-nil.  `thumbnail_url' and `thumbnail_info' are
+present only when :thumbnail has an mxc :mxc-url; `thumbnail_info'
+holds only the non-nil :width, :height and :mimetype of the thumbnail,
+as `w', `h' and `mimetype'."
+  (let* ((thumbnail (plist-get attachment :thumbnail))
+         (thumbnail-url (plist-get thumbnail :mxc-url))
+         (info `((mimetype . ,(or (plist-get attachment :mimetype) :null))
+                 (size . ,(or (plist-get attachment :size) :null)))))
+    (dolist (field '((w . :width) (h . :height) (duration . :duration)))
+      (let ((value (plist-get attachment (cdr field))))
+        (when value
+          (setq info (append info (list (cons (car field) value)))))))
+    (when (and (stringp thumbnail-url) (string-prefix-p "mxc://" thumbnail-url))
+      (let ((thumbnail-info nil))
+        (dolist (field '((w . :width) (h . :height) (mimetype . :mimetype)))
+          (let ((value (plist-get thumbnail (cdr field))))
+            (when value
+              (setq thumbnail-info (append thumbnail-info
+                                           (list (cons (car field) value)))))))
+        (setq info (append info `((thumbnail_url . ,thumbnail-url))))
+        ;; An empty alist is nil, which would be written as `{}'.
+        (when thumbnail-info
+          (setq info (append info `((thumbnail_info . ,thumbnail-info)))))))
+    info))
+
 (cl-defun neoment-compose-message-content (body &key room-id reply-to reply-sender
                                                 thread-root-id replace
                                                 replaced-mentions kept-mentions
@@ -106,8 +137,10 @@ REPLACED-MENTIONS, possibly none.  REPLACED-MENTIONS is ignored unless
 it is a list.  With REPLACE, ATTACHMENT goes in `m.new_content' and the
 outer content stays an `m.text' fallback.  ATTACHMENT has :url and
 these optional keys: :mimetype and :size, each sent as null when
-missing; :type, which gives the msgtype as in `neoment-compose-msgtype';
-and :filename, sent only when it is a non-empty string.  A thread
+missing; :width, :height, :duration and :thumbnail, sent in `info' only
+when present (see `neoment-compose--attachment-info'); :type, which
+gives the msgtype as in `neoment-compose-msgtype'; and :filename, sent
+only when it is a non-empty string.  A thread
 message is marked `is_falling_back' only when it is not a real reply.
 With ATTACHMENT and a blank BODY (see `string-blank-p'), the body is
 the attachment's `:filename', or \"attachment\" when that is not a
@@ -157,8 +190,7 @@ for mentions."
           (setq content (append content `((filename . ,filename))))))
       (setq content (append content
                             `((url . ,(plist-get attachment :url))
-                              (info . ((mimetype . ,(or (plist-get attachment :mimetype) :null))
-                                       (size . ,(or (plist-get attachment :size) :null))))))))
+                              (info . ,(neoment-compose--attachment-info attachment))))))
     (if replace
         ;; Receivers ignore `m.relates_to' in `m.new_content', so an edit
         ;; only has the `m.replace' relation.  The top-level `m.mentions'
@@ -371,7 +403,10 @@ THREAD-ROOT-ID, RELATION and ATTACHMENT are as in `neoment-compose-open'."
 (cl-defun neoment-compose-open (room-id &key thread-root-id relation attachment)
   "Open a compose buffer for ROOM-ID below the selected window.
 THREAD-ROOT-ID sends to a thread.  RELATION is a plist (:type reply or
-replace, :message MESSAGE).  ATTACHMENT is an uploaded file plist."
+replace, :message MESSAGE).  ATTACHMENT is an attachment plist, see
+`neoment-compose--attachment'.  An edit is prefilled with the message
+content, unless ATTACHMENT's :filename equals it: the content is then
+the file name, not a caption, and the buffer starts empty."
   (let* ((room-window (selected-window))
          (buffer (generate-new-buffer
                   (neoment-compose-buffer-name room-id thread-root-id relation attachment)))
@@ -384,11 +419,12 @@ replace, :message MESSAGE).  ATTACHMENT is an uploaded file plist."
             neoment-compose--attachment attachment
             neoment-compose--room-window room-window)
       (when editing
-        (insert (string-join (split-string (or (neoment-message-content
-                                                (plist-get relation :message))
-                                               "")
-                                           "\n" t)
-                             "\n"))))
+        (let ((content (neoment-message-content (plist-get relation :message))))
+          (unless (and attachment
+                       (stringp content)
+                       (equal (plist-get attachment :filename) content))
+            (insert (string-join (split-string (or content "") "\n" t)
+                                 "\n"))))))
     (let ((window (display-buffer buffer '((display-buffer-below-selected)
                                            (window-height . 10)))))
       (when window

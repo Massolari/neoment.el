@@ -336,6 +336,140 @@ stubbed `neoment-media-image-file' passes to its callback.  In BODY,
     (should (neoment-test-message-p "No avatar image to zoom")))
   (should (eq (keymap-lookup neoment-space-mode-map "z") 'neoment-space-toggle-avatar-zoom)))
 
+;;;; Space avatar: late callbacks, point and fallbacks
+
+(defmacro neoment-space-test-deferred (url &rest body)
+  "Run BODY with the root avatar URL and deferred avatar downloads.
+The frame is graphical.  BODY opens the space buffer itself.  In BODY,
+`rooms' is the hierarchy returned by the next request (it may be set
+to change later reloads), `downloads' holds (MXC . CALLBACK) pairs of
+the pending avatar downloads, newest first, and `images' the
+`create-image' calls."
+  (declare (indent 1))
+  `(neoment-space-test
+     (save-window-excursion
+       (let ((downloads nil) (images nil)
+             (rooms (neoment-space-test--rooms-with-avatar ,url)))
+         (ignore downloads images)
+         (neoment-test-with-http
+             (lambda (args)
+               (if (string-search "/hierarchy" (plist-get args :url))
+                   (list :ok (list (cons 'rooms rooms)))
+                 'pending))
+           (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                     ((symbol-function 'neoment-media-image-file)
+                      (lambda (mxc callback) (push (cons mxc callback) downloads)))
+                     ((symbol-function 'create-image)
+                      (lambda (file &rest args)
+                        (push (cons file args) images)
+                        (list 'image :file file))))
+             ,@body))))))
+
+(defun neoment-space-test--avatar-file ()
+  "Return the file of the avatar image shown in the current buffer."
+  (plist-get (cdr (get-text-property (neoment-space--avatar-pos) 'display)) :file))
+
+(ert-deftest neoment-space-avatar-late-callback-after-kill ()
+  (neoment-space-test-deferred "mxc://s/av"
+    (let ((buffer (neoment-space-open "!sp:s")))
+      (should (equal (mapcar #'car downloads) '("mxc://s/av")))
+      (kill-buffer buffer)
+      ;; The download finishes after the buffer is gone: no error, no image.
+      (funcall (cdar downloads) '(:ok "/tmp/av.png"))
+      (should-not images))))
+
+(ert-deftest neoment-space-avatar-late-callback-after-url-change ()
+  (neoment-space-test-deferred "mxc://s/old"
+    (let ((buffer (neoment-space-open "!sp:s")))
+      (unwind-protect
+          (with-current-buffer buffer
+            (setq rooms (neoment-space-test--rooms-with-avatar "mxc://s/new"))
+            (revert-buffer)
+            (should (equal neoment-space--avatar "mxc://s/new"))
+            (should (equal (mapcar #'car downloads) '("mxc://s/new" "mxc://s/old")))
+            (let ((old (cdr (assoc "mxc://s/old" downloads)))
+                  (new (cdr (assoc "mxc://s/new" downloads))))
+              ;; The download of the old URL is dropped.
+              (funcall old '(:ok "/tmp/old.png"))
+              (should (= (neoment-space-test--avatar-count) 0))
+              (funcall new '(:ok "/tmp/new.png"))
+              (should (= (neoment-space-test--avatar-count) 1))
+              (should (equal (neoment-space-test--avatar-file) "/tmp/new.png"))
+              ;; Even after the new image is shown.
+              (funcall old '(:ok "/tmp/old.png"))
+              (should (= (neoment-space-test--avatar-count) 1))
+              (should (equal (neoment-space-test--avatar-file) "/tmp/new.png"))
+              (should (equal (neoment-space-test--lines) (neoment-space-test-layout rooms)))))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-space-reload-point-on-title ()
+  (neoment-space-test-with-avatar "mxc://s/av" t '(:ok "/tmp/av.png")
+    (goto-char (point-min))
+    (end-of-line)
+    (revert-buffer)
+    (should (= (line-number-at-pos) 1))
+    (should (= (neoment-space-test--avatar-count) 1))))
+
+(ert-deftest neoment-space-reload-point-on-avatar-line ()
+  (neoment-space-test-with-avatar "mxc://s/av" t '(:ok "/tmp/av.png")
+    (dolist (move (list #'ignore #'end-of-line))
+      (goto-char (neoment-space--avatar-pos))
+      (funcall move)
+      (revert-buffer)
+      ;; Point stays next to the avatar: the empty line right below it,
+      ;; never the title.
+      (should (= (neoment-space-test--avatar-count) 1))
+      (should (= (line-number-at-pos) 3))
+      (should (= (line-beginning-position) (1+ (1+ (neoment-space--avatar-pos)))))
+      (should (looking-at-p "$")))))
+
+(ert-deftest neoment-space-toggle-avatar-zoom-keeps-point ()
+  (neoment-space-test-with-avatar "mxc://s/av" t '(:ok "/tmp/av.png")
+    (goto-char (neoment-space--avatar-pos))
+    (end-of-line)
+    (let ((pos (point)))
+      (neoment-space-toggle-avatar-zoom)
+      (should neoment-space--avatar-zoomed)
+      (should (= (point) pos))
+      (should (= (neoment-space-test--avatar-count) 1)))))
+
+(ert-deftest neoment-space-toggle-avatar-zoom-image-fails ()
+  (neoment-space-test-with-avatar "mxc://s/av" t '(:ok "/tmp/av.png")
+    (let ((display (get-text-property (neoment-space--avatar-pos) 'display))
+          (lines (neoment-space-test--lines)))
+      (cl-letf (((symbol-function 'create-image) (lambda (&rest _) (error "File gone"))))
+        (neoment-space-toggle-avatar-zoom))
+      (should (neoment-test-message-p "Cannot zoom the avatar image"))
+      (should-not neoment-space--avatar-zoomed)
+      (should (= (neoment-space-test--avatar-count) 1))
+      (should (equal (get-text-property (neoment-space--avatar-pos) 'display) display))
+      (should (equal (neoment-space-test--lines) lines)))))
+
+(ert-deftest neoment-space-reload-local-avatar-fallback ()
+  (neoment-space-test-deferred nil
+    (setf (neoment-room-avatar-url (neoment-get-room "!sp:s")) "mxc://s/local")
+    (let ((buffer (neoment-space-open "!sp:s")))
+      (unwind-protect
+          (with-current-buffer buffer
+            (should (equal (mapcar #'car downloads) '("mxc://s/local")))
+            (funcall (cdar downloads) '(:ok "/tmp/local.png"))
+            (should (= (neoment-space-test--avatar-count) 1))
+            (should (equal (neoment-space-test--avatar-file) "/tmp/local.png")))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-space-avatar-non-mxc-root-falls-back-to-local ()
+  (neoment-space-test-deferred "https://evil/x.png"
+    (setf (neoment-room-avatar-url (neoment-get-room "!sp:s")) "mxc://s/local")
+    (should (equal (neoment-space--avatar-url "!sp:s" rooms) "mxc://s/local"))
+    (let ((buffer (neoment-space-open "!sp:s")))
+      (unwind-protect
+          (with-current-buffer buffer
+            (should (equal neoment-space--avatar "mxc://s/local"))
+            (should (equal (mapcar #'car downloads) '("mxc://s/local")))
+            (funcall (cdar downloads) '(:ok "/tmp/local.png"))
+            (should (= (neoment-space-test--avatar-count) 1)))
+        (kill-buffer buffer)))))
+
 ;;;; 9.3 Room info
 
 (ert-deftest neoment-room-info-layout ()

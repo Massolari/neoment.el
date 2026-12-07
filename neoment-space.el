@@ -122,35 +122,45 @@ Each line carries the `neoment-space-item' property."
 
 (defun neoment-space--avatar-url (space-id rooms)
   "Return the avatar URL of SPACE-ID from the hierarchy ROOMS, or nil.
-The root entry's non-empty `avatar_url' wins; otherwise the avatar of
-the locally known space room is used."
+The first `mxc://' URL among the root entry's `avatar_url' and the
+avatar of the locally known space room is used, so a root URL that is
+not `mxc://' does not hide a valid local one."
   (let* ((root (or (seq-find (lambda (r) (equal (alist-get 'room_id r) space-id)) rooms)
                    (car rooms)))
-         (url (alist-get 'avatar_url root))
          (space (neoment-has-room space-id)))
-    (cond ((and (stringp url) (not (string-empty-p url))) url)
-          (space (neoment-room-avatar-url space)))))
+    (seq-find #'neoment-events-mxc-p
+              (list (alist-get 'avatar_url root)
+                    (and space (neoment-room-avatar-url space))))))
 
-(defun neoment-space--avatar-shown-p ()
-  "Return the position of the avatar shown in the buffer, or nil."
+(defun neoment-space--avatar-pos ()
+  "Return the position of the avatar shown in the buffer, or nil.
+The avatar line is two characters, an image-displaying space and a
+newline; only the first one carries the `neoment-space-avatar'
+property, so the result is the start of the avatar line."
   (text-property-any (point-min) (point-max) 'neoment-space-avatar t))
+
+(defun neoment-space--avatar-image (file zoomed)
+  "Return the image of FILE at the 16x8 size, or at window size if ZOOMED.
+The window size is used only when the buffer is shown in a window.
+Return nil when FILE cannot be made into an image."
+  (let* ((window (get-buffer-window (current-buffer)))
+         (zoomed (and window zoomed)))
+    (ignore-errors
+      (create-image file nil nil
+                    :max-width (if zoomed
+                                   (window-body-width window t)
+                                 (* 16 (frame-char-width)))
+                    :max-height (if zoomed
+                                    (window-body-height window t)
+                                  (* 8 (frame-char-height)))))))
 
 (defun neoment-space--show-avatar (mxc file)
   "Show the avatar FILE of MXC on the line after the space name.
 Do nothing when MXC is no longer the avatar of the buffer, when an
 avatar is already shown, or when FILE cannot be made into an image."
   (when (and (equal mxc neoment-space--avatar)
-             (not (neoment-space--avatar-shown-p)))
-    (let* ((window (get-buffer-window (current-buffer)))
-           (zoomed (and window neoment-space--avatar-zoomed))
-           (image (ignore-errors
-                    (create-image file nil nil
-                                  :max-width (if zoomed
-                                                 (window-body-width window t)
-                                               (* 16 (frame-char-width)))
-                                  :max-height (if zoomed
-                                                  (window-body-height window t)
-                                                (* 8 (frame-char-height)))))))
+             (not (neoment-space--avatar-pos)))
+    (let ((image (neoment-space--avatar-image file neoment-space--avatar-zoomed)))
       (when image
         (setq neoment-space--avatar-file file)
         (let ((inhibit-read-only t))
@@ -201,9 +211,11 @@ a window of a graphical frame."
 
 (defun neoment-space--insert (text)
   "Replace the buffer text with TEXT, keeping the line of point.
-An avatar line before point is not counted, since TEXT has none."
-  (let ((line (- (line-number-at-pos)
-                 (if (text-property-any (point-min) (point) 'neoment-space-avatar t) 1 0)))
+An avatar line above the line of point is not counted, since TEXT
+has none."
+  (let* ((avatar-pos (neoment-space--avatar-pos))
+         (line (- (line-number-at-pos)
+                  (if (and avatar-pos (< avatar-pos (line-beginning-position))) 1 0)))
         (inhibit-read-only t)
         (neoment--bubble-edges (neoment-faces-bubble-edges)))
     (erase-buffer)
@@ -301,13 +313,17 @@ An avatar line before point is not counted, since TEXT has none."
 (defun neoment-space-toggle-avatar-zoom ()
   "Toggle the space avatar between 16x8 and the window size."
   (interactive)
-  (let ((pos (neoment-space--avatar-shown-p)))
+  (let ((pos (neoment-space--avatar-pos)))
     (if (not pos)
         (neoment-notify--message "No avatar image to zoom")
-      (setq neoment-space--avatar-zoomed (not neoment-space--avatar-zoomed))
-      (let ((inhibit-read-only t))
-        (delete-region pos (min (point-max) (+ pos 2))))
-      (neoment-space--show-avatar neoment-space--avatar neoment-space--avatar-file))))
+      (let* ((zoomed (not neoment-space--avatar-zoomed))
+             (image (neoment-space--avatar-image neoment-space--avatar-file zoomed)))
+        (if (not image)
+            (neoment-notify--message "Cannot zoom the avatar image")
+          (setq neoment-space--avatar-zoomed zoomed)
+          ;; Swap the image in place, so point does not move.
+          (let ((inhibit-read-only t))
+            (put-text-property pos (1+ pos) 'display image)))))))
 
 (defun neoment-space-quit ()
   "Kill the space buffer."

@@ -13,8 +13,8 @@
 - Handle late download callbacks safely, including those that arrive after another reload.
 
 **Non-Goals:**
-- Sharing an avatar helper with `neoment-room-info.el`. The overlap is a few lines, and the two buffers place and resize the image differently (room info has zoom).
-- Avatars for child rooms, and open/zoom commands.
+- Sharing an avatar helper with `neoment-room-info.el`. With open and zoom, about 20 lines overlap, but the zoom implementations differ: here the image is swapped in place, while room info re-renders the whole buffer. A shared helper would need branches for both, so the duplication is the cheaper option.
+- Avatars for child rooms.
 
 ## Decisions
 
@@ -27,6 +27,10 @@
 4. **Gate on a graphical window, as room info does.** The download starts only when `(get-buffer-window buffer)` exists and `display-graphic-p` holds for its frame. `create-image` is wrapped in `ignore-errors`, so an unsupported format shows nothing.
 
 5. **Keep point on the same line across reloads.** `neoment-space--insert` restores point by line number. When the old text has an avatar line before point, that line number is one higher than the item's line in the new text, which has no image yet. Without a fix, each reload would move point one item down. So `neoment-space--insert` subtracts 1 from the saved line when text with `neoment-space-avatar` comes before point. The later image insertion runs inside `save-excursion` with `inhibit-read-only`, and because it happens before point, point moves with the text and stays on the same item.
+
+6. **Open mirrors room info.** `neoment-space-open-avatar` (`o`) follows `neoment-room-info-open-avatar`. It reads the URL from `neoment-space--avatar`, which is set on every render, including in terminal frames, so `o` works without a graphical frame. It downloads with `neoment-media-download` to `<sanitized space name>.png` and calls `neoment-on-open-attachment-function` with `:type 'image :origin 'avatar`. A download error shows `Error fetching attachment: <e>`.
+
+7. **Zoom swaps the image in place.** The buffer-local `neoment-space--avatar-zoomed` selects the size: 16×8 characters, or the window body width and height. `neoment-space--show-avatar` keeps the file path in `neoment-space--avatar-file` and reads the zoom flag. `neoment-space-toggle-avatar-zoom` (`z`) flips the flag, deletes the text that has `neoment-space-avatar`, and calls `neoment-space--show-avatar` again with the cached file. It does not fetch `/hierarchy` again. When no avatar is shown, it reports `No avatar image to zoom`. The flag is not reset on reload, so `g` keeps the current zoom. *Alternative:* re-render through `neoment-space-reload`, as room info does. Rejected because it costs a network round trip and the screen would briefly show no image.
 
 ## Risks / Trade-offs
 

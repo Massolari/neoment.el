@@ -16,7 +16,7 @@ The buffer SHALL show, in order: the space name (title face), the space avatar l
 ## ADDED Requirements
 
 ### Requirement: Space avatar
-In a graphical frame, the space buffer SHALL show the space's avatar on its own line right after the space name, at most 16 columns wide and 8 lines tall. The avatar is the `avatar_url` of the hierarchy's root entry, or else the locally known avatar of the space. Only `mxc://` avatars are downloaded. With no such avatar, in a terminal frame, or when the download fails, no avatar line and no placeholder text are shown. The buffer SHALL never show more than one avatar.
+In a graphical frame, the space buffer SHALL show the space's avatar on its own line right after the space name, 16×8 by default. The avatar is the hierarchy root entry's `avatar_url`, or else the space's locally known avatar. Only `mxc://` avatars are downloaded. With no such avatar, in a terminal frame, or when the download fails, no avatar line or placeholder is shown. The buffer SHALL never show more than one avatar.
 
 #### Scenario: Avatar from the hierarchy
 - **WHEN** the space buffer of `!sp:s` is shown in a graphical frame and the hierarchy root entry has `avatar_url` `mxc://s/av`
@@ -45,3 +45,22 @@ In a graphical frame, the space buffer SHALL show the space's avatar on its own 
 #### Scenario: Reload
 - **WHEN** the user presses `g` in a space buffer that shows an avatar
 - **THEN** after the reload the buffer shows exactly one avatar
+
+### Requirement: Space avatar actions
+In the space buffer, `o` SHALL open the space avatar with the attachment handler (origin `avatar`, file `<space name>.png`), or show `No avatar image to open` when the space has no `mxc://` avatar. `z` SHALL toggle the shown avatar between 16×8 and the window size, or show `No avatar image to zoom` when no avatar is shown.
+
+#### Scenario: Open avatar
+- **WHEN** the space avatar is `mxc://s/av` and the user presses `o`
+- **THEN** `mxc://s/av` is downloaded and passed to the attachment handler with origin `avatar`
+
+#### Scenario: No avatar to open
+- **WHEN** the space has no `mxc://` avatar and the user presses `o`
+- **THEN** `No avatar image to open` is shown
+
+#### Scenario: Zoom avatar
+- **WHEN** an avatar is shown and the user presses `z`
+- **THEN** the avatar is resized to fit the window, and pressing `z` again restores the 16×8 size, with exactly one avatar shown each time
+
+#### Scenario: No avatar to zoom
+- **WHEN** no avatar is shown (for example, in a terminal frame) and the user presses `z`
+- **THEN** `No avatar image to zoom` is shown

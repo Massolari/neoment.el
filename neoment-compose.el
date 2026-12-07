@@ -210,34 +210,114 @@ receives the result and the sent content."
 
 ;;;; Mention completion
 
-(defun neoment-compose--mention-candidates (prefix)
-  "Return the member ids of the room whose id or name matches PREFIX."
-  (let ((prefix (downcase (string-remove-prefix "@" prefix)))
-        (room (neoment-has-room neoment--room-id)))
+(defun neoment-compose--mention-candidates ()
+  "Return the mention candidates of the room of the compose buffer.
+There is one string per member except the user: the user id without
+its `@', then, when the member's display name in the room differs from
+the id, a space and the name in the `completions-annotations' face.
+Newlines, other control characters and runs of whitespace in the name
+become single spaces, so that a candidate fits on one line."
+  (let ((room (neoment-has-room neoment--room-id)))
     (when room
-      (delq nil
-            (mapcar (lambda (pair)
-                      (when (or (string-search prefix (downcase (car pair)))
-                                (string-search prefix (downcase (cdr pair))))
-                        (car pair)))
-                    (neoment-room-other-members room))))))
+      (mapcar (pcase-lambda (`(,id . ,name))
+                (let ((bare (string-remove-prefix "@" id))
+                      (name (and name (not (equal name id))
+                                 (string-trim
+                                  (replace-regexp-in-string
+                                   "[[:cntrl:][:blank:]]+" " " name)))))
+                  (if (or (null name) (string-empty-p name))
+                      bare
+                    (concat bare " "
+                            (propertize name 'face 'completions-annotations)))))
+              (neoment-room-other-members room)))))
+
+(defun neoment-compose--mention-id (candidate)
+  "Return the user id, with its `@', of the mention CANDIDATE."
+  (concat "@" (substring-no-properties
+               candidate 0 (string-search " " candidate))))
+
+(defun neoment-compose--mention-table ()
+  "Return the completion table of the mentions of the compose buffer.
+It holds every candidate of `neoment-compose--mention-candidates' and
+matches its STRING as a prefix, like a plain list, so each completion
+style filters it in its own way and it narrows when a completion UI
+queries it again with another STRING.  Matching the display name
+comes from the `neoment-mention' style of the `neoment-user' category."
+  (let ((candidates (neoment-compose--mention-candidates)))
+    (lambda (string pred action)
+      (if (eq action 'metadata)
+          '(metadata (category . neoment-user))
+        (complete-with-action action candidates string pred)))))
+
+(defun neoment-compose--mention-all-completions (string table pred point)
+  "Return the completions of STRING in TABLE, matched anywhere.
+PRED and POINT are those of a completion style.  This is the
+`all-completions' function of the `neoment-mention' style, the one of
+the `substring' style."
+  (completion-substring-all-completions string table pred point))
+
+(defun neoment-compose--mention-try-completion (string table pred point)
+  "Complete STRING in TABLE without merging common substrings.
+PRED and POINT are those of a completion style.  STRING is matched
+anywhere in the candidates, as by `substring'.  No match returns nil.
+A sole match returns t when it is STRING, and otherwise itself.  With
+several matches that all start with STRING, ignoring case when
+`completion-ignore-case' is non-nil, it returns what the `basic' style
+returns, their common prefix.  Otherwise STRING is kept as typed."
+  (let* ((all (neoment-compose--mention-all-completions string table pred point))
+         ;; Drop the base size in the last cdr.
+         (matches (take (safe-length all) all)))
+    (cond
+     ((null matches) nil)
+     ((null (cdr matches))
+      (let ((match (substring-no-properties (car matches))))
+        (if (string= match string) t (cons match (length match)))))
+     ((seq-every-p (lambda (match) (string-prefix-p string match completion-ignore-case)) matches)
+      (completion-basic-try-completion string table pred point))
+     (t (cons string point)))))
+
+(add-to-list 'completion-styles-alist
+             '(neoment-mention
+               neoment-compose--mention-try-completion
+               neoment-compose--mention-all-completions
+               "Match anywhere in the candidate and never merge substrings.
+A sole match is completed.  With several matches the text is kept, or
+extended to their common prefix when they all start with it."))
+
+;; Match the typed text in the user id and the display name by default.
+(add-to-list 'completion-category-defaults '(neoment-user (styles neoment-mention)))
 
 (defun neoment-compose-mention-capf ()
-  "Complete the user mention before point."
-  (when (looking-back "@[^[:space:]@]*" (line-beginning-position))
-    (let* ((start (match-beginning 0))
-           (end (point))
-           (room-id neoment--room-id)
-           (candidates (neoment-compose--mention-candidates
-                        (buffer-substring-no-properties start end))))
-      (list start end
-            (lambda (_string pred action)
-              (if (eq action 'metadata)
-                  '(metadata (category . neoment-user))
-                (complete-with-action action candidates "" pred)))
-            :annotation-function
-            (lambda (id) (concat " " (neoment-display-name id room-id)))
-            :exclusive 'no))))
+  "Complete the user mention at point, as in `@jane'.
+The completed text is the one after the `@', up to the end of the
+mention after point.  Candidates are shown as `@id Name', and choosing
+one replaces the `@' and the candidate with the user id.
+
+When no member matches, other completion functions run.  When one
+does, this one is exclusive: `completion-at-point' skips a
+non-exclusive function whose table has no prefix match for the text,
+which is the case of a member matched by display name."
+  (when (looking-back "@\\([^[:space:]@]*\\)" (line-beginning-position))
+    (let* ((start (match-beginning 1))
+           (end (save-excursion (skip-chars-forward "^[:space:]@") (point)))
+           (table (neoment-compose--mention-table))
+           (matches (completion-all-completions
+                     (buffer-substring-no-properties start end) table nil
+                     (- (point) start))))
+      (list start end table
+            :affixation-function
+            (lambda (candidates)
+              (mapcar (lambda (candidate) (list candidate "@" "")) candidates))
+            :exit-function
+            (lambda (candidate status)
+              (when (memq status '(finished exact sole))
+                ;; The id first: `replace-match' needs the match data of
+                ;; `looking-back'.
+                (let ((id (neoment-compose--mention-id candidate)))
+                  (when (looking-back (concat "@" (regexp-quote candidate))
+                                      (line-beginning-position))
+                    (replace-match id t t)))))
+            :exclusive (if (consp matches) t 'no)))))
 
 ;;;; Emoji completion
 

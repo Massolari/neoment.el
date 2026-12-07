@@ -94,24 +94,173 @@
 
 ;;;; 6.4 Mentions
 
+(defmacro neoment-compose-test-mentions (members &rest body)
+  "Run BODY in a compose buffer of room `!r:s' whose other members are MEMBERS.
+MEMBERS is a list of (ID . NAME), where a nil NAME means no known name."
+  (declare (indent 1))
+  `(neoment-compose-test
+     (clrhash (neoment-room-members room))
+     (clrhash (neoment-room-member-names room))
+     (puthash "@me:s" t (neoment-room-members room))
+     (dolist (m ,members)
+       (puthash (car m) t (neoment-room-members room))
+       (when (cdr m)
+         (neoment-test-set-member-name "!r:s" (car m) (cdr m))))
+     (with-temp-buffer
+       (neoment-compose-mode)
+       (setq neoment--room-id "!r:s")
+       ,@body)))
+
+(defconst neoment-compose-test-smiths
+  '(("@jane:s" . "Jane Smith") ("@john:s" . "John Smith") ("@bob:s"))
+  "Members with a shared word in their names and one without a name.")
+
+(defun neoment-compose-test-mention-all (text)
+  "Return the mention candidates offered for TEXT, as the style finds them."
+  (let* ((table (neoment-compose--mention-table))
+         (all (completion-all-completions text table nil (length text))))
+    (sort (mapcar #'substring-no-properties (take (safe-length all) all))
+          #'string<)))
+
+(defun neoment-compose-test-mention-choose (candidate)
+  "Choose CANDIDATE of the mention completion at point, as a completion UI does."
+  (let* ((capf (neoment-compose-mention-capf))
+         (exit (plist-get (nthcdr 3 capf) :exit-function)))
+    (should (member candidate
+                    (mapcar #'substring-no-properties
+                            (all-completions "" (nth 2 capf)))))
+    (delete-region (nth 0 capf) (nth 1 capf))
+    (goto-char (nth 0 capf))
+    (insert candidate)
+    (funcall exit candidate 'finished)))
+
+(defun neoment-compose-test-category (table)
+  "Return the completion category of TABLE."
+  (completion-metadata-get (completion-metadata "" table nil) 'category))
+
+(ert-deftest neoment-compose-mention-candidates ()
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (let ((candidates (neoment-compose--mention-candidates)))
+      (should (equal candidates '("jane:s Jane Smith" "john:s John Smith" "bob:s")))
+      ;; The name is dimmed, the id is not.
+      (should (eq (get-text-property 7 'face (car candidates)) 'completions-annotations))
+      (should-not (get-text-property 0 'face (car candidates))))))
+
+(ert-deftest neoment-compose-mention-table-narrows ()
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (insert "hi @smith")
+    (let ((table (nth 2 (neoment-compose-mention-capf))))
+      (should (equal (neoment-compose-test-category table) 'neoment-user))
+      ;; A UI that keeps the table queries it again with another string.
+      (should (equal (all-completions "jo" table) '("john:s John Smith")))
+      ;; It behaves like a plain list.
+      (dolist (string '("" "j" "ja" "jane:s Jane Smith" "x" "bob:s"))
+        (should (equal (try-completion string table)
+                       (try-completion string (neoment-compose--mention-candidates))))))))
+
+(ert-deftest neoment-compose-mention-style ()
+  (neoment-compose-test-mentions
+      (append neoment-compose-test-smiths '(("@janet:s" . "Janet Doe")))
+    (let ((table (neoment-compose--mention-table)))
+      ;; Several matches by name: the text is kept.
+      (should (equal (completion-try-completion "smith" table nil 5) '("smith" . 5)))
+      (should (equal (neoment-compose-test-mention-all "smith")
+                     '("jane:s Jane Smith" "john:s John Smith")))
+      ;; Several matches that start with the text: their common prefix.
+      (should (equal (completion-try-completion "jan" table nil 3) '("jane" . 4)))
+      ;; A sole match.
+      (should (equal (completion-try-completion "doe" table nil 3)
+                     '("janet:s Janet Doe" . 17)))
+      (should (eq (completion-try-completion "bob:s" table nil 5) t))
+      (should-not (completion-try-completion "zed" table nil 3))
+      ;; Case is ignored.
+      (should (equal (neoment-compose-test-mention-all "SMITH")
+                     '("jane:s Jane Smith" "john:s John Smith")))
+      (should (equal (completion-try-completion "DOE" table nil 3)
+                     '("janet:s Janet Doe" . 17)))))
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (should (equal (completion-try-completion "ja" (neoment-compose--mention-table) nil 2)
+                   '("jane:s Jane Smith" . 17)))))
+
+(ert-deftest neoment-compose-mention-not-exclusive-without-match ()
+  "Other completion functions run when no member matches."
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (insert "hi @zed")
+    (should (eq (plist-get (nthcdr 3 (neoment-compose-mention-capf)) :exclusive) 'no))))
+
+(ert-deftest neoment-compose-mention-keeps-text ()
+  "Several members match by name: the typed text stays (#140)."
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (insert "hi @smith")
+    (let ((completion-auto-help t))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (completion-at-point)
+        ;; The default UI lists both members, with `@' and their names.
+        (with-current-buffer "*Completions*"
+          (should (string-match-p "@jane:s Jane Smith" (buffer-string)))
+          (should (string-match-p "@john:s John Smith" (buffer-string)))
+          (should-not (string-match-p "bob" (buffer-string))))))
+    (should (equal (buffer-string) "hi @smith"))
+    (should (equal (neoment-compose-test-mention-all "smith")
+                   '("jane:s Jane Smith" "john:s John Smith")))))
+
+(ert-deftest neoment-compose-mention-sole-match ()
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (insert "hi @ja")
+    (completion-at-point)
+    (should (equal (buffer-string) "hi @jane:s"))
+    (should-not (text-properties-at 4))
+    (should (= (point) (point-max)))
+    ;; A member without a name.
+    (insert " @bo")
+    (should (equal (neoment-compose-test-mention-all "bo") '("bob:s")))
+    (completion-at-point)
+    (should (equal (buffer-string) "hi @jane:s @bob:s"))))
+
+(ert-deftest neoment-compose-mention-choose ()
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (insert "hi @jane")
+    (neoment-compose-test-mention-choose "jane:s Jane Smith")
+    (should (equal (buffer-string) "hi @jane:s"))
+    (should-not (next-single-property-change (point-min) 'face))))
+
+(ert-deftest neoment-compose-mention-point-inside ()
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (insert "hi @jane there")
+    (goto-char 7)
+    (let ((capf (neoment-compose-mention-capf)))
+      (should (equal (list (nth 0 capf) (nth 1 capf)) '(5 9))))
+    (completion-at-point)
+    (should (equal (buffer-string) "hi @jane:s there"))))
+
+(ert-deftest neoment-compose-mention-affixation ()
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (insert "@")
+    (let* ((capf (neoment-compose-mention-capf))
+           (affix (plist-get (nthcdr 3 capf) :affixation-function)))
+      (should-not (plist-get (nthcdr 3 capf) :annotation-function))
+      ;; Exclusive when a member matches, so that a match by name is not
+      ;; skipped for having no prefix match.
+      (should (eq (plist-get (nthcdr 3 capf) :exclusive) t))
+      (should (equal (funcall affix '("jane:s Jane Smith" "bob:s"))
+                     '(("jane:s Jane Smith" "@" "") ("bob:s" "@" "")))))))
+
 (ert-deftest neoment-compose-mention-completion ()
   (neoment-compose-test
     (with-temp-buffer
       (neoment-compose-mode)
       (setq neoment--room-id "!r:s")
       (insert "hi @ali")
-      (let* ((capf (neoment-compose-mention-capf))
-             (table (nth 2 capf))
-             (annotate (plist-get (nthcdr 3 capf) :annotation-function)))
-        (should (= (nth 0 capf) 4))
-        (should (equal (all-completions "" table) '("@alice:s")))
-        (should (equal (funcall annotate "@alice:s") " Alice")))
+      (let ((capf (neoment-compose-mention-capf)))
+        (should (= (nth 0 capf) 5))
+        (should (equal (neoment-compose-test-mention-all "ali") '("alice:s Alice"))))
       (insert "\n@B")
-      (should (equal (all-completions "" (nth 2 (neoment-compose-mention-capf))) '("@bob:s")))
+      (should (equal (neoment-compose-test-mention-all "B") '("bob:s Bob")))
       (insert " @")
       ;; Every member except the user.
-      (should (equal (sort (all-completions "" (nth 2 (neoment-compose-mention-capf))) #'string<)
-                     '("@alice:s" "@bob:s"))))))
+      (should (equal (neoment-compose-test-mention-all "")
+                     '("alice:s Alice" "bob:s Bob"))))))
 
 ;;;; Emoji completion
 
@@ -271,10 +420,11 @@
       (neoment-compose-mode)
       (setq neoment--room-id "!r:s")
       (insert "@all")
-      (let* ((capf (neoment-compose-mention-capf))
-             (annotate (plist-get (nthcdr 3 capf) :annotation-function)))
-        (should (equal (all-completions "" (nth 2 capf)) '("@alice:s")))
-        (should (equal (funcall annotate "@alice:s") " Ally"))))))
+      (should (equal (neoment-compose-test-mention-all "all") '("alice:s Ally")))
+      ;; Shown with the room's name.
+      (should (eq (get-text-property 8 'face
+                                     (car (all-completions "" (nth 2 (neoment-compose-mention-capf)))))
+                  'completions-annotations)))))
 
 (ert-deftest neoment-compose-mention-uses-room-name ()
   (neoment-compose-test

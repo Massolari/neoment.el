@@ -195,12 +195,18 @@ matches. `completion-category-overrides` can give it another completion style.
 
 ### Spaces (`neoment-space-mode-map`) and room information (`neoment-room-info-mode-map`)
 
+In a graphical frame, the space buffer shows the space's avatar on its own line under the space
+name, at most 16 columns wide and 8 lines tall. Only `mxc://` avatars are downloaded. When the
+space has no such avatar, the frame is a terminal, or the download fails, no avatar line is shown.
+The avatar is also not shown when the hierarchy arrives while the buffer is not displayed in a
+window (`g` brings it back); `z` zooms it to the window size and back, and the zoom survives `g`.
+
 | Key | Space buffer | Room information |
 | --- | --- | --- |
 | `RET` | `neoment-space-enter` | |
 | `TAB` | | `neoment-room-info-toggle-members` |
 | `a` / `l` / `d` | | `neoment-room-info-toggle-favorite` / `neoment-room-info-toggle-low-priority` / `neoment-room-info-toggle-direct` |
-| `o` / `z` | | `neoment-room-info-open-avatar` / `neoment-room-info-toggle-avatar-zoom` |
+| `o` / `z` | `neoment-space-open-avatar` / `neoment-space-toggle-avatar-zoom` | `neoment-room-info-open-avatar` / `neoment-room-info-toggle-avatar-zoom` |
 | `q` | `neoment-space-quit` | `neoment-room-info-quit` |
 | `g` | `revert-buffer` | `revert-buffer` |
 

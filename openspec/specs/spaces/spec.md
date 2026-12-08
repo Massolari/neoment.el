@@ -105,11 +105,45 @@ Children SHALL follow the `children_state` of each space, recursively, with each
 - **THEN** it appears only once
 
 ### Requirement: Space actions
-RET on an item the user has not joined SHALL ask `Do you want to join this room?` (Join/Cancel). Join uses the `via` servers from `m.space.child` and then opens the room. RET on a joined space opens the space buffer, and on a joined room opens the room. RET on a non-item line shows `No room or space under the cursor`. `q` kills the buffer, `g` reloads, and `f`, `F`, `l` work as in the room buffer.
+RET on an item the user has not joined SHALL ask `Do you want to join this room?` (Join/Cancel). Join uses the `via` servers from `m.space.child` and then opens the room. RET on a joined space opens the space buffer, and on a joined room opens the room. RET on a non-item line shows `No room or space under the cursor`. In the space buffer, `q` kills that buffer, `g` reloads, and `f`, `F`, `l` work as in the room buffer. Outside a space buffer, see "Space commands outside a space buffer".
 
 #### Scenario: Join from space
 - **WHEN** the user confirms Join on an unjoined room
 - **THEN** a join request with the child's `via` servers is sent, and the room opens on success
+
+### Requirement: Space commands outside a space buffer
+The commands that reload the space, add a room to the space, remove a room from its parent space, toggle whether a room is suggested, or quit the space buffer SHALL stay available by name (`M-x`). Run outside a space buffer, each SHALL signal a user error `Not in a space buffer`, send no request, and leave every buffer as it was. A line of a space buffer yanked into another buffer SHALL NOT count as a space buffer. Inside a space buffer they behave as before.
+
+#### Scenario: Reload outside a space buffer
+- **WHEN** the user runs `M-x neoment-space-reload` in a buffer that is not a space buffer
+- **THEN** the user error `Not in a space buffer` is signalled
+- **AND** no hierarchy request is sent
+
+#### Scenario: Add room outside a space buffer
+- **WHEN** the user runs `M-x neoment-space-add-room` in a buffer that is not a space buffer
+- **THEN** the user error `Not in a space buffer` is signalled
+- **AND** no room picker is shown and no state event is sent
+
+#### Scenario: Quit outside a space buffer
+- **WHEN** the user runs `M-x neoment-space-quit` in a buffer that is not a space buffer
+- **THEN** the user error `Not in a space buffer` is signalled
+- **AND** the current buffer is not killed
+
+#### Scenario: Remove room on a yanked space line
+- **GIVEN** a line of the space buffer, with its room item, yanked into a buffer that is not a space buffer
+- **WHEN** the user runs `M-x neoment-space-remove-room` on that line
+- **THEN** the user error `Not in a space buffer` is signalled
+- **AND** no confirmation is asked and no state event is sent
+
+#### Scenario: Toggle suggested on a yanked space line
+- **GIVEN** a line of the space buffer, with its room item, yanked into a buffer that is not a space buffer
+- **WHEN** the user runs `M-x neoment-space-toggle-suggested` on that line
+- **THEN** the user error `Not in a space buffer` is signalled
+- **AND** no state event is sent
+
+#### Scenario: Reload inside a space buffer
+- **WHEN** the user presses `g` or runs `M-x neoment-space-reload` in the buffer of space `!sp:s`
+- **THEN** `GET /_matrix/client/v1/rooms/!sp:s/hierarchy` is sent, as before
 
 ### Requirement: Space management permission
 The user SHALL be allowed to manage the children of a space exactly when: the space's power levels are unknown, the user is a creator, or the user's level is at least the level for `m.space.child`. The user's level is `users[<user>]`, else `users_default`, else 0. The required level is `events["m.space.child"]`, else `state_default`. A missing `state_default` counts as 50, or as 0 when the space has no power-levels event at all.

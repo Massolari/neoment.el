@@ -16,7 +16,7 @@ All checks reuse the existing `neoment-events--string` (`neoment-events.el`, nex
 ## 3. Invited room fields
 
 - [x] 3.1 In `neoment-events-handle-invited`, use `(or (neoment-events--string (alist-get 'topic content)) "")` for `m.room.topic` and wrap the `m.room.avatar` `url` in `neoment-events--string`. Add a test: an invite with a topic of `5` or an array has topic `""`, and an invite with an avatar url of `5` or an object has no avatar url. Rendering room info for the invite and saving the session signal no error. Verify with `make test`.
-- [x] 3.2 Leave the code for the invited `m.room.name` and `m.room.canonical_alias` as it is: `neoment-events--non-empty-string` and `neoment-events--aliases` already reject non-strings. Add a regression test: an invite with `name` `5`, `alias` an object, and a `join` member `@bob:s` named `Bob` has no name or alias, its display name is `Bob`, and rendering the room list signals no error. Verify with `make test`.
+- [x] 3.2 Leave the code for the invited `m.room.name` and `m.room.canonical_alias` as it is: `neoment-events--non-empty-string` and `neoment-events--aliases` already reject non-strings. Add a regression test: an invite with `name` `5`, `alias` an object, and a `join` member `@bob:s` named `Bob` keeps its room id as its name (the non-string name counts as absent), has no alias, its display name, taken from its members, is `Bob`, and rendering the room list signals no error. Verify with `make test`.
 
 ## 4. Integration
 

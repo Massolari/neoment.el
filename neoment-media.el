@@ -46,6 +46,19 @@
 (defvar neoment-media--downloads (make-hash-table :test 'equal)
   "Callbacks waiting for each file being downloaded.")
 
+(defun neoment-media--forget-downloads ()
+  "Forget the downloads in flight and delete their partial files.
+Run by `neoment-http-shutdown': their callbacks will never run, so the
+next request for one of these files downloads it again."
+  (maphash (lambda (path _)
+             (let ((part (concat path ".part")))
+               (when (file-exists-p part)
+                 (ignore-errors (delete-file part)))))
+           neoment-media--downloads)
+  (clrhash neoment-media--downloads))
+
+(add-hook 'neoment-http-shutdown-hook #'neoment-media--forget-downloads)
+
 (defun neoment-media-sanitize (name)
   "Return NAME with characters unsafe in file names replaced."
   (replace-regexp-in-string "[^[:alnum:]._$-]" "_" name))

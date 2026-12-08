@@ -8,6 +8,7 @@
 
 (require 'test-helper)
 (require 'neoment)
+(require 'neoment-http-url-test)
 
 (defmacro neoment-quit-test--capturing (&rest body)
   "Run BODY and return the messages it showed."
@@ -96,9 +97,13 @@
           (setq shown
                 (neoment-quit-test--capturing
                  (cl-letf (((symbol-function 'neoment-sync-stop)
-                            (lambda (&optional silent) (setq stopped (list 'silent silent)))))
+                            (lambda (&optional silent)
+                              (push (list 'silent silent) stopped)))
+                           ((symbol-function 'neoment-http-shutdown)
+                            (lambda () (push 'http-shutdown stopped))))
                    (neoment-quit))))
-          (should (equal stopped '(silent t)))
+          ;; The HTTP shutdown runs right after sync stops.
+          (should (equal stopped '(http-shutdown (silent t))))
           (dolist (buffer buffers) (should-not (buffer-live-p buffer)))
           (should (buffer-live-p other))
           (kill-buffer other))
@@ -106,6 +111,155 @@
         (should (equal shown '("Neoment closed")))
         (sleep-for 0.1)
         (should-not (get-buffer neoment-rooms-buffer-name))))))
+
+(ert-deftest neoment-quit-stops-player ()
+  (let* ((process (neoment-quit-test--sleep-process "neoment-mpv"))
+         (directory (make-temp-file "neoment-player-test" t))
+         (buffer (get-buffer-create neoment-player--buffer-name))
+         (neoment-player--state (neoment-player--state-create
+                                 :process process :directory directory
+                                 :socket (expand-file-name "socket" directory)))
+         (neoment--client nil))
+    (unwind-protect
+        (progn
+          (neoment-quit-test--capturing (neoment-quit))
+          (should-not (process-live-p process))
+          (should-not (file-exists-p directory))
+          (should-not (buffer-live-p buffer))
+          (should-not neoment-player--state))
+      (when (process-live-p process) (delete-process process))
+      (when (file-exists-p directory) (delete-directory directory t))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest neoment-quit-ends-requests ()
+  (neoment-url-test (lambda (_) nil)
+    (neoment-test-with-messages
+      (let* ((neoment--client nil)
+             (neoment-http-ensure-token-function nil)
+             (called nil)
+             (shown nil)
+             processes)
+        (neoment-test-new-client)
+        (setf (neoment-client-homeserver neoment--client)
+              (format "http://127.0.0.1:%d" port))
+        (neoment-api-request 'get "/_matrix/client/v3/sync"
+                             :callback (lambda (_) (setq called t)))
+        (maphash (lambda (p _) (push p processes)) neoment-http--processes)
+        (should processes)
+        (should (seq-every-p #'process-live-p processes))
+        (setq shown (neoment-quit-test--capturing
+                     (neoment-quit)
+                     (neoment-url-test-wait (lambda () called) 0.5)))
+        (should-not (seq-some #'process-live-p processes))
+        (should (equal shown '("Neoment closed")))
+        (should-not neoment-test--messages)
+        (should-not called)))))
+
+;;;; Restart after quit
+
+(ert-deftest neoment-quit-forgets-token-refresh ()
+  ;; Quitting while a token refresh is in flight must not leave later
+  ;; requests waiting for it.
+  (let ((refreshes 0))
+    (neoment-url-test
+        (lambda (data)
+          (cond
+           ((string-match-p "\\`POST /_matrix/client/v3/refresh " data)
+            (setq refreshes (1+ refreshes))
+            ;; The first refresh never answers: Neoment quits during it.
+            (and (> refreshes 1)
+                 '("200 OK" ()
+                   "{\"access_token\":\"AT2\",\"refresh_token\":\"RT2\",\"expires_in_ms\":3600000}")))
+           ((string-match-p "\\`GET /_matrix/client/v3/b " data)
+            '("200 OK" () "{\"b\":1}"))))
+      (neoment-test-with-temp-dir
+        (neoment-test-with-messages
+          (let ((neoment--client nil)
+                (neoment-token--waiters nil)
+                (neoment-http-ensure-token-function #'neoment-token-ensure-fresh)
+                (neoment-http-unknown-token-function
+                 #'neoment-token-handle-unknown-token)
+                (first nil)
+                (second nil))
+            (neoment-test-new-client)
+            (setf (neoment-client-homeserver neoment--client)
+                  (format "http://127.0.0.1:%d" port)
+                  (neoment-client-refresh-token neoment--client) "RT"
+                  (neoment-client-expires-at neoment--client)
+                  (+ (truncate (float-time)) 5))
+            (neoment-api-request 'get "/_matrix/client/v3/a"
+                                 :callback (lambda (r) (setq first r)))
+            (should neoment-token--waiters)
+            (neoment-url-test-wait (lambda () (= refreshes 1)) 2)
+            (neoment-quit-test--capturing (neoment-quit))
+            (should-not neoment-token--waiters)
+            (neoment-api-request 'get "/_matrix/client/v3/b"
+                                 :callback (lambda (r) (setq second r)))
+            (neoment-url-test-wait (lambda () second) 3)
+            (should (= refreshes 2))
+            (should (equal second '(:ok ((b . 1)))))
+            (should (equal (neoment-client-access-token neoment--client) "AT2"))
+            (should-not first)
+            (should-not neoment-token--waiters)))))))
+
+(ert-deftest neoment-quit-forgets-media-downloads ()
+  (let ((answer nil))
+    (neoment-url-test (lambda (_) (and answer '("200 OK" () "image")))
+      (neoment-test-with-temp-dir
+        (neoment-test-with-messages
+          (let ((neoment--client nil)
+                (neoment-http-ensure-token-function nil)
+                (neoment-media--downloads (make-hash-table :test 'equal))
+                (first nil)
+                (second nil))
+            (neoment-test-new-client)
+            (setf (neoment-client-homeserver neoment--client)
+                  (format "http://127.0.0.1:%d" port))
+            (neoment-media-download "mxc://s/abc" "abc.png" (lambda (r) (setq first r)))
+            (neoment-url-test-wait (lambda () neoment-url-test--requests) 2)
+            (should (= (hash-table-count neoment-media--downloads) 1))
+            (neoment-quit-test--capturing (neoment-quit))
+            (should (zerop (hash-table-count neoment-media--downloads)))
+            (setq answer t)
+            (neoment-media-download "mxc://s/abc" "abc.png" (lambda (r) (setq second r)))
+            (neoment-url-test-wait (lambda () second) 3)
+            (should (= (length neoment-url-test--requests) 2))
+            (should (eq (car second) :ok))
+            (should (file-exists-p (cadr second)))
+            (should-not first)))))))
+
+(ert-deftest neoment-quit-forgets-profile-and-reply-fetches ()
+  (neoment-test-with-temp-dir
+    (let ((neoment--client nil)
+          (neoment-http-ensure-token-function nil)
+          (neoment-http--processes (make-hash-table :test 'eq))
+          (neoment-events--profile-requests (make-hash-table :test 'equal))
+          (neoment-events--profile-retry-at (make-hash-table :test 'equal))
+          (neoment-events--reply-cache (make-hash-table :test 'equal)))
+      (neoment-test-new-client)
+      (neoment-test-with-http (lambda (_) 'pending)
+        (let* ((room (neoment-get-room "!r:s"))
+               (message (neoment-message--create :id "$m"))
+               (placeholder (neoment-events--reply-to room "$e" message)))
+          (neoment-events-fetch-display-name "@u:s")
+          (should (= (length neoment-test--requests) 2))
+          (neoment-http-shutdown)
+          (should (zerop (hash-table-count neoment-events--profile-requests)))
+          (should (plist-get (gethash "!r:s $e" neoment-events--reply-cache) :failed))
+          ;; Both are fetched again.
+          (neoment-events-fetch-display-name "@u:s")
+          (should (eq (neoment-events--reply-to room "$e" message) placeholder))
+          (should (= (length neoment-test--requests) 4)))))))
+
+(ert-deftest neoment-quit-cancels-pending-login ()
+  (let ((neoment--client nil)
+        (neoment-auth--cancel-functions nil)
+        (cancelled nil))
+    (neoment-auth-add-cancel-function (lambda () (setq cancelled t)))
+    (should (equal (neoment-quit-test--capturing (neoment-quit))
+                   '("Neoment closed")))
+    (should cancelled)
+    (should-not neoment-auth--cancel-functions)))
 
 (ert-deftest neoment-quit-with-nothing-open ()
   (let ((neoment--client nil))

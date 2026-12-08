@@ -709,6 +709,134 @@ Downloads write \"data\" to the requested output file."
       (cl-letf (((symbol-function 'mailcap-parse-mimetypes) #'ignore))
         (should-not (neoment-media--mimetype-extension "application/x-empty"))))))
 
+(ert-deftest neoment-media-image-mimetype ()
+  (neoment-test-with-temp-dir
+    (let ((dir user-emacs-directory))
+      (dolist (case '((png . "image/png") (jpeg . "image/jpeg")
+                      (gif . "image/gif") (webp . "image/webp")))
+        (should (equal (neoment-media--image-mimetype
+                        (neoment-test-write-image
+                         (expand-file-name (symbol-name (car case)) dir) (car case)))
+                       (cdr case))))
+      (let ((gif87 (expand-file-name "old" dir)))
+        (let ((coding-system-for-write 'binary))
+          (write-region "GIF87a\x01\0" nil gif87 nil 'silent))
+        (should (equal (neoment-media--image-mimetype gif87) "image/gif")))
+      ;; The name does not count.
+      (should (equal (neoment-media--image-mimetype
+                      (neoment-test-write-image (expand-file-name "x.png" dir) 'jpeg))
+                     "image/jpeg"))
+      (let ((unknown (neoment-test-write-image (expand-file-name "random" dir) 'unknown)))
+        (cl-letf (((symbol-function 'executable-find) #'ignore))
+          (should-not (neoment-media--image-mimetype unknown)))
+        ;; Only image types from the `file' tool are accepted.
+        (cl-letf (((symbol-function 'executable-find) (lambda (&rest _) "/usr/bin/file"))
+                  ((symbol-function 'call-process)
+                   (lambda (&rest _) (princ "image/avif\n") 0)))
+          (should (equal (neoment-media--image-mimetype unknown) "image/avif")))
+        (cl-letf (((symbol-function 'executable-find) (lambda (&rest _) "/usr/bin/file"))
+                  ((symbol-function 'call-process)
+                   (lambda (&rest _) (princ "application/octet-stream\n") 0)))
+          (should-not (neoment-media--image-mimetype unknown)))))))
+
+(defmacro neoment-media-test-images (served &rest body)
+  "Run BODY with `neoment-media-image-file' serving fixture images.
+SERVED is an alist of (MXC . TYPE): each download writes the bytes of
+TYPE to the cache file of MXC; an MXC not in it fails with \"boom\".
+In BODY, `got' holds the (PATH ATTACHMENT) handler calls, newest first."
+  (declare (indent 1))
+  `(neoment-media-test
+     (let* ((got nil)
+            (served ,served)
+            (neoment-on-open-attachment-function
+             (lambda (path att) (push (list path att) got))))
+       (ignore served)
+       (cl-letf (((symbol-function 'neoment-media-image-file)
+                  (lambda (mxc callback)
+                    (let ((type (alist-get mxc served nil nil #'equal)))
+                      (funcall
+                       callback
+                       (if type
+                           (list :ok (neoment-test-write-image
+                                      (expand-file-name
+                                       (concat "image-" (md5 mxc))
+                                       (neoment-storage-media-dir))
+                                      type))
+                         '(:error (:status 500 :error "boom"))))))))
+         ,@body))))
+
+(ert-deftest neoment-media-open-image ()
+  (neoment-media-test-images '(("mxc://s/j" . jpeg) ("mxc://s/w" . webp)
+                               ("mxc://s/g" . gif) ("mxc://s/u" . unknown)
+                               ("mxc://s/p" . png))
+    (cl-letf (((symbol-function 'executable-find) #'ignore))
+      (neoment-media-open-image "mxc://s/j" "Dev Room" 'avatar)
+      (let ((path (car (car got))) (att (cadr (car got))))
+        (should (equal (file-name-nondirectory path) "Dev_Room.jpg"))
+        (should (equal (file-name-directory path) (neoment-storage-media-dir)))
+        (should (equal (plist-get att :mimetype) "image/jpeg"))
+        (should (equal (plist-get att :filename) "Dev_Room.jpg"))
+        (should (eq (plist-get att :type) 'image))
+        (should (eq (plist-get att :origin) 'avatar))
+        (should (equal (plist-get att :mxc-url) "mxc://s/j"))
+        (should (equal (plist-get att :url) (neoment-events-mxc-to-url "mxc://s/j"))))
+      (dolist (case '(("mxc://s/w" "pic.webp" "image/webp")
+                      ("mxc://s/g" "pic.gif" "image/gif")
+                      ("mxc://s/u" "pic.png" "image/png")))
+        (neoment-media-open-image (car case) "pic" 'emoticon)
+        (should (equal (file-name-nondirectory (car (car got))) (nth 1 case)))
+        (should (equal (plist-get (cadr (car got)) :mimetype) (nth 2 case))))
+      ;; A second image under the same name replaces the copy.
+      (neoment-media-open-image "mxc://s/p" "Dev" 'avatar)
+      (neoment-media-open-image "mxc://s/j" "Dev" 'avatar)
+      (should (equal (file-name-nondirectory (car (car got))) "Dev.jpg"))
+      (neoment-media-open-image "mxc://s/w" "Dev" 'avatar)
+      (should (equal (file-name-nondirectory (car (car got))) "Dev.webp"))
+      (setf (alist-get "mxc://s/w2" served nil nil #'equal) 'webp)
+      (let ((coding-system-for-write 'binary))
+        (write-region "stale" nil (car (car got)) nil 'silent))
+      (neoment-media-open-image "mxc://s/w2" "Dev" 'avatar)
+      (should (equal (neoment-media--image-mimetype (car (car got))) "image/webp"))
+      ;; A failed download calls no handler.
+      (let ((calls (length got)))
+        (neoment-media-open-image "mxc://s/missing" "Dev" 'avatar)
+        (should (= (length got) calls))
+        (should (neoment-test-message-p "Error fetching attachment: boom")))
+      ;; A failed copy calls no handler either.
+      (let ((calls (length got)))
+        (cl-letf (((symbol-function 'copy-file)
+                   (lambda (&rest _) (error "Disk full"))))
+          (neoment-media-open-image "mxc://s/j" "Dev" 'avatar))
+        (should (= (length got) calls))
+        (should (neoment-test-message-p "Error fetching attachment: Disk full"))))))
+
+(ert-deftest neoment-media-open-emoticon-and-reaction-type ()
+  (neoment-media-test-images '(("mxc://s/party" . gif) ("mxc://s/a" . webp))
+    (save-window-excursion
+      (let ((buffer (neoment-media-test-buffer
+                     (neoment-message--create :id "$e" :sender "@a:s"
+                                              :content "x [img: party](mxc://s/party)"
+                                              :timestamp 1000))))
+        (search-forward "[img")
+        (should (get-text-property (point) 'neoment-emoticon))
+        (neoment-room-open-attachment)
+        (should (equal (file-name-nondirectory (car (car got))) "party.gif"))
+        (should (equal (plist-get (cadr (car got)) :mimetype) "image/gif"))
+        (should (eq (plist-get (cadr (car got)) :origin) 'emoticon))
+        (kill-buffer buffer))
+      (let ((buffer (neoment-media-test-buffer
+                     (neoment-message--create
+                      :id "$c" :sender "@a:s" :content "hi" :timestamp 1000
+                      :reactions '(("mxc://s/a" ("$r" . "@b:s")))
+                      :reaction-shortcodes '(("mxc://s/a" . ":blob:"))))))
+        (goto-char (next-single-property-change (point-min) 'neoment-reaction-image))
+        (should (get-text-property (point) 'neoment-reaction))
+        (neoment-room-open-attachment)
+        (should (equal (file-name-nondirectory (car (car got))) "blob.webp"))
+        (should (equal (plist-get (cadr (car got)) :mimetype) "image/webp"))
+        (should (eq (plist-get (cadr (car got)) :origin) 'reaction))
+        (kill-buffer buffer)))))
+
 (ert-deftest neoment-media-open-attachment-derived-name ()
   (neoment-media-test
     (neoment-media-test-mailcap

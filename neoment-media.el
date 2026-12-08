@@ -496,6 +496,64 @@ Parameters after a \";\" and case are ignored."
               (let ((ext (car (rassoc type mailcap-mime-extensions))))
                 (and (stringp ext) (not (string-empty-p ext)) ext))))))))
 
+(defun neoment-media--image-mimetype (file)
+  "Return the image mimetype of FILE from its content, or nil.
+The first bytes are checked for PNG, JPEG, GIF and WebP signatures,
+then the `file' tool is asked when it exists.  Only image types count."
+  (let ((head (with-temp-buffer
+                (set-buffer-multibyte nil)
+                (insert-file-contents-literally file nil 0 16)
+                (buffer-string))))
+    (cond
+     ((string-prefix-p "\x89PNG\r\n\x1a\n" head) "image/png")
+     ((string-prefix-p "\xff\xd8\xff" head) "image/jpeg")
+     ((or (string-prefix-p "GIF87a" head) (string-prefix-p "GIF89a" head)) "image/gif")
+     ((and (>= (length head) 12)
+           (string-prefix-p "RIFF" head)
+           (equal (substring head 8 12) "WEBP"))
+      "image/webp")
+     ((executable-find "file")
+      (let ((out (string-trim (with-output-to-string
+                                (call-process "file" nil standard-output nil
+                                              "--mime-type" "-b"
+                                              (expand-file-name file))))))
+        (and (string-prefix-p "image/" out) out))))))
+
+(defun neoment-media--open-image-file (cache mxc name origin)
+  "Open the downloaded image CACHE of MXC as NAME, with ORIGIN.
+CACHE is copied to NAME plus the extension of its detected type in the
+media directory, and the copy is passed to the attachment handler."
+  (let* ((mimetype (or (neoment-media--image-mimetype cache) "image/png"))
+         (filename (concat (neoment-media-sanitize name)
+                           (or (neoment-media--mimetype-extension mimetype) ".png")))
+         (target (expand-file-name filename (neoment-storage-media-dir))))
+    (condition-case err
+        (copy-file cache target t)
+      (error
+       (neoment-notify--error
+        (concat "Error fetching attachment: " (error-message-string err)))
+       (setq target nil)))
+    (when target
+      (neoment-media--call-handler
+       target
+       (list :type 'image :mimetype mimetype
+             :url (neoment-events-mxc-to-url mxc) :mxc-url mxc
+             :filename filename :origin origin)))))
+
+(defun neoment-media-open-image (mxc name origin)
+  "Open the mxc:// image MXC (an avatar, emoticon or reaction) as NAME.
+The image is downloaded through the image cache, its type is detected
+from its content and a copy named NAME plus the matching extension is
+passed to `neoment-on-open-attachment-function' with ORIGIN."
+  (neoment-media-image-file
+   mxc
+   (lambda (result)
+     (if (plist-get result :error)
+         (neoment-notify--error
+          (concat "Error fetching attachment: "
+                  (neoment-http-error-message (plist-get result :error))))
+       (neoment-media--open-image-file (plist-get result :ok) mxc name origin)))))
+
 (defconst neoment-media--max-body-file-name-length 100
   "Longest message body that is used as an attachment file name.")
 
@@ -538,19 +596,7 @@ A spoiler link shows its content instead."
       (browse-url link))
      (mxc
       (pcase-let ((`(,url ,title ,origin) mxc))
-        (let ((name (concat (neoment-media-sanitize title) ".png")))
-          (neoment-media-download
-           url name
-           (lambda (result)
-             (if (plist-get result :error)
-                 (neoment-notify--error
-                  (concat "Error fetching attachment: "
-                          (neoment-http-error-message (plist-get result :error))))
-               (neoment-media--call-handler
-                (plist-get result :ok)
-                (list :type 'image :mimetype "image/png"
-                      :url (neoment-events-mxc-to-url url) :mxc-url url
-                      :filename name :origin origin))))))))
+        (neoment-media-open-image url title origin)))
      (t
       (let* ((message (neoment-room-message-at-point))
              (attachment (and message (neoment-message-attachment message))))

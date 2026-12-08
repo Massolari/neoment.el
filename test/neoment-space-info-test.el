@@ -293,18 +293,22 @@ stubbed `neoment-media-image-file' passes to its callback.  In BODY,
     (let* ((opened nil)
            (neoment-on-open-attachment-function
             (lambda (file info) (setq opened (list file info)))))
-      (cl-letf (((symbol-function 'neoment-media-download)
-                 (lambda (mxc name callback)
+      (cl-letf (((symbol-function 'neoment-media-image-file)
+                 (lambda (mxc callback)
                    (should (equal mxc "mxc://s/av"))
-                   (should (equal name "Neovim_Brasil.png"))
-                   (funcall callback '(:ok "/tmp/Neovim Brasil.png")))))
+                   (funcall callback
+                            (list :ok (neoment-test-write-image
+                                       (expand-file-name "image-av" (neoment-storage-media-dir))
+                                       'webp))))))
         (neoment-space-open-avatar))
-      (should (equal (car opened) "/tmp/Neovim Brasil.png"))
+      (should (equal (file-name-nondirectory (car opened)) "Neovim_Brasil.webp"))
+      (should (equal (plist-get (cadr opened) :filename) "Neovim_Brasil.webp"))
+      (should (equal (plist-get (cadr opened) :mimetype) "image/webp"))
       (should (eq (plist-get (cadr opened) :origin) 'avatar))
       (should (eq (plist-get (cadr opened) :type) 'image))
       (should (equal (plist-get (cadr opened) :mxc-url) "mxc://s/av"))
-      (cl-letf (((symbol-function 'neoment-media-download)
-                 (lambda (_mxc _name callback)
+      (cl-letf (((symbol-function 'neoment-media-image-file)
+                 (lambda (_mxc callback)
                    (funcall callback '(:error (:status 500 :error "boom"))))))
         (neoment-space-open-avatar))
       (should (neoment-test-message-p "Error fetching attachment: boom"))))
@@ -1038,6 +1042,31 @@ after the removal shows the tree without CHILD under PARENT."
               (should (neoment-test-message-p "No avatar image to open"))
               (neoment-room-info-toggle-avatar-zoom)
               (should (neoment-test-message-p "No avatar image to zoom")))
+          (kill-buffer buffer))))
+    ;; A JPEG avatar opens with its real type.
+    (setf (neoment-room-name (neoment-get-room "!r:s")) "Dev Room"
+          (neoment-room-avatar-url (neoment-get-room "!r:s")) "mxc://s/dev")
+    (save-window-excursion
+      (let* ((opened nil)
+             (neoment-on-open-attachment-function
+              (lambda (file info) (setq opened (list file info))))
+             (buffer (cl-letf (((symbol-function 'display-graphic-p) #'ignore))
+                       (neoment-room-info-open "!r:s"))))
+        (unwind-protect
+            (with-current-buffer buffer
+              (cl-letf (((symbol-function 'neoment-media-image-file)
+                         (lambda (mxc callback)
+                           (should (equal mxc "mxc://s/dev"))
+                           (funcall callback
+                                    (list :ok (neoment-test-write-image
+                                               (expand-file-name "image-dev"
+                                                                 (neoment-storage-media-dir))
+                                               'jpeg))))))
+                (neoment-room-info-open-avatar))
+              (should (equal (file-name-nondirectory (car opened)) "Dev_Room.jpg"))
+              (should (equal (plist-get (cadr opened) :filename) "Dev_Room.jpg"))
+              (should (equal (plist-get (cadr opened) :mimetype) "image/jpeg"))
+              (should (eq (plist-get (cadr opened) :origin) 'avatar)))
           (kill-buffer buffer))))
     (save-window-excursion
       (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")

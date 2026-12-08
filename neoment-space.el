@@ -233,18 +233,31 @@ a window of a graphical frame."
   (hl-line-mode 1))
 
 (defun neoment-space--insert (text)
-  "Replace the buffer text with TEXT, keeping the line of point.
-An avatar line above the line of point is not counted, since TEXT
-has none."
+  "Replace the buffer text with TEXT, keeping point on the same item.
+Point goes to the line of TEXT showing the room and parent of the
+item at point.  When point is not on an item, or TEXT does not show
+it, point goes to the same line number; an avatar line above the
+line of point is not counted, since TEXT has none."
   (let* ((avatar-pos (neoment-space--avatar-pos))
          (line (- (line-number-at-pos)
                   (if (and avatar-pos (< avatar-pos (line-beginning-position))) 1 0)))
-        (inhibit-read-only t)
-        (neoment--bubble-edges (neoment-faces-bubble-edges)))
+         (item (get-text-property (line-beginning-position) 'neoment-space-item))
+         (key (and item (list (plist-get item :room-id) (plist-get item :parent))))
+         (inhibit-read-only t)
+         (neoment--bubble-edges (neoment-faces-bubble-edges)))
     (erase-buffer)
     (insert text)
     (goto-char (point-min))
-    (forward-line (1- line))))
+    (if-let* ((key)
+              (match (text-property-search-forward
+                      'neoment-space-item key
+                      (lambda (key value)
+                        (equal key (list (plist-get value :room-id)
+                                         (plist-get value :parent)))))))
+        (progn (goto-char (prop-match-beginning match))
+               (forward-line 0))
+      (goto-char (point-min))
+      (forward-line (1- line)))))
 
 (defun neoment-space--load-current-p (buffer load)
   "Return non-nil when BUFFER is live and LOAD is its latest load."

@@ -829,6 +829,63 @@ after the removal shows the tree without CHILD under PARENT."
                                 :room-id)
                      "!sub:s")))))
 
+;;;;; Point across reloads
+
+(defun neoment-space-test--item-at-point ()
+  "Return the room id and parent of the item on the line of point."
+  (let ((item (get-text-property (line-beginning-position) 'neoment-space-item)))
+    (list (plist-get item :room-id) (plist-get item :parent))))
+
+(defun neoment-space-test--add-room (parent id name &optional append)
+  "Add the room ID named NAME as a child of PARENT in the response.
+The room is the first child of PARENT, or the last when APPEND."
+  (let* ((rooms (alist-get 'rooms neoment-space-test--rooms-response))
+         (entry (seq-find (lambda (r) (equal (alist-get 'room_id r) parent)) rooms))
+         (child (list (cons 'state_key id) (list 'content (list 'via "s")))))
+    (setf (alist-get 'children_state entry)
+          (if append
+              (append (alist-get 'children_state entry) (list child))
+            (cons child (alist-get 'children_state entry))))
+    (nconc rooms (list (list (cons 'room_id id) (cons 'name name)
+                             (cons 'num_joined_members 2) (list 'children_state))))))
+
+(ert-deftest neoment-space-reload-room-added-above-point ()
+  (let ((neoment-space-test--rooms-response (copy-tree neoment-space-test-hierarchy)))
+    (neoment-space-test-buffer (neoment-space-test-state-handler)
+      (neoment-space-test-goto "sala-x")
+      (neoment-space-test--add-room "!sp:s" "!new:s" "nova")
+      (revert-buffer)
+      (should (string-search "nova" (buffer-string)))
+      (should (equal (neoment-space-test--item-at-point) '("!x:s" "!sub:s")))
+      (neoment-space-test-confirm ?c
+        (neoment-space-remove-room)
+        (should (equal prompts '("Remove sala-x from Subespaco?")))))))
+
+(ert-deftest neoment-space-reload-room-removed-above-point ()
+  (let ((neoment-space-test--rooms-response (copy-tree neoment-space-test-hierarchy)))
+    ;; A room after sala-x, so that sala-x is not on the last line.
+    (neoment-space-test--add-room "!sub:s" "!y:s" "sala-y" t)
+    (neoment-space-test-buffer (neoment-space-test-state-handler)
+      (neoment-space-test-goto "sala-x")
+      (let ((root (car (alist-get 'rooms neoment-space-test--rooms-response))))
+        (setf (alist-get 'children_state root)
+              (seq-remove (lambda (c) (equal (alist-get 'state_key c) "!off:s"))
+                          (alist-get 'children_state root))))
+      (revert-buffer)
+      (should-not (string-search "(No Name)" (buffer-string)))
+      (should (equal (neoment-space-test--item-at-point) '("!x:s" "!sub:s"))))))
+
+(ert-deftest neoment-space-reload-root-stays-on-root ()
+  (let ((neoment-space-test--rooms-response (copy-tree neoment-space-test-hierarchy)))
+    (neoment-space-test-buffer (neoment-space-test-state-handler)
+      (neoment-space-test-goto "Neovim Brasil (120")
+      (neoment-space-test--add-room "!sp:s" "!new:s" "nova")
+      ;; A longer topic moves the root line down.
+      (setf (neoment-room-topic (neoment-get-room "!sp:s")) "Line one\nLine two\nLine three")
+      (revert-buffer)
+      (should (string-search "nova" (buffer-string)))
+      (should (equal (neoment-space-test--item-at-point) '("!sp:s" nil))))))
+
 ;;;;; Suggested (s)
 
 (defun neoment-space-test--lines-of (hierarchy)

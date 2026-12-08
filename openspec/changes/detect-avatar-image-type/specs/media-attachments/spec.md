@@ -46,8 +46,16 @@ Opening an `mxc://` image that is not a message attachment (an avatar, emoticon 
 - **WHEN** downloading the image returns an error `boom`
 - **THEN** `Error fetching attachment: boom` is shown and the handler is not called
 
+#### Scenario: Detection or copy fails
+- **WHEN** detecting the type or copying the file signals an error
+- **THEN** `Error fetching attachment: <message>` is shown and the handler is not called
+
+#### Scenario: Empty name
+- **WHEN** the name is missing or sanitises to an empty string
+- **THEN** the copy is named `image<ext>`
+
 ### Requirement: Detected image type
-The type of an opened `mxc://` image SHALL come from the file's content, not from its name or URL. `<ext>` SHALL be the extension of that type. When the type cannot be detected, the type SHALL be `image/png` and the extension `.png`.
+The type of an opened `mxc://` image SHALL come from the file's content, not from its name or URL. `<ext>` SHALL be the extension of that type. When the type cannot be detected, or the detected type has no known extension, the type SHALL be `image/png` and the extension `.png`, so the type and the extension always match.
 
 #### Scenario: PNG image
 - **WHEN** the opened image's bytes are a PNG
@@ -55,6 +63,14 @@ The type of an opened `mxc://` image SHALL come from the file's content, not fro
 
 #### Scenario: Unknown type
 - **WHEN** the opened media's type cannot be detected from its content
+- **THEN** the handler gets a `.png` file with `:mimetype` `image/png`
+
+#### Scenario: Type found by the file tool
+- **WHEN** the signatures do not match and `file --mime-type` reports `image/avif`
+- **THEN** the handler gets a `.avif` file with `:mimetype` `image/avif`
+
+#### Scenario: Image type without a known extension
+- **WHEN** the detected type is an `image/` type with no known extension
 - **THEN** the handler gets a `.png` file with `:mimetype` `image/png`
 
 #### Scenario: Avatar changed

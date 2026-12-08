@@ -732,11 +732,11 @@ Downloads write \"data\" to the requested output file."
         ;; Only image types from the `file' tool are accepted.
         (cl-letf (((symbol-function 'executable-find) (lambda (&rest _) "/usr/bin/file"))
                   ((symbol-function 'call-process)
-                   (lambda (&rest _) (princ "image/avif\n") 0)))
+                   (lambda (&rest _) (insert "image/avif\n") 0)))
           (should (equal (neoment-media--image-mimetype unknown) "image/avif")))
         (cl-letf (((symbol-function 'executable-find) (lambda (&rest _) "/usr/bin/file"))
                   ((symbol-function 'call-process)
-                   (lambda (&rest _) (princ "application/octet-stream\n") 0)))
+                   (lambda (&rest _) (insert "application/octet-stream\n") 0)))
           (should-not (neoment-media--image-mimetype unknown)))))))
 
 (defmacro neoment-media-test-images (served &rest body)
@@ -786,10 +786,13 @@ In BODY, `got' holds the (PATH ATTACHMENT) handler calls, newest first."
         (neoment-media-open-image (car case) "pic" 'emoticon)
         (should (equal (file-name-nondirectory (car (car got))) (nth 1 case)))
         (should (equal (plist-get (cadr (car got)) :mimetype) (nth 2 case))))
-      ;; A second image under the same name replaces the copy.
+      ;; Images of different types under one name get separate copies.
       (neoment-media-open-image "mxc://s/p" "Dev" 'avatar)
+      (should (equal (file-name-nondirectory (car (car got))) "Dev.png"))
       (neoment-media-open-image "mxc://s/j" "Dev" 'avatar)
       (should (equal (file-name-nondirectory (car (car got))) "Dev.jpg"))
+      (should (file-exists-p (expand-file-name "Dev.png" (neoment-storage-media-dir))))
+      ;; A second image of the same type under the same name replaces the copy.
       (neoment-media-open-image "mxc://s/w" "Dev" 'avatar)
       (should (equal (file-name-nondirectory (car (car got))) "Dev.webp"))
       (setf (alist-get "mxc://s/w2" served nil nil #'equal) 'webp)
@@ -809,6 +812,86 @@ In BODY, `got' holds the (PATH ATTACHMENT) handler calls, newest first."
           (neoment-media-open-image "mxc://s/j" "Dev" 'avatar))
         (should (= (length got) calls))
         (should (neoment-test-message-p "Error fetching attachment: Disk full"))))))
+
+(defmacro neoment-media-test-file-tool (output &rest body)
+  "Run BODY with the `file' tool stubbed to print OUTPUT.
+The stub checks that stderr is discarded and that it runs in an
+existing directory."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'executable-find) (lambda (&rest _) "/usr/bin/file"))
+             ((symbol-function 'call-process)
+              (lambda (_program _infile destination &rest _)
+                (should (equal destination '(t nil)))
+                (should (file-directory-p default-directory))
+                (insert ,output)
+                0)))
+     ,@body))
+
+(ert-deftest neoment-media-image-mimetype-edge-cases ()
+  (neoment-test-with-temp-dir
+    (let ((dir user-emacs-directory))
+      (cl-letf (((symbol-function 'executable-find) #'ignore))
+        (let ((empty (expand-file-name "empty" dir)))
+          (write-region "" nil empty nil 'silent)
+          (should-not (neoment-media--image-mimetype empty)))
+        (let ((riff (expand-file-name "riff" dir))
+              (coding-system-for-write 'binary))
+          (write-region "RIFF\x01\x02" nil riff nil 'silent)
+          (should-not (neoment-media--image-mimetype riff)))
+        (should-error (neoment-media--image-mimetype
+                       (expand-file-name "missing" dir))))
+      ;; Only the first line of the `file' output counts.
+      (let ((unknown (neoment-test-write-image (expand-file-name "u" dir) 'unknown)))
+        (neoment-media-test-file-tool "image/avif\nextra line\n"
+          (should (equal (neoment-media--image-mimetype unknown) "image/avif")))
+        (neoment-media-test-file-tool ""
+          (should-not (neoment-media--image-mimetype unknown)))))))
+
+(ert-deftest neoment-media-mimetype-uses-file-tool ()
+  (cl-letf (((symbol-function 'mailcap-file-name-to-mime-type) #'ignore))
+    (neoment-media-test-file-tool "text/x-foo\n"
+      (should (equal (neoment-media-mimetype "/tmp/x") "text/x-foo")))
+    (neoment-media-test-file-tool "garbage\n"
+      (should (equal (neoment-media-mimetype "/tmp/x") "application/octet-stream")))
+    (cl-letf (((symbol-function 'executable-find) #'ignore))
+      (should (equal (neoment-media-mimetype "/tmp/x") "application/octet-stream")))))
+
+(ert-deftest neoment-media-open-image-detected-types ()
+  (neoment-media-test-images '(("mxc://s/u" . unknown) ("mxc://s/p" . png))
+    ;; A type found by the `file' tool gets its own extension.
+    (neoment-media-test-file-tool "image/avif\n"
+      (neoment-media-open-image "mxc://s/u" "pic" 'emoticon))
+    (should (equal (file-name-nondirectory (car (car got))) "pic.avif"))
+    (should (equal (plist-get (cadr (car got)) :filename) "pic.avif"))
+    (should (equal (plist-get (cadr (car got)) :mimetype) "image/avif"))
+    ;; An image type without a known extension falls back to a PNG pair.
+    (neoment-media-test-file-tool "image/x-neoment-unmapped\n"
+      (neoment-media-open-image "mxc://s/u" "pic" 'emoticon))
+    (should (equal (file-name-nondirectory (car (car got))) "pic.png"))
+    (should (equal (plist-get (cadr (car got)) :filename) "pic.png"))
+    (should (equal (plist-get (cadr (car got)) :mimetype) "image/png"))
+    ;; A name that sanitizes to nothing, or no name, uses "image".
+    (cl-letf (((symbol-function 'executable-find) #'ignore))
+      (cl-letf (((symbol-function 'neoment-media-sanitize) (lambda (_) "")))
+        (neoment-media-open-image "mxc://s/p" "x" 'avatar))
+      (should (equal (file-name-nondirectory (car (car got))) "image.png"))
+      (should (equal (plist-get (cadr (car got)) :filename) "image.png"))
+      (neoment-media-open-image "mxc://s/p" nil 'avatar)
+      (should (equal (file-name-nondirectory (car (car got))) "image.png")))))
+
+(ert-deftest neoment-media-open-image-missing-cache ()
+  (neoment-media-test
+    (let* ((got nil)
+           (neoment-on-open-attachment-function
+            (lambda (path att) (push (list path att) got))))
+      (cl-letf (((symbol-function 'executable-find) #'ignore))
+        (neoment-media--open-image-file
+         (expand-file-name "no-such-file" (neoment-storage-media-dir))
+         "mxc://s/gone" "Dev" 'avatar))
+      (should-not got)
+      (should (cl-some (lambda (m)
+                         (string-prefix-p "[Neoment] Error fetching attachment: " m))
+                       neoment-test--messages)))))
 
 (ert-deftest neoment-media-open-emoticon-and-reaction-type ()
   (neoment-media-test-images '(("mxc://s/party" . gif) ("mxc://s/a" . webp))

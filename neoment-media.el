@@ -479,6 +479,13 @@ platform cannot reach its control channel (Windows)."
     ("image/png" . ".png")
     ("image/gif" . ".gif")
     ("image/webp" . ".webp")
+    ("image/svg+xml" . ".svg")
+    ("image/avif" . ".avif")
+    ("image/heic" . ".heic")
+    ("image/bmp" . ".bmp")
+    ("image/tiff" . ".tiff")
+    ("image/x-icon" . ".ico")
+    ("image/vnd.microsoft.icon" . ".ico")
     ("text/plain" . ".txt"))
   "Preferred extensions of common types, checked before `mailcap'.
 The system tables can map a type to an unusual extension first, for
@@ -496,6 +503,18 @@ Parameters after a \";\" and case are ignored."
               (let ((ext (car (rassoc type mailcap-mime-extensions))))
                 (and (stringp ext) (not (string-empty-p ext)) ext))))))))
 
+(defun neoment-media--file-tool-mimetype (file)
+  "Return the mime type the `file' tool reports for FILE, or nil.
+Only the first line of its output is used; errors are not mixed in.
+Nil is returned when the tool is missing or prints nothing."
+  (when (executable-find "file")
+    (let ((default-directory temporary-file-directory))
+      (with-temp-buffer
+        (call-process "file" nil '(t nil) nil
+                      "--mime-type" "-b" (expand-file-name file))
+        (let ((line (string-trim (car (split-string (buffer-string) "\n")))))
+          (and (not (string-empty-p line)) line))))))
+
 (defun neoment-media--image-mimetype (file)
   "Return the image mimetype of FILE from its content, or nil.
 The first bytes are checked for PNG, JPEG, GIF and WebP signatures,
@@ -512,23 +531,35 @@ then the `file' tool is asked when it exists.  Only image types count."
            (string-prefix-p "RIFF" head)
            (equal (substring head 8 12) "WEBP"))
       "image/webp")
-     ((executable-find "file")
-      (let ((out (string-trim (with-output-to-string
-                                (call-process "file" nil standard-output nil
-                                              "--mime-type" "-b"
-                                              (expand-file-name file))))))
-        (and (string-prefix-p "image/" out) out))))))
+     (t
+      (let ((out (neoment-media--file-tool-mimetype file)))
+        (and out (string-prefix-p "image/" out) out))))))
+
+(defun neoment-media--image-type-and-extension (file)
+  "Return (MIMETYPE . EXTENSION) for the image FILE.
+The type is detected from the content.  When it is unknown or has no
+known extension, the pair \"image/png\" and \".png\" is used, so the
+type and the extension always agree."
+  (let* ((mimetype (neoment-media--image-mimetype file))
+         (ext (and mimetype (neoment-media--mimetype-extension mimetype))))
+    (if ext
+        (cons mimetype ext)
+      (cons "image/png" ".png"))))
 
 (defun neoment-media--open-image-file (cache mxc name origin)
   "Open the downloaded image CACHE of MXC as NAME, with ORIGIN.
 CACHE is copied to NAME plus the extension of its detected type in the
-media directory, and the copy is passed to the attachment handler."
-  (let* ((mimetype (or (neoment-media--image-mimetype cache) "image/png"))
-         (filename (concat (neoment-media-sanitize name)
-                           (or (neoment-media--mimetype-extension mimetype) ".png")))
-         (target (expand-file-name filename (neoment-storage-media-dir))))
+media directory, and the copy is passed to the attachment handler.
+An empty NAME is replaced by \"image\"."
+  (let* ((base (and name (neoment-media-sanitize name)))
+         (base (if (or (null base) (string-empty-p base)) "image" base))
+         mimetype filename target)
     (condition-case err
-        (copy-file cache target t)
+        (let ((detected (neoment-media--image-type-and-extension cache)))
+          (setq mimetype (car detected)
+                filename (concat base (cdr detected))
+                target (expand-file-name filename (neoment-storage-media-dir)))
+          (copy-file cache target t))
       (error
        (neoment-notify--error
         (concat "Error fetching attachment: " (error-message-string err)))
@@ -721,11 +752,8 @@ only when the user agrees, otherwise a free name is picked."
 (defun neoment-media-mimetype (file)
   "Return the mime type of FILE."
   (or (mailcap-file-name-to-mime-type file)
-      (and (executable-find "file")
-           (let ((out (string-trim (with-output-to-string
-                                     (call-process "file" nil standard-output nil
-                                                   "--mime-type" "-b" file)))))
-             (and (string-match-p "/" out) out)))
+      (let ((out (neoment-media--file-tool-mimetype file)))
+        (and out (string-match-p "/" out) out))
       "application/octet-stream"))
 
 (defun neoment-media-upload (file callback)

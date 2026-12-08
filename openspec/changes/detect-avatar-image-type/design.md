@@ -38,14 +38,14 @@ The HTTP layer (`neoment-http--plz` with `:as (file ...)`, and the `url.el` fall
    - GIF: `GIF87a` / `GIF89a`
    - WebP: `RIFF....WEBP`
 
-   If none match, it tries `file --mime-type -b` when that tool exists, and accepts the result only if it starts with `image/`. Otherwise it returns nil, and the helper uses `image/png`. *Alternatives:*
+   If none match, it tries `file --mime-type -b` when that tool exists (through `neoment-media--file-tool-mimetype`, shared with `neoment-media-mimetype`, which discards stderr and keeps the first output line), and accepts the result only if it starts with `image/`. Otherwise it returns nil, and the helper uses `image/png`. *Alternatives:*
    - Content-Type from the response. This needs header plumbing through both the `plz` and `url.el` backends. Servers also often send `application/octet-stream` for media, and a cached file has no header at all.
    - `neoment-media-mimetype` as-is. It looks at the name first and falls back to `application/octet-stream`.
    - `image-type-from-file-header`. Its results depend on the Emacs build and image-type tables.
 
    A small built-in table can be tested without any of these dependencies.
 
-4. **Hand the handler a named copy: `<sanitised name><ext>` in the media directory.** `ext` comes from `neoment-media--mimetype-extension`, with `.png` as the fallback. The cached file has no extension, and system openers (`open`, `xdg-open`, `start`) and many custom handlers decide what to do from the extension. The helper runs `copy-file cache target t` each time, so the named file always matches the current media. Avatars and emoticons are small, so copying costs little. A failed copy shows `Error fetching attachment: <error message>`. *Alternatives:*
+4. **Hand the handler a named copy: `<sanitised name><ext>` in the media directory.** `ext` comes from `neoment-media--mimetype-extension`; the table gains SVG, AVIF, HEIC, BMP, TIFF and ICO. If the detected type has no known extension, the pair `image/png` + `.png` is used, so the handler never gets a type that disagrees with the extension. Detection runs inside the same `condition-case` as the copy. An empty sanitised name becomes `image`. The cached file has no extension, and system openers (`open`, `xdg-open`, `start`) and many custom handlers decide what to do from the extension. The helper runs `copy-file cache target t` each time, so the named file always matches the current media. Avatars and emoticons are small, so copying costs little. A failed copy shows `Error fetching attachment: <error message>`. *Alternatives:*
    - A hard link or symlink. Not portable to Windows, and a link to a later-overwritten name can confuse handlers.
    - Passing the cache path with no extension. This breaks system openers.
 
@@ -54,7 +54,7 @@ The HTTP layer (`neoment-http--plz` with `:as (file ...)`, and the `url.el` fall
 ## Risks / Trade-offs
 
 - [Two rooms with the same name, opened at once, write the same named copy] → The copy happens just before the handler is called, so each handler is called right after its own copy. The race is only a problem if a handler reads the file lazily much later. That is acceptable for a manual `o` action.
-- [Formats not in the table (AVIF, SVG, BMP) on systems without `file`] → These fall back to `image/png`/`.png`, which is the same as today. The table can grow later.
+- [Formats outside the PNG/JPEG/GIF/WebP signatures on systems without `file`, or types with no known extension] → These fall back to `image/png`/`.png`, which is the same as today. The table can grow later.
 - [Old `<name>.png` files stay in the media directory] → They are harmless and never read again. Cleanup is left out of scope.
 - [The `spaces` delta modifies `Space avatar actions`, which only exists in the unarchived `space-avatar` change] → Archive `space-avatar` before this change. `openspec validate` already reports that archive would refuse the delta otherwise.
 

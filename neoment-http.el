@@ -183,6 +183,45 @@ A value that is a list adds the key once per element."
         (concat url (if (string-search "?" url) "&" "?") qs)
       url)))
 
+;;;;; Process registry
+
+(defvar neoment-http--processes (make-hash-table :test 'eq)
+  "Processes used by Neoment's requests, as a set.
+A `url.el' connection stays here after the request is done, while
+`url.el' keeps it open for reuse, so `neoment-http-shutdown' can close
+it too.")
+
+(defvar neoment-http--generation 0
+  "Counter increased by `neoment-http-shutdown'.
+Requests sent before a shutdown drop their callback.")
+
+(defun neoment-http--register (process)
+  "Add PROCESS to `neoment-http--processes' when it is live.
+Dead entries are removed first.  Return PROCESS."
+  (when (and (processp process) (process-live-p process))
+    (let (dead)
+      (maphash (lambda (p _) (unless (process-live-p p) (push p dead)))
+               neoment-http--processes)
+      (dolist (p dead) (remhash p neoment-http--processes)))
+    (puthash process t neoment-http--processes))
+  process)
+
+(defun neoment-http-shutdown ()
+  "End every request Neoment has in flight and close its connections.
+Callbacks of the requests sent before this call are dropped.  Requests
+sent afterwards behave normally."
+  (setq neoment-http--generation (1+ neoment-http--generation))
+  (let (processes)
+    (maphash (lambda (p _) (push p processes)) neoment-http--processes)
+    (clrhash neoment-http--processes)
+    (dolist (process processes)
+      (let ((buffer (process-buffer process)))
+        (when (process-live-p process)
+          (delete-process process))
+        (when (buffer-live-p buffer)
+          (let ((kill-buffer-query-functions nil))
+            (kill-buffer buffer)))))))
+
 (defun neoment-http--safe-call (callback result)
   "Call CALLBACK with RESULT, reporting errors instead of signalling."
   (when callback
@@ -205,11 +244,17 @@ BODY-FILE (a file sent as binary with CONTENT-TYPE).  AS is `json'
 \(parse the response), `string' or `file' (save it in OUTPUT-FILE).
 CONNECT-TIMEOUT and TIMEOUT are in seconds.
 
-CALLBACK receives (:ok DATA) or (:error ERR).  The request is sent
-with the backend chosen by `neoment-http-backend'.  Return the
-process, when there is one."
+CALLBACK receives (:ok DATA) or (:error ERR), unless
+`neoment-http-shutdown' runs first.  The request is sent with the
+backend chosen by `neoment-http-backend'.  Return the process, when
+there is one; it is registered for `neoment-http-shutdown'."
   (let* ((full-url (neoment-http-url url query))
          (headers (copy-sequence headers))
+         (generation neoment-http--generation)
+         (callback (and callback
+                        (lambda (result)
+                          (when (= generation neoment-http--generation)
+                            (funcall callback result)))))
          body)
     (cond
      (json
@@ -224,17 +269,18 @@ process, when there is one."
     (when (and (memq method '(post put)) (null body) (null body-file))
       (setq body "{}")
       (push '("Content-Type" . "application/json") headers))
-    (if (eq (neoment-http-backend) 'plz)
-        (if (fboundp 'plz)
-            (neoment-http--plz method full-url headers body body-file as output-file
-                               connect-timeout timeout callback)
-          (neoment-http--safe-call
-           callback (list :error (list :status nil
-                                       :error "The plz package is not installed"))))
-      (neoment-http--url method full-url headers body body-file as output-file
-                         (and (or connect-timeout timeout)
-                              (max (or connect-timeout 0) (or timeout 0)))
-                         callback))))
+    (neoment-http--register
+     (if (eq (neoment-http-backend) 'plz)
+         (if (fboundp 'plz)
+             (neoment-http--plz method full-url headers body body-file as output-file
+                                connect-timeout timeout callback)
+           (neoment-http--safe-call
+            callback (list :error (list :status nil
+                                        :error "The plz package is not installed"))))
+       (neoment-http--url method full-url headers body body-file as output-file
+                          (and (or connect-timeout timeout)
+                               (max (or connect-timeout 0) (or timeout 0)))
+                          callback)))))
 
 (defun neoment-http-backend ()
   "Return the backend to use for requests: `plz' or `url'."
@@ -428,11 +474,15 @@ current client in the meantime.  RETRIED is non-nil for a resend."
     (let ((http-args (cl-loop for (k v) on args by #'cddr
                               unless (memq k '(:callback :client :retried))
                               append (list k v)))
+          (generation neoment-http--generation)
           (send nil))
       (setq
        send
        (lambda ()
-         (when (eq client neoment--client)
+         ;; A request waiting for a token refresh is dropped when
+         ;; `neoment-http-shutdown' ran in the meantime.
+         (when (and (eq client neoment--client)
+                    (= generation neoment-http--generation))
            (let* ((url (neoment-api-url path client))
                   (token (neoment-client-access-token client))
                   (headers (append
@@ -463,7 +513,8 @@ current client in the meantime.  RETRIED is non-nil for a resend."
       (if neoment-http-ensure-token-function
           (funcall neoment-http-ensure-token-function client send
                    (lambda (err)
-                     (when (eq client neoment--client)
+                     (when (and (eq client neoment--client)
+                                (= generation neoment-http--generation))
                        (neoment-http--safe-call callback (list :error err)))))
         (funcall send)))))
 

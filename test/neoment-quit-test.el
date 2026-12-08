@@ -8,6 +8,7 @@
 
 (require 'test-helper)
 (require 'neoment)
+(require 'neoment-http-url-test)
 
 (defmacro neoment-quit-test--capturing (&rest body)
   "Run BODY and return the messages it showed."
@@ -96,9 +97,13 @@
           (setq shown
                 (neoment-quit-test--capturing
                  (cl-letf (((symbol-function 'neoment-sync-stop)
-                            (lambda (&optional silent) (setq stopped (list 'silent silent)))))
+                            (lambda (&optional silent)
+                              (push (list 'silent silent) stopped)))
+                           ((symbol-function 'neoment-http-shutdown)
+                            (lambda () (push 'http-shutdown stopped))))
                    (neoment-quit))))
-          (should (equal stopped '(silent t)))
+          ;; The HTTP shutdown runs right after sync stops.
+          (should (equal stopped '(http-shutdown (silent t))))
           (dolist (buffer buffers) (should-not (buffer-live-p buffer)))
           (should (buffer-live-p other))
           (kill-buffer other))
@@ -106,6 +111,49 @@
         (should (equal shown '("Neoment closed")))
         (sleep-for 0.1)
         (should-not (get-buffer neoment-rooms-buffer-name))))))
+
+(ert-deftest neoment-quit-stops-player ()
+  (let* ((process (neoment-quit-test--sleep-process "neoment-mpv"))
+         (directory (make-temp-file "neoment-player-test" t))
+         (buffer (get-buffer-create neoment-player--buffer-name))
+         (neoment-player--state (neoment-player--state-create
+                                 :process process :directory directory
+                                 :socket (expand-file-name "socket" directory)))
+         (neoment--client nil))
+    (unwind-protect
+        (progn
+          (neoment-quit-test--capturing (neoment-quit))
+          (should-not (process-live-p process))
+          (should-not (file-exists-p directory))
+          (should-not (buffer-live-p buffer))
+          (should-not neoment-player--state))
+      (when (process-live-p process) (delete-process process))
+      (when (file-exists-p directory) (delete-directory directory t))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(ert-deftest neoment-quit-ends-requests ()
+  (neoment-url-test (lambda (_) nil)
+    (neoment-test-with-messages
+      (let* ((neoment--client nil)
+             (neoment-http-ensure-token-function nil)
+             (called nil)
+             (shown nil)
+             processes)
+        (neoment-test-new-client)
+        (setf (neoment-client-homeserver neoment--client)
+              (format "http://127.0.0.1:%d" port))
+        (neoment-api-request 'get "/_matrix/client/v3/sync"
+                             :callback (lambda (_) (setq called t)))
+        (maphash (lambda (p _) (push p processes)) neoment-http--processes)
+        (should processes)
+        (should (seq-every-p #'process-live-p processes))
+        (setq shown (neoment-quit-test--capturing
+                     (neoment-quit)
+                     (neoment-url-test-wait (lambda () called) 0.5)))
+        (should-not (seq-some #'process-live-p processes))
+        (should (equal shown '("Neoment closed")))
+        (should-not neoment-test--messages)
+        (should-not called)))))
 
 (ert-deftest neoment-quit-with-nothing-open ()
   (let ((neoment--client nil))

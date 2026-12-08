@@ -22,10 +22,12 @@
           (>= (- (length data) header-end) (string-to-number (match-string 1 data)))
         t))))
 
-(defun neoment-url-test-server (handler)
+(defun neoment-url-test-server (handler &optional keep-alive)
   "Start an HTTP server answering with HANDLER.
 HANDLER gets the raw request and returns (STATUS HEADERS BODY), or nil
-to never answer.  Return the server process."
+to never answer.  With KEEP-ALIVE, the connection stays open after the
+answer, which has no `Connection: close' header.  Return the server
+process."
   (make-network-process
    :name "neoment-url-test" :server t :host "127.0.0.1" :service t :family 'ipv4
    :coding 'binary :noquery t
@@ -36,14 +38,17 @@ to never answer.  Return the server process."
                  (push data neoment-url-test--requests)
                  (pcase (funcall handler data)
                    (`(,status ,headers ,body)
+                    (process-put proc 'data nil)
                     (process-send-string
                      proc
                      (concat (format "HTTP/1.1 %s\r\n" status)
                              (mapconcat (lambda (h) (concat h "\r\n")) headers "")
-                             (format "Content-Length: %d\r\nConnection: close\r\n\r\n"
-                                     (length body))
+                             (format "Content-Length: %d\r\n" (length body))
+                             (if keep-alive "" "Connection: close\r\n")
+                             "\r\n"
                              body))
-                    (process-send-eof proc))))))))
+                    (unless keep-alive
+                      (process-send-eof proc)))))))))
 
 (defun neoment-url-test-port (server)
   "Return the port of SERVER."
@@ -59,6 +64,8 @@ to never answer.  Return the server process."
   "Run BODY with `port' bound to a test server answering with HANDLER."
   (declare (indent 1))
   `(let* ((neoment-url-test--requests nil)
+          (neoment-http--processes (make-hash-table :test 'eq))
+          (neoment-http--generation 0)
           (neoment-http-backend 'url)
           (url-show-status nil)
           (server (neoment-url-test-server ,handler))
@@ -192,6 +199,126 @@ to never answer.  Return the server process."
                 (should (string-search "Content-Type: image/png" raw))
                 (should (string-suffix-p bytes raw))))))
       (delete-directory dir t))))
+
+;;;; Shutdown
+
+(ert-deftest neoment-http-url-registers-process ()
+  (neoment-url-test (lambda (_) nil)
+    (let ((process (neoment-http-request :url (format "http://127.0.0.1:%d/sync" port)
+                                         :callback #'ignore)))
+      (unwind-protect
+          (progn
+            (should (process-live-p process))
+            (should (gethash process neoment-http--processes)))
+        (neoment-http-shutdown)))))
+
+(ert-deftest neoment-http-register-prunes-dead ()
+  (let ((neoment-http--processes (make-hash-table :test 'eq))
+        (dead (make-process :name "neoment-test-dead" :command '("true") :noquery t))
+        (live (make-process :name "neoment-test-live" :command '("sleep" "60")
+                            :noquery t)))
+    (unwind-protect
+        (progn
+          (neoment-url-test-wait (lambda () (not (process-live-p dead))))
+          (puthash dead t neoment-http--processes)
+          (should (eq (neoment-http--register live) live))
+          (should-not (gethash dead neoment-http--processes))
+          (should (gethash live neoment-http--processes))
+          ;; Values that are not live processes are not registered.
+          (should-not (neoment-http--register nil))
+          (should (= (hash-table-count neoment-http--processes) 1)))
+      (delete-process live))))
+
+(ert-deftest neoment-http-url-shutdown-ends-request ()
+  (neoment-url-test (lambda (_) nil)
+    (let* ((process (neoment-http-request :url (format "http://127.0.0.1:%d/sync" port)
+                                          :callback #'ignore))
+           (buffer (process-buffer process)))
+      (should (buffer-live-p buffer))
+      (neoment-http-shutdown)
+      (should-not (process-live-p process))
+      (should-not (buffer-live-p buffer))
+      (should (zerop (hash-table-count neoment-http--processes))))))
+
+(ert-deftest neoment-http-url-shutdown-closes-keep-alive ()
+  (let* ((neoment-url-test--requests nil)
+         (neoment-http--processes (make-hash-table :test 'eq))
+         (neoment-http--generation 0)
+         (neoment-http-backend 'url)
+         (url-show-status nil)
+         (server (neoment-url-test-server (lambda (_) '("200 OK" () "{}")) t))
+         (port (neoment-url-test-port server))
+         (result nil)
+         process)
+    (unwind-protect
+        (progn
+          (setq process (neoment-http-request
+                         :url (format "http://127.0.0.1:%d/a" port)
+                         :callback (lambda (r) (setq result r))))
+          (neoment-url-test-wait (lambda () result))
+          (should (equal result '(:ok nil)))
+          ;; url.el kept the connection open for reuse, detached from
+          ;; any buffer: killing the response buffer did not close it.
+          (should (process-live-p process))
+          (should-not (process-buffer process))
+          (neoment-http-shutdown)
+          (should-not (process-live-p process)))
+      (when (process-live-p process) (delete-process process))
+      (delete-process server))))
+
+(ert-deftest neoment-http-plz-shutdown ()
+  (skip-unless (and (require 'plz nil t) (executable-find "curl")))
+  (neoment-url-test (lambda (_) nil)
+    (let* ((neoment-http-backend 'plz)
+           (process (neoment-http-request :url (format "http://127.0.0.1:%d/sync" port)
+                                          :callback #'ignore)))
+      (should (processp process))
+      (should (gethash process neoment-http--processes))
+      (neoment-http-shutdown)
+      (should-not (process-live-p process)))))
+
+(ert-deftest neoment-http-url-shutdown-drops-callback ()
+  (neoment-url-test (lambda (_) nil)
+    (let ((called nil)
+          (timers nil)
+          (run-at-time-orig (symbol-function 'run-at-time)))
+      (cl-letf (((symbol-function 'run-at-time)
+                 (lambda (&rest args)
+                   (car (push (apply run-at-time-orig args) timers)))))
+        (neoment-http-request :url (format "http://127.0.0.1:%d/sync" port)
+                              :timeout 0.5
+                              :callback (lambda (_) (setq called t))))
+      (should (= (length timers) 1))
+      (neoment-http-shutdown)
+      (neoment-url-test-wait (lambda () called) 1)
+      (should-not called)
+      (should-not (memq (car timers) timer-list)))))
+
+(ert-deftest neoment-api-request-dropped-after-shutdown ()
+  (let* ((neoment-http--generation 0)
+         (neoment--client nil)
+         (pending nil)
+         (sent nil)
+         (called nil)
+         (neoment-http-ensure-token-function
+          (lambda (_client send _fail) (setq pending send))))
+    (neoment-test-new-client)
+    (cl-letf (((symbol-function 'neoment-http-request)
+               (lambda (&rest _) (setq sent t))))
+      (neoment-api-request 'get "/_matrix/client/v3/sync"
+                           :callback (lambda (_) (setq called t)))
+      (should (functionp pending))
+      (let ((neoment-http--processes (make-hash-table :test 'eq)))
+        (neoment-http-shutdown))
+      (funcall pending))
+    (should-not sent)
+    (should-not called)))
+
+(ert-deftest neoment-http-url-request-after-shutdown ()
+  (neoment-url-test (lambda (_) '("200 OK" () "{\"ok\":1}"))
+    (neoment-http-shutdown)
+    (should (equal (neoment-url-test-request :url (format "http://127.0.0.1:%d/a" port))
+                   '(:ok ((ok . 1)))))))
 
 (provide 'neoment-http-url-test)
 ;;; neoment-http-url-test.el ends here

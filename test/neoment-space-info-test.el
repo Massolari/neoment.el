@@ -880,7 +880,9 @@ The room is the first child of PARENT, or the last when APPEND."
     (neoment-space-test-buffer (neoment-space-test-state-handler)
       (neoment-space-test-goto "Neovim Brasil (120")
       (neoment-space-test--add-room "!sp:s" "!new:s" "nova")
-      ;; A longer topic moves the root line down.
+      ;; A longer topic moves the root line down, so restoring the old
+      ;; line number would land on another line; only restoring by room
+      ;; keeps point on the root.
       (setf (neoment-room-topic (neoment-get-room "!sp:s")) "Line one\nLine two\nLine three")
       (revert-buffer)
       (should (string-search "nova" (buffer-string)))

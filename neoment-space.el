@@ -26,6 +26,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'text-property-search)
 (require 'neoment-config)
 (require 'neoment-faces)
 (require 'neoment-client)
@@ -251,11 +252,10 @@ line of point is not counted, since TEXT has none."
     (if-let* ((key)
               (match (text-property-search-forward
                       'neoment-space-item key
-                      (lambda (key value)
-                        (equal key (list (plist-get value :room-id)
+                      (lambda (want value)
+                        (equal want (list (plist-get value :room-id)
                                          (plist-get value :parent)))))))
-        (progn (goto-char (prop-match-beginning match))
-               (forward-line 0))
+        (goto-char (prop-match-beginning match))
       (goto-char (point-min))
       (forward-line (1- line)))))
 

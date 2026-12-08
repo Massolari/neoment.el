@@ -1835,6 +1835,7 @@ The paths requested are collected in `requests'; refreshed room ids in
         (lambda (_) '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Not found")))
       (neoment-room--fetch-power-levels "!r:s")
       (should (neoment-room-power-levels room))
+      (should (equal (plist-get (neoment-room-power-levels room) :state-default) 0))
       (should (neoment-room-can-send-p room "m.room.message"))
       (should (member "!r:s" refreshed))
       (should-not neoment-test--messages))))

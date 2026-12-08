@@ -304,14 +304,16 @@ Each alist maps a name (string) to non-nil when folded."
 
 (defun neoment-storage--power-levels-to-json (levels)
   "Return the power LEVELS of a room as JSON, or `:null' when unknown.
-All four keys are always written, so that empty but known power levels
-do not decode to nil."
+All five keys are always written, so that empty but known power levels
+do not decode to nil.  `state_default' is always a number (50 when
+LEVELS has none): its presence marks a cache that knows it."
   (if (null levels)
       :null
     `((users . ,(plist-get levels :users))
       (users_default . ,(or (plist-get levels :users-default) :null))
       (events . ,(plist-get levels :events))
-      (events_default . ,(or (plist-get levels :events-default) :null)))))
+      (events_default . ,(or (plist-get levels :events-default) :null))
+      (state_default . ,(or (plist-get levels :state-default) 50)))))
 
 (defun neoment-storage--room-name-from-json (data)
   "Return the explicit name of the room in DATA, or its id when it has none.
@@ -363,9 +365,12 @@ aliases is then treated as no explicit name."
                                      :joined (alist-get 'joined summary)
                                      :invited (alist-get 'invited summary))))
                ;; A cache from an older version has no power_levels key,
-               ;; and null means unknown: both load as unknown.
+               ;; or power levels without state_default, whose real
+               ;; value is not known; null means unknown.  All of them
+               ;; load as unknown, and are fetched again.
                :power-levels (let ((levels (alist-get 'power_levels data)))
                                (and (consp levels)
+                                    (assq 'state_default levels)
                                     (neoment-power-levels-from-content levels)))
                :creators (cl-remove-if-not #'stringp (alist-get 'creators data))
                ;; A cache from an older version has no creators_known

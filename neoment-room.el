@@ -1294,7 +1294,8 @@ CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
   "Fetch the power levels and creators of ROOM-ID when they are unknown.
 Each is fetched on its own: the creators when no `m.room.create' was
 seen yet, and the power levels when they are unknown.  A `404' for the
-power levels records empty power levels; other errors leave them
+power levels records empty power levels, whose `:state-default' is 0,
+as the room has no power-levels event; other errors leave them
 unknown, silently.  Data arriving after a sync already set them is
 dropped.  The buffers of ROOM-ID re-render once they are known."
   (let ((room (neoment-has-room room-id)))
@@ -1327,8 +1328,11 @@ dropped.  The buffers of ROOM-ID re-render once they are known."
            (when (and room (null (neoment-room-power-levels room))
                       (or (not err) (eql (plist-get err :status) 404)))
              (setf (neoment-room-power-levels room)
-                   (neoment-power-levels-from-content
-                    (and (not err) (plist-get result :ok))))
+                   (if err
+                       ;; No power-levels event: state events need 0.
+                       (plist-put (neoment-power-levels-from-content nil)
+                                  :state-default 0)
+                     (neoment-power-levels-from-content (plist-get result :ok))))
              (neoment-room-refresh room-id))))))))
 
 (defun neoment-room--setup-buffer (buffer room-id &optional thread-root-id initial)

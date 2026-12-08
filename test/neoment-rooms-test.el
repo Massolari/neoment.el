@@ -378,6 +378,26 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
         (should (member (concat "      " (neoment-icon 'room) "  b 1m") lines))
         (should-not (seq-find (lambda (l) (string-search "notmember" l)) lines))))))
 
+(ert-deftest neoment-rooms-space-child-removed-by-sync ()
+  (neoment-rooms-test
+    (let ((top (neoment-rooms-test-room "!top:s" "Top")))
+      (neoment-rooms-test-room "!a:s" "a" :ago 1)
+      (neoment-rooms-test-room "!b:s" "b" :ago 1)
+      (neoment-room-add-space-child top "!a:s")
+      (neoment-room-add-space-child top "!b:s")
+      ;; The first render loads the fold state, so unfold after it.
+      (neoment-rooms-test-lines)
+      (setq neoment-rooms--fold-spaces '(("!top:s")))
+      (should (member (concat "    " (neoment-icon 'room) "  a 1m")
+                      (neoment-rooms-test-lines)))
+      ;; Another client removes !a:s: the sync delivers empty content.
+      (should (neoment-events-handle
+               top (neoment-test-event "m.space.child" :state-key "!a:s" :content nil)))
+      (let ((lines (neoment-rooms-test-lines)))
+        (should (member "  ▼ Top" lines))
+        (should-not (member (concat "    " (neoment-icon 'room) "  a 1m") lines))
+        (should (member (concat "    " (neoment-icon 'room) "  b 1m") lines))))))
+
 (defun neoment-rooms-test-buffer ()
   "Render the room list into its buffer and return it."
   (let ((buffer (neoment-rooms--get-buffer)))

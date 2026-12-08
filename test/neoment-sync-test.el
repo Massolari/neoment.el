@@ -698,5 +698,40 @@ BEFORE is evaluated just before the throw."
       (should (equal (neoment-client-push-rules neoment--client) '((global (override)))))
       (should (= (length (neoment-sync-test-skip-messages)) 1)))))
 
+;;;; Cached power levels and state_default
+
+(defun neoment-sync-test-cache-room (json)
+  "Return the room loaded from the cached room JSON string."
+  (neoment-storage--room-from-json (neoment-json-decode json)))
+
+(ert-deftest neoment-sync-cache-keeps-state-default ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (let ((room (neoment-get-room "!r:s")))
+      (setf (neoment-room-power-levels room)
+            (neoment-power-levels-from-content '((state_default . 25))))
+      (let ((restored (neoment-storage--room-from-json
+                       (neoment-json-decode
+                        (neoment-json-encode (neoment-storage--room-to-json room))))))
+        (should (equal (neoment-room-power-levels restored)
+                       (neoment-room-power-levels room)))
+        (should (equal (plist-get (neoment-room-power-levels restored) :state-default)
+                       25))))))
+
+(ert-deftest neoment-sync-cache-without-state-default-is-unknown ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (should-not (neoment-room-power-levels
+                 (neoment-sync-test-cache-room
+                  "{\"id\": \"!r:s\", \"power_levels\":
+                     {\"users\": {\"@me:s\": 100}, \"users_default\": 0,
+                      \"events\": {}, \"events_default\": 0}}")))))
+
+(ert-deftest neoment-sync-cache-state-default-zero-is-known ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (let ((levels (neoment-room-power-levels
+                   (neoment-sync-test-cache-room
+                    "{\"id\": \"!r:s\", \"power_levels\": {\"state_default\": 0}}"))))
+      (should levels)
+      (should (equal (plist-get levels :state-default) 0)))))
+
 (provide 'neoment-sync-test)
 ;;; neoment-sync-test.el ends here

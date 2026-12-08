@@ -1329,6 +1329,13 @@ state key other than \"\".  Return non-nil when the slot changed."
         (funcall setter room value)
         t))))
 
+(defun neoment-events--space-child-via-p (via)
+  "Return non-nil when VIA is a valid `via' of an `m.space.child' event.
+It must be a non-empty JSON array, which decodes to a proper list
+holding at least one string; an object decodes to an alist, which
+holds none."
+  (and (consp via) (proper-list-p via) (seq-some #'stringp via) t))
+
 (defun neoment-events-handle (room event &optional is-history)
   "Apply EVENT to ROOM.
 IS-HISTORY is non-nil for paginated history.  It turns off
@@ -1430,9 +1437,13 @@ when the room changed in a way that needs a re-render."
                            (neoment-events--stored-name room target))))))
         ("m.room.redaction" (neoment-events--handle-redaction room event))
         ("m.space.child"
-         (when (and content (not is-history))
-           (neoment-room-add-space-child room (alist-get 'state_key event)))
-         nil)
+         ;; A child without a valid `via' is a removed child.
+         (let ((child (alist-get 'state_key event)))
+           (when (and (stringp child) (not is-history))
+             (if (neoment-events--space-child-via-p
+                  (and (consp content) (alist-get 'via content)))
+                 (neoment-room-add-space-child room child)
+               (neoment-room-remove-space-child room child)))))
         ("m.reaction"
          (let ((relates (alist-get 'm.relates_to content)))
            (when (equal (alist-get 'rel_type relates) "m.annotation")

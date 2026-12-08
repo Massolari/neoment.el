@@ -64,7 +64,8 @@
       (should (eq (get-text-property (string-search "Topic:" text) 'face text) 'bold))
       (should (eq (get-text-property (string-search " - main" text) 'face text) 'neoment-comment))
       (should (equal (get-text-property (string-search "geral" text) 'neoment-space-item text)
-                     '(:room-id "!geral:s" :via ("s") :is-space nil))))))
+                     '(:room-id "!geral:s" :via ("s") :is-space nil
+                       :parent "!sp:s" :content ((via "s"))))))))
 
 (ert-deftest neoment-space-render-empty ()
   (neoment-space-test
@@ -469,6 +470,408 @@ the pending avatar downloads, newest first, and `images' the
             (funcall (cdar downloads) '(:ok "/tmp/local.png"))
             (should (= (neoment-space-test--avatar-count) 1)))
         (kill-buffer buffer)))))
+
+;;;; Managing the rooms of a space
+
+(defvar neoment-space-test--rooms-response nil
+  "The /hierarchy response of `neoment-space-test-buffer', or nil for the fixture.")
+
+(defun neoment-space-test--hierarchy-with (child json)
+  "Return the fixture hierarchy whose root lists CHILD with content JSON."
+  (let* ((hierarchy (copy-tree neoment-space-test-hierarchy))
+         (root (car (alist-get 'rooms hierarchy)))
+         (entry (seq-find (lambda (c) (equal (alist-get 'state_key c) child))
+                          (alist-get 'children_state root))))
+    (setf (alist-get 'content entry) (neoment-json-decode json))
+    hierarchy))
+
+(defmacro neoment-space-test-buffer (handler &rest body)
+  "Open the space buffer of !sp:s and run BODY in it.
+The /hierarchy request gets `neoment-space-test--rooms-response' (the
+fixture when nil); HANDLER answers the other requests."
+  (declare (indent 1))
+  `(neoment-space-test
+     (save-window-excursion
+       (let ((handler ,handler)
+             (response (or neoment-space-test--rooms-response neoment-space-test-hierarchy)))
+         (neoment-test-with-http
+             (lambda (args)
+               (if (string-search "/hierarchy" (plist-get args :url))
+                   (list :ok response)
+                 (funcall handler args)))
+           (let ((buffer (neoment-space-open "!sp:s")))
+             (unwind-protect (with-current-buffer buffer ,@body)
+               (kill-buffer buffer))))))))
+
+(defun neoment-space-test-state-handler (&optional result)
+  "Return a handler answering `m.space.child' requests with RESULT.
+RESULT defaults to success with event id $e; other requests stay
+unanswered."
+  (lambda (args)
+    (if (string-search "/state/m.space.child/" (plist-get args :url))
+        (or result '(:ok ((event_id . "$e"))))
+      'pending)))
+
+(defun neoment-space-test-child-requests ()
+  "Return the captured `m.space.child' requests."
+  (seq-filter (lambda (r) (string-search "/state/m.space.child/" (plist-get r :url)))
+              neoment-test--requests))
+
+(defun neoment-space-test-hierarchy-count ()
+  "Return the number of captured /hierarchy requests."
+  (seq-count (lambda (r) (string-search "/hierarchy" (plist-get r :url)))
+             neoment-test--requests))
+
+(defun neoment-space-test-body (request)
+  "Return the JSON body of REQUEST as a string."
+  (neoment-json-encode (plist-get request :json)))
+
+(defun neoment-space-test-goto (text)
+  "Move point to the start of the buffer line containing TEXT."
+  (goto-char (point-min))
+  (search-forward text)
+  (forward-line 0))
+
+(defun neoment-space-test-deny ()
+  "Make the user unable to manage the children of !sp:s."
+  (setf (neoment-room-power-levels (neoment-get-room "!sp:s"))
+        (neoment-power-levels-from-content
+         (neoment-json-decode "{\"users\": {\"@me:s\": 0}}"))))
+
+(defmacro neoment-space-test-no-prompt (&rest body)
+  "Run BODY failing the test if a picker or a confirmation opens."
+  (declare (indent 0))
+  `(cl-letf (((symbol-function 'read-multiple-choice)
+              (lambda (&rest _) (ert-fail "Unexpected confirmation")))
+             ((symbol-function 'neoment-rooms-pick)
+              (lambda (&rest _) (ert-fail "Unexpected picker"))))
+     ,@body))
+
+(ert-deftest neoment-space-api-send-state ()
+  (neoment-space-test
+    (let (result)
+      (neoment-test-with-http (lambda (_) '(:ok ((event_id . "$ev"))))
+        (neoment-api-send-state "!sp:s" "m.space.child" "!r:s" nil
+                                (lambda (r) (setq result r)))
+        (let ((request (car neoment-test--requests)))
+          (should (eq (plist-get request :method) 'put))
+          (should (string-suffix-p
+                   "/_matrix/client/v3/rooms/%21sp%3As/state/m.space.child/%21r%3As"
+                   (plist-get request :url)))
+          (should (equal (neoment-space-test-body request) "{}")))
+        (should (equal result '(:ok "$ev"))))
+      (neoment-test-with-http (lambda (_) '(:error (:status 403 :error "Forbidden")))
+        (neoment-api-send-state "!sp:s" "m.space.child" "!r:s" '((via "s"))
+                                (lambda (r) (setq result r)))
+        (should (equal (neoment-space-test-body (car neoment-test--requests))
+                       "{\"via\":[\"s\"]}"))
+        (should (equal result '(:error (:status 403 :error "Forbidden"))))))))
+
+(ert-deftest neoment-space-tree-parents-and-content ()
+  (neoment-space-test
+    (let ((items (mapcar (lambda (line) (get-text-property 0 'neoment-space-item line))
+                         (neoment-space--tree "!sp:s" (alist-get 'rooms neoment-space-test-hierarchy)))))
+      (cl-flet ((item (id) (seq-find (lambda (i) (equal (plist-get i :room-id) id)) items)))
+        (should (equal (plist-get (item "!geral:s") :parent) "!sp:s"))
+        (should (equal (plist-get (item "!geral:s") :content) '((via "s"))))
+        (should (equal (plist-get (item "!x:s") :parent) "!sub:s"))
+        (should (equal (plist-get (item "!sub:s") :parent) "!sp:s"))
+        (should-not (plist-get (item "!sp:s") :parent))
+        (should-not (plist-get (item "!sp:s") :content))))))
+
+(ert-deftest neoment-space-open-fetches-unknown-power-levels ()
+  (neoment-space-test-buffer (lambda (_) 'pending)
+    (should (seq-find (lambda (url) (string-search "/state/m.room.power_levels/" url))
+                      (neoment-test-request-urls)))))
+
+(ert-deftest neoment-space-open-skips-known-power-levels ()
+  (let ((neoment-space-test--rooms-response nil))
+    (neoment-space-test
+      (save-window-excursion
+        (let ((space (neoment-get-room "!sp:s")))
+          (setf (neoment-room-power-levels space) (neoment-power-levels-from-content nil)
+                (neoment-room-creators-known space) t))
+        (neoment-test-with-http (lambda (args)
+                                  (if (string-search "/hierarchy" (plist-get args :url))
+                                      (list :ok neoment-space-test-hierarchy)
+                                    'pending))
+          (let ((buffer (neoment-space-open "!sp:s")))
+            (unwind-protect
+                (with-current-buffer buffer
+                  (neoment-space-reload)
+                  (should (= (neoment-space-test-hierarchy-count) 2))
+                  (should-not (seq-find (lambda (url) (string-search "/state/m.room." url))
+                                        (neoment-test-request-urls))))
+              (kill-buffer buffer))))))))
+
+;;;;; Add (a)
+
+(defun neoment-space-test-member-room (id name &rest props)
+  "Make the joined room ID named NAME; PROPS may hold :direct and :space."
+  (let ((room (neoment-get-room id)))
+    (setf (neoment-room-name room) name
+          (neoment-room-is-direct room) (plist-get props :direct))
+    (puthash "@me:s" t (neoment-room-members room))
+    (when (plist-get props :space)
+      (neoment-room-add-space-child room "!inner:s"))
+    room))
+
+(ert-deftest neoment-space-add-candidates ()
+  (neoment-space-test
+    (let ((rooms (alist-get 'rooms neoment-space-test-hierarchy)))
+      (neoment-space-test-member-room "!geral:s" "geral")
+      (neoment-space-test-member-room "!r:s" "dev")
+      (neoment-space-test-member-room "!other:s" "Other" :space t)
+      (neoment-space-test-member-room "!dm:s" "Alice" :direct t)
+      (neoment-space-test-member-room "!local:s" "local")
+      (neoment-room-add-space-child (neoment-get-room "!sp:s") "!local:s")
+      (let ((candidates (neoment-space--add-candidates "!sp:s" rooms)))
+        (should (member "!r:s" candidates))
+        (should (member "!other:s" candidates))
+        (should (member "!dm:s" candidates))
+        (should-not (member "!geral:s" candidates))
+        (should-not (member "!sp:s" candidates))
+        (should-not (member "!local:s" candidates))))))
+
+(ert-deftest neoment-space-add-no-candidates ()
+  (neoment-space-test-buffer (neoment-space-test-state-handler)
+    (neoment-space-test-member-room "!geral:s" "geral")
+    (neoment-space-test-no-prompt
+      (neoment-space-add-room))
+    (should (neoment-test-message-p "No rooms to add to this space"))
+    (should-not (neoment-space-test-child-requests))))
+
+(ert-deftest neoment-space-add-room-added ()
+  (neoment-space-test-buffer (neoment-space-test-state-handler)
+    (neoment-space-test-member-room "!r:s" "dev")
+    (let (picked)
+      (cl-letf (((symbol-function 'neoment-rooms-pick)
+                 (lambda (ids prompt callback &rest _)
+                   (setq picked (list ids prompt))
+                   (funcall callback "!r:s"))))
+        (neoment-space-add-room))
+      (should (equal picked '(("!r:s") "Add room to space:"))))
+    (let ((request (car (neoment-space-test-child-requests))))
+      (should (eq (plist-get request :method) 'put))
+      (should (string-suffix-p "/rooms/%21sp%3As/state/m.space.child/%21r%3As"
+                               (plist-get request :url)))
+      (should (equal (neoment-space-test-body request) "{\"via\":[\"s\"]}")))
+    (should (neoment-test-message-p "Added dev to Neovim Brasil"))
+    (should (= (neoment-space-test-hierarchy-count) 2))))
+
+(ert-deftest neoment-space-add-room-server-refuses ()
+  (neoment-space-test-buffer
+      (neoment-space-test-state-handler '(:error (:status 403 :error "Forbidden")))
+    (neoment-space-test-member-room "!r:s" "dev")
+    (cl-letf (((symbol-function 'neoment-rooms-pick)
+               (lambda (_ids _prompt callback &rest _) (funcall callback "!r:s"))))
+      (neoment-space-add-room))
+    (should (neoment-test-message-p "Error adding room to space: Forbidden"))
+    (should (= (neoment-space-test-hierarchy-count) 1))))
+
+(ert-deftest neoment-space-add-room-no-permission ()
+  (neoment-space-test-buffer (neoment-space-test-state-handler)
+    (neoment-space-test-member-room "!r:s" "dev")
+    (neoment-space-test-deny)
+    (neoment-space-test-no-prompt
+      (neoment-space-add-room))
+    (should (neoment-test-message-p
+             "You do not have permission to manage rooms in this space"))
+    (should-not (neoment-space-test-child-requests))))
+
+;;;;; Remove (d)
+
+(defmacro neoment-space-test-confirm (answer &rest body)
+  "Run BODY answering confirmations with ANSWER; bind `prompts' to them."
+  (declare (indent 1))
+  `(let ((prompts nil))
+     (cl-letf (((symbol-function 'read-multiple-choice)
+                (lambda (prompt choices &rest _)
+                  (push prompt prompts)
+                  (should (equal choices '((?r "Remove") (?c "Cancel"))))
+                  (assq ,answer choices))))
+       ,@body)))
+
+(ert-deftest neoment-space-remove-direct-child ()
+  (neoment-space-test-buffer (neoment-space-test-state-handler)
+    (neoment-room-add-space-child (neoment-get-room "!sp:s") "!geral:s")
+    (neoment-space-test-goto "geral (80")
+    (neoment-space-test-confirm ?r
+      (neoment-space-remove-room)
+      (should (equal prompts '("Remove geral from Neovim Brasil?"))))
+    (let ((request (car (neoment-space-test-child-requests))))
+      (should (eq (plist-get request :method) 'put))
+      (should (string-suffix-p "/rooms/%21sp%3As/state/m.space.child/%21geral%3As"
+                               (plist-get request :url)))
+      (should (equal (neoment-space-test-body request) "{}")))
+    (should (neoment-test-message-p "Removed geral from Neovim Brasil"))
+    (should-not (member "!geral:s" (neoment-room-space-rooms (neoment-get-room "!sp:s"))))
+    (should (= (neoment-space-test-hierarchy-count) 2))))
+
+(ert-deftest neoment-space-remove-nested-child ()
+  (neoment-space-test-buffer (neoment-space-test-state-handler)
+    (neoment-space-test-goto "sala-x")
+    (neoment-space-test-confirm ?r
+      (neoment-space-remove-room)
+      (should (equal prompts '("Remove sala-x from Subespaco?"))))
+    (should (string-suffix-p "/rooms/%21sub%3As/state/m.space.child/%21x%3As"
+                             (plist-get (car (neoment-space-test-child-requests)) :url)))
+    (should (neoment-test-message-p "Removed sala-x from Subespaco"))))
+
+(ert-deftest neoment-space-remove-cancelled ()
+  (neoment-space-test-buffer (neoment-space-test-state-handler)
+    (neoment-space-test-goto "geral (80")
+    (neoment-space-test-confirm ?c
+      (neoment-space-remove-room))
+    (should-not (neoment-space-test-child-requests))))
+
+(ert-deftest neoment-space-remove-root-and-non-item ()
+  (neoment-space-test-buffer (neoment-space-test-state-handler)
+    (neoment-space-test-no-prompt
+      (neoment-space-test-goto "Neovim Brasil (120")
+      (neoment-space-remove-room)
+      (should (neoment-test-message-p "The space itself cannot be removed"))
+      (goto-char (point-min))
+      (neoment-space-remove-room)
+      (should (neoment-test-message-p "No room or space under the cursor")))
+    (should-not (neoment-space-test-child-requests))))
+
+(ert-deftest neoment-space-remove-no-permission ()
+  (neoment-space-test-buffer (neoment-space-test-state-handler)
+    (neoment-space-test-deny)
+    (neoment-space-test-goto "geral (80")
+    (neoment-space-test-no-prompt
+      (neoment-space-remove-room))
+    (should (neoment-test-message-p
+             "You do not have permission to manage rooms in this space"))
+    (should-not (neoment-space-test-child-requests))))
+
+(ert-deftest neoment-space-remove-server-refuses ()
+  (neoment-space-test-buffer
+      (neoment-space-test-state-handler '(:error (:status 403 :error "Forbidden")))
+    (neoment-room-add-space-child (neoment-get-room "!sp:s") "!geral:s")
+    (neoment-space-test-goto "geral (80")
+    (neoment-space-test-confirm ?r
+      (neoment-space-remove-room))
+    (should (neoment-test-message-p "Error removing room from space: Forbidden"))
+    (should (member "!geral:s" (neoment-room-space-rooms (neoment-get-room "!sp:s"))))
+    (should (= (neoment-space-test-hierarchy-count) 1))))
+
+;;;;; Suggested (s)
+
+(defun neoment-space-test--lines-of (hierarchy)
+  "Return the rendered tree lines of !sp:s for HIERARCHY, without properties."
+  (mapcar #'substring-no-properties
+          (neoment-space--tree "!sp:s" (alist-get 'rooms hierarchy))))
+
+(ert-deftest neoment-space-suggested-badge ()
+  (neoment-space-test
+    (let ((room (neoment-icon 'room))
+          (space (neoment-icon 'space))
+          (joined (substring-no-properties (neoment-faces-bubble "Joined")))
+          (suggested (substring-no-properties (neoment-faces-bubble "Suggested"))))
+      (let ((lines (neoment-space-test--lines-of
+                    (neoment-space-test--hierarchy-with
+                     "!geral:s" "{\"via\":[\"s\"],\"suggested\":true}"))))
+        (should (member (concat "  " room "  " suggested " geral (80 members)") lines))
+        (should (member (concat space "  " joined " Neovim Brasil (120 members) - main...")
+                        lines)))
+      ;; After Joined.
+      (puthash "@me:s" t (neoment-room-members (neoment-get-room "!geral:s")))
+      (should (member (concat "  " room "  " joined " " suggested " geral (80 members)")
+                      (neoment-space-test--lines-of
+                       (neoment-space-test--hierarchy-with
+                        "!geral:s" "{\"via\":[\"s\"],\"suggested\":true}"))))
+      (dolist (json '("{\"via\":[\"other\"],\"suggested\":false}" "{\"via\":[\"other\"]}"))
+        (should (member (concat "  " room "  (No Name) (40 members)")
+                        (neoment-space-test--lines-of
+                         (neoment-space-test--hierarchy-with "!off:s" json))))))))
+
+(ert-deftest neoment-space-suggested-root-never-badged ()
+  (neoment-space-test
+    (let* ((hierarchy (copy-tree neoment-space-test-hierarchy))
+           (root (car (alist-get 'rooms hierarchy))))
+      (setcar (alist-get 'rooms hierarchy) (cons '(suggested . t) root))
+      (should-not (string-search "Suggested"
+                                 (car (neoment-space-test--lines-of hierarchy)))))))
+
+(ert-deftest neoment-space-toggle-mark-suggested ()
+  (neoment-space-test-buffer (neoment-space-test-state-handler)
+    (neoment-space-test-goto "geral (80")
+    (neoment-space-test-no-prompt
+      (neoment-space-toggle-suggested))
+    (let ((request (car (neoment-space-test-child-requests))))
+      (should (eq (plist-get request :method) 'put))
+      (should (string-suffix-p "/rooms/%21sp%3As/state/m.space.child/%21geral%3As"
+                               (plist-get request :url)))
+      (should (equal (neoment-space-test-body request)
+                     "{\"via\":[\"s\"],\"suggested\":true}")))
+    (should (neoment-test-message-p "Marked geral as suggested in Neovim Brasil"))
+    (should (= (neoment-space-test-hierarchy-count) 2))))
+
+(ert-deftest neoment-space-toggle-unmark-keeps-keys ()
+  (let ((neoment-space-test--rooms-response
+         (neoment-space-test--hierarchy-with
+          "!geral:s" "{\"via\":[\"s\"],\"order\":\"a\",\"suggested\":true}")))
+    (neoment-space-test-buffer (neoment-space-test-state-handler)
+      (neoment-space-test-goto "geral (80")
+      (neoment-space-toggle-suggested)
+      (should (equal (neoment-space-test-body (car (neoment-space-test-child-requests)))
+                     "{\"via\":[\"s\"],\"order\":\"a\",\"suggested\":false}"))
+      (should (neoment-test-message-p "geral is no longer suggested in Neovim Brasil"))
+      ;; The item content is not changed in place.
+      (should (equal (plist-get (get-text-property (point) 'neoment-space-item) :content)
+                     '((via "s") (order . "a") (suggested . t)))))))
+
+(ert-deftest neoment-space-toggle-fills-missing-via ()
+  (let ((neoment-space-test--rooms-response
+         (neoment-space-test--hierarchy-with "!geral:s" "{\"order\":\"b\"}")))
+    (neoment-space-test-buffer (neoment-space-test-state-handler)
+      (neoment-space-test-goto "geral (80")
+      (neoment-space-toggle-suggested)
+      (should (equal (neoment-space-test-body (car (neoment-space-test-child-requests)))
+                     "{\"order\":\"b\",\"suggested\":true,\"via\":[\"s\"]}")))))
+
+(ert-deftest neoment-space-toggle-root-and-non-item ()
+  (neoment-space-test-buffer (neoment-space-test-state-handler)
+    (neoment-space-test-goto "Neovim Brasil (120")
+    (neoment-space-toggle-suggested)
+    (should (neoment-test-message-p "The space itself cannot be suggested"))
+    (goto-char (point-min))
+    (neoment-space-toggle-suggested)
+    (should (neoment-test-message-p "No room or space under the cursor"))
+    (should-not (neoment-space-test-child-requests))))
+
+(ert-deftest neoment-space-toggle-no-permission ()
+  (neoment-space-test-buffer (neoment-space-test-state-handler)
+    (neoment-space-test-deny)
+    (neoment-space-test-goto "geral (80")
+    (neoment-space-toggle-suggested)
+    (should (neoment-test-message-p
+             "You do not have permission to manage rooms in this space"))
+    (should-not (neoment-space-test-child-requests))))
+
+(ert-deftest neoment-space-toggle-server-refuses ()
+  (neoment-space-test-buffer
+      (neoment-space-test-state-handler '(:error (:status 403 :error "Forbidden")))
+    (neoment-space-test-goto "geral (80")
+    (neoment-space-toggle-suggested)
+    (should (neoment-test-message-p "Error changing suggested room: Forbidden"))
+    (should (= (neoment-space-test-hierarchy-count) 1))))
+
+(ert-deftest neoment-space-manage-keys ()
+  (should (eq (keymap-lookup neoment-space-mode-map "a") 'neoment-space-add-room))
+  (should (eq (keymap-lookup neoment-space-mode-map "d") 'neoment-space-remove-room))
+  (should (eq (keymap-lookup neoment-space-mode-map "s") 'neoment-space-toggle-suggested))
+  ;; `?' (describe-mode) lists the commands with their docstrings.
+  (with-temp-buffer
+    (neoment-space-mode)
+    (let ((text (save-window-excursion
+                  (describe-mode)
+                  (with-current-buffer (help-buffer) (buffer-string)))))
+      (dolist (command '("neoment-space-add-room" "neoment-space-remove-room"
+                         "neoment-space-toggle-suggested"))
+        (should (string-search command text))))))
 
 ;;;; 9.3 Room info
 

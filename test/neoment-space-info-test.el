@@ -623,15 +623,39 @@ unanswered."
       (neoment-space-test-member-room "!r:s" "dev")
       (neoment-space-test-member-room "!other:s" "Other" :space t)
       (neoment-space-test-member-room "!dm:s" "Alice" :direct t)
-      (neoment-space-test-member-room "!local:s" "local")
-      (neoment-room-add-space-child (neoment-get-room "!sp:s") "!local:s")
+      ;; A local child missing from the hierarchy, as an older cache
+      ;; may hold, can be added again.
+      (neoment-space-test-member-room "!stale:s" "stale")
+      (neoment-room-add-space-child (neoment-get-room "!sp:s") "!stale:s")
       (let ((candidates (neoment-space--add-candidates "!sp:s" rooms)))
         (should (member "!r:s" candidates))
         (should (member "!other:s" candidates))
         (should (member "!dm:s" candidates))
+        (should (member "!stale:s" candidates))
         (should-not (member "!geral:s" candidates))
-        (should-not (member "!sp:s" candidates))
-        (should-not (member "!local:s" candidates))))))
+        (should-not (member "!sp:s" candidates))))))
+
+(ert-deftest neoment-space-add-candidates-exclude-ancestors ()
+  ;; !sp:s is in !mid:s, itself in !top:s: adding either to !sp:s would
+  ;; make a cycle.  A cycle already there (!loop:s and !top:s) ends.
+  (neoment-space-test
+    (let ((rooms (alist-get 'rooms neoment-space-test-hierarchy))
+          (top (neoment-space-test-member-room "!top:s" "Top"))
+          (mid (neoment-space-test-member-room "!mid:s" "Mid"))
+          (loop (neoment-space-test-member-room "!loop:s" "Loop"))
+          (side (neoment-space-test-member-room "!side:s" "Side")))
+      (neoment-room-add-space-child top "!mid:s")
+      (neoment-room-add-space-child mid "!sp:s")
+      (neoment-room-add-space-child top "!loop:s")
+      (neoment-room-add-space-child loop "!top:s")
+      (neoment-room-add-space-child side "!other-room:s")
+      (let ((candidates (neoment-space--add-candidates "!sp:s" rooms)))
+        (should-not (member "!top:s" candidates))
+        (should-not (member "!mid:s" candidates))
+        (should-not (member "!loop:s" candidates))
+        (should (member "!side:s" candidates)))
+      (should (equal (sort (neoment-space--ancestors "!sp:s") #'string<)
+                     '("!loop:s" "!mid:s" "!top:s"))))))
 
 (ert-deftest neoment-space-add-no-candidates ()
   (neoment-space-test-buffer (neoment-space-test-state-handler)
@@ -696,9 +720,13 @@ unanswered."
   (neoment-space-test-buffer (neoment-space-test-state-handler)
     (neoment-room-add-space-child (neoment-get-room "!sp:s") "!geral:s")
     (neoment-space-test-goto "geral (80")
-    (neoment-space-test-confirm ?r
-      (neoment-space-remove-room)
-      (should (equal prompts '("Remove geral from Neovim Brasil?"))))
+    (let ((refreshes 0))
+      (cl-letf (((symbol-function 'neoment-rooms-schedule-refresh)
+                 (lambda () (cl-incf refreshes))))
+        (neoment-space-test-confirm ?r
+          (neoment-space-remove-room)
+          (should (equal prompts '("Remove geral from Neovim Brasil?")))))
+      (should (= refreshes 1)))
     (let ((request (car (neoment-space-test-child-requests))))
       (should (eq (plist-get request :method) 'put))
       (should (string-suffix-p "/rooms/%21sp%3As/state/m.space.child/%21geral%3As"
@@ -756,6 +784,46 @@ unanswered."
     (should (neoment-test-message-p "Error removing room from space: Forbidden"))
     (should (member "!geral:s" (neoment-room-space-rooms (neoment-get-room "!sp:s"))))
     (should (= (neoment-space-test-hierarchy-count) 1))))
+
+(defun neoment-space-test--remove-from-response (parent child)
+  "Return a state handler that drops CHILD from PARENT in the response.
+The response is `neoment-space-test--rooms-response', so the reload
+after the removal shows the tree without CHILD under PARENT."
+  (lambda (args)
+    (if (string-search "/state/m.space.child/" (plist-get args :url))
+        (let ((entry (seq-find (lambda (r) (equal (alist-get 'room_id r) parent))
+                               (alist-get 'rooms neoment-space-test--rooms-response))))
+          (setf (alist-get 'children_state entry)
+                (seq-remove (lambda (c) (equal (alist-get 'state_key c) child))
+                            (alist-get 'children_state entry)))
+          '(:ok ((event_id . "$e"))))
+      'pending)))
+
+(ert-deftest neoment-space-remove-point-on-next-item ()
+  (let ((neoment-space-test--rooms-response (copy-tree neoment-space-test-hierarchy)))
+    (neoment-space-test-buffer (neoment-space-test--remove-from-response "!sp:s" "!geral:s")
+      (neoment-space-test-goto "geral (80")
+      (let ((line (line-number-at-pos)))
+        (neoment-space-test-confirm ?r
+          (neoment-space-remove-room))
+        (should (= (neoment-space-test-hierarchy-count) 2))
+        (should (= (line-number-at-pos) line))
+        (should (equal (plist-get (get-text-property (point) 'neoment-space-item) :room-id)
+                       "!off:s"))))))
+
+(ert-deftest neoment-space-remove-last-item-point-on-last-line ()
+  (let ((neoment-space-test--rooms-response (copy-tree neoment-space-test-hierarchy)))
+    (neoment-space-test-buffer (neoment-space-test--remove-from-response "!sub:s" "!x:s")
+      (neoment-space-test-goto "sala-x")
+      (neoment-space-test-confirm ?r
+        (neoment-space-remove-room))
+      (should (= (neoment-space-test-hierarchy-count) 2))
+      (should-not (string-search "sala-x" (buffer-string)))
+      (should (= (line-number-at-pos) (line-number-at-pos (point-max))))
+      (should (equal (plist-get (get-text-property (line-beginning-position)
+                                                   'neoment-space-item)
+                                :room-id)
+                     "!sub:s")))))
 
 ;;;;; Suggested (s)
 
@@ -831,6 +899,17 @@ unanswered."
       (neoment-space-toggle-suggested)
       (should (equal (neoment-space-test-body (car (neoment-space-test-child-requests)))
                      "{\"order\":\"b\",\"suggested\":true,\"via\":[\"s\"]}")))))
+
+(ert-deftest neoment-space-toggle-drops-null-keys ()
+  ;; A key that is JSON null decodes to nil: it is not sent as {}.
+  (let ((neoment-space-test--rooms-response
+         (neoment-space-test--hierarchy-with
+          "!geral:s" "{\"via\":[\"s\"],\"order\":null}")))
+    (neoment-space-test-buffer (neoment-space-test-state-handler)
+      (neoment-space-test-goto "geral (80")
+      (neoment-space-toggle-suggested)
+      (should (equal (neoment-space-test-body (car (neoment-space-test-child-requests)))
+                     "{\"via\":[\"s\"],\"suggested\":true}")))))
 
 (ert-deftest neoment-space-toggle-root-and-non-item ()
   (neoment-space-test-buffer (neoment-space-test-state-handler)

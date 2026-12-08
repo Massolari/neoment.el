@@ -334,22 +334,41 @@ hierarchy, else ROOM-ID."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer (neoment-space-reload))))
 
+(defun neoment-space--ancestors (space-id)
+  "Return the ids of the known spaces whose subtree holds SPACE-ID.
+They are found by walking up the children of the joined rooms, each
+space once, so a cycle of spaces ends."
+  (let ((visited (make-hash-table :test 'equal))
+        (queue (list space-id))
+        (ancestors nil))
+    (puthash space-id t visited)
+    (while queue
+      (let ((id (pop queue)))
+        (dolist (room (neoment-rooms))
+          (let ((parent (neoment-room-id room)))
+            (when (and (not (gethash parent visited))
+                       (member id (neoment-room-space-rooms room)))
+              (puthash parent t visited)
+              (push parent ancestors)
+              (push parent queue))))))
+    ancestors))
+
 (defun neoment-space--add-candidates (space-id rooms)
   "Return the ids of the rooms that can be added to SPACE-ID.
 They are the joined rooms and spaces of the user, by activity, except
-SPACE-ID itself and its direct children: those listed in the
-`children_state' of its entry in the hierarchy ROOMS and those known
-locally."
+SPACE-ID itself, the spaces that hold it (adding one would make a
+cycle) and its direct children, those listed in the `children_state'
+of its entry in the hierarchy ROOMS.  The local children of SPACE-ID
+are not excluded: the hierarchy is the server's view, and a cache may
+hold children removed since."
   (let* ((root (or (seq-find (lambda (r) (equal (alist-get 'room_id r) space-id)) rooms)
                    (car rooms)))
-         (space (neoment-has-room space-id))
-         (children (append (mapcar (lambda (c) (alist-get 'state_key c))
-                                   (alist-get 'children_state root))
-                           (and space (neoment-room-space-rooms space)))))
+         (excluded (append (list space-id)
+                           (neoment-space--ancestors space-id)
+                           (mapcar (lambda (c) (alist-get 'state_key c))
+                                   (alist-get 'children_state root)))))
     (mapcar #'neoment-room-id
-            (sort (seq-remove (lambda (r)
-                                (let ((id (neoment-room-id r)))
-                                  (or (equal id space-id) (member id children))))
+            (sort (seq-remove (lambda (r) (member (neoment-room-id r) excluded))
                               (neoment-rooms--member-rooms))
                   #'neoment-rooms--activity<))))
 
@@ -451,6 +470,9 @@ needs the permission to manage the rooms of the parent."
              (content (copy-alist (and (consp old) old)))
              (suggested (not (eq (alist-get 'suggested content) t)))
              (buffer (current-buffer)))
+        ;; A key decoded from JSON null is nil, which would be sent as
+        ;; an empty object: leave it out.
+        (setq content (seq-remove (lambda (pair) (null (cdr pair))) content))
         (setq content (neoment-space--alist-put content 'suggested (if suggested t :false)))
         ;; A child without `via' would be removed.
         (unless (neoment-events--space-child-via-p (alist-get 'via content))

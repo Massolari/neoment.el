@@ -89,6 +89,7 @@ insertion order, oldest first."
                                         ; `neoment-power-levels-from-content'
   creators                              ; user ids of a version 12+ room
   creators-known                        ; non-nil once `m.room.create' was seen
+  room-type                             ; `type' of `m.room.create', e.g. "m.space"
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 
@@ -530,9 +531,15 @@ Hero names are looked up in ROOM-ID."
         (if names (neoment--display-name-from-members names) "Empty room"))))))
 
 (defun neoment-room-is-space (room-id)
-  "Return non-nil when ROOM-ID is a space."
+  "Return non-nil when the joined room ROOM-ID is a space.
+It is one when its `m.room.create' type is \"m.space\", so a space
+without children stays a space, or when it has children, for a room
+whose type is not known (from a cache of an older version)."
   (let ((room (neoment-has-room room-id)))
-    (and room (neoment-room-space-rooms room) t)))
+    (and room
+         (or (equal (neoment-room-room-type room) "m.space")
+             (neoment-room-space-rooms room))
+         t)))
 
 (defun neoment-room-space (room-id)
   "Return the first space room that lists ROOM-ID as a child, or nil."
@@ -562,20 +569,20 @@ Hero names are looked up in ROOM-ID."
 (defun neoment-room-add-space-child (room child-id)
   "Add CHILD-ID to the children of the space ROOM.
 Return non-nil when CHILD-ID was not a child yet."
-  (prog1 (unless (member child-id (neoment-room-space-rooms room))
-           (setf (neoment-room-space-rooms room)
-                 (append (neoment-room-space-rooms room) (list child-id)))
-           t)
-    (clrhash (neoment-client-space-cache neoment--client))))
+  (unless (member child-id (neoment-room-space-rooms room))
+    (setf (neoment-room-space-rooms room)
+          (append (neoment-room-space-rooms room) (list child-id)))
+    (clrhash (neoment-client-space-cache neoment--client))
+    t))
 
 (defun neoment-room-remove-space-child (room child-id)
   "Remove CHILD-ID from the children of the space ROOM.
 Return non-nil when CHILD-ID was a child."
-  (prog1 (when (member child-id (neoment-room-space-rooms room))
-           (setf (neoment-room-space-rooms room)
-                 (remove child-id (neoment-room-space-rooms room)))
-           t)
-    (clrhash (neoment-client-space-cache neoment--client))))
+  (when (member child-id (neoment-room-space-rooms room))
+    (setf (neoment-room-space-rooms room)
+          (remove child-id (neoment-room-space-rooms room)))
+    (clrhash (neoment-client-space-cache neoment--client))
+    t))
 
 (defun neoment-room-is-member-p (room-id &optional user-id)
   "Return non-nil when USER-ID (default: the user) is a member of ROOM-ID."
@@ -759,6 +766,12 @@ is an integer string of 12 or more, and nil otherwise."
          (seq-filter #'stringp
                      (cons (alist-get 'sender event)
                            (and (listp additional) additional))))))))
+
+(defun neoment-room-type-from-create-content (content)
+  "Return the room type in the `m.room.create' CONTENT, or nil.
+It is the `type' string, such as \"m.space\"."
+  (let ((type (and (consp content) (alist-get 'type content))))
+    (and (stringp type) type)))
 
 (defun neoment-room-can-send-p (room event-type)
   "Return non-nil when the user may send events of EVENT-TYPE in ROOM.

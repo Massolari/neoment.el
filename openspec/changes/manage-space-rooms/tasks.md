@@ -41,6 +41,15 @@
 - [x] 7.1 Run `make compile`, `make lint` and `make test`, and verify all three pass with no new warnings.
 - [ ] 7.2 Against a real homeserver, with a space where the user is admin and one where they are not, verify: `a` adds a room and it appears in the reloaded tree and in the room list under the space after sync; `a` can add a DM; `d` on a direct and on a nested child removes it; `s` marks a room as suggested, its badge appears after reload, and another client (such as Element) shows it as suggested, and `s` again unmarks it; in the non-admin space, `a`, `d` and `s` show `You do not have permission to manage rooms in this space` without prompting; another client's removal of a child disappears from the room list without a restart.
 
+## 8. Review fixes
+
+- [x] 8.1 Store the `m.room.create` `content.type` on the room (`room-type`), from sync state and from the create event fetched on open, and save it in the cache as `room_type`; a cache without the key refetches the create event. Make `neoment-room-is-space` true for type `m.space` or a non-empty `space_rooms`, and use it in the room list sections, icons, space tree, pickers and room info. Verify with ERT tests: an empty typed space is still in the Spaces section; the create event sets the type (not from history); the cache round-trip keeps it; an older cache keeps the children fallback.
+- [x] 8.2 Exclude from the add candidates every space whose subtree contains the buffer's space (walk upward with a visited set), and add a visited set to `neoment-rooms--space-lines`. Verify with ERT tests for ancestors, an existing cycle, and the room list tree of two spaces listing each other.
+- [x] 8.3 Build the add exclusion only from the hierarchy root's `children_state`. Verify that a stale local child is a candidate.
+- [x] 8.4 Verify with ERT tests that removal schedules a room list refresh, and that after the reload point is on the next item, or on the last line when the removed item was last.
+- [x] 8.5 Drop nil-valued keys from the toggled content. Verify that `{"via":["s"],"order":null}` is sent as `{"via":["s"],"suggested":true}`.
+- [x] 8.6 Clear the space cache in `neoment-room-add-space-child` and `neoment-room-remove-space-child` only when the list changed.
+
 ## Workflow follow-up
 
 - Archive the change after review. This syncs the `spaces` and `matrix-events` deltas into `openspec/specs/`.

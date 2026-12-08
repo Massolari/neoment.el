@@ -56,11 +56,23 @@ Opening or reloading a space buffer SHALL fetch the space's power levels and cre
 - **THEN** `You do not have permission to manage rooms in this space` is shown, and no picker opens and no request is sent
 
 ### Requirement: Add candidates
-The add candidates SHALL be the joined rooms and spaces of the user, excluding the buffer's space itself, rooms that are already its direct children (in the fetched hierarchy or locally known). Direct-message rooms are candidates like any other room. With no candidates, `a` SHALL show `No rooms to add to this space` and open no picker.
+The add candidates SHALL be the user's joined rooms and spaces (direct messages included), excluding the buffer's space, every known space whose subtree contains it (to prevent cycles), and its direct children in the hierarchy root's `children_state`. Children known only locally are still candidates. With no candidates, `a` SHALL show `No rooms to add to this space` and open no picker.
 
 #### Scenario: Existing child excluded
 - **WHEN** the hierarchy root `!sp:s` lists `!geral:s` in `children_state` and the user is a member of `!geral:s` and `!r:s`
 - **THEN** the candidates contain `!r:s` and not `!geral:s` or `!sp:s`
+
+#### Scenario: Ancestor spaces excluded
+- **WHEN** `!sp:s` is a child of `!mid:s`, which is a child of `!top:s`, and the user is a member of both
+- **THEN** neither `!mid:s` nor `!top:s` is a candidate
+
+#### Scenario: Existing cycle ends
+- **WHEN** the local `space_rooms` already hold a cycle of spaces above `!sp:s`
+- **THEN** the candidates are computed, each space being visited once, and the spaces of the cycle are not candidates
+
+#### Scenario: Stale local child offered
+- **WHEN** the local `space_rooms` of `!sp:s` lists `!stale:s`, which the hierarchy root's `children_state` does not
+- **THEN** `!stale:s` is a candidate
 
 #### Scenario: Joined sub-space offered
 - **WHEN** the user is a member of space `!other:s`, which is not a child of `!sp:s`
@@ -117,7 +129,7 @@ A tree line whose entry in its parent's `children_state` has `suggested: true` S
 - **THEN** the line of `!off:s` shows no `Suggested` bubble
 
 ### Requirement: Toggle a suggested room
-`s` on a tree line other than the root SHALL send `PUT /rooms/<parent>/state/m.space.child/<room>` with the line's `children_state` content, every key kept and `suggested` set to `true`, or to `false` when it was `true`. No confirmation is asked. On success it shows `Marked <room> as suggested in <parent>` or `<room> is no longer suggested in <parent>` and reloads. On failure it shows `Error changing suggested room: <e>`.
+`s` on a tree line other than the root SHALL send `PUT /rooms/<parent>/state/m.space.child/<room>` with the line's `children_state` content, every non-null key kept, `suggested` set to `true` (or `false` when it was `true`), and `via` set to `[<user's server>]` when it has no non-empty `via`. No confirmation is asked. On success it shows `Marked <room> as suggested in <parent>` or `<room> is no longer suggested in <parent>` and reloads. On failure it shows `Error changing suggested room: <e>`.
 
 #### Scenario: Mark as suggested
 - **WHEN** the user presses `s` on the line of `!geral:s` (`geral`), whose content in `!sp:s` (`Neovim Brasil`) is `{"via":["s"]}`
@@ -126,6 +138,14 @@ A tree line whose entry in its parent's `children_state` has `suggested: true` S
 #### Scenario: Unmark keeps other keys
 - **WHEN** the line's content is `{"via":["s"],"order":"a","suggested":true}`
 - **THEN** the request body is `{"via":["s"],"order":"a","suggested":false}` and on success `geral is no longer suggested in Neovim Brasil` is shown
+
+#### Scenario: Missing via filled in
+- **WHEN** the line's content is `{"order":"b"}` and the user is on server `s`
+- **THEN** the request body is `{"order":"b","suggested":true,"via":["s"]}`
+
+#### Scenario: Null keys left out
+- **WHEN** the line's content is `{"via":["s"],"order":null}`
+- **THEN** the request body is `{"via":["s"],"suggested":true}`
 
 #### Scenario: Root line not suggestible
 - **WHEN** the user presses `s` on the line of the root space
@@ -142,3 +162,25 @@ A tree line whose entry in its parent's `children_state` has `suggested: true` S
 #### Scenario: Server refuses toggle
 - **WHEN** the toggle request returns `403`
 - **THEN** `Error changing suggested room: <e>` is shown and the buffer is not reloaded
+
+### Requirement: Space identity
+A joined room SHALL be a space when the `type` of its `m.room.create` content is `m.space`, or when its `space_rooms` is non-empty (for a room whose type is not known, such as one from a cache of an older version). The room type SHALL be saved in and loaded from the cache. The room list sections, icons, pickers and room information SHALL all use this rule, so a space whose last child was removed stays a space.
+
+#### Scenario: Empty space stays a space
+- **WHEN** space `!top:s`, whose create event has `type: "m.space"`, loses its last child
+- **THEN** it is still listed in the Spaces section with the space icon
+
+#### Scenario: Room type from the create event
+- **WHEN** a sync delivers `m.room.create` with content `{"type":"m.space"}` for `!sp:s`
+- **THEN** `!sp:s` is a space even with an empty `space_rooms`
+
+#### Scenario: Room type kept in the cache
+- **WHEN** a room with type `m.space` is saved to the cache and loaded back
+- **THEN** its type is `m.space`
+
+### Requirement: Space cycles in the room list
+The room list's space tree SHALL not show a space again below itself. A cycle of spaces, such as one made by another client, SHALL end instead of recursing.
+
+#### Scenario: Two spaces listing each other
+- **WHEN** `!top:s` lists `!sub:s` and `!sub:s` lists `!top:s`, both unfolded
+- **THEN** the tree of `!top:s` shows `Top` and `Sub` once each

@@ -38,7 +38,7 @@ See proposal.md - Why. Facts that shape the approach:
 
 **Add flow (`neoment-space-add-room`).**
 1. Check permission on the buffer's space.
-2. Build the candidates: `neoment-rooms--member-rooms`, minus the space itself and minus the ids in the hierarchy root's `children_state` and in the space's local `space_rooms`.
+2. Build the candidates: `neoment-rooms--member-rooms`, minus the space itself, minus every space whose subtree contains it (walking up the local `space_rooms` of the joined rooms with a visited set, so adding cannot create a cycle and an existing cycle ends), and minus the ids in the hierarchy root's `children_state`. The local `space_rooms` of the space is not excluded: before this change removals never reached it, so an older cache may hold stale children that must stay addable; `children_state` is the server's view.
 3. If no candidates are left, show the message. Otherwise call `neoment-rooms-pick` (sorted like `neoment-pick-room`, by activity) with prompt `Add room to space:`.
 4. Send `m.space.child` with `via` set to `(list (neoment-api-server-name))`. The room id's server part is not used, because version 12 room ids have none. Element also uses the user's own server.
 5. On success, show the message and call `neoment-space-reload` on the buffer, if it is still live.
@@ -49,11 +49,15 @@ The local `space_rooms` is not updated optimistically. The sync echo of the stat
 
 DMs are not filtered. A DM is marked only in the user's own `m.direct` account data, the spec puts no limit on which rooms a space may contain, and `/hierarchy` shows other members only children they can see or join. So a private DM is not exposed by being added.
 
-**Suggested toggle (`neoment-space-toggle-suggested`).** The toggle uses the same item lookup, root guard and parent permission check as removal. It builds the new content from `:content`: it copies the alist, sets `suggested` to `t`, or to `:false` when it was `t` (so the JSON is `false`), and keeps every other key. If the copied content has no non-empty `via` list, it puts `(list (neoment-api-server-name))` there, because a `via`-less child event means removal (see the matrix-events delta). The content goes through `neoment-api-send-state`, and success reloads the buffer. There is no confirmation: the action is not destructive and pressing `s` again undoes it. *Alternative:* send only `{"via": …, "suggested": …}`. Rejected because it would drop `order` and any keys from other clients.
+**Suggested toggle (`neoment-space-toggle-suggested`).** The toggle uses the same item lookup, root guard and parent permission check as removal. It builds the new content from `:content`: it copies the alist, drops keys whose value is nil (a JSON `null`, which would otherwise be sent as `{}`), sets `suggested` to `t`, or to `:false` when it was `t` (so the JSON is `false`), and keeps every other key. If the copied content has no non-empty `via` list, it puts `(list (neoment-api-server-name))` there, because a `via`-less child event means removal (see the matrix-events delta). The content goes through `neoment-api-send-state`, and success reloads the buffer. There is no confirmation: the action is not destructive and pressing `s` again undoes it. *Alternative:* send only `{"via": …, "suggested": …}`. Rejected because it would drop `order` and any keys from other clients.
 
 **Suggested badge.** `neoment-space--room-line` receives the line's child content and, when `suggested` is `t`, adds `(neoment-faces-bubble "Suggested")` after the `Joined` bubble. It is specified as its own requirement, not as an edit to "Space layout", because the unarchived space-avatar change also modifies "Space layout".
 
 **Event handler removal.** In the `m.space.child` branch, outside history, a content with a non-empty list `via` adds (as today), and anything else calls the new `neoment-room-remove-space-child`. That function removes the id from `space-rooms` and clears the client's space cache, like the add function does. The handler returns non-nil when `space_rooms` changed, so the room list re-renders. This also fixes stale entries when another client removes a child.
+
+**Space identity.** Before this change a room was a space only while its `space_rooms` was non-empty, so removing the last child turned a space into a plain room. The `type` of `m.room.create` content is now stored on the room as `room-type` (from sync state and from the create event fetched on open) and saved in `cache.json` as `room_type`. `neoment-room-is-space` is true when the type is `m.space` or `space_rooms` is non-empty, the latter as a fallback for rooms whose type is unknown. Every call site (room list sections, icons, space tree, pickers, room info) uses `neoment-room-is-space`. A cache without the `room_type` key loads with `creators-known` nil, so the create event is fetched again on the next open and the type is learnt.
+
+**Room list cycles.** `neoment-rooms--space-lines` passes down the ids of the spaces above, and skips a child among them, so a cycle of spaces made by another client ends.
 
 **Keys.** `a`, `d` and `s`, which are free in `neoment-space-mode-map`, follow the room list's convention of single-letter verbs. Only `d` asks for confirmation.
 
@@ -63,6 +67,7 @@ DMs are not filtered. A DM is marked only in the user's own `m.direct` account d
 - [A room listed under two parents is removed only from the parent it is shown under, and may reappear under the other one after reload] → This is what the edge model means. The confirmation prompt names the parent, so the user sees which edge is removed.
 - [The `/hierarchy` response lags right after the state change on some servers] → The reload shows the server's view. Pressing `g` later corrects it. No client-side patching of the tree.
 - [An old cache loads with unknown power levels, so the first message-send check after upgrading fails open until the fetch completes] → This is the same fail-open window as the respect-send-permissions migration. A fetch runs on the next open.
+- [A space from an older cache whose type is not known yet and whose last child is removed shows as a room until its create event is fetched] → The fetch runs on the next open of the room or space buffer.
 - [False refusal from a predicate bug] → Unit tests cover each scenario in `specs/spaces`, and the server remains the authority when the check allows the action.
 
 ## Migration Plan

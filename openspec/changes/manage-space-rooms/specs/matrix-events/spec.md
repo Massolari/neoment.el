@@ -42,3 +42,14 @@ An `m.space.child` event SHALL add its `state_key` to the space's `space_rooms` 
 #### Scenario: Removal in history ignored
 - **WHEN** `!child:s` is in the `space_rooms` of `!sp:s` and a history page delivers `m.space.child` for `!child:s` with content `{}`
 - **THEN** `!child:s` is still in the `space_rooms` of `!sp:s`
+
+### Requirement: Room type
+An `m.room.create` event with state key `""` SHALL set the room type to the `type` string of its content, or to none when `type` is missing or not a string. Events from paginated history change nothing.
+
+#### Scenario: Create event sets the room type
+- **WHEN** a sync delivers `m.room.create` with content `{"room_version":"10","type":"m.space"}`
+- **THEN** the room type is `m.space`
+
+#### Scenario: Room type from history ignored
+- **WHEN** a history page delivers `m.room.create` with content `{"type":"m.space"}` for a room with no type
+- **THEN** the room still has no type

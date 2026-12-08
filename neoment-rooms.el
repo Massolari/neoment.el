@@ -101,7 +101,7 @@ The leading space hides it from `switch-to-buffer' and buffer lists.")
   "Return the icon of ROOM."
   (cond
    ((neoment-invited-room-p room) (neoment-icon 'room))
-   ((neoment-room-space-rooms room) (neoment-icon 'space))
+   ((neoment-room-is-space (neoment-room-id room)) (neoment-icon 'space))
    ((neoment-room-is-direct room) (neoment-icon 'people))
    (t (neoment-icon 'room))))
 
@@ -159,7 +159,7 @@ recent activity comes first."
            ((neoment-room-is-favorite room) (add 'favorites room))
            ((neoment-room-is-direct room) (add 'people room))
            ((neoment-room-is-lowpriority room) (add 'low_priority room))
-           ((neoment-room-space-rooms room)
+           ((neoment-room-is-space id)
             (unless (neoment-room-space id) (add 'spaces room)))
            (t (add 'rooms room))))))
     (mapcar (lambda (pair)
@@ -334,9 +334,12 @@ recent activity comes first."
           (mapcar (lambda (l) (neoment-rooms--line l 'neoment-preview t))
                   (neoment-rooms--preview-lines room level)))))
 
-(defun neoment-rooms--space-lines (space level now)
-  "Return the lines of SPACE and its open subtree at LEVEL at NOW (ms)."
+(defun neoment-rooms--space-lines (space level now &optional visited)
+  "Return the lines of SPACE and its open subtree at LEVEL at NOW (ms).
+VISITED holds the ids of the spaces above SPACE: a child among them,
+from a cycle of spaces, is not shown again, so the recursion ends."
   (let* ((id (neoment-room-id space))
+         (visited (cons id visited))
          (folded (neoment-rooms--space-folded-p id))
          (arrow (neoment-icon (if folded 'right_arrow 'down_arrow)))
          (lines (list (neoment-rooms--line
@@ -346,11 +349,12 @@ recent activity comes first."
     (unless folded
       (dolist (child-id (neoment-room-space-rooms space))
         (let ((child (neoment-has-room child-id)))
-          (when (and child (neoment-room-is-member-p child-id))
+          (when (and child (neoment-room-is-member-p child-id)
+                     (not (member child-id visited)))
             (setq lines
                   (append lines
-                          (if (neoment-room-space-rooms child)
-                              (neoment-rooms--space-lines child (1+ level) now)
+                          (if (neoment-room-is-space child-id)
+                              (neoment-rooms--space-lines child (1+ level) now visited)
                             (neoment-rooms--room-lines child (1+ level)
                                                        'spaces now))))))))
     lines))
@@ -404,7 +408,8 @@ time in seconds (default: the current time)."
             (push (neoment-rooms--line header 'neoment-section section) parts)
             (unless folded
               (dolist (room rooms)
-                (dolist (line (if (and (neoment-room-p room) (neoment-room-space-rooms room))
+                (dolist (line (if (and (neoment-room-p room)
+                                       (neoment-room-is-space (neoment-room-id room)))
                                   (neoment-rooms--space-lines room 1 now-ms)
                                 (neoment-rooms--room-lines room 1 section now-ms)))
                   (push line parts))))))
@@ -778,7 +783,7 @@ Show a message and return nil when there is none, unless SILENT."
         (neoment-room-tombstone room)
         (copy-sequence (neoment-room-space-rooms room))
         (neoment-room-power-levels room) (neoment-room-creators room)
-        (neoment-room-creators-known room)))
+        (neoment-room-creators-known room) (neoment-room-room-type room)))
 
 (defun neoment-rooms-refresh-room-state ()
   "Fetch the state of the room at point again."
@@ -936,7 +941,7 @@ ITEMS is a list of (LINE . ROOM-ID).  PROMPT is the prompt."
 (defun neoment-rooms-picker-item (room-id &optional now)
   "Return the picker (LINE . ROOM-ID) item for ROOM-ID at NOW (ms)."
   (let ((room (neoment-get-room room-id)))
-    (if (neoment-room-space-rooms room)
+    (if (neoment-room-is-space room-id)
         (cons (concat (neoment-icon 'space) "  " (neoment-room-display-name room-id))
               room-id)
       (let* ((activity (plist-get (neoment-room-last-activity room) :timestamp))

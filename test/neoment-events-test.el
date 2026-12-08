@@ -5546,6 +5546,29 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                            t)
     (should-not (neoment-room-creators-known room))))
 
+(ert-deftest neoment-events-create-sets-room-type ()
+  (neoment-events-test
+    (should-not (neoment-room-room-type room))
+    ;; From history, the type is left unknown.
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.create" :sender "@a:s" :state-key ""
+                                 :content '((room_version . "10") (type . "m.space")))
+                           t)
+    (should-not (neoment-room-room-type room))
+    (should-not (neoment-room-is-space "!r:s"))
+    (should (neoment-events-handle room (neoment-test-event
+                                         "m.room.create" :sender "@a:s" :state-key ""
+                                         :content '((room_version . "10") (type . "m.space")))))
+    (should (equal (neoment-room-room-type room) "m.space"))
+    ;; A space without children is still a space.
+    (should-not (neoment-room-space-rooms room))
+    (should (neoment-room-is-space "!r:s"))
+    ;; A type that is not a string is no type.
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.create" :sender "@a:s" :state-key ""
+                                 :content '((room_version . "10") (type . 5))))
+    (should-not (neoment-room-room-type room))))
+
 (defun neoment-events-test-round-trip (room)
   "Return ROOM after saving it to JSON and loading it back."
   (neoment-storage--room-from-json
@@ -5604,6 +5627,32 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                         \"creators\": []}"))))
       (should (neoment-room-power-levels restored))
       (should-not (neoment-room-creators-known restored)))))
+
+(ert-deftest neoment-storage-room-type-round-trip ()
+  (neoment-events-test
+    (setf (neoment-room-creators-known room) t)
+    (let ((restored (neoment-events-test-round-trip room)))
+      (should-not (neoment-room-room-type restored))
+      (should (neoment-room-creators-known restored)))
+    (setf (neoment-room-room-type room) "m.space")
+    (let ((restored (neoment-events-test-round-trip room)))
+      (should (equal (neoment-room-room-type restored) "m.space"))
+      (should (neoment-room-creators-known restored))
+      (puthash "!r:s" restored (neoment-client-rooms neoment--client))
+      (should (neoment-room-is-space "!r:s")))))
+
+(ert-deftest neoment-storage-older-cache-without-room-type ()
+  ;; A cache written before the room type was saved: the create event is
+  ;; fetched again, and a room with children is still a space.
+  (neoment-events-test
+    (let ((restored (neoment-storage--room-from-json
+                     (neoment-json-decode
+                      "{\"id\": \"!r:s\", \"creators_known\": true,
+                        \"space_rooms\": [\"!c:s\"]}"))))
+      (should-not (neoment-room-room-type restored))
+      (should-not (neoment-room-creators-known restored))
+      (puthash "!r:s" restored (neoment-client-rooms neoment--client))
+      (should (neoment-room-is-space "!r:s")))))
 
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

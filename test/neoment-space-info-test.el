@@ -1090,5 +1090,236 @@ after the removal shows the tree without CHILD under PARENT."
               (should (eq (window-buffer window) scratch))))
         (kill-buffer scratch)))))
 
+;;;; Hierarchy pagination
+
+(defconst neoment-space-test-page-one
+  (neoment-json-decode
+   "{\"rooms\":[
+     {\"room_id\":\"!sp:s\",\"name\":\"Neovim Brasil\",\"room_type\":\"m.space\",\"num_joined_members\":120,
+      \"children_state\":[{\"state_key\":\"!geral:s\",\"content\":{\"via\":[\"s\"]}},
+                          {\"state_key\":\"!dev:s\",\"content\":{\"via\":[\"s\"]}}]},
+     {\"room_id\":\"!geral:s\",\"name\":\"geral\",\"num_joined_members\":80,\"children_state\":[]}],
+    \"next_batch\":\"t1\"}")
+  "The first page of a two-page /hierarchy response.")
+
+(defconst neoment-space-test-page-two
+  (neoment-json-decode
+   "{\"rooms\":[
+     {\"room_id\":\"!dev:s\",\"name\":\"dev\",\"num_joined_members\":30,\"children_state\":[]}]}")
+  "The last page of a two-page /hierarchy response.")
+
+(defun neoment-space-test--from (request)
+  "Return the `from' query parameter of REQUEST, or nil."
+  (alist-get 'from (plist-get request :query)))
+
+(defun neoment-space-test-hierarchy-requests ()
+  "Return the captured /hierarchy requests."
+  (seq-filter (lambda (r) (string-search "/hierarchy" (plist-get r :url)))
+              neoment-test--requests))
+
+(defun neoment-space-test-pages (first rest &optional other)
+  "Return a handler answering /hierarchy by its `from' parameter.
+A request without `from' gets FIRST and one with `from' gets REST;
+each is a result plist or the symbol `pending'.  OTHER answers the
+other requests (unanswered when nil)."
+  (lambda (args)
+    (cond
+     ((not (string-search "/hierarchy" (plist-get args :url)))
+      (if other (funcall other args) 'pending))
+     ((neoment-space-test--from args) rest)
+     (t first))))
+
+(defun neoment-space-test-hold-hierarchy (pending-var)
+  "Return a handler keeping every request unanswered.
+The /hierarchy requests are appended to the list in the symbol
+PENDING-VAR."
+  (lambda (args)
+    (when (string-search "/hierarchy" (plist-get args :url))
+      (set pending-var (append (symbol-value pending-var) (list args))))
+    'pending))
+
+(ert-deftest neoment-space-hierarchy-two-pages ()
+  (neoment-space-test
+    (save-window-excursion
+      (neoment-test-with-http
+          (neoment-space-test-pages (list :ok neoment-space-test-page-one)
+                                    (list :ok neoment-space-test-page-two))
+        (let ((buffer (neoment-space-open "!sp:s")))
+          (unwind-protect
+              (let ((requests (neoment-space-test-hierarchy-requests)))
+                (should (= (length requests) 2))
+                (should-not (neoment-space-test--from (car requests)))
+                (should (equal (neoment-space-test--from (cadr requests)) "t1"))
+                (should (string-suffix-p "/hierarchy?from=t1"
+                                         (neoment-http-url (plist-get (cadr requests) :url)
+                                                           (plist-get (cadr requests) :query))))
+                (with-current-buffer buffer
+                  (should (string-search "geral (80" (buffer-string)))
+                  (should (string-search "dev (30" (buffer-string)))
+                  (should (equal (mapcar (lambda (r) (alist-get 'room_id r))
+                                         neoment-space--hierarchy)
+                                 '("!sp:s" "!geral:s" "!dev:s")))))
+            (kill-buffer buffer)))))))
+
+(ert-deftest neoment-space-hierarchy-not-rendered-before-last-page ()
+  (neoment-space-test
+    (save-window-excursion
+      (neoment-test-with-http
+          (neoment-space-test-pages (list :ok neoment-space-test-page-one) 'pending)
+        (let ((buffer (neoment-space-open "!sp:s")))
+          (unwind-protect
+              (progn
+                (should (= (neoment-space-test-hierarchy-count) 2))
+                (should (equal (with-current-buffer buffer (buffer-string))
+                               "Loading space...")))
+            (kill-buffer buffer)))))))
+
+(ert-deftest neoment-space-hierarchy-later-page-room-actionable ()
+  (neoment-space-test
+    (save-window-excursion
+      (neoment-test-with-http
+          (neoment-space-test-pages (list :ok neoment-space-test-page-one)
+                                    (list :ok neoment-space-test-page-two)
+                                    (neoment-space-test-state-handler 'pending))
+        (let ((buffer (neoment-space-open "!sp:s")))
+          (unwind-protect
+              (with-current-buffer buffer
+                (neoment-space-test-goto "dev (30")
+                (neoment-space-test-confirm ?r
+                  (neoment-space-remove-room)
+                  (should (equal prompts '("Remove dev from Neovim Brasil?"))))
+                (should (string-suffix-p
+                         "/rooms/%21sp%3As/state/m.space.child/%21dev%3As"
+                         (plist-get (car (neoment-space-test-child-requests)) :url))))
+            (kill-buffer buffer)))))))
+
+(ert-deftest neoment-space-hierarchy-later-page-fails ()
+  (neoment-space-test
+    (save-window-excursion
+      (let ((paged nil))
+        (neoment-test-with-http
+            (lambda (args)
+              (cond
+               ((not (string-search "/hierarchy" (plist-get args :url))) 'pending)
+               ((neoment-space-test--from args)
+                '(:error (:status 500 :error "Internal error")))
+               (paged (list :ok neoment-space-test-page-one))
+               (t (list :ok neoment-space-test-hierarchy))))
+          (let ((buffer (neoment-space-open "!sp:s")))
+            (unwind-protect
+                (with-current-buffer buffer
+                  (let ((before (buffer-string)))
+                    (should (string-search "sala-x" before))
+                    (setq paged t)
+                    (neoment-space-reload)
+                    (should (= (neoment-space-test-hierarchy-count) 3))
+                    (should (neoment-test-message-p
+                             "Failed to fetch space hierarchy: Internal error"))
+                    (should (equal (buffer-string) before))))
+              (kill-buffer buffer))))))))
+
+(ert-deftest neoment-space-hierarchy-repeated-token ()
+  (neoment-space-test
+    (save-window-excursion
+      (let ((page-two (copy-tree neoment-space-test-page-two)))
+        (setf (alist-get 'next_batch page-two) "t1")
+        (neoment-test-with-http
+            (neoment-space-test-pages (list :ok neoment-space-test-page-one)
+                                      (list :ok page-two))
+          (let ((buffer (neoment-space-open "!sp:s")))
+            (unwind-protect
+                (progn
+                  (should (= (neoment-space-test-hierarchy-count) 2))
+                  (with-current-buffer buffer
+                    (should (string-search "geral (80" (buffer-string)))
+                    (should (string-search "dev (30" (buffer-string)))))
+              (kill-buffer buffer))))))))
+
+(ert-deftest neoment-space-hierarchy-single-page ()
+  (neoment-space-test
+    (save-window-excursion
+      (neoment-test-with-http
+          (neoment-space-test-pages (list :ok neoment-space-test-hierarchy) 'pending)
+        (let ((buffer (neoment-space-open "!sp:s")))
+          (unwind-protect
+              (let ((requests (neoment-space-test-hierarchy-requests)))
+                (should (= (length requests) 1))
+                (should-not (plist-get (car requests) :query))
+                (should (string-search "sala-x" (with-current-buffer buffer (buffer-string)))))
+            (kill-buffer buffer)))))))
+
+(defvar neoment-space-test--pending nil
+  "The /hierarchy requests held by `neoment-space-test-hold-hierarchy'.")
+
+(ert-deftest neoment-space-hierarchy-buffer-killed-while-paging ()
+  (neoment-space-test
+    (save-window-excursion
+      (let ((neoment-space-test--pending nil))
+        (neoment-test-with-http
+            (neoment-space-test-hold-hierarchy 'neoment-space-test--pending)
+          (let* ((buffer (neoment-space-open "!sp:s"))
+                 (callback (plist-get (car neoment-space-test--pending) :callback)))
+            (kill-buffer buffer)
+            (should (= (length neoment-space-test--pending) 1))
+            (funcall callback (list :ok neoment-space-test-page-one))
+            (should (= (neoment-space-test-hierarchy-count) 1))
+            (should-not (seq-some #'neoment-space-test--from neoment-test--requests))
+            ;; An error of the killed load is not shown either.
+            (funcall callback '(:error (:status 403 :error "Forbidden")))
+            (should-not (neoment-test-message-p
+                         "Failed to fetch space hierarchy: Forbidden"))))))))
+
+(ert-deftest neoment-space-hierarchy-newer-reload-while-paging ()
+  (neoment-space-test
+    (save-window-excursion
+      (let ((neoment-space-test--pending nil))
+        (neoment-test-with-http
+            (neoment-space-test-hold-hierarchy 'neoment-space-test--pending)
+          (let ((buffer (neoment-space-open "!sp:s")))
+            (unwind-protect
+                (with-current-buffer buffer
+                  ;; The older load gets its first page and waits for the second.
+                  (funcall (plist-get (nth 0 neoment-space-test--pending) :callback)
+                           (list :ok neoment-space-test-page-one))
+                  (should (equal (neoment-space-test--from (nth 1 neoment-space-test--pending))
+                                 "t1"))
+                  ;; `g' starts a newer load.
+                  (revert-buffer)
+                  (should (= (length neoment-space-test--pending) 3))
+                  (should-not (neoment-space-test--from (nth 2 neoment-space-test--pending)))
+                  ;; The older load's second page arrives and is dropped.
+                  (let ((page (copy-tree neoment-space-test-page-two)))
+                    (setf (alist-get 'next_batch page) "t2")
+                    (funcall (plist-get (nth 1 neoment-space-test--pending) :callback)
+                             (list :ok page)))
+                  (should (= (length neoment-space-test--pending) 3))
+                  (should (equal (buffer-string) "Loading space..."))
+                  ;; Only the newer load renders.
+                  (funcall (plist-get (nth 2 neoment-space-test--pending) :callback)
+                           (list :ok neoment-space-test-hierarchy))
+                  (should (string-search "sala-x" (buffer-string))))
+              (kill-buffer buffer))))))))
+
+(ert-deftest neoment-space-hierarchy-older-response-late ()
+  (neoment-space-test
+    (save-window-excursion
+      (let ((neoment-space-test--pending nil))
+        (neoment-test-with-http
+            (neoment-space-test-hold-hierarchy 'neoment-space-test--pending)
+          (let ((buffer (neoment-space-open "!sp:s")))
+            (unwind-protect
+                (with-current-buffer buffer
+                  (neoment-space-reload)
+                  (should (= (length neoment-space-test--pending) 2))
+                  (funcall (plist-get (nth 1 neoment-space-test--pending) :callback)
+                           (list :ok neoment-space-test-hierarchy))
+                  (let ((newer (buffer-string)))
+                    (should (string-search "sala-x" newer))
+                    (funcall (plist-get (nth 0 neoment-space-test--pending) :callback)
+                             (list :ok neoment-space-test-page-two))
+                    (should (equal (buffer-string) newer))
+                    (should-not (string-search "dev (30" (buffer-string)))))
+              (kill-buffer buffer))))))))
+
 (provide 'neoment-space-info-test)
 ;;; neoment-space-info-test.el ends here

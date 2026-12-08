@@ -195,6 +195,9 @@ matches. `completion-category-overrides` can give it another completion style.
 
 ### Spaces (`neoment-space-mode-map`) and room information (`neoment-room-info-mode-map`)
 
+The space buffer loads every page of the space hierarchy before showing the tree, so large spaces
+are listed in full; until then it keeps what it was showing.
+
 In a graphical frame, the space buffer shows the space's avatar on its own line under the space
 name, at most 16 columns wide and 8 lines tall. Only `mxc://` avatars are downloaded. When the
 space has no such avatar, the frame is a terminal, or the download fails, no avatar line is shown.

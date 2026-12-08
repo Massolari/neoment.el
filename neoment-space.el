@@ -42,6 +42,10 @@
 (defvar-local neoment-space--hierarchy nil
   "The rooms of the last fetched hierarchy.")
 
+(defvar-local neoment-space--load 0
+  "Number of the latest hierarchy load of the buffer.
+A load whose number differs from it was superseded and is dropped.")
+
 (defvar-local neoment-space--avatar nil
   "Avatar URL of the space chosen by the latest render, or nil.")
 
@@ -236,32 +240,55 @@ has none."
     (goto-char (point-min))
     (forward-line (1- line))))
 
-(defun neoment-space-reload ()
-  "Fetch the hierarchy of the current space again and render it.
-The power levels and creators of a joined space are fetched too, when
-they are unknown, for the permission of managing its rooms."
-  (interactive)
-  (let ((buffer (current-buffer))
-        (space-id neoment-space--id))
-    (when (neoment-has-room space-id)
-      (neoment-room--fetch-power-levels space-id))
-    (neoment-api-request
-     'get (format "/_matrix/client/v1/rooms/%s/hierarchy" (neoment-api-encode space-id))
-     :callback
-     (lambda (result)
+(defun neoment-space--load-current-p (buffer load)
+  "Return non-nil when BUFFER is live and LOAD is its latest load."
+  (and (buffer-live-p buffer)
+       (eql (buffer-local-value 'neoment-space--load buffer) load)))
+
+(defun neoment-space--fetch-page (buffer space-id load from rooms)
+  "Fetch the hierarchy page of SPACE-ID starting at the token FROM.
+FROM is nil for the first page.  ROOMS are the rooms of the previous
+pages.  The next page is requested while the response has a
+`next_batch' other than FROM; after the last page, all the rooms are
+rendered in BUFFER.  Nothing is done when LOAD is no longer the latest
+load of BUFFER, or BUFFER was killed."
+  (neoment-api-request
+   'get (format "/_matrix/client/v1/rooms/%s/hierarchy" (neoment-api-encode space-id))
+   :query (and from (list (cons 'from from)))
+   :callback
+   (lambda (result)
+     (when (neoment-space--load-current-p buffer load)
        (if (plist-get result :error)
            (neoment-notify--error
             (concat "Failed to fetch space hierarchy: "
                     (neoment-http-error-message (plist-get result :error))))
-         (when (buffer-live-p buffer)
-           (with-current-buffer buffer
-             (setq neoment-space--hierarchy (alist-get 'rooms (plist-get result :ok)))
-             (let ((neoment--bubble-edges (neoment-faces-bubble-edges)))
-               (neoment-space--insert
-                (neoment-space-render space-id neoment-space--hierarchy)))
-             (setq neoment-space--avatar
-                   (neoment-space--avatar-url space-id neoment-space--hierarchy))
-             (neoment-space--fetch-avatar buffer))))))))
+         (let* ((response (plist-get result :ok))
+                (rooms (append rooms (alist-get 'rooms response)))
+                (next (alist-get 'next_batch response)))
+           (if (and next (not (equal next from)))
+               (neoment-space--fetch-page buffer space-id load next rooms)
+             (with-current-buffer buffer
+               (setq neoment-space--hierarchy rooms)
+               (let ((neoment--bubble-edges (neoment-faces-bubble-edges)))
+                 (neoment-space--insert
+                  (neoment-space-render space-id neoment-space--hierarchy)))
+               (setq neoment-space--avatar
+                     (neoment-space--avatar-url space-id neoment-space--hierarchy))
+               (neoment-space--fetch-avatar buffer)))))))))
+
+(defun neoment-space-reload ()
+  "Fetch the hierarchy of the current space again and render it.
+Every page of the hierarchy is fetched before the tree is rendered; a
+newer reload drops the pages of an older one.  The power levels and
+creators of a joined space are fetched too, when they are unknown, for
+the permission of managing its rooms."
+  (interactive)
+  (let ((buffer (current-buffer))
+        (space-id neoment-space--id)
+        (load (cl-incf neoment-space--load)))
+    (when (neoment-has-room space-id)
+      (neoment-room--fetch-power-levels space-id))
+    (neoment-space--fetch-page buffer space-id load nil nil)))
 
 (defun neoment-space-buffer-name (space-id)
   "Return the buffer name of SPACE-ID."

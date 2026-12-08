@@ -469,6 +469,7 @@ children of its parent."
 The parent is the space it is listed under.  You are asked first.
 This needs the permission to manage the rooms of the parent."
   (interactive)
+  (neoment-space--ensure-buffer)
   (let ((item (neoment-space--child-item "The space itself cannot be removed")))
     (when item
       (let* ((id (plist-get item :room-id))
@@ -506,6 +507,7 @@ ALIST is changed in place when it has KEY."
 It is suggested in its parent, the space it is listed under.  This
 needs the permission to manage the rooms of the parent."
   (interactive)
+  (neoment-space--ensure-buffer)
   (let ((item (neoment-space--child-item "The space itself cannot be suggested")))
     (when item
       (let* ((id (plist-get item :room-id))

@@ -12,11 +12,12 @@ The user works from the keyboard only, so `M-x` is a normal way to reach these c
   - `neoment-space-reload` (the issue)
   - `neoment-space-add-room` (same nil-id request bug)
   - `neoment-space-quit` (kills an unrelated buffer)
+  - `neoment-space-remove-room` and `neoment-space-toggle-suggested`. They take their target from the `neoment-space-item` text property of the current line, and that property survives killing and yanking. A space line yanked into `*scratch*` lets them pass the item check, send a real `m.space.child` state event, and then reload a buffer that is not a space buffer.
 - `neoment-space-reload` stays interactive. `g` in the space buffer is bound to `revert-buffer`, which calls `neoment-space-reload` through `revert-buffer-function`. Removing `interactive` would therefore not break `g`, but it would take away the `M-x` path for no gain.
-- No change inside a space buffer: `g`, `a`, `q` and the reload after add/remove/toggle work as before.
+- No change inside a space buffer: `g`, `a`, `d`, `s`, `q` and the reload after add/remove/toggle work as before.
 
 Other interactive space commands already fail safely outside a space buffer and are not changed:
-- `neoment-space-enter`, `neoment-space-remove-room`, `neoment-space-toggle-suggested` need the `neoment-space-item` text property on the current line, so they show `No room or space under the cursor`.
+- `neoment-space-enter` needs the `neoment-space-item` text property on the current line, so it shows `No room or space under the cursor` when there is none. On a yanked line it only opens that room or space, which sends no state event and changes nothing in the current buffer.
 - `neoment-space-open-avatar` and `neoment-space-toggle-avatar-zoom` find no avatar and show `No avatar image to open` / `No avatar image to zoom`.
 
 ## Capabilities
@@ -31,6 +32,6 @@ None.
 
 ## Impact
 
-- Code: `neoment-space.el` (`neoment-space-reload`, `neoment-space-add-room`, `neoment-space-quit`, plus a small shared guard helper).
+- Code: `neoment-space.el` (`neoment-space-reload`, `neoment-space-add-room`, `neoment-space-quit`, `neoment-space-remove-room`, `neoment-space-toggle-suggested`, plus a small shared guard helper).
 - Tests: `test/neoment-space-info-test.el` gets new ERT tests.
 - No API, dependency or keymap changes.

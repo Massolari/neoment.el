@@ -131,5 +131,19 @@ The margin anchor character is left out.  The result has no properties."
   "Return the current buffer line as a window shows it."
   (neoment-test-display (buffer-substring (line-beginning-position) (line-end-position))))
 
+(defconst neoment-test-image-bytes
+  '((png . "\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+    (jpeg . "\xff\xd8\xff\xe0\0\x10JFIF\0\x01")
+    (gif . "GIF89a\x01\0\x01\0\x80\0\0")
+    (webp . "RIFF\x1a\0\0\0WEBPVP8 ")
+    (unknown . "\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c"))
+  "Leading bytes of image files of each type, for type detection tests.")
+
+(defun neoment-test-write-image (file type)
+  "Write the fixture bytes of image TYPE to FILE and return FILE."
+  (let ((coding-system-for-write 'binary))
+    (write-region (alist-get type neoment-test-image-bytes) nil file nil 'silent))
+  file)
+
 (provide 'test-helper)
 ;;; test-helper.el ends here

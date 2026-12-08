@@ -294,19 +294,8 @@ With BESIDE, use a 50-column window to the right."
                    (neoment-room-avatar-url room))))
     (if (not (neoment-events-mxc-p avatar))
         (neoment-notify--message "No avatar image to open")
-      (let ((name (concat (neoment-media-sanitize (neoment-room-display-name neoment--room-id))
-                          ".png")))
-        (neoment-media-download
-         avatar name
-         (lambda (result)
-           (if (plist-get result :error)
-               (neoment-notify--error
-                (concat "Error fetching attachment: "
-                        (neoment-http-error-message (plist-get result :error))))
-             (funcall neoment-on-open-attachment-function (plist-get result :ok)
-                      (list :type 'image :mimetype "image/png"
-                            :url (neoment-events-mxc-to-url avatar) :mxc-url avatar
-                            :filename name :origin 'avatar)))))))))
+      (neoment-media-open-image avatar (neoment-room-display-name neoment--room-id)
+                                'avatar))))
 
 (defun neoment-room-info-toggle-avatar-zoom ()
   "Toggle the avatar between 16x8 and the window size."

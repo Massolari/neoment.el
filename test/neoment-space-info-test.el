@@ -1484,5 +1484,75 @@ and the `from' values of the /hierarchy requests, and kill the buffer."
                     (should-not (string-search "dev (30" (buffer-string)))))
               (kill-buffer buffer))))))))
 
+;;;;; Commands outside a space buffer
+
+(ert-deftest neoment-space-reload-outside-space-buffer ()
+  (neoment-space-test
+    (with-temp-buffer
+      (let ((err (should-error (neoment-space-reload) :type 'user-error)))
+        (should (equal (cadr err) "Not in a space buffer")))
+      (should (= (neoment-space-test-hierarchy-count) 0))
+      (should-not (local-variable-p 'neoment-space--load))
+      (should-not neoment-test--requests))))
+
+(ert-deftest neoment-space-add-room-outside-space-buffer ()
+  (neoment-space-test
+    (neoment-space-test-member-room "!r:s" "dev")
+    (with-temp-buffer
+      (let ((picked nil))
+        (cl-letf (((symbol-function 'neoment-rooms-pick)
+                   (lambda (&rest _) (setq picked t))))
+          (let ((err (should-error (neoment-space-add-room) :type 'user-error)))
+            (should (equal (cadr err) "Not in a space buffer"))))
+        (should-not picked))
+      (should-not neoment-test--requests))))
+
+(ert-deftest neoment-space-quit-outside-space-buffer ()
+  (neoment-space-test
+    (with-temp-buffer
+      (let ((buffer (current-buffer))
+            (err (should-error (neoment-space-quit) :type 'user-error)))
+        (should (equal (cadr err) "Not in a space buffer"))
+        (should (buffer-live-p buffer))))))
+
+;; A space line yanked into another buffer keeps its
+;; `neoment-space-item' property, so the item alone is no proof of a
+;; space buffer.
+(defun neoment-space-test--yank-line-and-run (command)
+  "Copy the geral line of the space buffer to a temp buffer, run COMMAND.
+Return the error COMMAND signals; it must be a `user-error'."
+  (let (line err)
+    (neoment-space-test-buffer (neoment-space-test-state-handler)
+      (neoment-space-test-goto "geral (80")
+      (setq line (buffer-substring (line-beginning-position) (line-end-position)))
+      (should (plist-get (get-text-property 0 'neoment-space-item line) :parent))
+      (setq neoment-test--requests nil)
+      (with-temp-buffer
+        (insert line)
+        (goto-char (point-min))
+        (neoment-space-test-confirm ?r
+          (setq err (should-error (funcall command) :type 'user-error))
+          (should-not prompts)))
+      (should-not neoment-test--requests))
+    err))
+
+(ert-deftest neoment-space-remove-room-outside-space-buffer ()
+  (should (equal (cadr (neoment-space-test--yank-line-and-run #'neoment-space-remove-room))
+                 "Not in a space buffer")))
+
+(ert-deftest neoment-space-toggle-suggested-outside-space-buffer ()
+  (should (equal (cadr (neoment-space-test--yank-line-and-run
+                        #'neoment-space-toggle-suggested))
+                 "Not in a space buffer")))
+
+(ert-deftest neoment-space-revert-in-space-buffer-reloads ()
+  (neoment-space-test-buffer (lambda (_) 'pending)
+    (setq neoment-test--requests nil)
+    (revert-buffer)
+    (let ((request (seq-find (lambda (r) (string-search "/hierarchy" (plist-get r :url)))
+                             neoment-test--requests)))
+      (should request)
+      (should (string-search "/rooms/%21sp%3As/hierarchy" (plist-get request :url))))))
+
 (provide 'neoment-space-info-test)
 ;;; neoment-space-info-test.el ends here

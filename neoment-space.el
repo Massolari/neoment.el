@@ -288,6 +288,11 @@ load of BUFFER, or BUFFER was killed."
                      (neoment-space--avatar-url space-id neoment-space--hierarchy))
                (neoment-space--fetch-avatar buffer)))))))))
 
+(defun neoment-space--ensure-buffer ()
+  "Signal a user error unless the current buffer shows a space."
+  (unless neoment-space--id
+    (user-error "Not in a space buffer")))
+
 (defun neoment-space-reload ()
   "Fetch the hierarchy of the current space again and render it.
 Every page of the hierarchy is fetched before the tree is rendered; a
@@ -295,6 +300,7 @@ newer reload drops the pages of an older one.  The power levels and
 creators of a joined space are fetched too, when they are unknown, for
 the permission of managing its rooms."
   (interactive)
+  (neoment-space--ensure-buffer)
   (let ((buffer (current-buffer))
         (space-id neoment-space--id)
         (load (cl-incf neoment-space--load)))
@@ -416,6 +422,7 @@ hold children removed since."
 You pick the room; direct messages can be added too.  This needs the
 permission to manage the rooms of the space."
   (interactive)
+  (neoment-space--ensure-buffer)
   (let ((space-id neoment-space--id)
         (buffer (current-buffer)))
     (if (not (neoment-space--may-manage-p space-id))
@@ -462,6 +469,7 @@ children of its parent."
 The parent is the space it is listed under.  You are asked first.
 This needs the permission to manage the rooms of the parent."
   (interactive)
+  (neoment-space--ensure-buffer)
   (let ((item (neoment-space--child-item "The space itself cannot be removed")))
     (when item
       (let* ((id (plist-get item :room-id))
@@ -499,6 +507,7 @@ ALIST is changed in place when it has KEY."
 It is suggested in its parent, the space it is listed under.  This
 needs the permission to manage the rooms of the parent."
   (interactive)
+  (neoment-space--ensure-buffer)
   (let ((item (neoment-space--child-item "The space itself cannot be suggested")))
     (when item
       (let* ((id (plist-get item :room-id))
@@ -557,6 +566,7 @@ needs the permission to manage the rooms of the parent."
 (defun neoment-space-quit ()
   "Kill the space buffer."
   (interactive)
+  (neoment-space--ensure-buffer)
   (kill-buffer (current-buffer)))
 
 (provide 'neoment-space)

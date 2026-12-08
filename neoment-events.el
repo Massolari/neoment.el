@@ -509,7 +509,8 @@ ignored; anything else, including a non-string GEO, gives nil."
 `info' is read only when it is an object.  Its `w' and `h' are kept only
 when they are positive integers, `size' and `duration' only when they
 are non-negative integers, and `mimetype' only when it is a string; any
-other value, or an `info' that is not an object, gives nil.
+other value, or an `info' that is not an object, gives nil.  A
+`filename' that is not a string gives no file name.
 An image and a video keep `w', `h' and the thumbnail (see
 `neoment-events--thumbnail'), so an edit or forward can send them again."
   (if (eq type 'location)
@@ -532,7 +533,8 @@ An image and a video keep `w', `h' and the thumbnail (see
                              :mimetype mimetype
                              :mxc-url (and url mxc)
                              :url url
-                             :filename (alist-get 'filename content))))
+                             :filename (neoment-events--string
+                                        (alist-get 'filename content)))))
       (pcase type
         ('image (append attachment
                         (list :size size :height height :width width
@@ -612,7 +614,7 @@ Replies are not resolved here."
          ;; on an event that is not an `m.replace' is ignored.
          (new-content (neoment-events--replacement-content content))
          (source (or new-content content))
-         (body (alist-get 'body source))
+         (body (neoment-events--string (alist-get 'body source)))
          (formatted (neoment-events--formatted-body source))
          (redacted (neoment-events--redacted-p event))
          (redacted-because (neoment-events--get event 'unsigned 'redacted_because))
@@ -1389,12 +1391,14 @@ when the room changed in a way that needs a re-render."
                     (or (neoment-events--non-empty-string (alist-get 'name content))
                         (neoment-room-id room))))
              ("m.room.topic"
-              (setf (neoment-room-topic room) (or (alist-get 'topic content) "")))
+              (setf (neoment-room-topic room)
+                    (or (neoment-events--string (alist-get 'topic content)) "")))
              ("m.room.avatar"
-              (setf (neoment-room-avatar-url room) (alist-get 'url content)))
+              (setf (neoment-room-avatar-url room)
+                    (neoment-events--string (alist-get 'url content))))
              ("m.room.tombstone"
               (setf (neoment-room-tombstone room)
-                    (list :body (or (alist-get 'body content)
+                    (list :body (or (neoment-events--string (alist-get 'body content))
                                     "This room has been upgraded")
                           :replacement-room (alist-get 'replacement_room content))))))
          (neoment-events--add-state-message
@@ -1537,10 +1541,12 @@ call's `neoment-events--batch-ids'."
          (setf (neoment-invited-room-alias room) alias))
        t)
       ("m.room.topic"
-       (setf (neoment-invited-room-topic room) (or (alist-get 'topic content) ""))
+       (setf (neoment-invited-room-topic room)
+             (or (neoment-events--string (alist-get 'topic content)) ""))
        t)
       ("m.room.avatar"
-       (setf (neoment-invited-room-avatar-url room) (alist-get 'url content))
+       (setf (neoment-invited-room-avatar-url room)
+             (neoment-events--string (alist-get 'url content)))
        t)
       ("m.room.member"
        ;; A non-string `state_key' is ignored and a non-string

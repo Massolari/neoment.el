@@ -13,6 +13,9 @@
 (require 'neoment-compose)
 (require 'neoment-storage)
 (require 'neoment-sync)
+(require 'neoment-room)
+(require 'neoment-rooms)
+(require 'neoment-room-info)
 
 (defmacro neoment-events-test (&rest body)
   "Run BODY with a fresh client, a tracked room `room' and no network."
@@ -5653,6 +5656,154 @@ Each element of EDITS is (ID BODY TS).  Return the room."
       (should-not (neoment-room-creators-known restored))
       (puthash "!r:s" restored (neoment-client-rooms neoment--client))
       (should (neoment-room-is-space "!r:s")))))
+
+;;;; Non-string event text fields (issue #166)
+
+(defmacro neoment-events-test-rendering (&rest body)
+  "Run BODY like `neoment-events-test', ready to render and save.
+The cache is written to a temporary directory, the last sync is
+finished, so the room list shows its rooms, and the user is a member
+of `room'."
+  (declare (indent 0))
+  `(neoment-test-with-temp-dir
+     (let ((neoment-sync--status-client nil)
+           (neoment-rooms--fold-sections nil)
+           (neoment-rooms--fold-spaces nil)
+           (neoment-rooms--fold-loaded nil)
+           (neoment-room-time-zone "UTC0")
+           (neoment-icons neoment-default-icons)
+           (neoment--bubble-edges neoment-faces-bubble-edges-nerd))
+       (neoment-events-test
+         (clrhash neoment-room--style-cache)
+         (neoment-sync-status)
+         (neoment-sync--set-status :kind 'stopped
+                                   :last-sync (truncate (float-time)))
+         (puthash "@me:s" t (neoment-room-members room))
+         ,@body))))
+
+(defun neoment-events-test-json (json)
+  "Return the value of the JSON text, decoded as an event field is."
+  (alist-get 'v (neoment-json-decode (format "{\"v\": %s}" json))))
+
+(defconst neoment-events-test-non-strings '("5" "{\"a\": 1}" "[\"x\"]")
+  "JSON texts of a number, an object and an array.")
+
+(ert-deftest neoment-events-fetched-reply-non-string-body ()
+  (dolist (json neoment-events-test-non-strings)
+    (neoment-events-test-rendering
+      (let* ((reply (neoment-events-test-reply-fetch
+                     `(:ok ((type . "m.room.message") (event_id . "$orig")
+                            (sender . "@bob:s") (origin_server_ts . 5)
+                            (content . ((msgtype . "m.text")
+                                        (body . ,(neoment-events-test-json json))))))))
+             (replied (neoment-message-replying-to reply)))
+        (should-not (neoment-message-placeholder replied))
+        (should (equal (neoment-message-sender replied) "@bob:s"))
+        (should-not (neoment-message-content replied))
+        (should (stringp (neoment-room-render "!r:s")))))))
+
+(ert-deftest neoment-events-attachment-non-string-filename ()
+  (dolist (filename (list 5 (neoment-events-test-json "true")
+                          (neoment-events-test-json "[\"a.txt\"]") ["a.txt"]))
+    (neoment-events-test-rendering
+      (neoment-events-handle
+       room (neoment-test-event "m.room.message" :id "$f" :ts 10
+                                :content `((msgtype . "m.file") (body . "a.txt")
+                                           (url . "mxc://s/f")
+                                           (filename . ,filename))))
+      (let ((attachment (neoment-message-attachment
+                         (neoment-room-get-message room "$f"))))
+        (should (equal (plist-get attachment :mxc-url) "mxc://s/f"))
+        (should (plist-member attachment :filename))
+        (should-not (plist-get attachment :filename)))
+      (should (stringp (neoment-room-render "!r:s")))
+      (should (stringp (neoment-rooms-render))))))
+
+(ert-deftest neoment-events-room-non-string-topic ()
+  (dolist (json neoment-events-test-non-strings)
+    (neoment-events-test-rendering
+      (neoment-set-display-name "@alice:s" "Alice" 1)
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event "m.room.topic" :id "$t1" :ts 1 :state-key ""
+                                      :content '((topic . "Old")))))
+      (should (equal (neoment-room-topic room) "Old"))
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event
+                   "m.room.topic" :id "$t2" :ts 2 :state-key ""
+                   :content `((topic . ,(neoment-events-test-json json))))))
+      (should (equal (neoment-room-topic room) ""))
+      (should (equal (neoment-events-test-state-text room "$t2")
+                     "Alice removed the room topic"))
+      (should (stringp (neoment-room-render "!r:s")))
+      (should (stringp (neoment-room-info-render "!r:s"))))))
+
+(ert-deftest neoment-events-room-non-string-avatar-url ()
+  (dolist (json '("5" "{\"a\": 1}"))
+    (neoment-events-test-rendering
+      (neoment-set-display-name "@alice:s" "Alice" 1)
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event "m.room.avatar" :id "$a1" :ts 1 :state-key ""
+                                      :content '((url . "mxc://s/a")))))
+      (should (equal (neoment-room-avatar-url room) "mxc://s/a"))
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event
+                   "m.room.avatar" :id "$a2" :ts 2 :state-key ""
+                   :content `((url . ,(neoment-events-test-json json))))))
+      (should-not (neoment-room-avatar-url room))
+      (should (equal (neoment-events-test-state-text room "$a2")
+                     "Alice removed the room avatar"))
+      (should (stringp (neoment-room-info-render "!r:s")))
+      (should (neoment-storage-save-session)))))
+
+(ert-deftest neoment-events-room-non-string-tombstone-body ()
+  (neoment-events-test-rendering
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.tombstone" :id "$tomb" :ts 1 :state-key ""
+                                    :content '((body . 5)))))
+    (should (equal (neoment-room-tombstone room)
+                   '(:body "This room has been upgraded" :replacement-room nil)))
+    (should (string-search "This room has been upgraded"
+                           (neoment-room-render "!r:s")))))
+
+(ert-deftest neoment-events-invited-non-string-topic-and-avatar ()
+  (dolist (json '("5" "[\"x\"]"))
+    (neoment-events-test-rendering
+      (let ((invited (neoment-get-invited-room "!i:s")))
+        (neoment-events-handle-invited
+         invited (neoment-test-event
+                  "m.room.topic" :state-key ""
+                  :content `((topic . ,(neoment-events-test-json json)))))
+        (should (equal (neoment-invited-room-topic invited) ""))
+        (should (stringp (neoment-room-info-render "!i:s")))
+        (should (neoment-storage-save-session)))))
+  (dolist (json '("5" "{\"a\": 1}"))
+    (neoment-events-test-rendering
+      (let ((invited (neoment-get-invited-room "!i:s")))
+        (neoment-events-handle-invited
+         invited (neoment-test-event
+                  "m.room.avatar" :state-key ""
+                  :content `((url . ,(neoment-events-test-json json)))))
+        (should-not (neoment-invited-room-avatar-url invited))
+        (should (stringp (neoment-room-info-render "!i:s")))
+        (should (neoment-storage-save-session))))))
+
+(ert-deftest neoment-events-invited-non-string-name-and-alias ()
+  (neoment-events-test-rendering
+    (let ((invited (neoment-get-invited-room "!i:s")))
+      (neoment-events-handle-invited
+       invited (neoment-test-event "m.room.name" :state-key ""
+                                   :content '((name . 5))))
+      (neoment-events-handle-invited
+       invited (neoment-test-event
+                "m.room.canonical_alias" :state-key ""
+                :content `((alias . ,(neoment-events-test-json "{\"a\": 1}")))))
+      (neoment-events-handle-invited
+       invited (neoment-test-event "m.room.member" :sender "@bob:s" :state-key "@bob:s"
+                                   :content '((membership . "join") (displayname . "Bob"))))
+      (should (equal (neoment-invited-room-name invited) "!i:s"))
+      (should-not (neoment-invited-room-alias invited))
+      (should (equal (neoment-room-display-name "!i:s") "Bob"))
+      (should (string-search "Bob" (neoment-rooms-render))))))
 
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

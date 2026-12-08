@@ -95,7 +95,7 @@ WIDTH is the window width.  EXPANDED shows the member list."
                          "No image")
                        'face 'neoment-comment 'neoment-avatar t))
       (add (concat "Room Type: "
-                   (cond ((and (not invited) (neoment-room-space-rooms room)) "Space")
+                   (cond ((and (not invited) (neoment-room-is-space room-id)) "Space")
                          ((and (not invited) (neoment-room-is-direct room)) "Direct Message")
                          (t "Room")))
            "")

@@ -201,11 +201,19 @@ space has no such avatar, the frame is a terminal, or the download fails, no ava
 The avatar is also not shown when the hierarchy arrives while the buffer is not displayed in a
 window (`g` brings it back); `z` zooms it to the window size and back, and the zoom survives `g`.
 
+In the space buffer, `a` adds one of your joined rooms, spaces or direct messages to the space, `d`
+removes the room on the current line from the space it is listed under (after asking), and `s`
+toggles whether that room is suggested there; suggested rooms show a `Suggested` bubble. Adding,
+removing and toggling suggested need the permission to manage the rooms of that space.
+
 | Key | Space buffer | Room information |
 | --- | --- | --- |
 | `RET` | `neoment-space-enter` | |
 | `TAB` | | `neoment-room-info-toggle-members` |
-| `a` / `l` / `d` | | `neoment-room-info-toggle-favorite` / `neoment-room-info-toggle-low-priority` / `neoment-room-info-toggle-direct` |
+| `a` | `neoment-space-add-room` | `neoment-room-info-toggle-favorite` |
+| `d` | `neoment-space-remove-room` | `neoment-room-info-toggle-direct` |
+| `s` | `neoment-space-toggle-suggested` | |
+| `l` | | `neoment-room-info-toggle-low-priority` |
 | `o` / `z` | `neoment-space-open-avatar` / `neoment-space-toggle-avatar-zoom` | `neoment-room-info-open-avatar` / `neoment-room-info-toggle-avatar-zoom` |
 | `q` | `neoment-space-quit` | `neoment-room-info-quit` |
 | `g` | `revert-buffer` | `revert-buffer` |

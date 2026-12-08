@@ -1829,12 +1829,28 @@ The paths requested are collected in `requests'; refreshed room ids in
       (should (equal (neoment-room-creators room) '("@me:s")))
       (should (neoment-room-can-send-p room "m.room.message")))))
 
+(ert-deftest neoment-room-fetch-create-sets-room-type ()
+  (neoment-room-test
+    (let ((list-refreshes 0))
+      (cl-letf (((symbol-function 'neoment-rooms-schedule-refresh)
+                 (lambda () (cl-incf list-refreshes))))
+        (neoment-room-test-with-api
+            (lambda (path)
+              (if (string-suffix-p "m.room.power_levels/" path)
+                  '(:ok ((events_default . 50)))
+                '(:ok ((room_version . "10") (type . "m.space")))))
+          (neoment-room--fetch-power-levels "!r:s")
+          (should (equal (neoment-room-room-type room) "m.space"))
+          (should (neoment-room-is-space "!r:s"))
+          (should (= list-refreshes 1)))))))
+
 (ert-deftest neoment-room-fetch-power-levels-404 ()
   (neoment-room-test
     (neoment-room-test-with-api
         (lambda (_) '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Not found")))
       (neoment-room--fetch-power-levels "!r:s")
       (should (neoment-room-power-levels room))
+      (should (equal (plist-get (neoment-room-power-levels room) :state-default) 0))
       (should (neoment-room-can-send-p room "m.room.message"))
       (should (member "!r:s" refreshed))
       (should-not neoment-test--messages))))

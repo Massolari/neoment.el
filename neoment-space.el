@@ -34,6 +34,7 @@
 (require 'neoment-media)
 (require 'neoment-notify)
 (require 'neoment-rooms)
+(require 'neoment-room)
 
 (defvar-local neoment-space--id nil
   "Id of the space shown in the current buffer.")
@@ -52,8 +53,10 @@
 
 ;;;; Rendering
 
-(defun neoment-space--room-line (room level)
-  "Return the line of the hierarchy ROOM at indentation LEVEL."
+(defun neoment-space--room-line (room level &optional content)
+  "Return the line of the hierarchy ROOM at indentation LEVEL.
+CONTENT is the `children_state' content that placed ROOM in the tree,
+nil for the root; a `suggested' child gets a Suggested bubble."
   (let* ((id (alist-get 'room_id room))
          (is-space (equal (alist-get 'room_type room) "m.space"))
          (icon (neoment-icon (if is-space 'space 'room)))
@@ -65,11 +68,13 @@
          (head (concat (make-string (* 2 level) ?\s) icon "  "))
          (title (format "%s (%d members)" name (or (alist-get 'num_joined_members room) 0)))
          (joined (and (neoment-room-is-member-p id)
-                      (concat (neoment-faces-bubble "Joined") " "))))
+                      (concat (neoment-faces-bubble "Joined") " ")))
+         (suggested (and (consp content) (eq (alist-get 'suggested content) t)
+                         (concat (neoment-faces-bubble "Suggested") " "))))
     (when is-space
       (setq head (propertize head 'face 'neoment-section-title)
             title (propertize title 'face 'neoment-section-title)))
-    (concat head (or joined "") title
+    (concat head (or joined "") (or suggested "") title
             (if (and (stringp topic) (not (string-empty-p topic)))
                 (propertize (concat " - " (replace-regexp-in-string "\n\\(?:.\\|\n\\)*" "..." topic))
                             'face 'neoment-comment)
@@ -77,27 +82,32 @@
 
 (defun neoment-space--tree (space-id rooms)
   "Return the tree lines of SPACE-ID from the hierarchy ROOMS.
-Each line carries the `neoment-space-item' property."
+Each line carries the `neoment-space-item' property, a plist
+\(:room-id :via :is-space :parent :content).  `:parent' is the space
+whose `children_state' placed the line and `:content' the content of
+that entry; both are nil for the root."
   (let ((seen (make-hash-table :test 'equal))
         (lines nil))
     (cl-labels
         ((find (id) (seq-find (lambda (r) (equal (alist-get 'room_id r) id)) rooms))
-         (add (room level via)
+         (add (room level via parent content)
            (let ((id (alist-get 'room_id room)))
              (unless (gethash id seen)
                (puthash id t seen)
-               (push (propertize (neoment-space--room-line room level)
+               (push (propertize (neoment-space--room-line room level content)
                                  'neoment-space-item
                                  (list :room-id id :via via
-                                       :is-space (equal (alist-get 'room_type room) "m.space")))
+                                       :is-space (equal (alist-get 'room_type room) "m.space")
+                                       :parent parent :content content))
                      lines)
                (dolist (child (alist-get 'children_state room))
                  (let ((child-room (find (alist-get 'state_key child))))
                    (when child-room
                      (add child-room (1+ level)
-                          (neoment-json-get child 'content 'via)))))))))
+                          (neoment-json-get child 'content 'via)
+                          id (alist-get 'content child)))))))))
       (let ((root (or (find space-id) (car rooms))))
-        (when root (add root 0 nil))))
+        (when root (add root 0 nil nil nil))))
     (nreverse lines)))
 
 (defun neoment-space-render (space-id rooms)
@@ -192,6 +202,9 @@ a window of a graphical frame."
   :doc "Keymap of `neoment-space-mode'."
   :parent special-mode-map
   "RET" #'neoment-space-enter
+  "a" #'neoment-space-add-room
+  "d" #'neoment-space-remove-room
+  "s" #'neoment-space-toggle-suggested
   "q" #'neoment-space-quit
   "g" #'revert-buffer
   "o" #'neoment-space-open-avatar
@@ -224,10 +237,14 @@ has none."
     (forward-line (1- line))))
 
 (defun neoment-space-reload ()
-  "Fetch the hierarchy of the current space again and render it."
+  "Fetch the hierarchy of the current space again and render it.
+The power levels and creators of a joined space are fetched too, when
+they are unknown, for the permission of managing its rooms."
   (interactive)
   (let ((buffer (current-buffer))
         (space-id neoment-space--id))
+    (when (neoment-has-room space-id)
+      (neoment-room--fetch-power-levels space-id))
     (neoment-api-request
      'get (format "/_matrix/client/v1/rooms/%s/hierarchy" (neoment-api-encode space-id))
      :callback
@@ -289,6 +306,190 @@ has none."
          ((or (plist-get item :is-space) (neoment-room-is-space id))
           (neoment-space-open id))
          (t (neoment-rooms-open-room id)))))))
+
+;;;; Managing rooms
+
+(defconst neoment-space--no-permission
+  "You do not have permission to manage rooms in this space"
+  "Message shown when the user may not manage the rooms of a space.")
+
+(defun neoment-space--may-manage-p (space-id)
+  "Return non-nil when the user may manage the children of SPACE-ID.
+A space that is not known locally has unknown power levels, so the
+user may, and the server decides."
+  (neoment-room-can-send-state-p (neoment-has-room space-id) "m.space.child"))
+
+(defun neoment-space--name (room-id)
+  "Return the name of ROOM-ID for messages.
+It is the display name of a known room, else the name in the
+hierarchy, else ROOM-ID."
+  (if (neoment-has-room room-id)
+      (neoment-room-display-name room-id)
+    (let ((name (alist-get 'name (seq-find (lambda (r) (equal (alist-get 'room_id r) room-id))
+                                           neoment-space--hierarchy))))
+      (if (and (stringp name) (not (string-empty-p name))) name room-id))))
+
+(defun neoment-space--reload-buffer (buffer)
+  "Reload the space BUFFER when it is still live."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer (neoment-space-reload))))
+
+(defun neoment-space--ancestors (space-id)
+  "Return the ids of the known spaces whose subtree holds SPACE-ID.
+They are found by walking up the children of the joined rooms, each
+space once, so a cycle of spaces ends."
+  (let ((visited (make-hash-table :test 'equal))
+        (queue (list space-id))
+        (ancestors nil))
+    (puthash space-id t visited)
+    (while queue
+      (let ((id (pop queue)))
+        (dolist (room (neoment-rooms))
+          (let ((parent (neoment-room-id room)))
+            (when (and (not (gethash parent visited))
+                       (member id (neoment-room-space-rooms room)))
+              (puthash parent t visited)
+              (push parent ancestors)
+              (push parent queue))))))
+    ancestors))
+
+(defun neoment-space--add-candidates (space-id rooms)
+  "Return the ids of the rooms that can be added to SPACE-ID.
+They are the joined rooms and spaces of the user, by activity, except
+SPACE-ID itself, the spaces that hold it (adding one would make a
+cycle) and its direct children, those listed in the `children_state'
+of its entry in the hierarchy ROOMS.  The local children of SPACE-ID
+are not excluded: the hierarchy is the server's view, and a cache may
+hold children removed since."
+  (let* ((root (or (seq-find (lambda (r) (equal (alist-get 'room_id r) space-id)) rooms)
+                   (car rooms)))
+         (excluded (append (list space-id)
+                           (neoment-space--ancestors space-id)
+                           (mapcar (lambda (c) (alist-get 'state_key c))
+                                   (alist-get 'children_state root)))))
+    (mapcar #'neoment-room-id
+            (sort (seq-remove (lambda (r) (member (neoment-room-id r) excluded))
+                              (neoment-rooms--member-rooms))
+                  #'neoment-rooms--activity<))))
+
+(defun neoment-space-add-room ()
+  "Add one of your joined rooms or spaces to the space of this buffer.
+You pick the room; direct messages can be added too.  This needs the
+permission to manage the rooms of the space."
+  (interactive)
+  (let ((space-id neoment-space--id)
+        (buffer (current-buffer)))
+    (if (not (neoment-space--may-manage-p space-id))
+        (neoment-notify--error neoment-space--no-permission)
+      (let ((candidates (neoment-space--add-candidates space-id neoment-space--hierarchy))
+            (space-name (neoment-space--name space-id)))
+        (if (null candidates)
+            (neoment-notify--message "No rooms to add to this space")
+          (neoment-rooms-pick
+           candidates "Add room to space:"
+           (lambda (room-id)
+             (let ((name (neoment-room-display-name room-id)))
+               (neoment-api-send-state
+                space-id "m.space.child" room-id
+                `((via . (,(neoment-api-server-name))))
+                (lambda (result)
+                  (if (plist-get result :error)
+                      (neoment-notify--error
+                       (concat "Error adding room to space: "
+                               (neoment-http-error-message (plist-get result :error))))
+                    (neoment-notify--message (format "Added %s to %s" name space-name))
+                    (neoment-space--reload-buffer buffer))))))))))))
+
+(defun neoment-space--child-item (root-message)
+  "Return the tree item of the current line, when it may be managed.
+Show a message and return nil when the line is not an item, when it
+is the root (ROOT-MESSAGE), or when the user may not manage the
+children of its parent."
+  (let ((item (get-text-property (line-beginning-position) 'neoment-space-item)))
+    (cond
+     ((null item)
+      (neoment-notify--error "No room or space under the cursor")
+      nil)
+     ((null (plist-get item :parent))
+      (neoment-notify--error root-message)
+      nil)
+     ((not (neoment-space--may-manage-p (plist-get item :parent)))
+      (neoment-notify--error neoment-space--no-permission)
+      nil)
+     (t item))))
+
+(defun neoment-space-remove-room ()
+  "Remove the room or space on the current line from its parent space.
+The parent is the space it is listed under.  You are asked first.
+This needs the permission to manage the rooms of the parent."
+  (interactive)
+  (let ((item (neoment-space--child-item "The space itself cannot be removed")))
+    (when item
+      (let* ((id (plist-get item :room-id))
+             (parent (plist-get item :parent))
+             (name (neoment-space--name id))
+             (parent-name (neoment-space--name parent))
+             (buffer (current-buffer)))
+        (when (eq (car (read-multiple-choice (format "Remove %s from %s?" name parent-name)
+                                             '((?r "Remove") (?c "Cancel"))))
+                  ?r)
+          (neoment-api-send-state
+           parent "m.space.child" id nil
+           (lambda (result)
+             (if (plist-get result :error)
+                 (neoment-notify--error
+                  (concat "Error removing room from space: "
+                          (neoment-http-error-message (plist-get result :error))))
+               ;; Before the sync echo, so the room list is right now.
+               (let ((space (neoment-has-room parent)))
+                 (when (and space (neoment-room-remove-space-child space id))
+                   (neoment-rooms-schedule-refresh)))
+               (neoment-notify--message (format "Removed %s from %s" name parent-name))
+               (neoment-space--reload-buffer buffer)))))))))
+
+(defun neoment-space--alist-put (alist key value)
+  "Return ALIST with KEY set to VALUE, in place or at the end.
+ALIST is changed in place when it has KEY."
+  (let ((pair (assq key alist)))
+    (if pair
+        (progn (setcdr pair value) alist)
+      (append alist (list (cons key value))))))
+
+(defun neoment-space-toggle-suggested ()
+  "Toggle whether the room or space on the current line is suggested.
+It is suggested in its parent, the space it is listed under.  This
+needs the permission to manage the rooms of the parent."
+  (interactive)
+  (let ((item (neoment-space--child-item "The space itself cannot be suggested")))
+    (when item
+      (let* ((id (plist-get item :room-id))
+             (parent (plist-get item :parent))
+             (name (neoment-space--name id))
+             (parent-name (neoment-space--name parent))
+             (old (plist-get item :content))
+             (content (copy-alist (and (consp old) old)))
+             (suggested (not (eq (alist-get 'suggested content) t)))
+             (buffer (current-buffer)))
+        ;; A key decoded from JSON null is nil, which would be sent as
+        ;; an empty object: leave it out.
+        (setq content (seq-remove (lambda (pair) (null (cdr pair))) content))
+        (setq content (neoment-space--alist-put content 'suggested (if suggested t :false)))
+        ;; A child without `via' would be removed.
+        (unless (neoment-events--space-child-via-p (alist-get 'via content))
+          (setq content (neoment-space--alist-put content 'via
+                                                  (list (neoment-api-server-name)))))
+        (neoment-api-send-state
+         parent "m.space.child" id content
+         (lambda (result)
+           (if (plist-get result :error)
+               (neoment-notify--error
+                (concat "Error changing suggested room: "
+                        (neoment-http-error-message (plist-get result :error))))
+             (neoment-notify--message
+              (if suggested
+                  (format "Marked %s as suggested in %s" name parent-name)
+                (format "%s is no longer suggested in %s" name parent-name)))
+             (neoment-space--reload-buffer buffer))))))))
 
 (defun neoment-space-open-avatar ()
   "Open the space avatar with the attachment handler."

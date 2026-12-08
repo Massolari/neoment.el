@@ -623,6 +623,19 @@ CALLBACK receives (:ok EVENT-ID) or (:error ERR)."
                             result
                           (list :ok (alist-get 'event_id (plist-get result :ok))))))))
 
+(defun neoment-api-send-state (room-id type state-key content callback)
+  "Send the state event of TYPE and STATE-KEY with CONTENT to ROOM-ID.
+A nil CONTENT is sent as the empty object `{}'.  CALLBACK receives
+\(:ok EVENT-ID) or (:error ERR)."
+  (neoment-api-request
+   'put (neoment-api-room-path room-id "state" type state-key)
+   :json content
+   :callback (lambda (result)
+               (funcall callback
+                        (if (plist-get result :error)
+                            result
+                          (list :ok (alist-get 'event_id (plist-get result :ok))))))))
+
 (defun neoment-api-redact (room-id event-id reason callback)
   "Redact EVENT-ID in ROOM-ID with REASON and call CALLBACK."
   (neoment-api-request

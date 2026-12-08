@@ -89,6 +89,7 @@ insertion order, oldest first."
                                         ; `neoment-power-levels-from-content'
   creators                              ; user ids of a version 12+ room
   creators-known                        ; non-nil once `m.room.create' was seen
+  room-type                             ; `type' of `m.room.create', e.g. "m.space"
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 
@@ -530,9 +531,15 @@ Hero names are looked up in ROOM-ID."
         (if names (neoment--display-name-from-members names) "Empty room"))))))
 
 (defun neoment-room-is-space (room-id)
-  "Return non-nil when ROOM-ID is a space."
+  "Return non-nil when the joined room ROOM-ID is a space.
+It is one when its `m.room.create' type is \"m.space\", so a space
+without children stays a space, or when it has children, for a room
+whose type is not known (from a cache of an older version)."
   (let ((room (neoment-has-room room-id)))
-    (and room (neoment-room-space-rooms room) t)))
+    (and room
+         (or (equal (neoment-room-room-type room) "m.space")
+             (neoment-room-space-rooms room))
+         t)))
 
 (defun neoment-room-space (room-id)
   "Return the first space room that lists ROOM-ID as a child, or nil."
@@ -560,11 +567,22 @@ Hero names are looked up in ROOM-ID."
       name)))
 
 (defun neoment-room-add-space-child (room child-id)
-  "Add CHILD-ID to the children of the space ROOM."
+  "Add CHILD-ID to the children of the space ROOM.
+Return non-nil when CHILD-ID was not a child yet."
   (unless (member child-id (neoment-room-space-rooms room))
     (setf (neoment-room-space-rooms room)
-          (append (neoment-room-space-rooms room) (list child-id))))
-  (clrhash (neoment-client-space-cache neoment--client)))
+          (append (neoment-room-space-rooms room) (list child-id)))
+    (clrhash (neoment-client-space-cache neoment--client))
+    t))
+
+(defun neoment-room-remove-space-child (room child-id)
+  "Remove CHILD-ID from the children of the space ROOM.
+Return non-nil when CHILD-ID was a child."
+  (when (member child-id (neoment-room-space-rooms room))
+    (setf (neoment-room-space-rooms room)
+          (remove child-id (neoment-room-space-rooms room)))
+    (clrhash (neoment-client-space-cache neoment--client))
+    t))
 
 (defun neoment-room-is-member-p (room-id &optional user-id)
   "Return non-nil when USER-ID (default: the user) is a member of ROOM-ID."
@@ -721,14 +739,18 @@ Entries whose level is not a power level are dropped."
 (defun neoment-power-levels-from-content (content)
   "Return the power levels of the `m.room.power_levels' CONTENT.
 The result is a plist (:users ALIST :users-default N :events ALIST
-:events-default N), whose alists map strings to integers.  Values that
-are not power levels are absent.  Even an empty CONTENT gives a plist,
-which means known power levels."
+:events-default N :state-default N), whose alists map strings to
+integers.  Values that are not power levels are absent, except
+`:state-default', which is 50, the Matrix default, when CONTENT has no
+valid `state_default'.  Even an empty CONTENT gives a plist, which
+means known power levels."
   (let ((content (and (consp content) content)))
     (list :users (neoment--power-level-map (alist-get 'users content))
           :users-default (neoment--power-level (alist-get 'users_default content))
           :events (neoment--power-level-map (alist-get 'events content))
-          :events-default (neoment--power-level (alist-get 'events_default content)))))
+          :events-default (neoment--power-level (alist-get 'events_default content))
+          :state-default (or (neoment--power-level (alist-get 'state_default content))
+                             50))))
 
 (defun neoment-creators-from-create-event (event)
   "Return the privileged creators of the `m.room.create' EVENT.
@@ -745,6 +767,12 @@ is an integer string of 12 or more, and nil otherwise."
                      (cons (alist-get 'sender event)
                            (and (listp additional) additional))))))))
 
+(defun neoment-room-type-from-create-content (content)
+  "Return the room type in the `m.room.create' CONTENT, or nil.
+It is the `type' string, such as \"m.space\"."
+  (let ((type (and (consp content) (alist-get 'type content))))
+    (and (stringp type) type)))
+
 (defun neoment-room-can-send-p (room event-type)
   "Return non-nil when the user may send events of EVENT-TYPE in ROOM.
 The user may when the power levels of ROOM are unknown, when the user
@@ -752,6 +780,32 @@ is one of its creators, or when the user's level reaches the level the
 event type requires.  The user's level is `users[USER]', else
 `users_default', else 0; the required level is `events[EVENT-TYPE]',
 else `events_default', else 0."
+  (neoment--room-level-allows-p
+   room (lambda (levels)
+          (or (cdr (assoc event-type (plist-get levels :events)))
+              (plist-get levels :events-default)
+              0))))
+
+(defun neoment-room-can-send-state-p (room event-type)
+  "Return non-nil when the user may send state events of EVENT-TYPE in ROOM.
+The user may when the power levels of ROOM are unknown, when the user
+is one of its creators, or when the user's level reaches the level the
+event type requires.  The user's level is as for
+`neoment-room-can-send-p'; the required level is `events[EVENT-TYPE]',
+else `state_default', else 50."
+  (neoment--room-level-allows-p
+   room (lambda (levels)
+          (or (cdr (assoc event-type (plist-get levels :events)))
+              (plist-get levels :state-default)
+              50))))
+
+(defun neoment--room-level-allows-p (room required)
+  "Return non-nil when the user's level in ROOM reaches a required level.
+REQUIRED is called with the power levels of ROOM and returns the
+level needed.  The result is non-nil when the power levels are
+unknown, when the user is one of the creators of ROOM, or when the
+user's level (`users[USER]', else `users_default', else 0) is at least
+that level."
   (let ((levels (and room (neoment-room-power-levels room)))
         (user (neoment-user-id)))
     (or (null levels)
@@ -759,9 +813,7 @@ else `events_default', else 0."
         (>= (or (cdr (assoc user (plist-get levels :users)))
                 (plist-get levels :users-default)
                 0)
-            (or (cdr (assoc event-type (plist-get levels :events)))
-                (plist-get levels :events-default)
-                0)))))
+            (funcall required levels)))))
 
 (provide 'neoment-client)
 ;;; neoment-client.el ends here

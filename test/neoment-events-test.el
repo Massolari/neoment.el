@@ -978,6 +978,56 @@ Its timeline holds message $a at 10, the reaction to it and message $c at 110."
      t)
     (should-not (member "!child:s" (neoment-room-space-rooms room)))))
 
+(ert-deftest neoment-client-remove-space-child ()
+  (neoment-events-test
+    (let ((space (neoment-get-room "!sp:s")))
+      (neoment-get-room "!child:s")
+      (neoment-room-add-space-child space "!child:s")
+      (should (eq (neoment-room-space "!child:s") space))
+      (should (neoment-room-remove-space-child space "!child:s"))
+      (should-not (neoment-room-space-rooms space))
+      (should-not (neoment-room-space "!child:s"))
+      ;; Removing a room that is not a child changes nothing.
+      (should-not (neoment-room-remove-space-child space "!child:s")))))
+
+(defun neoment-events-test-space-child (child content &optional ts)
+  "Return an `m.space.child' event for CHILD with CONTENT at TS."
+  (neoment-test-event "m.space.child" :state-key child :ts (or ts 1000)
+                      :content content))
+
+(ert-deftest neoment-events-space-child-added ()
+  (neoment-events-test
+    (should (neoment-events-handle
+             room (neoment-events-test-space-child
+                   "!child:s" (neoment-events-test-json "{\"via\":[\"s\"]}"))))
+    (should (equal (neoment-room-space-rooms room) '("!child:s")))))
+
+(ert-deftest neoment-events-space-child-removed ()
+  (neoment-events-test
+    (neoment-room-add-space-child room "!child:s")
+    (should (neoment-events-handle
+             room (neoment-events-test-space-child
+                   "!child:s" (neoment-events-test-json "{}"))))
+    (should-not (member "!child:s" (neoment-room-space-rooms room)))))
+
+(ert-deftest neoment-events-space-child-without-via ()
+  (neoment-events-test
+    (dolist (json '("{\"suggested\":true}" "{\"via\":[]}" "{\"via\":\"s\"}"
+                    "{\"via\":{\"s\":1}}"))
+      (neoment-room-add-space-child room "!child:s")
+      (neoment-events-handle
+       room (neoment-events-test-space-child "!child:s" (neoment-events-test-json json)))
+      (should-not (member "!child:s" (neoment-room-space-rooms room))))))
+
+(ert-deftest neoment-events-space-child-removal-in-history-ignored ()
+  (neoment-events-test
+    (neoment-room-add-space-child room "!child:s")
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-space-child
+                 "!child:s" (neoment-events-test-json "{}") 100))
+     t)
+    (should (member "!child:s" (neoment-room-space-rooms room)))))
+
 (ert-deftest neoment-events-history-keeps-aliases ()
   (neoment-events-test
     (neoment-test-set-member-name "!r:s" "@alice:s" "Alice")
@@ -5243,21 +5293,22 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                    "{\"users\": {\"@me:s\": 50}, \"users_default\": 10,
                      \"events\": {\"m.reaction\": 0}, \"events_default\": 20}"))
                  '(:users (("@me:s" . 50)) :users-default 10
-                   :events (("m.reaction" . 0)) :events-default 20))))
+                   :events (("m.reaction" . 0)) :events-default 20
+                   :state-default 50))))
 
 (ert-deftest neoment-power-levels-normalize-string-levels ()
   (should (equal (neoment-power-levels-from-content
                   (neoment-events-test-json
                    "{\"users\": {\"@me:s\": \"50\"}, \"events_default\": \"-5\"}"))
                  '(:users (("@me:s" . 50)) :users-default nil
-                   :events nil :events-default -5))))
+                   :events nil :events-default -5 :state-default 50))))
 
 (ert-deftest neoment-power-levels-normalize-padded-string-levels ()
   (should (equal (neoment-power-levels-from-content
                   (neoment-events-test-json
                    "{\"users\": {\"@me:s\": \" 50 \"}, \"events_default\": \"\\t60\\n\"}"))
                  '(:users (("@me:s" . 50)) :users-default nil
-                   :events nil :events-default 60))))
+                   :events nil :events-default 60 :state-default 50))))
 
 (ert-deftest neoment-power-levels-normalize-malformed-levels ()
   (should (equal (neoment-power-levels-from-content
@@ -5266,13 +5317,38 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                      \"users_default\": true, \"events\": [1, 2],
                      \"events_default\": {\"x\": 1}}"))
                  '(:users (("@c:s" . 7)) :users-default nil
-                   :events nil :events-default nil))))
+                   :events nil :events-default nil :state-default 50))))
 
 (ert-deftest neoment-power-levels-normalize-empty-content ()
   (let ((levels (neoment-power-levels-from-content nil)))
     (should levels)
     (should (equal levels '(:users nil :users-default nil
-                            :events nil :events-default nil)))))
+                            :events nil :events-default nil
+                            :state-default 50)))))
+
+(ert-deftest neoment-power-levels-state-default-integer ()
+  (should (equal (plist-get (neoment-power-levels-from-content
+                             (neoment-events-test-json "{\"state_default\": 0}"))
+                            :state-default)
+                 0)))
+
+(ert-deftest neoment-power-levels-state-default-string ()
+  (should (equal (plist-get (neoment-power-levels-from-content
+                             (neoment-events-test-json "{\"state_default\": \"75\"}"))
+                            :state-default)
+                 75)))
+
+(ert-deftest neoment-power-levels-state-default-absent ()
+  (should (equal (plist-get (neoment-power-levels-from-content
+                             (neoment-events-test-json "{\"users_default\": 0}"))
+                            :state-default)
+                 50)))
+
+(ert-deftest neoment-power-levels-state-default-invalid ()
+  (should (equal (plist-get (neoment-power-levels-from-content
+                             (neoment-events-test-json "{\"state_default\": \"high\"}"))
+                            :state-default)
+                 50)))
 
 (ert-deftest neoment-creators-version-12 ()
   (should (equal (neoment-creators-from-create-event
@@ -5334,6 +5410,53 @@ Each element of EDITS is (ID BODY TS).  Return the room."
     (should-not (neoment-room-can-send-p room "m.room.message"))
     (setf (neoment-room-creators room) '("@me:s"))
     (should (neoment-room-can-send-p room "m.room.message"))))
+
+(ert-deftest neoment-can-send-state-default-moderator ()
+  (neoment-events-test
+    (neoment-events-test-levels (neoment-events-test-json "{\"users\": {\"@me:s\": 0}}"))
+    (should-not (neoment-room-can-send-state-p room "m.space.child"))
+    ;; Messages still fall back to events_default (0).
+    (should (neoment-room-can-send-p room "m.room.message"))))
+
+(ert-deftest neoment-can-send-state-explicit-event-level ()
+  (neoment-events-test
+    (neoment-events-test-levels
+     (neoment-events-test-json
+      "{\"state_default\": 50, \"events\": {\"m.space.child\": 0}}"))
+    (should (neoment-room-can-send-state-p room "m.space.child"))))
+
+(ert-deftest neoment-can-send-state-admin ()
+  (neoment-events-test
+    (neoment-events-test-levels (neoment-events-test-json "{\"users\": {\"@me:s\": 100}}"))
+    (should (neoment-room-can-send-state-p room "m.space.child"))))
+
+(ert-deftest neoment-can-send-state-unknown-levels ()
+  (neoment-events-test
+    (should-not (neoment-room-power-levels room))
+    (should (neoment-room-can-send-state-p room "m.space.child"))))
+
+(ert-deftest neoment-can-send-state-no-power-levels-event ()
+  (neoment-events-test
+    (setf (neoment-room-power-levels room)
+          (plist-put (neoment-power-levels-from-content nil) :state-default 0))
+    (should (neoment-room-can-send-state-p room "m.space.child"))))
+
+(ert-deftest neoment-can-send-state-v12-creator ()
+  (neoment-events-test
+    (neoment-events-test-levels (neoment-events-test-json "{\"state_default\": 100}"))
+    (should-not (neoment-room-can-send-state-p room "m.space.child"))
+    (setf (neoment-room-creators room) '("@me:s"))
+    (should (neoment-room-can-send-state-p room "m.space.child"))))
+
+(ert-deftest neoment-can-send-state-legacy-plist ()
+  ;; A plist built before `:state-default' existed requires 50.
+  (neoment-events-test
+    (setf (neoment-room-power-levels room)
+          '(:users (("@me:s" . 49)) :users-default nil :events nil :events-default 0))
+    (should-not (neoment-room-can-send-state-p room "m.space.child"))
+    (setf (neoment-room-power-levels room)
+          '(:users (("@me:s" . 50)) :users-default nil :events nil :events-default 0))
+    (should (neoment-room-can-send-state-p room "m.space.child"))))
 
 (defun neoment-events-test-power-event (events-default &optional ts)
   "Return an `m.room.power_levels' event with EVENTS-DEFAULT at TS."
@@ -5423,6 +5546,29 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                            t)
     (should-not (neoment-room-creators-known room))))
 
+(ert-deftest neoment-events-create-sets-room-type ()
+  (neoment-events-test
+    (should-not (neoment-room-room-type room))
+    ;; From history, the type is left unknown.
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.create" :sender "@a:s" :state-key ""
+                                 :content '((room_version . "10") (type . "m.space")))
+                           t)
+    (should-not (neoment-room-room-type room))
+    (should-not (neoment-room-is-space "!r:s"))
+    (should (neoment-events-handle room (neoment-test-event
+                                         "m.room.create" :sender "@a:s" :state-key ""
+                                         :content '((room_version . "10") (type . "m.space")))))
+    (should (equal (neoment-room-room-type room) "m.space"))
+    ;; A space without children is still a space.
+    (should-not (neoment-room-space-rooms room))
+    (should (neoment-room-is-space "!r:s"))
+    ;; A type that is not a string is no type.
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.create" :sender "@a:s" :state-key ""
+                                 :content '((room_version . "10") (type . 5))))
+    (should-not (neoment-room-room-type room))))
+
 (defun neoment-events-test-round-trip (room)
   "Return ROOM after saving it to JSON and loading it back."
   (neoment-storage--room-from-json
@@ -5443,7 +5589,8 @@ Each element of EDITS is (ID BODY TS).  Return the room."
     (neoment-events-test-levels nil)
     (let ((restored (neoment-events-test-round-trip room)))
       (should (equal (neoment-room-power-levels restored)
-                     '(:users nil :users-default nil :events nil :events-default nil))))))
+                     '(:users nil :users-default nil :events nil :events-default nil
+                       :state-default 50))))))
 
 (ert-deftest neoment-storage-unknown-power-levels-saved-as-null ()
   (neoment-events-test
@@ -5475,10 +5622,37 @@ Each element of EDITS is (ID BODY TS).  Return the room."
   (neoment-events-test
     (let ((restored (neoment-storage--room-from-json
                      (neoment-json-decode
-                      "{\"id\": \"!r:s\", \"power_levels\": {\"events_default\": 50},
+                      "{\"id\": \"!r:s\",
+                        \"power_levels\": {\"events_default\": 50, \"state_default\": 50},
                         \"creators\": []}"))))
       (should (neoment-room-power-levels restored))
       (should-not (neoment-room-creators-known restored)))))
+
+(ert-deftest neoment-storage-room-type-round-trip ()
+  (neoment-events-test
+    (setf (neoment-room-creators-known room) t)
+    (let ((restored (neoment-events-test-round-trip room)))
+      (should-not (neoment-room-room-type restored))
+      (should (neoment-room-creators-known restored)))
+    (setf (neoment-room-room-type room) "m.space")
+    (let ((restored (neoment-events-test-round-trip room)))
+      (should (equal (neoment-room-room-type restored) "m.space"))
+      (should (neoment-room-creators-known restored))
+      (puthash "!r:s" restored (neoment-client-rooms neoment--client))
+      (should (neoment-room-is-space "!r:s")))))
+
+(ert-deftest neoment-storage-older-cache-without-room-type ()
+  ;; A cache written before the room type was saved: the create event is
+  ;; fetched again, and a room with children is still a space.
+  (neoment-events-test
+    (let ((restored (neoment-storage--room-from-json
+                     (neoment-json-decode
+                      "{\"id\": \"!r:s\", \"creators_known\": true,
+                        \"space_rooms\": [\"!c:s\"]}"))))
+      (should-not (neoment-room-room-type restored))
+      (should-not (neoment-room-creators-known restored))
+      (puthash "!r:s" restored (neoment-client-rooms neoment--client))
+      (should (neoment-room-is-space "!r:s")))))
 
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

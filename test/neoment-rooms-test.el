@@ -378,6 +378,63 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
         (should (member (concat "      " (neoment-icon 'room) "  b 1m") lines))
         (should-not (seq-find (lambda (l) (string-search "notmember" l)) lines))))))
 
+(ert-deftest neoment-rooms-space-child-removed-by-sync ()
+  (neoment-rooms-test
+    (let ((top (neoment-rooms-test-room "!top:s" "Top")))
+      (neoment-rooms-test-room "!a:s" "a" :ago 1)
+      (neoment-rooms-test-room "!b:s" "b" :ago 1)
+      (neoment-room-add-space-child top "!a:s")
+      (neoment-room-add-space-child top "!b:s")
+      ;; The first render loads the fold state, so unfold after it.
+      (neoment-rooms-test-lines)
+      (setq neoment-rooms--fold-spaces '(("!top:s")))
+      (should (member (concat "    " (neoment-icon 'room) "  a 1m")
+                      (neoment-rooms-test-lines)))
+      ;; Another client removes !a:s: the sync delivers empty content.
+      (should (neoment-events-handle
+               top (neoment-test-event "m.space.child" :state-key "!a:s" :content nil)))
+      (let ((lines (neoment-rooms-test-lines)))
+        (should (member "  ▼ Top" lines))
+        (should-not (member (concat "    " (neoment-icon 'room) "  a 1m") lines))
+        (should (member (concat "    " (neoment-icon 'room) "  b 1m") lines))))))
+
+(ert-deftest neoment-rooms-empty-space-stays-space ()
+  ;; A space whose last child was removed is still a space.
+  (neoment-rooms-test
+    (let ((top (neoment-rooms-test-room "!top:s" "Top")))
+      (neoment-rooms-test-room "!a:s" "a" :ago 1)
+      (setf (neoment-room-room-type top) "m.space")
+      (neoment-room-add-space-child top "!a:s")
+      (neoment-room-remove-space-child top "!a:s")
+      (should (neoment-room-is-space "!top:s"))
+      (let ((sections (neoment-rooms--classify nil)))
+        (should (equal (mapcar #'neoment-room-id (alist-get 'spaces sections)) '("!top:s")))
+        (should-not (member top (alist-get 'rooms sections))))
+      (should (equal (neoment-rooms--room-icon top) (neoment-icon 'space)))
+      (should (equal (neoment-rooms-picker-item "!top:s")
+                     (cons (concat (neoment-icon 'space) "  Top") "!top:s")))
+      (should (member "  ▶ Top" (neoment-rooms-test-lines))))
+    ;; Without a type, a room is a space only while it has children.
+    (let ((old (neoment-rooms-test-room "!old:s" "Old")))
+      (neoment-room-add-space-child old "!x:s")
+      (should (neoment-room-is-space "!old:s"))
+      (neoment-room-remove-space-child old "!x:s")
+      (should-not (neoment-room-is-space "!old:s")))))
+
+(ert-deftest neoment-rooms-space-cycle-ends ()
+  ;; Two spaces listing each other (set by another client) do not
+  ;; recurse forever.
+  (neoment-rooms-test
+    (let ((top (neoment-rooms-test-room "!top:s" "Top"))
+          (sub (neoment-rooms-test-room "!sub:s" "Sub")))
+      (neoment-room-add-space-child top "!sub:s")
+      (neoment-room-add-space-child sub "!top:s")
+      (neoment-rooms-test-lines)
+      (setq neoment-rooms--fold-spaces '(("!top:s") ("!sub:s")))
+      (let ((lines (mapcar #'substring-no-properties
+                           (neoment-rooms--space-lines top 1 0))))
+        (should (equal lines '("  ▼ Top\n" "    ▼ Sub\n")))))))
+
 (defun neoment-rooms-test-buffer ()
   "Render the room list into its buffer and return it."
   (let ((buffer (neoment-rooms--get-buffer)))

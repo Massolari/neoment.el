@@ -1541,6 +1541,19 @@ call's `neoment-events--batch-ids'."
          t))
       (_ nil))))
 
+(defun neoment-events--forget-requests ()
+  "Forget the display name and reply fetches in flight.
+Run by `neoment-http-shutdown': their callbacks will never run.  A
+reply still waiting for its event is marked as failed, so it is
+fetched again the next time it is shown."
+  (clrhash neoment-events--profile-requests)
+  (maphash (lambda (_ entry)
+             (when (neoment-message-placeholder (plist-get entry :message))
+               (plist-put entry :failed t)))
+           neoment-events--reply-cache))
+
+(add-hook 'neoment-http-shutdown-hook #'neoment-events--forget-requests)
+
 (defun neoment-events-reset-caches ()
   "Forget the cached replies and profile requests."
   (clrhash neoment-events--reply-cache)

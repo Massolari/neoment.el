@@ -54,8 +54,6 @@
 (require 'neoment-oauth)
 (require 'neoment-sso)
 
-(declare-function neoment-player--stop "neoment-player")
-
 ;;;; Wiring
 
 (defun neoment--after-sync (room-ids)
@@ -107,13 +105,17 @@
 (defun neoment-quit ()
   "Stop Neoment and kill its buffers, keeping the saved session.
 Sync stops, every request in flight and every connection to the
-homeserver is ended (their results are discarded), the audio player is
+homeserver is ended (their results are discarded), a pending login
+\(SSO listener or OAuth polling) is cancelled, the audio player is
 stopped, timers and helper processes are removed, and every Neoment
 buffer is killed without confirmation, even a compose buffer with
-unsent text.  Run `neoment' to start again."
+unsent text.  A message, upload or other change still being sent is
+aborted and may or may not have reached the server.  Run `neoment' to
+start again."
   (interactive)
   (neoment-sync-stop t)
   (neoment-http-shutdown)
+  (neoment-auth-cancel-pending)
   (neoment-ui-cancel-timer)
   ;; Before `neoment-media-shutdown', which would kill the player's
   ;; processes by name and leave the rest of its state behind.

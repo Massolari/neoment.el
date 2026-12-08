@@ -14,7 +14,9 @@ After `Q` (or `neoment-quit`), Neoment's network processes are still running: `l
 - A request that was waiting for a token refresh at quit time is never sent.
 - Callbacks of requests aborted by quit do nothing: no error message, no buffer redrawn or recreated, no state change.
 - The audio player is stopped through its normal stop path, so its temp directory, control socket and player buffer are cleaned up as well, not only its `mpv` process.
-- A later `neoment` in the same Emacs session starts fresh requests normally.
+- A pending login (SSO listener or OAuth device polling) is cancelled.
+- A pooled url.el connection that another package is using at quit time is left alone.
+- A later `neoment` in the same Emacs session starts fresh requests normally: a token refresh, media download, display name or reply fetch cut short by quit is started again when needed.
 
 ## Capabilities
 
@@ -28,8 +30,9 @@ None.
 
 ## Impact
 
-- `neoment-http.el`: track the processes of the requests it sends, add a shutdown function that deletes them, and drop callbacks of requests from before the shutdown.
-- `neoment.el`: `neoment-quit` calls the HTTP shutdown and the player stop.
+- `neoment-http.el`: track the processes and buffers of the requests it sends (following url.el redirects), add a shutdown function that deletes them and runs a shutdown hook, and drop callbacks of requests from before the shutdown.
+- `neoment-token.el`, `neoment-media.el`, `neoment-events.el`: clear their in-flight markers from the shutdown hook.
+- `neoment.el`: `neoment-quit` calls the HTTP shutdown, cancels a pending login and stops the player.
 - `neoment-sync.el`: no behaviour change; deleting `neoment-sync--process` remains but is no longer the only safeguard.
 - `test/neoment-quit-test.el`, `test/neoment-http-url-test.el`: new ERT tests.
 - No change to logout, login or the saved session files. Quit still does not contact the server.

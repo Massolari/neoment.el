@@ -184,6 +184,14 @@ and GIVE-UP reports the error."
     (neoment-token--expire)
     (funcall give-up))))
 
+(defun neoment-token--forget-refresh ()
+  "Forget the refresh in flight, whose callback will never run.
+Run by `neoment-http-shutdown', so the next request starts a new
+refresh instead of waiting for the abandoned one."
+  (setq neoment-token--waiters nil))
+
+(add-hook 'neoment-http-shutdown-hook #'neoment-token--forget-refresh)
+
 (setq neoment-http-ensure-token-function #'neoment-token-ensure-fresh
       neoment-http-unknown-token-function #'neoment-token-handle-unknown-token)
 

@@ -195,6 +195,17 @@ it too.")
   "Counter increased by `neoment-http-shutdown'.
 Requests sent before a shutdown drop their callback.")
 
+(defvar neoment-http-shutdown-hook nil
+  "Hook run by `neoment-http-shutdown' after the requests are ended.
+The callbacks of the ended requests never run, so a module that keeps
+state until a callback clears it (a request marked as in flight, for
+example) clears that state here.")
+
+(defvar-local neoment-http--owned nil
+  "Non-nil in the buffer of a request sent by Neoment.
+`neoment-http-shutdown' kills only these buffers, and deletes a
+registered connection only while it is idle or serving one of them.")
+
 (defun neoment-http--register (process)
   "Add PROCESS to `neoment-http--processes' when it is live.
 Dead entries are removed first.  Return PROCESS."
@@ -206,21 +217,73 @@ Dead entries are removed first.  Return PROCESS."
     (puthash process t neoment-http--processes))
   process)
 
+(defun neoment-http--own (buffer)
+  "Mark BUFFER as the buffer of a Neoment request and register its process.
+A `url.el' buffer also hands the mark to the buffer it is redirected
+to when it is killed, since `url.el' may kill it before the redirected
+request ends.  Return BUFFER."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq neoment-http--owned t)
+      (add-hook 'kill-buffer-hook #'neoment-http--own-redirect nil t))
+    (neoment-http--register (get-buffer-process buffer)))
+  buffer)
+
+(defun neoment-http--redirect-buffer (buffer)
+  "Return the live buffer `url.el' redirected BUFFER to, or nil."
+  (let ((redirect (buffer-local-value 'url-redirect-buffer buffer)))
+    (and (buffer-live-p redirect) (not (eq redirect buffer)) redirect)))
+
+(defun neoment-http--own-redirect ()
+  "Mark the buffer the current buffer was redirected to as owned."
+  (let ((redirect (neoment-http--redirect-buffer (current-buffer))))
+    (when (and redirect (not (buffer-local-value 'neoment-http--owned redirect)))
+      (neoment-http--own redirect))))
+
+(defun neoment-http--owned-buffers ()
+  "Return the live buffers of Neoment requests.
+The buffers they were redirected to are marked as owned and included."
+  (let ((pending (seq-filter (lambda (b) (buffer-local-value 'neoment-http--owned b))
+                             (buffer-list)))
+        (owned nil))
+    (while pending
+      (let ((buffer (pop pending)))
+        (when (and (buffer-live-p buffer) (not (memq buffer owned)))
+          (push buffer owned)
+          (let ((redirect (neoment-http--redirect-buffer buffer)))
+            (when redirect
+              (neoment-http--own redirect)
+              (push redirect pending))))))
+    owned))
+
 (defun neoment-http-shutdown ()
   "End every request Neoment has in flight and close its connections.
-Callbacks of the requests sent before this call are dropped.  Requests
-sent afterwards behave normally."
+Callbacks of the requests sent before this call are dropped, and
+`neoment-http-shutdown-hook' runs.  A pooled connection that another
+package is using at this moment is left alone, together with its
+buffer.  Requests sent afterwards behave normally."
   (setq neoment-http--generation (1+ neoment-http--generation))
-  (let (processes)
+  (let ((buffers (neoment-http--owned-buffers))
+        processes)
     (maphash (lambda (p _) (push p processes)) neoment-http--processes)
     (clrhash neoment-http--processes)
-    (dolist (process processes)
-      (let ((buffer (process-buffer process)))
-        (when (process-live-p process)
-          (delete-process process))
+    (dolist (buffer buffers)
+      (let ((process (get-buffer-process buffer)))
+        (when process (push process processes))))
+    (dolist (process (delete-dups processes))
+      (when (process-live-p process)
+        (let ((buffer (process-buffer process)))
+          (if (or (not (buffer-live-p buffer))
+                  (buffer-local-value 'neoment-http--owned buffer))
+              (delete-process process)
+            ;; A pooled connection serving another package's request:
+            ;; keep it, so a later shutdown closes it once it is idle.
+            (neoment-http--register process)))))
+    (let ((kill-buffer-query-functions nil))
+      (dolist (buffer buffers)
         (when (buffer-live-p buffer)
-          (let ((kill-buffer-query-functions nil))
-            (kill-buffer buffer)))))))
+          (kill-buffer buffer)))))
+  (run-hooks 'neoment-http-shutdown-hook))
 
 (defun neoment-http--safe-call (callback result)
   "Call CALLBACK with RESULT, reporting errors instead of signalling."
@@ -306,22 +369,27 @@ there is one; it is registered for `neoment-http-shutdown'."
                                  connect-timeout timeout callback)
   "Send the request with `plz'.
 METHOD, URL, HEADERS, BODY, BODY-FILE, AS, OUTPUT-FILE,
-CONNECT-TIMEOUT, TIMEOUT and CALLBACK are as in `neoment-http-request'."
-  (apply #'plz method url
-         :headers headers
-         :as (pcase as
-               ('file `(file ,output-file))
-               (_ 'string))
-         :then (lambda (data)
-                 (neoment-http--safe-call callback (neoment-http--success as data)))
-         :else (lambda (plz-err)
-                 (neoment-http--safe-call
-                  callback (list :error (neoment-http--parse-error plz-err))))
-         :noquery t
-         (append (cond (body-file (list :body `(file ,body-file) :body-type 'binary))
-                       (body (list :body body)))
-                 (and connect-timeout (list :connect-timeout connect-timeout))
-                 (and timeout (list :timeout timeout)))))
+CONNECT-TIMEOUT, TIMEOUT and CALLBACK are as in `neoment-http-request'.
+Return the curl process, whose buffer is marked as owned."
+  (let ((process
+         (apply #'plz method url
+                :headers headers
+                :as (pcase as
+                      ('file `(file ,output-file))
+                      (_ 'string))
+                :then (lambda (data)
+                        (neoment-http--safe-call callback (neoment-http--success as data)))
+                :else (lambda (plz-err)
+                        (neoment-http--safe-call
+                         callback (list :error (neoment-http--parse-error plz-err))))
+                :noquery t
+                (append (cond (body-file (list :body `(file ,body-file) :body-type 'binary))
+                              (body (list :body body)))
+                        (and connect-timeout (list :connect-timeout connect-timeout))
+                        (and timeout (list :timeout timeout))))))
+    (when (processp process)
+      (neoment-http--own (process-buffer process)))
+    process))
 
 ;;;;; url.el backend
 
@@ -396,6 +464,7 @@ when it passes, the request fails without a status."
                                  ((and body (multibyte-string-p body))
                                   (encode-coding-string body 'utf-8))
                                  (t body)))
+         (generation neoment-http--generation)
          (done nil)
          (timer nil)
          (buffer nil))
@@ -411,11 +480,17 @@ when it passes, the request fails without a status."
                  (lambda (status)
                    (let ((response (current-buffer)))
                      (unwind-protect
-                         (finish (neoment-http--url-result status as output-file))
+                         ;; After `neoment-http-shutdown' the response is
+                         ;; not read, so a download writes no file.
+                         (if (= generation neoment-http--generation)
+                             (finish (neoment-http--url-result status as output-file))
+                           (setq done t)
+                           (when (timerp timer) (cancel-timer timer)))
                        (neoment-http--kill-buffer response))))
                  nil t t))
         (error (finish (list :error (list :status nil
                                           :error (error-message-string err))))))
+      (neoment-http--own buffer)
       (let ((process (and (buffer-live-p buffer) (get-buffer-process buffer))))
         (when process
           (set-process-query-on-exit-flag process nil))

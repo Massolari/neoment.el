@@ -1269,6 +1269,26 @@ PENDING-VAR."
             (should-not (neoment-test-message-p
                          "Failed to fetch space hierarchy: Forbidden"))))))))
 
+(ert-deftest neoment-space-hierarchy-buffer-killed-between-pages ()
+  (neoment-space-test
+    (save-window-excursion
+      (let ((neoment-space-test--pending nil))
+        (neoment-test-with-http
+            (neoment-space-test-hold-hierarchy 'neoment-space-test--pending)
+          (let ((buffer (neoment-space-open "!sp:s")))
+            (funcall (plist-get (nth 0 neoment-space-test--pending) :callback)
+                     (list :ok neoment-space-test-page-one))
+            (should (= (length neoment-space-test--pending) 2))
+            (kill-buffer buffer)
+            ;; Page two of the killed load arrives: no error, no request.
+            (let ((page (copy-tree neoment-space-test-page-two)))
+              (setf (alist-get 'next_batch page) "t2")
+              (funcall (plist-get (nth 1 neoment-space-test--pending) :callback)
+                       (list :ok page)))
+            (should (= (neoment-space-test-hierarchy-count) 2))
+            (should-not (seq-some (lambda (m) (string-search "Failed" m))
+                                  neoment-test--messages))))))))
+
 (ert-deftest neoment-space-hierarchy-newer-reload-while-paging ()
   (neoment-space-test
     (save-window-excursion
@@ -1294,6 +1314,12 @@ PENDING-VAR."
                              (list :ok page)))
                   (should (= (length neoment-space-test--pending) 3))
                   (should (equal (buffer-string) "Loading space..."))
+                  ;; An error of the superseded load is dropped too.
+                  (funcall (plist-get (nth 1 neoment-space-test--pending) :callback)
+                           '(:error (:status 500 :error "Internal error")))
+                  (should-not (neoment-test-message-p
+                               "Failed to fetch space hierarchy: Internal error"))
+                  (should (= (neoment-space-test-hierarchy-count) 3))
                   ;; Only the newer load renders.
                   (funcall (plist-get (nth 2 neoment-space-test--pending) :callback)
                            (list :ok neoment-space-test-hierarchy))
@@ -1318,6 +1344,114 @@ PENDING-VAR."
                     (funcall (plist-get (nth 0 neoment-space-test--pending) :callback)
                              (list :ok neoment-space-test-page-two))
                     (should (equal (buffer-string) newer))
+                    (should-not (string-search "dev (30" (buffer-string)))))
+              (kill-buffer buffer))))))))
+
+;;;; Paging guards
+
+(defun neoment-space-test--paged-load (pages)
+  "Open the space buffer answering /hierarchy with PAGES in order.
+Each element of PAGES is the response of one request; the requests
+after the last one stay unanswered.  Return a cons of the buffer text
+and the `from' values of the /hierarchy requests, and kill the buffer."
+  (let ((remaining pages))
+    (neoment-test-with-http
+        (lambda (args)
+          (if (and (string-search "/hierarchy" (plist-get args :url)) remaining)
+              (list :ok (pop remaining))
+            'pending))
+      (let ((buffer (neoment-space-open "!sp:s")))
+        (unwind-protect
+            (cons (with-current-buffer buffer (buffer-string))
+                  (mapcar #'neoment-space-test--from
+                          (neoment-space-test-hierarchy-requests)))
+          (kill-buffer buffer))))))
+
+(defun neoment-space-test--page (json next)
+  "Return the hierarchy page decoded from JSON with `next_batch' NEXT."
+  (let ((page (copy-tree (neoment-json-decode json))))
+    (setf (alist-get 'next_batch page) next)
+    page))
+
+(ert-deftest neoment-space-hierarchy-empty-next-batch ()
+  (neoment-space-test
+    (save-window-excursion
+      (let* ((page (copy-tree neoment-space-test-hierarchy))
+             (result (progn (setf (alist-get 'next_batch page) "")
+                            (neoment-space-test--paged-load
+                             (list page neoment-space-test-page-two)))))
+        (should (equal (cdr result) '(nil)))
+        (should (string-search "sala-x" (car result)))
+        (should-not (string-search "dev (30" (car result)))))))
+
+(ert-deftest neoment-space-hierarchy-token-cycle ()
+  (neoment-space-test
+    (save-window-excursion
+      ;; t1 -> t2 -> t1 again: the repeated t1 is not sent.
+      (let ((result (neoment-space-test--paged-load
+                     (list neoment-space-test-page-one
+                           (neoment-space-test--page
+                            "{\"rooms\":[{\"room_id\":\"!dev:s\",\"name\":\"dev\",
+                              \"num_joined_members\":30,\"children_state\":[]}]}"
+                            "t2")
+                           (neoment-space-test--page
+                            "{\"rooms\":[{\"room_id\":\"!x:s\",\"name\":\"sala-x\",
+                              \"num_joined_members\":5,\"children_state\":[]}]}"
+                            "t1")))))
+        (should (equal (cdr result) '(nil "t1" "t2")))
+        (should (string-search "geral (80" (car result)))
+        (should (string-search "dev (30" (car result)))))))
+
+(ert-deftest neoment-space-hierarchy-empty-rooms-page ()
+  (neoment-space-test
+    (save-window-excursion
+      ;; A page without rooms ends the paging even with a new token.
+      (let ((result (neoment-space-test--paged-load
+                     (list neoment-space-test-page-one
+                           (neoment-space-test--page "{\"rooms\":[]}" "t2")
+                           neoment-space-test-page-two))))
+        (should (equal (cdr result) '(nil "t1")))
+        (should (string-search "geral (80" (car result)))
+        (should-not (string-search "dev (30" (car result)))))))
+
+(ert-deftest neoment-space-hierarchy-action-reload-while-paging ()
+  (neoment-space-test
+    (save-window-excursion
+      (let ((neoment-space-test--pending nil)
+            (hold (neoment-space-test-hold-hierarchy 'neoment-space-test--pending))
+            (state (neoment-space-test-state-handler)))
+        (neoment-test-with-http
+            (lambda (args)
+              (if (string-search "/hierarchy" (plist-get args :url))
+                  (funcall hold args)
+                (funcall state args)))
+          (let ((buffer (neoment-space-open "!sp:s")))
+            (unwind-protect
+                (with-current-buffer buffer
+                  (funcall (plist-get (nth 0 neoment-space-test--pending) :callback)
+                           (list :ok neoment-space-test-hierarchy))
+                  ;; A reload waits for its second page.
+                  (neoment-space-reload)
+                  (funcall (plist-get (nth 1 neoment-space-test--pending) :callback)
+                           (list :ok neoment-space-test-page-one))
+                  (should (= (length neoment-space-test--pending) 3))
+                  (let ((before (buffer-string)))
+                    ;; `s' succeeds and starts a newer load.
+                    (neoment-space-test-goto "geral (80")
+                    (neoment-space-test-no-prompt
+                      (neoment-space-toggle-suggested))
+                    (should (neoment-test-message-p
+                             "Marked geral as suggested in Neovim Brasil"))
+                    (should (= (length neoment-space-test--pending) 4))
+                    (should-not (neoment-space-test--from (nth 3 neoment-space-test--pending)))
+                    ;; The older page two arrives and is dropped.
+                    (funcall (plist-get (nth 2 neoment-space-test--pending) :callback)
+                             (list :ok (neoment-space-test--page
+                                        "{\"rooms\":[{\"room_id\":\"!dev:s\",\"name\":\"dev\",
+                                          \"num_joined_members\":30,\"children_state\":[]}]}"
+                                        "t2")))
+                    (should (= (neoment-space-test-hierarchy-count) 4))
+                    (should (equal (buffer-string) before))
                     (should-not (string-search "dev (30" (buffer-string)))))
               (kill-buffer buffer))))))))
 

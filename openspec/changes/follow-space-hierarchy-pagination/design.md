@@ -25,7 +25,7 @@ Alternative: store the in-flight `next_batch` token and compare it. Rejected: tw
 Side effect, intended: today an older single-request reload that arrives after a newer one overwrites the newer tree; the counter fixes that too. A failure of a stale or killed load is no longer reported (today a 403 for a killed buffer still shows a message); that is consistent with "stop if the buffer was killed".
 
 ### Accumulate, then render once
-A local recursive helper (e.g. `neoment-space--fetch-page`, taking the buffer, space id, load value, `from` token and the accumulated rooms) sends one page request, appends the page's `rooms` to the accumulator, and either requests the next page or, when `next_batch` is absent, does what the current callback does with the full list (set `neoment-space--hierarchy`, render via `neoment-space--insert`, compute the avatar, fetch it). Accumulate with `append` in page order, so the root (first entry of page one) stays first, which `neoment-space--avatar-url` and the tree builder already expect. Duplicate room entries across pages are harmless: the tree builder looks rooms up by id and lists each once.
+A local recursive helper (e.g. `neoment-space--fetch-page`, taking the buffer, space id, load value, `from` token and the accumulated rooms) sends one page request, appends the page's `rooms` to the accumulator, and either requests the next page or, when `next_batch` is absent, does what the current callback does with the full list (set `neoment-space--hierarchy`, render via `neoment-space--insert`, compute the avatar, fetch it). Accumulate with `append` in page order, so the root (first entry of page one) stays first, which `neoment-space--avatar-url` and the tree builder already expect. Duplicate room entries across pages are harmless: the tree builder looks rooms up by id (first entry wins) and lists each once. Since every page is accumulated, the tree builder indexes the rooms by id in a hash table once, so building the tree stays linear in the number of rooms.
 
 Alternative: render after each page. Rejected: the tree would grow and reorder while the keyboard-only user is navigating it, point would jump, and actions on a partial tree could run against a stale view.
 
@@ -33,7 +33,7 @@ Alternative: render after each page. Rejected: the tree would grow and reorder w
 On error, if the load is not stale, show `Failed to fetch space hierarchy: <e>` and stop without rendering. The buffer keeps what it had, so a reload failure never replaces a full tree with a partial one.
 
 ### Loop guard
-If a page's `next_batch` equals the `from` that requested it, treat it as the last page. Cheap protection against a server returning the same token forever; no page cap is added since the server bounds pages by its own `limit`.
+The load keeps the list of `from` tokens it has already sent. A page ends the paging when its `next_batch` is absent, not a string, empty, or one of those tokens (which covers a server returning the same token forever and cycles such as `t1` -> `t2` -> `t1`), or when it lists no `rooms` (a server that keeps handing out new tokens without progress). No page cap is added since the server bounds pages by its own `limit`.
 
 ### Power levels unchanged
 `neoment-room--fetch-power-levels` stays at the start of `neoment-space-reload`, once per load, not per page.
@@ -41,5 +41,5 @@ If a page's `next_batch` equals the `from` that requested it, treat it as the la
 ## Risks / Trade-offs
 
 - [Very large spaces take several round-trips before anything new appears] → The previous content (or `Loading space...`) stays visible and usable meanwhile; acceptable for a severity-low fix.
-- [A server that cycles between two tokens would still loop] → Not observed in the spec'd behavior of Synapse/Conduit; the stale-load check still stops it as soon as the user reloads or kills the buffer.
+- [A server that keeps returning new, distinct tokens with rooms on every page would still page on] → Not observed in the spec'd behavior of Synapse/Conduit; repeated tokens, cycles and empty pages are stopped by the loop guard, and the stale-load check stops any load as soon as the user reloads or kills the buffer.
 - [Tests mock HTTP by URL] → Page requests are distinguished by the `:query` `from` value in the mock, which `neoment-test-with-http` already records.

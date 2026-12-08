@@ -91,9 +91,15 @@ Each line carries the `neoment-space-item' property, a plist
 whose `children_state' placed the line and `:content' the content of
 that entry; both are nil for the root."
   (let ((seen (make-hash-table :test 'equal))
+        (by-id (make-hash-table :test 'equal))
         (lines nil))
+    ;; The first entry of a room wins, as a linear search would find.
+    (dolist (room rooms)
+      (let ((id (alist-get 'room_id room)))
+        (unless (gethash id by-id)
+          (puthash id room by-id))))
     (cl-labels
-        ((find (id) (seq-find (lambda (r) (equal (alist-get 'room_id r) id)) rooms))
+        ((find (id) (gethash id by-id))
          (add (room level via parent content)
            (let ((id (alist-get 'room_id room)))
              (unless (gethash id seen)
@@ -245,11 +251,12 @@ has none."
   (and (buffer-live-p buffer)
        (eql (buffer-local-value 'neoment-space--load buffer) load)))
 
-(defun neoment-space--fetch-page (buffer space-id load from rooms)
+(defun neoment-space--fetch-page (buffer space-id load from rooms sent)
   "Fetch the hierarchy page of SPACE-ID starting at the token FROM.
 FROM is nil for the first page.  ROOMS are the rooms of the previous
-pages.  The next page is requested while the response has a
-`next_batch' other than FROM; after the last page, all the rooms are
+pages and SENT the tokens already sent in this load.  The next page
+is requested while the response has a non-empty `next_batch' not in
+SENT and lists some `rooms'; after the last page, all the rooms are
 rendered in BUFFER.  Nothing is done when LOAD is no longer the latest
 load of BUFFER, or BUFFER was killed."
   (neoment-api-request
@@ -263,10 +270,15 @@ load of BUFFER, or BUFFER was killed."
             (concat "Failed to fetch space hierarchy: "
                     (neoment-http-error-message (plist-get result :error))))
          (let* ((response (plist-get result :ok))
-                (rooms (append rooms (alist-get 'rooms response)))
-                (next (alist-get 'next_batch response)))
-           (if (and next (not (equal next from)))
-               (neoment-space--fetch-page buffer space-id load next rooms)
+                (page (alist-get 'rooms response))
+                (rooms (append rooms page))
+                (next (alist-get 'next_batch response))
+                (sent (if from (cons from sent) sent)))
+           ;; A repeated token (a cycle) or an empty page ends the
+           ;; paging, so a misbehaving server cannot loop forever.
+           (if (and (stringp next) (not (string-empty-p next))
+                    page (not (member next sent)))
+               (neoment-space--fetch-page buffer space-id load next rooms sent)
              (with-current-buffer buffer
                (setq neoment-space--hierarchy rooms)
                (let ((neoment--bubble-edges (neoment-faces-bubble-edges)))
@@ -288,7 +300,7 @@ the permission of managing its rooms."
         (load (cl-incf neoment-space--load)))
     (when (neoment-has-room space-id)
       (neoment-room--fetch-power-levels space-id))
-    (neoment-space--fetch-page buffer space-id load nil nil)))
+    (neoment-space--fetch-page buffer space-id load nil nil nil)))
 
 (defun neoment-space-buffer-name (space-id)
   "Return the buffer name of SPACE-ID."

@@ -648,6 +648,7 @@ Replies are not resolved here."
                                 (cdr (assoc (alist-get 'msgtype new-content)
                                             neoment-events-attachment-types))))
                           (neoment-events--content-attachment content type)))
+     :is-sticker (equal (alist-get 'type event) "m.sticker")
      :thread-root-id (and (equal (alist-get 'rel_type relates) "m.thread")
                           (alist-get 'event_id relates))
      :thread-replies-count (and (neoment-events--get event 'unsigned 'm.relations

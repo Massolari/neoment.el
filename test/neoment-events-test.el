@@ -2466,6 +2466,32 @@ be left alone: the quote unchanged and the candidate kept."
       (should (neoment-message-was-redacted m))
       (should-not (neoment-message-attachment m)))))
 
+(ert-deftest neoment-events-sticker-is-marked ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.sticker" :id "$st" :ts 1
+                              :content '((body . "s") (url . "mxc://s/st"))))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$i" :ts 2
+                              :content '((msgtype . "m.image") (body . "i")
+                                         (url . "mxc://s/i"))))
+    (let ((sticker (neoment-room-get-message room "$st"))
+          (image (neoment-room-get-message room "$i")))
+      (should (neoment-message-is-sticker sticker))
+      (should (eq (plist-get (neoment-message-attachment sticker) :type) 'image))
+      (should-not (neoment-message-is-sticker image))
+      (should (eq (plist-get (neoment-message-attachment image) :type) 'image)))))
+
+(ert-deftest neoment-events-edit-keeps-sticker-mark ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.sticker" :id "$st" :ts 1
+                              :content '((body . "s") (url . "mxc://s/st"))))
+    (neoment-events-handle room (neoment-events-test-edit "$e" "$st" "new" 2))
+    (let ((m (neoment-room-get-message room "$st")))
+      (should (equal (neoment-message-content m) "new"))
+      (should (neoment-message-is-sticker m)))))
+
 (ert-deftest neoment-events-pending-redaction-of-sticker ()
   (neoment-events-test
     (neoment-events-handle-multiple
@@ -4380,6 +4406,28 @@ The room also saw the older message `$old' while it was tracked."
            (room (neoment-storage--room-from-json data)))
       (should (equal (hash-table-keys (neoment-room-messages room)) '("$o")))
       (should (equal (neoment-message-content (neoment-room-get-message room "$o")) "v2")))))
+
+(ert-deftest neoment-storage-sticker-round-trip ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.sticker" :id "$st" :ts 1
+                              :content '((body . "s") (url . "mxc://s/st"))))
+    (should (eq (alist-get 'is_sticker
+                           (neoment-storage--message-to-json
+                            (neoment-room-get-message room "$st")))
+                t))
+    (let ((m (neoment-room-get-message (neoment-events-test-round-trip room) "$st")))
+      (should m)
+      (should (neoment-message-is-sticker m)))))
+
+(ert-deftest neoment-storage-older-cache-message-is-not-sticker ()
+  ;; A message cached before `is_sticker' was saved.
+  (let ((m (neoment-storage--message-from-json
+            (neoment-json-decode
+             "{\"id\": \"$i\", \"sender\": \"@a:s\", \"content\": \"i\",
+               \"timestamp\": 1, \"is_state\": false}"))))
+    (should (equal (neoment-message-id m) "$i"))
+    (should-not (neoment-message-is-sticker m))))
 
 (defun neoment-events-test-fetched-edit (edit-content)
   "Return the message of a fetched event replaced by an edit with EDIT-CONTENT."

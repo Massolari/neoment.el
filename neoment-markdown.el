@@ -123,18 +123,29 @@ In TEMPLATE, %N stands for group N."
        . "<pre><code class=\"language-%1\">%2</code></pre>")
       ("\\`[ \t]*[-*][ \t]+\\([^\n]+\\)" . "<li>%1</li>")
       ("\n[ \t]*[-*][ \t]+\\([^\n]+\\)" . "\n<li>%1</li>")
-      ("\\`[[:space:]]*#[[:space:]]+\\([^\n]+\\)" . "<h1>%1</h1>")
-      ("\n[[:space:]]*#[[:space:]]+\\([^\n]+\\)" . "\n<h1>%1</h1>")
-      ("\\`[[:space:]]*##[[:space:]]+\\([^\n]+\\)" . "<h2>%1</h2>")
-      ("\n[[:space:]]*##[[:space:]]+\\([^\n]+\\)" . "\n<h2>%1</h2>")
-      ("\\`[[:space:]]*###[[:space:]]+\\([^\n]+\\)" . "<h3>%1</h3>")
-      ("\n[[:space:]]*###[[:space:]]+\\([^\n]+\\)" . "\n<h3>%1</h3>")))
+      ("\\`[ \t]*#[ \t]+\\([^\n]+\\)" . "<h1>%1</h1>")
+      ("\n[ \t]*#[ \t]+\\([^\n]+\\)" . "\n<h1>%1</h1>")
+      ("\\`[ \t]*##[ \t]+\\([^\n]+\\)" . "<h2>%1</h2>")
+      ("\n[ \t]*##[ \t]+\\([^\n]+\\)" . "\n<h2>%1</h2>")
+      ("\\`[ \t]*###[ \t]+\\([^\n]+\\)" . "<h3>%1</h3>")
+      ("\n[ \t]*###[ \t]+\\([^\n]+\\)" . "\n<h3>%1</h3>")))
   "Inline and line patterns of the markdown -> HTML converter.")
 
 (defun neoment-markdown--apply-patterns (text)
   "Apply `neoment-markdown--patterns' to TEXT."
   (dolist (pattern neoment-markdown--patterns text)
     (setq text (neoment-markdown--replace (car pattern) text (cdr pattern)))))
+
+(defun neoment-markdown--group-items (text)
+  "Wrap each run of item lines of TEXT in one list.
+An item line is a whole line of the form <li>...</li>.  Items of a run
+are separated only by newlines, blank or whitespace-only lines
+included, and are joined with nothing between them.  The newlines
+around a run are kept."
+  (neoment-markdown--gsub
+   "^\\(?:<li>.*</li>\\(?:\n[ \t]*\\)*\n\\)*<li>.*</li>$" text
+   (lambda (g)
+     (concat "<ul>" (replace-regexp-in-string "\n[ \t]*" "" (nth 0 g) t t) "</ul>"))))
 
 (defun neoment-markdown--quotes-and-spoilers (text)
   "Convert the blockquote and spoiler lines of TEXT, escaping the rest."
@@ -214,7 +225,9 @@ order they appear.  Without it the id goes in as is."
                         (let ((placeholder (format "{{LINK%d}}" link-count)))
                           (push (cons placeholder
                                       (format "<a href=\"%s\">%s</a>" (nth 2 g)
-                                              (neoment-markdown--apply-patterns (nth 1 g))))
+                                              (neoment-markdown--group-items
+                                               (neoment-markdown--apply-patterns
+                                                (nth 1 g)))))
                                 links)
                           placeholder))))
           ;; MENTION-FUNCTION is called here, in the order of the text.
@@ -231,15 +244,14 @@ order they appear.  Without it the id goes in as is."
                                 mentions)
                           placeholder))))
           (setq html (neoment-markdown--apply-patterns html))
+          ;; Group each run of item lines into one list before newlines
+          ;; become <br />, so there is no break between items.  Code,
+          ;; links and mentions are still placeholders, so they cannot
+          ;; look like items or split a run; each link's text was
+          ;; grouped on its own above, so no <li> ends up outside a <ul>.
+          (setq html (neoment-markdown--group-items html))
           (dolist (link links)
             (setq html (string-replace (car link) (cdr link) html))))
-        ;; Group each run of item lines into one list before newlines
-        ;; become <br />, so there is no break between items.  Code and
-        ;; mentions are still placeholders, so they cannot look like items.
-        (setq html (neoment-markdown--gsub
-                    "^\\(?:<li>.*</li>\n+\\)*<li>.*</li>$" html
-                    (lambda (g)
-                      (concat "<ul>" (string-replace "\n" "" (nth 0 g)) "</ul>"))))
         (setq html (string-replace "\n" "<br />" html))
         (dolist (block preserved)
           (setq html (string-replace (car block) (cdr block) html)))

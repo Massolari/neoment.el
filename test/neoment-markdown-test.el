@@ -57,6 +57,31 @@
     ("hi @foo_bar:s, *there*" "hi @foo_bar:s, <em>there</em>")
     ("" "")))
 
+(defun neoment-markdown-test-well-formed-p (html)
+  "Return non-nil if the tags of HTML nest and each <li> is in a <ul>."
+  (let ((stack nil) (start 0) (ok t))
+    (while (and ok (string-match "<\\(/?\\)\\([a-z0-9]+\\)[^>]*?\\(/?\\)>" html start))
+      (setq start (match-end 0))
+      (let ((closing (not (string-empty-p (match-string 1 html))))
+            (tag (match-string 2 html))
+            (empty (not (string-empty-p (match-string 3 html)))))
+        (cond
+         (empty)
+         (closing (if (equal (car stack) tag) (pop stack) (setq ok nil)))
+         (t (when (and (equal tag "li") (not (equal (car stack) "ul")))
+              (setq ok nil))
+            (push tag stack)))))
+    (and ok (null stack))))
+
+(ert-deftest neoment-markdown-to-html-list-in-link ()
+  ;; Items in a link's text are grouped in the link, never left bare.
+  (neoment-markdown-test-cases neoment-markdown-to-html
+    ("[x\n- y](u)" "<a href=\"u\">x<br /><ul><li>y</li></ul></a>")
+    ("- [a\n- b](u)\n- c"
+     "<ul><li><a href=\"u\">a<br /><ul><li>b</li></ul></a></li><li>c</li></ul>"))
+  (dolist (input '("[x\n- y](u)" "- [a\n- b](u)\n- c"))
+    (should (neoment-markdown-test-well-formed-p (neoment-markdown-to-html input)))))
+
 (ert-deftest neoment-markdown-to-html-lists ()
   ;; Issue #173: no line breaks between items, one <ul> per run of items.
   (neoment-markdown-test-cases neoment-markdown-to-html
@@ -68,7 +93,10 @@
      "<ul><li>a</li><li>b</li></ul><br /><br />text<br /><br /><ul><li>c</li><li>d</li></ul>")
     ("1. one\n2. two" "1. one<br />2. two")
     ("- one" "<ul><li>one</li></ul>")
-    ("- `a`\n- b" "<ul><li><code>a</code></li><li>b</li></ul>"))
+    ("- `a`\n- b" "<ul><li><code>a</code></li><li>b</li></ul>")
+    ("- a\n  \n- b" "<ul><li>a</li><li>b</li></ul>")
+    ("- a\n\t\n- b" "<ul><li>a</li><li>b</li></ul>")
+    ("- a\n- b\n" "<ul><li>a</li><li>b</li></ul><br />"))
   (dolist (input '("- one\n- two" "- a\n\n- b" "- one\n  - nested\n- two"
                    "intro\n- one\n- two\nafter" "- a\n- b\n\ntext\n\n- c\n- d"
                    "* Item 1\n* Item 2\n* Item 3" "- `a`\n- b"))
@@ -79,7 +107,12 @@
     (text-mode)
     (should (equal (neoment-markdown-to-html "- a\n- b\n\ntext\n\n- c\n- d")
                    (concat "<ul><li>a</li><li>b</li></ul><br /><br />text<br /><br />"
-                           "<ul><li>c</li><li>d</li></ul>")))))
+                           "<ul><li>c</li><li>d</li></ul>")))
+    (should (equal (neoment-markdown-to-html "- a\n\n- b")
+                   "<ul><li>a</li><li>b</li></ul>"))
+    ;; Headings must not take the blank line before them either.
+    (should (equal (neoment-markdown-to-html "x\n\n# h")
+                   "x<br /><br /><h1>h</h1>"))))
 
 (defun neoment-markdown-test-mention (text)
   "Return the first match of `neoment-markdown-mention-regexp' in TEXT."

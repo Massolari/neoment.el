@@ -11,6 +11,14 @@
 - [x] 2.2 Remove the old join step (`\(<li>ANY</li>\)[[:space:]]*\(<li>\)`) and the greedy `<ul>` wrap step that run after the code is put back. Verify with `make test` that the whole suite passes, including `neoment-markdown-to-html-mention-result-kept` (`<ul><li><li>a</li></li></ul>`).
 - [x] 2.3 Run `make compile lint` and verify that there are no warnings.
 
-## 3. Integration check
+## 3. Review fixes
 
-- [x] 3.1 Check the round trip in batch Emacs. `neoment-markdown-from-html` of `(neoment-markdown-to-html "intro\n- one\n- two\nafter")` should give `intro\n\n- one\n- two\nafter`. The blank line before the list comes from the display converter, which already does this today. `after` must be on its own line, with no `- twoafter`. Verify by running the expression with `emacs -Q --batch -L . -l neoment-markdown.el --eval …`.
+- [x] 3.1 Move the grouping step before the links are put back, into `neoment-markdown--group-items`, and also group each link's processed text, so `[x\n- y](u)` and `- [a\n- b](u)\n- c` give well-formed HTML with no `<li>` outside a `<ul>`. Add tests that check the output and its nesting.
+- [x] 3.2 Let whitespace-only lines between items count as blank lines (`\(?:\n[ \t]*\)*\n` between items). Add tests for `- a\n  \n- b` and `- a\n\t\n- b`.
+- [x] 3.3 Change the heading patterns from `[[:space:]]` to `[ \t]`. Add a `text-mode` test that `x\n\n# h` gives `x<br /><br /><h1>h</h1>`.
+- [x] 3.4 Add tests: in `text-mode`, `- a\n\n- b` gives `<ul><li>a</li><li>b</li></ul>`; `- a\n- b\n` gives `<ul><li>a</li><li>b</li></ul><br />`.
+- [x] 3.5 Run `make test` and `make compile lint` and verify that they pass.
+
+## 4. Integration check
+
+- [x] 4.1 Check the round trip in batch Emacs. `neoment-markdown-from-html` of `(neoment-markdown-to-html "intro\n- one\n- two\nafter")` should give `intro\n\n- one\n- two\nafter`. The blank line before the list comes from the display converter, which already does this today. `after` must be on its own line, with no `- twoafter`. Verify by running the expression with `emacs -Q --batch -L . -l neoment-markdown.el --eval …`.

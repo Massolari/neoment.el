@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: List grouping when sending
-When sending, each run of `- ` or `* ` item lines separated only by newlines (blank lines included) SHALL become one `<ul>` with no `<br />` between its `<li>` items. Text between two runs SHALL stay outside both lists. The newlines between a list and the text before or after it SHALL still become `<br />`.
+When sending, each run of `- ` or `* ` item lines separated only by newlines (blank and whitespace-only lines included) SHALL become one `<ul>` with no `<br />` between its `<li>` items. Text between two runs SHALL stay outside both lists. The newlines between a list and the text before or after it SHALL still become `<br />`.
 
 #### Scenario: List items without line breaks
 - **WHEN** the input is `- one\n- two`
@@ -12,6 +12,14 @@ When sending, each run of `- ` or `* ` item lines separated only by newlines (bl
 #### Scenario: Blank line between items
 - **WHEN** the input is `- a\n\n- b`
 - **THEN** the output is `<ul><li>a</li><li>b</li></ul>`
+
+#### Scenario: Whitespace-only line between items
+- **WHEN** the input is `- a\n  \n- b` or `- a\n\t\n- b`
+- **THEN** the output is `<ul><li>a</li><li>b</li></ul>`
+
+#### Scenario: Items in a link's text
+- **WHEN** the input is `[x\n- y](u)`
+- **THEN** the output is `<a href="u">x<br /><ul><li>y</li></ul></a>`, with no `<li>` outside a `<ul>`
 
 #### Scenario: Indented item
 - **WHEN** the input is `- one\n  - nested\n- two`

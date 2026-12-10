@@ -76,12 +76,11 @@ malformed value saved before attachment info was validated, gives
   "Return (HTML . MENTIONS) for the markdown BODY sent to ROOM-ID.
 Mentions of users with a known display name in ROOM-ID become links."
   (let ((mentions nil))
-    (cons (neoment-markdown--gsub
-           neoment-markdown-mention-regexp (neoment-markdown-to-html body)
-           (lambda (g)
-             (let* ((user (nth 0 g))
-                    (name (and (neoment-has-display-name user room-id)
-                               (neoment-display-name user room-id))))
+    (cons (neoment-markdown-to-html
+           body
+           (lambda (user)
+             (let ((name (and (neoment-has-display-name user room-id)
+                              (neoment-display-name user room-id))))
                (if (or (null name) (equal name user))
                    user
                  (cl-pushnew user mentions :test #'equal)

@@ -165,5 +165,18 @@
     ("<mx-reply><blockquote><a href=\"x\">In reply to</a> <a href=\"y\">@a:s</a><br>quoted</blockquote></mx-reply>answer"
      "answer")))
 
+;; Mention pills
+
+(ert-deftest neoment-markdown-unlink-mentions-cases ()
+  (dolist (case '(("hi [Alice](https://matrix.to/#/@alice:s), x" "hi @alice:s, x")
+                  ("[A](https://matrix.to/#/%40alice%3As)" "@alice:s")
+                  ("[here](https://matrix.to/#/#room:s)" "[here](https://matrix.to/#/#room:s)")
+                  ("[e](https://matrix.to/#/!r:s/$e)" "[e](https://matrix.to/#/!r:s/$e)")
+                  ("[x](https://example.com/@alice:s)" "[x](https://example.com/@alice:s)")
+                  ("[A](https://matrix.to/#/@alice:s) and [B](https://matrix.to/#/@bob:s)"
+                   "@alice:s and @bob:s")
+                  ("no links" "no links")))
+    (should (equal (neoment-markdown-unlink-mentions (car case)) (cadr case)))))
+
 (provide 'neoment-markdown-test)
 ;;; neoment-markdown-test.el ends here

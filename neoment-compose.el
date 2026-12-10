@@ -37,6 +37,8 @@
 (require 'neoment-emoji)
 (require 'neoment-events)
 
+(declare-function neoment-room--body-text "neoment-room")
+
 (defvar-local neoment-compose--thread-root-id nil
   "Thread the message goes to, if any.")
 
@@ -480,13 +482,29 @@ THREAD-ROOT-ID, RELATION and ATTACHMENT are as in `neoment-compose-open'."
              (t " with an attachment"))
             "*")))
 
+(defun neoment-compose--edit-text (message room-id)
+  "Return the text to edit MESSAGE of ROOM-ID with.
+It is MESSAGE's plain content when it has no formatted content, or when
+that formatted content is the HTML the plain content would be sent with
+to ROOM-ID.  Otherwise it is the formatted content converted to
+markdown, as forwarding converts it, with mention pills turned back
+into user ids so that sending the edit mentions them again."
+  (let ((content (or (neoment-message-content message) ""))
+        (formatted (neoment-message-formatted-content message)))
+    (if (or (null formatted)
+            (equal formatted
+                   (car (neoment-compose--html-with-mentions content room-id))))
+        content
+      (neoment-markdown-unlink-mentions (neoment-room--body-text message)))))
+
 (cl-defun neoment-compose-open (room-id &key thread-root-id relation attachment)
   "Open a compose buffer for ROOM-ID below the selected window.
 THREAD-ROOT-ID sends to a thread.  RELATION is a plist (:type reply or
 replace, :message MESSAGE).  ATTACHMENT is an attachment plist, see
-`neoment-compose--attachment'.  An edit is prefilled with the message
-content, unless ATTACHMENT's :filename equals it: the content is then
-the file name, not a caption, and the buffer starts empty."
+`neoment-compose--attachment'.  An edit is prefilled with the message's
+edit text (see `neoment-compose--edit-text'), unless ATTACHMENT's
+:filename equals its plain content: the content is then the file name,
+not a caption, and the buffer starts empty."
   (let* ((room-window (selected-window))
          (buffer (generate-new-buffer
                   (neoment-compose-buffer-name room-id thread-root-id relation attachment)))
@@ -499,12 +517,15 @@ the file name, not a caption, and the buffer starts empty."
             neoment-compose--attachment attachment
             neoment-compose--room-window room-window)
       (when editing
-        (let ((content (neoment-message-content (plist-get relation :message))))
+        (let* ((message (plist-get relation :message))
+               (content (neoment-message-content message)))
           (unless (and attachment
                        (stringp content)
                        (equal (plist-get attachment :filename) content))
-            (insert (string-join (split-string (or content "") "\n" t)
-                                 "\n"))))))
+            (insert (string-join
+                     (split-string (neoment-compose--edit-text message room-id)
+                                   "\n" t)
+                     "\n"))))))
     (let ((window (display-buffer buffer '((display-buffer-below-selected)
                                            (window-height . 10)))))
       (when window

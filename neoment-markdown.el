@@ -29,6 +29,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'url-util)
 
 (defconst neoment-markdown--any "\\(?:.\\|\n\\)*?"
   "Regexp matching any text, including newlines, as little as possible.")
@@ -443,6 +444,23 @@ Nested spans are kept in the content.  An unclosed spoiler is left as is."
                                                md (lambda (_) (cdr block)))
                      (string-replace (car block) (cdr block) md))))
         md))))
+
+;; Mention pills
+
+(defun neoment-markdown-unlink-mentions (markdown)
+  "Replace the mention pills in MARKDOWN by their user ids.
+A mention pill is a markdown link `[TEXT](https://matrix.to/#/ID)' whose
+ID, percent-decoded, is a whole user id as matched by
+`neoment-markdown-mention-regexp'.  Other links are kept."
+  (neoment-markdown--gsub
+   "\\[[^][\n]*\\](https://matrix\\.to/#/\\([^)[:space:]]*\\))"
+   markdown
+   (lambda (groups)
+     (let ((id (decode-coding-string (url-unhex-string (nth 1 groups)) 'utf-8))
+           (case-fold-search nil))
+       (if (string-match-p (concat "\\`" neoment-markdown-mention-regexp "\\'") id)
+           id
+         (nth 0 groups))))))
 
 (provide 'neoment-markdown)
 ;;; neoment-markdown.el ends here

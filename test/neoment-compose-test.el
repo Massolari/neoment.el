@@ -375,14 +375,20 @@ MEMBERS is a list of (ID . NAME), where a nil NAME means no known name."
   (neoment-compose-test-mentions neoment-compose-test-smiths
     (insert "hi @smith")
     (let ((completion-auto-help t))
-      (save-window-excursion
-        (switch-to-buffer (current-buffer))
-        (completion-at-point)
-        ;; The default UI lists both members, with `@' and their names.
-        (with-current-buffer "*Completions*"
-          (should (string-match-p "@jane:s Jane Smith" (buffer-string)))
-          (should (string-match-p "@john:s John Smith" (buffer-string)))
-          (should-not (string-match-p "bob" (buffer-string))))))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer (current-buffer))
+            (when (get-buffer "*Completions*")
+              (kill-buffer "*Completions*"))
+            (completion-at-point)
+            (should (get-buffer-window "*Completions*"))
+            ;; The default UI lists both members, with `@' and their names.
+            (with-current-buffer "*Completions*"
+              (should (string-match-p "@jane:s Jane Smith" (buffer-string)))
+              (should (string-match-p "@john:s John Smith" (buffer-string)))
+              (should-not (string-match-p "bob" (buffer-string)))))
+        (when (get-buffer "*Completions*")
+          (kill-buffer "*Completions*"))))
     (should (equal (buffer-string) "hi @smith"))
     (should (equal (neoment-compose-test-mention-all "smith")
                    '("jane:s Jane Smith" "john:s John Smith")))))
@@ -486,7 +492,9 @@ MEMBERS is a list of (ID . NAME), where a nil NAME means no known name."
       (should (equal (funcall affix '("face_with_tears_of_joy" "cat_with_tears_of_joy"))
                      '(("face_with_tears_of_joy" ":" ": 😂")
                        ("cat_with_tears_of_joy" ":" ": 😹"))))
-      (should (eq (plist-get props :exclusive) 'no))
+      ;; Exclusive when an emoji matches, so that a word inside the name
+      ;; is not skipped for having no prefix match.
+      (should (eq (plist-get props :exclusive) t))
       (should (equal (completion-metadata-get
                       (completion-metadata "" (nth 2 capf) nil) 'category)
                      'neoment-emoji)))
@@ -570,6 +578,91 @@ MEMBERS is a list of (ID . NAME), where a nil NAME means no known name."
           (goto-char 10)
           (completion-at-point)
           (should (equal (buffer-string) "nice 👍")))))))
+
+(defun neoment-compose-test-other-capf ()
+  "Complete the word before point from a fixed list, as ispell does.
+It is not exclusive, and its words start like the emoji names typed in
+the tests, so it answers whenever emoji completion is skipped."
+  (let ((end (point))
+        (start (save-excursion (skip-chars-backward "a-z_") (point))))
+    (when (< start end)
+      (list start end '("zzqxword" "tears_offline" "of_joyful" "exhale")
+            :exclusive 'no))))
+
+(defmacro neoment-compose-test-with-other-capf (&rest body)
+  "Run BODY in a compose buffer with another completion function after emoji's.
+BODY runs once under each of the `completion-styles' lists of
+`neoment-compose-emoji-completion-at-point'."
+  (declare (indent 0))
+  `(cl-letf (((symbol-function 'minibuffer-message) #'ignore))
+     (dolist (styles '((basic partial-completion emacs22) (substring) (basic)
+                       (partial-completion) (flex)))
+       (let ((completion-styles styles))
+         (with-temp-buffer
+           (neoment-compose-mode)
+           ;; In place of the other functions, such as ispell's, whose
+           ;; answers depend on the system.
+           (setq-local completion-at-point-functions
+                       (list #'neoment-compose-emoji-capf
+                             #'neoment-compose-mention-capf
+                             #'neoment-compose-test-other-capf))
+           ,@body)))))
+
+(ert-deftest neoment-compose-emoji-not-exclusive-without-match ()
+  "Other completion functions run when no emoji matches."
+  (with-temp-buffer
+    (neoment-compose-mode)
+    (insert "lol :zzqx")
+    (should (eq (plist-get (nthcdr 3 (neoment-compose-emoji-capf)) :exclusive) 'no))))
+
+(ert-deftest neoment-compose-emoji-category-style ()
+  "The emoji category uses the `neoment-mention' style by default."
+  (with-temp-buffer
+    (neoment-compose-mode)
+    (insert "lol :joy")
+    (should (eq (neoment-compose-test-category (nth 2 (neoment-compose-emoji-capf)))
+                'neoment-emoji))
+    (should (equal (assq 'neoment-emoji completion-category-defaults)
+                   '(neoment-emoji (styles neoment-mention))))))
+
+(ert-deftest neoment-compose-emoji-keeps-text-with-other-capf ()
+  "Several emoji match inside their name: the typed text stays (#142)."
+  (neoment-compose-test-with-other-capf
+    (insert "lol :tears_of")
+    (let ((completion-auto-help t))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer (current-buffer))
+            ;; Stale content from another style must not pass the test.
+            (when (get-buffer "*Completions*")
+              (kill-buffer "*Completions*"))
+            (completion-at-point)
+            (should (get-buffer-window "*Completions*"))
+            (with-current-buffer "*Completions*"
+              (should (string-match-p "face_with_tears_of_joy" (buffer-string)))
+              (should (string-match-p "cat_with_tears_of_joy" (buffer-string)))
+              (should-not (string-match-p "tears_offline" (buffer-string)))))
+        (when (get-buffer "*Completions*")
+          (kill-buffer "*Completions*"))))
+    (should (equal (buffer-string) "lol :tears_of"))
+    (erase-buffer)
+    (insert "x :of_joy")
+    (completion-at-point)
+    (should (equal (buffer-string) "x :of_joy"))))
+
+(ert-deftest neoment-compose-emoji-sole-match-with-other-capf ()
+  "A sole emoji matched inside its name is inserted (#142)."
+  (neoment-compose-test-with-other-capf
+    (insert "hi :exhal")
+    (completion-at-point)
+    (should (equal (buffer-string) (concat "hi " (string #x1F62E #x200D #x1F4A8))))))
+
+(ert-deftest neoment-compose-emoji-no-match-with-other-capf ()
+  "Without an emoji match, the next completion function answers."
+  (neoment-compose-test-with-other-capf
+    (insert "lol :zzqx")
+    (completion-at-point)
+    (should (equal (buffer-string) "lol :zzqxword"))))
 
 (ert-deftest neoment-compose-emoji-trigger ()
   (with-temp-buffer

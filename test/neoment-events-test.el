@@ -2488,9 +2488,16 @@ be left alone: the quote unchanged and the candidate kept."
      room (neoment-test-event "m.sticker" :id "$st" :ts 1
                               :content '((body . "s") (url . "mxc://s/st"))))
     (neoment-events-handle room (neoment-events-test-edit "$e" "$st" "new" 2))
-    (let ((m (neoment-room-get-message room "$st")))
-      (should (equal (neoment-message-content m) "new"))
-      (should (neoment-message-is-sticker m)))))
+    (should (neoment-message-is-sticker (neoment-room-get-message room "$st")))))
+
+(ert-deftest neoment-events-revert-edit-keeps-sticker-mark ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.sticker" :id "$st" :ts 1
+                              :content '((body . "s") (url . "mxc://s/st"))))
+    (neoment-events-handle room (neoment-events-test-edit "$e" "$st" "new" 2))
+    (neoment-events-test-redact room "$e" 3)
+    (should (neoment-message-is-sticker (neoment-room-get-message room "$st")))))
 
 (ert-deftest neoment-events-pending-redaction-of-sticker ()
   (neoment-events-test

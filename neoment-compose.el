@@ -34,10 +34,9 @@
 (require 'neoment-http)
 (require 'neoment-notify)
 (require 'neoment-markdown)
+(require 'url-util)
 (require 'neoment-emoji)
 (require 'neoment-events)
-
-(declare-function neoment-room--body-text "neoment-room")
 
 (defvar-local neoment-compose--thread-root-id nil
   "Thread the message goes to, if any.")
@@ -482,20 +481,38 @@ THREAD-ROOT-ID, RELATION and ATTACHMENT are as in `neoment-compose-open'."
              (t " with an attachment"))
             "*")))
 
+(defun neoment-compose--unpill-mentions (html)
+  "Return HTML with its user mention pills replaced by their user ids.
+A pill is a link `<a href=\"https://matrix.to/#/ID\">TEXT</a>' whose ID,
+percent-decoded, is a whole user id.  TEXT, a display name, can change
+when the user renames or leaves, and is not compared."
+  (neoment-markdown--gsub
+   "<a href=\"https://matrix\\.to/#/\\([^\"]*\\)\">[^<]*</a>"
+   html
+   (lambda (groups)
+     (let ((id (decode-coding-string (url-unhex-string (nth 1 groups)) 'utf-8)))
+       (if (string-match-p (concat "\\`" neoment-markdown-mention-regexp "\\'") id)
+           id
+         (nth 0 groups))))))
+
 (defun neoment-compose--edit-text (message room-id)
   "Return the text to edit MESSAGE of ROOM-ID with.
 It is MESSAGE's plain content when it has no formatted content, or when
 that formatted content is the HTML the plain content would be sent with
-to ROOM-ID.  Otherwise it is the formatted content converted to
-markdown, as forwarding converts it, with mention pills turned back
-into user ids so that sending the edit mentions them again."
+to ROOM-ID, mention pills compared by user id only, so a mentioned user
+renaming or leaving does not count.  Otherwise it is the formatted
+content converted to editable markdown, see `neoment-markdown-from-html',
+with mention pills turned back into user ids so that sending the edit
+mentions them again."
   (let ((content (or (neoment-message-content message) ""))
         (formatted (neoment-message-formatted-content message)))
     (if (or (null formatted)
-            (equal formatted
-                   (car (neoment-compose--html-with-mentions content room-id))))
+            (equal (neoment-compose--unpill-mentions formatted)
+                   (neoment-compose--unpill-mentions
+                    (car (neoment-compose--html-with-mentions content room-id)))))
         content
-      (neoment-markdown-unlink-mentions (neoment-room--body-text message)))))
+      (neoment-markdown-unlink-mentions
+       (string-replace "\0" "" (neoment-markdown-from-html formatted t))))))
 
 (cl-defun neoment-compose-open (room-id &key thread-root-id relation attachment)
   "Open a compose buffer for ROOM-ID below the selected window.
@@ -549,15 +566,16 @@ not a caption, and the buffer starts empty."
   (interactive)
   (neoment-compose--close))
 
-(defun neoment-compose--unnamed-mentions (message)
-  "Return the mentions of MESSAGE that its body does not name.
+(defun neoment-compose--unnamed-mentions (message &optional room-id)
+  "Return the mentions of MESSAGE of ROOM-ID that its edit text does not name.
 They are the user ids in its stored mentions, when those are a list,
-that `neoment-markdown-to-html' does not find as mentions in its
-content: ids inside code or markdown links do not count."
+that `neoment-markdown-to-html' does not find as mentions in the text
+an edit of MESSAGE is prefilled with, `neoment-compose--edit-text': ids
+inside code or markdown links do not count."
   (let ((mentions (neoment-message-mentions message)))
     (when (listp mentions)
       (let ((named nil))
-        (neoment-markdown-to-html (or (neoment-message-content message) "")
+        (neoment-markdown-to-html (neoment-compose--edit-text message room-id)
                                   (lambda (user) (push user named) user))
         (seq-remove (lambda (user) (member user named)) mentions)))))
 
@@ -599,7 +617,8 @@ Nothing happens when the message is empty and there is no attachment."
          ;; which include that sender.
          :kept-mentions (and editing replied
                              (neoment-message-placeholder replied)
-                             (neoment-compose--unnamed-mentions message))
+                             (neoment-compose--unnamed-mentions
+                              message neoment--room-id))
          :thread-root-id neoment-compose--thread-root-id
          :attachment attachment
          ;; Until the edit comes back through sync, the message keeps

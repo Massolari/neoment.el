@@ -18,7 +18,7 @@ Edit mode SHALL prefill the message's edit text (see "Edit text") as its non-emp
 ## ADDED Requirements
 
 ### Requirement: Edit text
-A message's edit text SHALL be its plain `content` when it has no formatted content, or when its formatted content equals the HTML a message with that `content` would be sent with to the same room (see "Text message event"). Otherwise it SHALL be the formatted content converted to markdown, as forwarding converts it, with each link to `https://matrix.to/#/<user id>` replaced by that user id.
+A message's edit text SHALL be its plain `content` when it has no formatted content, or when its formatted content equals the HTML a message with that `content` would be sent with to the same room (see "Text message event"), comparing user mention links by user id only. Otherwise it SHALL be the formatted content as editable markdown (see "Editable markdown"), each link to `https://matrix.to/#/<user id>` replaced by that user id, even when its text holds brackets.
 
 #### Scenario: Formatting from another client
 - **WHEN** the user edits their message with body `see docs` and `formatted_body` `see <strong>docs</strong>`
@@ -43,8 +43,12 @@ A message's edit text SHALL be its plain `content` when it has no formatted cont
 - **AND** when Alice's display name is known, sending it unchanged lists `@alice:s` in `m.new_content.m.mentions.user_ids`
 
 #### Scenario: Mention with a changed display name
-- **WHEN** the user edits their neoment message `hi @alice:s`, sent when Alice was `Alice`, and Alice is now `Ally`
-- **THEN** the compose buffer contains `hi @alice:s`
+- **WHEN** the user edits their neoment message `> quoted\nhi @alice:s`, sent when Alice was `Alice`, and Alice is now `Alicia`
+- **THEN** the compose buffer contains `> quoted\nhi @alice:s`, the plain body unchanged
+
+#### Scenario: Pill with brackets in the display name
+- **WHEN** the user edits their message with `formatted_body` `<b>hi</b> <a href="https://matrix.to/#/@carol:s">[Discord] Carol</a>`
+- **THEN** the compose buffer contains `**hi** @carol:s`
 
 #### Scenario: Other matrix.to links stay links
 - **WHEN** the user edits their message whose `formatted_body` is `go <a href="https://matrix.to/#/#room:s">here</a> <b>now</b>`
@@ -53,3 +57,25 @@ A message's edit text SHALL be its plain `content` when it has no formatted cont
 #### Scenario: Reply fallback is not prefilled
 - **WHEN** the user edits their reply written in another client, with body `> <@bob:s> hi\n\nhello` and `formatted_body` `<mx-reply><blockquote>hi</blockquote></mx-reply><b>hello</b>`
 - **THEN** the compose buffer contains `**hello**`
+
+### Requirement: Editable markdown
+The edit text's markdown SHALL be the conversion forwarding uses, except that blockquotes SHALL become `> ` lines, spoilers `>!text<!` and custom emoticons their title or alt text, so that sending the edit text unchanged keeps quotes and spoilers. What forwarding and the timeline show SHALL be unchanged.
+
+#### Scenario: Blockquote
+- **WHEN** the user edits their message with body `> quoted\n\nanswer` and `formatted_body` `<blockquote>quoted</blockquote><b>answer</b>`
+- **THEN** the compose buffer contains `> quoted\n**answer**`, which sends a `<blockquote>`
+
+#### Scenario: Spoiler
+- **WHEN** the user edits their message with `formatted_body` `see <span data-mx-spoiler="plot">secret</span>`
+- **THEN** the compose buffer contains `see >!secret<!`, which sends `see <span data-mx-spoiler>secret</span>`
+
+#### Scenario: Custom emoticon
+- **WHEN** the user edits their message with `formatted_body` `<img data-mx-emoticon src="mxc://s/p" alt=":party:" title=":party:"> <b>done</b>`
+- **THEN** the compose buffer contains `:party: **done**`
+
+### Requirement: Kept mentions of an edit
+When an edit keeps the stored mentions that its text does not name (an edit of a reply whose replied-to message is not loaded), the named users SHALL be those of the message's edit text.
+
+#### Scenario: Pill named in the edit text
+- **WHEN** the user edits their reply to an unloaded message, with body `hi Bob`, `formatted_body` `hi <a href="https://matrix.to/#/@bob:s">Bob</a>` and stored mentions `@bob:s`
+- **THEN** `@bob:s` is named by the edit text and is not kept as an unnamed mention

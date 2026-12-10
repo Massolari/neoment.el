@@ -790,37 +790,39 @@ Show a message and return nil when there is none, unless SILENT."
   (interactive)
   (let ((room-id (neoment-rooms--room-at-point)))
     (when room-id
-      (let* ((room (neoment-get-room room-id))
-             (name (neoment-room-display-name room-id)))
-        (neoment-notify--message (format "Refreshing state for %s..." name))
-        (neoment-api-request
-         'get (neoment-api-room-path room-id "state")
-         :callback
-         (lambda (result)
-           (if (plist-get result :error)
-               (neoment-notify--error
-                (format "Failed to refresh state: %s"
-                        (neoment-http-error-message (plist-get result :error))))
-             (let ((before (neoment-rooms--state-snapshot room)))
-               ;; The fetched state adds no timeline messages.
-               (let ((neoment-events--state-block t))
-                 (neoment-events-handle-multiple
-                  room (seq-filter (lambda (e)
-                                     ;; Entries that are not objects go
-                                     ;; through, so the event guards
-                                     ;; skip and report them.
-                                     (or (not (consp e))
-                                         (member (alist-get 'type e)
-                                                 neoment-rooms--refreshed-state-types)))
-                                   (plist-get result :ok))))
-               (if (equal before (neoment-rooms--state-snapshot room))
-                   (neoment-notify--message (format "No new state for %s" name))
-                 (neoment-notify--message (format "State updated for %s" name))
-                 (neoment-rooms-refresh)
-                 (when (fboundp 'neoment-room-refresh)
-                   (neoment-room-refresh room-id))
-                 (when (fboundp 'neoment-room-info-refresh)
-                   (neoment-room-info-refresh room-id)))))))))))
+      (if (neoment-rooms--invited-at-point-p)
+          (neoment-notify--message "You cannot refresh the state of an invited room.")
+        (let* ((room (neoment-get-room room-id))
+               (name (neoment-room-display-name room-id)))
+          (neoment-notify--message (format "Refreshing state for %s..." name))
+          (neoment-api-request
+           'get (neoment-api-room-path room-id "state")
+           :callback
+           (lambda (result)
+             (if (plist-get result :error)
+                 (neoment-notify--error
+                  (format "Failed to refresh state: %s"
+                          (neoment-http-error-message (plist-get result :error))))
+               (let ((before (neoment-rooms--state-snapshot room)))
+                 ;; The fetched state adds no timeline messages.
+                 (let ((neoment-events--state-block t))
+                   (neoment-events-handle-multiple
+                    room (seq-filter (lambda (e)
+                                       ;; Entries that are not objects go
+                                       ;; through, so the event guards
+                                       ;; skip and report them.
+                                       (or (not (consp e))
+                                           (member (alist-get 'type e)
+                                                   neoment-rooms--refreshed-state-types)))
+                                     (plist-get result :ok))))
+                 (if (equal before (neoment-rooms--state-snapshot room))
+                     (neoment-notify--message (format "No new state for %s" name))
+                   (neoment-notify--message (format "State updated for %s" name))
+                   (neoment-rooms-refresh)
+                   (when (fboundp 'neoment-room-refresh)
+                     (neoment-room-refresh room-id))
+                   (when (fboundp 'neoment-room-info-refresh)
+                     (neoment-room-info-refresh room-id))))))))))))
 
 (defun neoment-rooms-show-room-info ()
   "Show information about the room at point."

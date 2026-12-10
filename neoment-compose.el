@@ -531,16 +531,13 @@ the file name, not a caption, and the buffer starts empty."
 (defun neoment-compose--unnamed-mentions (message)
   "Return the mentions of MESSAGE that its body does not name.
 They are the user ids in its stored mentions, when those are a list,
-that `neoment-markdown-mention-regexp' does not match in its content."
+that `neoment-markdown-to-html' does not find as mentions in its
+content: ids inside code or markdown links do not count."
   (let ((mentions (neoment-message-mentions message)))
     (when (listp mentions)
-      (let ((named nil)
-            (body (or (neoment-message-content message) "")))
-        (save-match-data
-          (let ((start 0))
-            (while (string-match neoment-markdown-mention-regexp body start)
-              (push (match-string 0 body) named)
-              (setq start (match-end 0)))))
+      (let ((named nil))
+        (neoment-markdown-to-html (or (neoment-message-content message) "")
+                                  (lambda (user) (push user named) user))
         (seq-remove (lambda (user) (member user named)) mentions)))))
 
 (defun neoment-compose-send-and-close ()

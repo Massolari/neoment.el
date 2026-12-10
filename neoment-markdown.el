@@ -181,6 +181,7 @@ order they appear.  Without it the id goes in as is."
       ""
     (let* ((html (neoment-markdown--quotes-and-spoilers markdown))
            (preserved nil)
+           (mentions nil)
            (count 0)
            (any neoment-markdown--any))
       (cl-flet ((preserve (kind value)
@@ -204,26 +205,31 @@ order they appear.  Without it the id goes in as is."
                       (preserve "INLINECODE" (format "<code>%s</code>" (nth 1 g))))))
         (let ((links nil) (link-count 0))
           ;; Links go first, so a user id in a link's text or URL is not
-          ;; set aside as a mention.
+          ;; set aside as a mention.  The placeholder has characters a
+          ;; user id cannot hold, so a mention right before it stops there.
           (setq html (neoment-markdown--gsub
                       (concat "\\[\\(" any "\\)\\](\\(" any "\\))") html
                       (lambda (g)
                         (setq link-count (1+ link-count))
-                        (let ((placeholder (format "LINKPLACEHOLDER%dLINKPLACEHOLDER"
-                                                   link-count)))
+                        (let ((placeholder (format "{{LINK%d}}" link-count)))
                           (push (cons placeholder
                                       (format "<a href=\"%s\">%s</a>" (nth 2 g)
                                               (neoment-markdown--apply-patterns (nth 1 g))))
                                 links)
                           placeholder))))
-          ;; MENTION-FUNCTION is called here, in the order of the text,
-          ;; and its result is what the placeholder is restored to.
+          ;; MENTION-FUNCTION is called here, in the order of the text.
+          ;; Its result is put back last, so no later step rewrites it.
           (setq html (neoment-markdown--gsub
                       neoment-markdown-mention-regexp html
                       (lambda (g)
-                        (preserve "MENTION" (if mention-function
-                                                (funcall mention-function (nth 0 g))
-                                              (nth 0 g))))))
+                        (setq count (1+ count))
+                        (let ((placeholder (format "{{MENTION%d}}" count)))
+                          (push (cons placeholder
+                                      (if mention-function
+                                          (funcall mention-function (nth 0 g))
+                                        (nth 0 g)))
+                                mentions)
+                          placeholder))))
           (setq html (neoment-markdown--apply-patterns html))
           (dolist (link links)
             (setq html (string-replace (car link) (cdr link) html))))
@@ -234,7 +240,9 @@ order they appear.  Without it the id goes in as is."
                     (concat "\\(<li>" any "</li>\\)[[:space:]]*\\(<li>\\)") html "%1%2"))
         (setq html (neoment-markdown--replace "\\(<li>\\(?:.\\|\n\\)*</li>\\)" html
                                               "<ul>%1</ul>"))
-        (string-replace "\\n" "<br />" html)))))
+        (setq html (string-replace "\\n" "<br />" html))
+        (dolist (mention mentions html)
+          (setq html (string-replace (car mention) (cdr mention) html)))))))
 
 ;;;; HTML -> markdown
 

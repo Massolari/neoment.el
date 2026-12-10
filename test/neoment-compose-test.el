@@ -570,6 +570,20 @@ MEMBERS is a list of (ID . NAME), where a nil NAME means no known name."
                (neoment-message--create :id "$m" :sender "@me:s"
                                         :content "thanks @bob:s." :mentions '("@bob:s")))))
 
+(ert-deftest neoment-compose-unnamed-mentions-in-code-or-link ()
+  ;; An id only inside code or a link is not named, so the stored
+  ;; mention is kept.
+  (should (equal (neoment-compose--unnamed-mentions
+                  (neoment-message--create :id "$m" :sender "@me:s"
+                                           :content "see `@bob:s`" :mentions '("@bob:s")))
+                 '("@bob:s")))
+  (should (equal (neoment-compose--unnamed-mentions
+                  (neoment-message--create
+                   :id "$m" :sender "@me:s"
+                   :content "[x](https://matrix.to/#/@bob:s) @al:s"
+                   :mentions '("@bob:s" "@al:s")))
+                 '("@bob:s"))))
+
 (ert-deftest neoment-compose-payloads ()
   (neoment-compose-test
     ;; Known mention.

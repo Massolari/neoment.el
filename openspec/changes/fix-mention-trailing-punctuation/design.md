@@ -38,7 +38,7 @@ The server name is dot-separated labels (a dot is only taken when a label follow
 
 The localpart may contain `/`, but a match still starts at `@`, so a user id inside a bare URL (`https://matrix.to/#/@bob:s`) matches `@bob:s` as before: the `/` before the `@` is not taken in.
 
-The whole match is still the id (group 0), so callers 3 and 4 need no change.
+The whole match is still the id (group 0), so caller 3 needs no change. Caller 4 collects the named ids by running `neoment-markdown-to-html` with a function that records each id, so ids only inside code or links, which compose never links, do not count as named and their stored mentions are kept.
 
 Alternative considered: keep the regexp and, in compose, take the longest prefix of the match that is a known room member. Rejected: it only fixes linking (2). Highlighting (3) would still color the punctuation, markdown (1) would still hide it from formatting, and (4) would still record `@bob:s,` as the named id, so an edit of a reply saying `@bob:s,` would wrongly keep Bob as an unnamed mention. It also needs member lookups per candidate length. A stricter regexp fixes every caller in one place.
 
@@ -46,7 +46,7 @@ Alternative considered: strip trailing punctuation from the match (`[.,!?):;]+$`
 
 ### 2. Link mentions while converting markdown
 
-`neoment-markdown-to-html` gets an optional argument, a function called with each mention's text when its placeholder is put back; its result replaces the placeholder. Without it the text goes back as today. `neoment-compose--html-with-mentions` passes a function that returns the link (and records the mention) or the plain id, and no longer runs the regexp over the HTML.
+`neoment-markdown-to-html` gets an optional argument, a function called with each mention's text, in text order, when it is set aside; its result replaces the placeholder. Mention placeholders are put back last, after code placeholders, list wrapping and `\n` → `<br />`, so no later step rewrites the result (e.g. a display name holding `\n` or `{{INLINECODE1}}`). Without it the text goes back as today. `neoment-compose--html-with-mentions` passes a function that returns the link (and records the mention) or the plain id, and no longer runs the regexp over the HTML.
 
 Mentions are only set aside outside code (code is set aside first), and the text set aside is the raw id, already HTML-escaped (only `& < >` are escaped, and the id has none of them). So mentions in code are never linked and markup never joins a match.
 
@@ -54,7 +54,7 @@ Alternative considered: keep the second search and rely on Decision 1 alone. Dec
 
 ### 3. Convert markdown links before setting mentions aside
 
-Today mentions are set aside before links are converted. With Decision 1, `[x](https://matrix.to/#/@bob:s)` becomes a real link whose URL holds a mention placeholder, and with Decision 2 the placeholder would be replaced by an `<a>` inside the `href`. Moving the link step (which already replaces each link by a `LINKPLACEHOLDERn` placeholder) before the mention step means mentions are only set aside in text outside links. The link's text still gets the inline patterns, as today.
+Today mentions are set aside before links are converted. With Decision 1, `[x](https://matrix.to/#/@bob:s)` becomes a real link whose URL holds a mention placeholder, and with Decision 2 the placeholder would be replaced by an `<a>` inside the `href`. Moving the link step (which replaces each link by a `{{LINKn}}` placeholder; its braces are outside the user id grammar, so a mention right before a link, `@bob:s[x](u)`, does not take it in) before the mention step means mentions are only set aside in text outside links. The link's text still gets the inline patterns, as today.
 
 Alternative considered: require the character before `@` not to be alphanumeric or `/`. It handles the URL but not `[@bob:s](url)` (nested anchors), and changes the regexp's group layout for every caller.
 

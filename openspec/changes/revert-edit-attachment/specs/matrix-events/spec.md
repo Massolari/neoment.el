@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Reverting to an edit shows that edit's attachment
-When a message or a reply quote reverts to a remaining edit because the edit it showed was redacted, its attachment SHALL be the one that remaining edit's `m.new_content` describes. When that edit has no usable attachment, it SHALL be the attachment of the version shown before the first edit, or none. The redacted edit's attachment MUST NOT stay. Applying an edit that is not a revert is unchanged (see Edits keep or ignore attachments).
+When a message or a reply quote that knows its version before the first edit reverts to a remaining edit because the edit it showed was redacted, its attachment SHALL be that remaining edit's attachment, else the earlier version's, or none. The redacted edit's attachment MUST NOT stay. A message that does not know that version keeps its attachment. Non-revert edits are unchanged.
 
 #### Scenario: Revert to a text edit drops the redacted edit's attachment
 - **WHEN** text message `$h` with content `hello` is edited by `$e1` (ts 10, `m.text` `v1`) and then by `$e2` (ts 20, `m.image` with url `mxc://s/b`), and then `$e2` is redacted
@@ -24,3 +24,7 @@ When a message or a reply quote reverts to a remaining edit because the edit it 
 #### Scenario: Quote of an unloaded message reverts the attachment
 - **WHEN** the quote of an unloaded text message `$orig` received the edits `$e1` (ts 10, `m.text` `v1`) and `$e2` (ts 20, `m.image` with url `mxc://s/b`), and `$e2` is redacted
 - **THEN** the quote shows `v1`, has no attachment, and keeps the id `$orig`
+
+#### Scenario: Message without its version before the first edit keeps its attachment
+- **WHEN** a message restored from the cache shows edit `$e2` (with url `mxc://s/b`) but does not know its version before the first edit, and `$e2` is redacted while edit `$e1` (`m.text` `v1`) remains
+- **THEN** the message shows `v1` and its attachment's url stays `mxc://s/b`

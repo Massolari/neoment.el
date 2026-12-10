@@ -20,11 +20,11 @@ At revert time the message still shows the redacted edit's attachment, so a rema
 
 ## Decisions
 
-**Reset the attachment to the original's before applying the remaining edit.** In both revert branches that apply a remaining edit, when the message (or quote) has an `original`, set its attachment to `(plist-get original :attachment)` first, then apply the edit as today. `apply-new-content` then overrides it when the remaining edit has a usable attachment. A small helper (e.g. `neoment-events--apply-reverted-content`) keeps the two call sites identical; in `revert-edit` the reset happens just before `apply-edit` (whose `save-original` is a no-op here, since the message already has edit data).
+**Reset the attachment to the original's before applying the remaining edit.** In both revert branches that apply a remaining edit, when the message (or quote) has an `original`, set its attachment to `(plist-get original :attachment)` first, then apply the edit as today. `apply-new-content` then overrides it when the remaining edit has a usable attachment. A small helper, `neoment-events--reset-attachment`, keeps the two call sites identical; in `revert-edit` the reset happens just before `apply-edit` (whose `save-original` is a no-op here, since the message already has edit data).
 
 Alternatives considered:
 - *Change `apply-new-content` to always use the original's attachment when the content has none*: would also change normal edits, which the spec says keep the current attachment. Rejected (out of scope).
-- *Replay all remaining edits oldest to newest*: reproduces "chained" keeping (e.g. `$e1` image, `$e2` text, redact `$e3` shows `$e1`'s image), but the untracked and quote paths only remember up to 8 edits and the tracked path only finds the newest one. The original-based fallback matches how a message loaded with a bundled edit is built (`neoment-events-event-to-message` takes the outer content's attachment when `m.new_content` has none), so it is the consistent rule.
+- *Replay all remaining edits oldest to newest*: reproduces "chained" keeping (e.g. `$e1` image, `$e2` text, redact `$e3` shows `$e1`'s image), but the untracked and quote paths only remember up to 8 edits and the tracked path only finds the newest one. The original-based fallback matches how a message loaded with a bundled edit is built (`neoment-events--event-message-fields` keeps the outer content's attachment when `m.new_content` has none), so it is the consistent rule.
 
 **No `original`.** A message restored from the cache shows an edit but has no `original` (see `neoment-events--save-original`). Then the attachment is left as is, as today: nothing better is known.
 

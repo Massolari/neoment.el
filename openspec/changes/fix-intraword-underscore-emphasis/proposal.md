@@ -6,8 +6,8 @@ Issue #172: when sending, `neoment-markdown-to-html` turns underscores inside a 
 
 ## What Changes
 
-- A single `_` delimiter SHALL only open emphasis when it is not preceded by a letter or digit, and only close it when it is not followed by a letter or digit. `my_var_name` is sent unchanged; `_text_`, `(_text_)` and `_text_.` still become `<em>`.
-- A closing candidate followed by a letter or digit is skipped, so `_my_var_` becomes `<em>my_var</em>` (today it becomes `<em>my</em>var_`).
+- A single `_` delimiter SHALL only open emphasis when it is not preceded by a letter, digit or `_`, and only close it when it is not followed by a letter, digit or `_`. `my_var_name` is sent unchanged; `_text_`, `(_text_)` and `_text_.` still become `<em>`.
+- A closing candidate followed by a letter, digit or `_` is skipped, so `_my_var_` becomes `<em>my_var</em>` (today it becomes `<em>my</em>var_`).
 - Side effect of the same fix: adjacent emphasis such as `_a_ _b_` becomes `<em>a</em> <em>b</em>` (today it produces nested, wrong tags: `<em>a<em> </em>b</em>`).
 - `*` emphasis (allowed inside words by CommonMark too), `**`/`__` strong, mentions, links and code are unchanged.
 

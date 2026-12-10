@@ -112,27 +112,25 @@ In TEMPLATE, %N stands for group N."
 
 (defun neoment-markdown--underscore-emphasis (text)
   "Convert the `_text_' emphasis of TEXT to `<em>'.
-An `_' opens emphasis only at the start of TEXT or after a character
-that is not a letter or digit, and closes it only before the end of
-TEXT or a character that is neither a letter, a digit nor `_'.  The
-character after the closing `_' is not consumed, so it can precede the
-next opening `_'."
+An `_' opens emphasis only when it is followed by a character other
+than `_' and is at the start of TEXT or after a character that is
+neither a letter, a digit nor `_'.  It closes at the first later `_'
+that is at the end of TEXT or before a character that is neither a
+letter, a digit nor `_'; the content may span lines.  The character
+after the closing `_' is not consumed, so it can precede the next
+opening `_'.  When an opening `_' has no closing one, no later `_' can
+have one either, so the scan stops: it is linear in the length of TEXT."
   (let ((case-fold-search nil)
-        (regexp (concat "_\\([^_]" neoment-markdown--any
-                        "\\)_\\(?:[^[:alnum:]_]\\|\\'\\)"))
         (start 0)
         (parts nil))
-    (while (string-match regexp text start)
-      (let ((open (match-beginning 0))
-            (close (match-end 1)))
-        (if (and (> open 0)
-                 (string-match-p "[[:alnum:]]" (string (aref text (1- open)))))
-            (progn
-              (push (substring text start (1+ open)) parts)
-              (setq start (1+ open)))
-          (push (substring text start open) parts)
-          (push (concat "<em>" (match-string 1 text) "</em>") parts)
-          (setq start (1+ close)))))
+    (while (and (string-match "\\(?:\\`\\|[^[:alnum:]_]\\)\\(_\\)[^_]" text start)
+                (let ((open (match-beginning 1)))
+                  (when (string-match "_\\(?:[^[:alnum:]_]\\|\\'\\)" text (+ open 2))
+                    (let ((close (match-beginning 0)))
+                      (push (substring text start open) parts)
+                      (push (concat "<em>" (substring text (1+ open) close) "</em>")
+                            parts)
+                      (setq start (1+ close)))))))
     (push (substring text start) parts)
     (apply #'concat (nreverse parts))))
 

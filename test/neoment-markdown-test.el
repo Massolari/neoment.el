@@ -63,7 +63,19 @@
     ("my*var*name" "my<em>var</em>name")
     ("[a_b_c](u)" "<a href=\"u\">a_b_c</a>")
     ("`x` _y_ @a_b:s" "<code>x</code> <em>y</em> @a_b:s")
+    ("café_x_ y" "café_x_ y")
+    ("1_000_000" "1_000_000")
+    ("a__b_c_" "a__b_c_")
+    ("my_var\n_name here" "my_var<br />_name here")
     ("" "")))
+
+(ert-deftest neoment-markdown-to-html-underscore-linear ()
+  "Many intraword underscores convert fast and unchanged (#172)."
+  (let* ((text (apply #'concat (make-list 4000 "my_var_x ")))
+         (start (float-time))
+         (html (neoment-markdown-to-html text)))
+    (should (< (- (float-time) start) 1.0))
+    (should (equal html text))))
 
 (defun neoment-markdown-test-mention (text)
   "Return the first match of `neoment-markdown-mention-regexp' in TEXT."

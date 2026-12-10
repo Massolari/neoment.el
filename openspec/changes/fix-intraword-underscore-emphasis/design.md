@@ -14,7 +14,8 @@ By the time the patterns run, code, links and mentions are placeholders (`{{INLI
 ## Goals / Non-Goals
 
 **Goals:**
-- `_` emphasis only at word boundaries (letter or digit test), per the spec delta.
+- `_` emphasis only at word boundaries (letter, digit or `_` test), per the spec delta.
+- Linear time in the length of the text, so long messages full of identifiers stay fast.
 - Keep every existing test case passing.
 
 **Non-Goals:**
@@ -24,11 +25,12 @@ By the time the patterns run, code, links and mentions are placeholders (`{{INLI
 
 ## Decisions
 
-- **Replace the two `_` regexps with one small scanning function**, e.g. `neoment-markdown--underscore-emphasis`, called from `neoment-markdown--apply-patterns` at the position the two entries held (after `**`/`__`, before `*`). It loops with `string-match` from a start position on `_\([^_]ANY\)_\(?:[^[:alnum:]_]\|\'\)`:
-  - the closing delimiter must be followed by a non-alphanumeric, non-`_` character or the end; that character is matched but not replaced, and the next search starts right after the closing `_`, so it stays available as the "preceding character" of the next match (fixes `_a_ _b_`);
-  - the lazy content lets a closing candidate followed by a letter be skipped, so `_my_var_` closes at the last `_`;
-  - the opening `_` is accepted only if it is at the start of the string or the character before it is not `[:alnum:]` (checked with `aref`); otherwise the search resumes one character further.
-  - Alternative considered: keep regexp entries and capture the surrounding characters (`\(\`\|[^[:alnum:]_]\)_...`). Rejected: consuming the surrounding character is exactly what breaks adjacent emphasis.
+- **Replace the two `_` regexps with one small scanning function**, `neoment-markdown--underscore-emphasis`, called from `neoment-markdown--apply-patterns` at the position the two entries held (after `**`/`__`, before `*`). Each step of its loop does two cheap searches from a start position:
+  - find the next valid opener with `\(?:\`\|[^[:alnum:]_]\)\(_\)[^_]`: an `_` at the start of the string or after a character that is neither alphanumeric nor `_` (so `a__b_c_` stays as is), followed by a non-`_` character;
+  - from two characters after it, find the first valid closer with `_\(?:[^[:alnum:]_]\|\'\)`: an `_` followed by a non-alphanumeric, non-`_` character or the end. Closing candidates followed by a letter are skipped, so `_my_var_` closes at the last `_`;
+  - if there is no closer, stop the whole loop: a later opener would search a suffix of the same text and find none either. This keeps the scan linear; retrying from each rejected opener with a lazy regexp to the end of the text was quadratic (about 4 s for 4000 `my_var_x ` words);
+  - otherwise emit `<em>…</em>` and resume right after the closing `_`, so the character after it stays available as the "preceding character" of the next opener (fixes `_a_ _b_`). `\`` matches only at index 0, not at the start position, so a resumed search never treats its start as the beginning of the text.
+  - Alternative considered: keep regexp entries and capture the surrounding characters. Rejected: consuming the surrounding character is exactly what breaks adjacent emphasis.
 - **Use `[:alnum:]`**, not word syntax (`\w`, `\b`): it is independent of the current buffer's syntax table, matching the existing convention for `neoment-markdown-mention-regexp`, and covers non-ASCII letters.
 - Content may still span newlines (unchanged from today's `neoment-markdown--any`).
 

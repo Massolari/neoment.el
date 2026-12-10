@@ -607,6 +607,17 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
     (should (equal (neoment-room-topic (neoment-get-room "!r:s")) "new"))
     (should-not (neoment-room-last-message (neoment-get-room "!r:s")))))
 
+;; `u' on an invite sends nothing and adds no joined room (#109).
+(ert-deftest neoment-rooms-refresh-state-invite ()
+  (neoment-rooms-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "invroom")
+    (neoment-test-with-http (lambda (_) '(:ok nil))
+      (neoment-rooms-test-at "invroom"
+        (neoment-rooms-refresh-room-state))
+      (should-not neoment-test--requests))
+    (should (neoment-test-message-p "You cannot refresh the state of an invited room."))
+    (should-not (neoment-has-room "!i:s"))))
+
 (ert-deftest neoment-rooms-refresh-state-non-object-entries ()
   ;; Entries that are not objects are skipped, not fatal.
   (neoment-rooms-test

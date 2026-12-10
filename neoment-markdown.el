@@ -33,8 +33,17 @@
 (defconst neoment-markdown--any "\\(?:.\\|\n\\)*?"
   "Regexp matching any text, including newlines, as little as possible.")
 
-(defconst neoment-markdown-mention-regexp "@[a-zA-Z0-9_-]+:[^[:space:]]+"
-  "Regexp matching a Matrix user id mention.")
+(defconst neoment-markdown-mention-regexp
+  (concat "@[a-zA-Z0-9._=/+-]+:"
+          "\\(?:[a-zA-Z0-9-]+\\(?:\\.[a-zA-Z0-9-]+\\)*\\|\\[[0-9a-fA-F:.]+\\]\\)"
+          "\\(?::[0-9]+\\)?")
+  "Regexp matching a Matrix user id mention.
+The whole match is the user id: `@', a localpart of letters, digits and
+`._=/+-', `:' and a server name, dot-separated labels of letters, digits
+and `-' or a bracketed IPv6 literal, with an optional `:' and digits port.
+Punctuation after the id, such as a final `.' or a `:' without digits, is
+not part of the match.  The regexp uses no syntax classes, so it matches
+the same text in every buffer.")
 
 (defun neoment-markdown--gsub (regexp string function)
   "Replace each match of REGEXP in STRING with the result of FUNCTION.
@@ -161,12 +170,18 @@ In TEMPLATE, %N stands for group N."
       (flush))
     (string-join (nreverse lines) "\n")))
 
-(defun neoment-markdown-to-html (markdown)
-  "Convert the MARKDOWN text to Matrix HTML."
+(defun neoment-markdown-to-html (markdown &optional mention-function)
+  "Convert the MARKDOWN text to Matrix HTML.
+Each user id matching `neoment-markdown-mention-regexp' outside code and
+markdown links is kept from formatting.  When MENTION-FUNCTION is
+non-nil, it is called with the user id and its result, HTML, goes in
+the output instead of the id; it is called once per mention, in the
+order they appear.  Without it the id goes in as is."
   (if (or (null markdown) (string-empty-p markdown))
       ""
     (let* ((html (neoment-markdown--quotes-and-spoilers markdown))
            (preserved nil)
+           (mentions nil)
            (count 0)
            (any neoment-markdown--any))
       (cl-flet ((preserve (kind value)
@@ -188,20 +203,32 @@ In TEMPLATE, %N stands for group N."
                     (concat "`\\(" any "\\)`") html
                     (lambda (g)
                       (preserve "INLINECODE" (format "<code>%s</code>" (nth 1 g))))))
-        (setq html (neoment-markdown--gsub
-                    neoment-markdown-mention-regexp html
-                    (lambda (g) (preserve "MENTION" (nth 0 g)))))
         (let ((links nil) (link-count 0))
+          ;; Links go first, so a user id in a link's text or URL is not
+          ;; set aside as a mention.  The placeholder has characters a
+          ;; user id cannot hold, so a mention right before it stops there.
           (setq html (neoment-markdown--gsub
                       (concat "\\[\\(" any "\\)\\](\\(" any "\\))") html
                       (lambda (g)
                         (setq link-count (1+ link-count))
-                        (let ((placeholder (format "LINKPLACEHOLDER%dLINKPLACEHOLDER"
-                                                   link-count)))
+                        (let ((placeholder (format "{{LINK%d}}" link-count)))
                           (push (cons placeholder
                                       (format "<a href=\"%s\">%s</a>" (nth 2 g)
                                               (neoment-markdown--apply-patterns (nth 1 g))))
                                 links)
+                          placeholder))))
+          ;; MENTION-FUNCTION is called here, in the order of the text.
+          ;; Its result is put back last, so no later step rewrites it.
+          (setq html (neoment-markdown--gsub
+                      neoment-markdown-mention-regexp html
+                      (lambda (g)
+                        (setq count (1+ count))
+                        (let ((placeholder (format "{{MENTION%d}}" count)))
+                          (push (cons placeholder
+                                      (if mention-function
+                                          (funcall mention-function (nth 0 g))
+                                        (nth 0 g)))
+                                mentions)
                           placeholder))))
           (setq html (neoment-markdown--apply-patterns html))
           (dolist (link links)
@@ -213,7 +240,9 @@ In TEMPLATE, %N stands for group N."
                     (concat "\\(<li>" any "</li>\\)[[:space:]]*\\(<li>\\)") html "%1%2"))
         (setq html (neoment-markdown--replace "\\(<li>\\(?:.\\|\n\\)*</li>\\)" html
                                               "<ul>%1</ul>"))
-        (string-replace "\\n" "<br />" html)))))
+        (setq html (string-replace "\\n" "<br />" html))
+        (dolist (mention mentions html)
+          (setq html (string-replace (car mention) (cdr mention) html)))))))
 
 ;;;; HTML -> markdown
 

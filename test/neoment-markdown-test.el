@@ -53,7 +53,58 @@
     ("> a\n> b" "<blockquote>a<br />b</blockquote>")
     (">! secret" "<span data-mx-spoiler>secret</span>")
     ("a < b & c > d" "a &lt; b &amp; c &gt; d")
+    ("[x](https://matrix.to/#/@bob:s)" "<a href=\"https://matrix.to/#/@bob:s\">x</a>")
+    ("hi @foo_bar:s, *there*" "hi @foo_bar:s, <em>there</em>")
     ("" "")))
+
+(defun neoment-markdown-test-mention (text)
+  "Return the first match of `neoment-markdown-mention-regexp' in TEXT."
+  (and (string-match neoment-markdown-mention-regexp text)
+       (match-string 0 text)))
+
+(ert-deftest neoment-markdown-mention-regexp-extent ()
+  (dolist (punctuation '("," "." "!" "?" ")" ":" ";"))
+    (should (equal (neoment-markdown-test-mention (format "hi @bob:s%s there" punctuation))
+                   "@bob:s")))
+  (dolist (c '(("@bob:matrix.org." "@bob:matrix.org")
+               ("@first.last:matrix.org." "@first.last:matrix.org")
+               ("@a=b+c:s" "@a=b+c:s")
+               ("@bob:host:8448." "@bob:host:8448")
+               ("@bob:[::1]:8448)" "@bob:[::1]:8448")))
+    (should (equal (neoment-markdown-test-mention (car c)) (cadr c))))
+  ;; Newline is not whitespace in the standard syntax table.
+  (with-temp-buffer
+    (set-syntax-table (standard-syntax-table))
+    (should (equal (neoment-markdown-test-mention "@bob:s\nok") "@bob:s"))))
+
+(ert-deftest neoment-markdown-to-html-mention-function ()
+  (let ((wrap (lambda (user) (format "<b>%s</b>" user))))
+    (should (equal (neoment-markdown-to-html "hi @bob:s, x" wrap) "hi <b>@bob:s</b>, x"))
+    (should (equal (neoment-markdown-to-html "`@bob:s`" wrap) "<code>@bob:s</code>"))))
+
+(ert-deftest neoment-markdown-to-html-link-after-mention-prefix ()
+  ;; The link placeholder is not taken into a user id's server name.
+  (let ((wrap (lambda (user) (format "<b>%s</b>" user))))
+    (should (equal (neoment-markdown-to-html "cc @team:[notes](https://x.org)" wrap)
+                   "cc @team:<a href=\"https://x.org\">notes</a>"))
+    (should (equal (neoment-markdown-to-html "@bob:s[x](u)" wrap)
+                   "<b>@bob:s</b><a href=\"u\">x</a>"))))
+
+(ert-deftest neoment-markdown-to-html-mention-result-kept ()
+  ;; The MENTION-FUNCTION result is not rewritten by later steps.
+  (should (equal (neoment-markdown-to-html
+                  "hi @bob:s and `x`" (lambda (_) "C:\\new"))
+                 "hi C:\\new and <code>x</code>"))
+  (should (equal (neoment-markdown-to-html
+                  "`x` hi @bob:s" (lambda (_) "N{{INLINECODE1}}"))
+                 "<code>x</code> hi N{{INLINECODE1}}"))
+  (should (equal (neoment-markdown-to-html
+                  "- @bob:s" (lambda (_) "<li>a</li>"))
+                 "<ul><li><li>a</li></li></ul>"))
+  ;; It is still called in the order of the text.
+  (let ((seen nil))
+    (neoment-markdown-to-html "@a:s `@c:s` @b:s" (lambda (u) (push u seen) u))
+    (should (equal (nreverse seen) '("@a:s" "@b:s")))))
 
 (ert-deftest neoment-markdown-from-html-cases ()
   (neoment-markdown-test-cases neoment-markdown-from-html

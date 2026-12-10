@@ -76,12 +76,11 @@ malformed value saved before attachment info was validated, gives
   "Return (HTML . MENTIONS) for the markdown BODY sent to ROOM-ID.
 Mentions of users with a known display name in ROOM-ID become links."
   (let ((mentions nil))
-    (cons (neoment-markdown--gsub
-           neoment-markdown-mention-regexp (neoment-markdown-to-html body)
-           (lambda (g)
-             (let* ((user (nth 0 g))
-                    (name (and (neoment-has-display-name user room-id)
-                               (neoment-display-name user room-id))))
+    (cons (neoment-markdown-to-html
+           body
+           (lambda (user)
+             (let ((name (and (neoment-has-display-name user room-id)
+                              (neoment-display-name user room-id))))
                (if (or (null name) (equal name user))
                    user
                  (cl-pushnew user mentions :test #'equal)
@@ -532,16 +531,13 @@ the file name, not a caption, and the buffer starts empty."
 (defun neoment-compose--unnamed-mentions (message)
   "Return the mentions of MESSAGE that its body does not name.
 They are the user ids in its stored mentions, when those are a list,
-that `neoment-markdown-mention-regexp' does not match in its content."
+that `neoment-markdown-to-html' does not find as mentions in its
+content: ids inside code or markdown links do not count."
   (let ((mentions (neoment-message-mentions message)))
     (when (listp mentions)
-      (let ((named nil)
-            (body (or (neoment-message-content message) "")))
-        (save-match-data
-          (let ((start 0))
-            (while (string-match neoment-markdown-mention-regexp body start)
-              (push (match-string 0 body) named)
-              (setq start (match-end 0)))))
+      (let ((named nil))
+        (neoment-markdown-to-html (or (neoment-message-content message) "")
+                                  (lambda (user) (push user named) user))
         (seq-remove (lambda (user) (member user named)) mentions)))))
 
 (defun neoment-compose-send-and-close ()

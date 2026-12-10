@@ -510,6 +510,80 @@ MEMBERS is a list of (ID . NAME), where a nil NAME means no known name."
                      (concat "hi <a href=\"https://matrix.to/#/@alice:s\">"
                              "A&lt;/a&gt;&lt;img src=x&gt;&amp;</a>"))))))
 
+(defun neoment-compose-test-bob-link (name)
+  "Return the link to @bob:s with NAME."
+  (format "<a href=\"https://matrix.to/#/@bob:s\">%s</a>" name))
+
+(ert-deftest neoment-compose-mention-before-punctuation ()
+  ;; Punctuation after a mention is not part of the id (#120).
+  (neoment-compose-test
+    (dolist (punctuation '("," "." "!" "?" ")" ":" ";"))
+      (let ((c (neoment-compose-message-content
+                (format "hi @bob:s%s there" punctuation) :room-id "!r:s")))
+        (should (equal (alist-get 'formatted_body c)
+                       (format "hi %s%s there" (neoment-compose-test-bob-link "Bob")
+                               punctuation)))
+        (should (equal (alist-get 'm.mentions c) '((user_ids . ["@bob:s"]))))))))
+
+(ert-deftest neoment-compose-mention-server-dots-and-port ()
+  (neoment-compose-test
+    (neoment-test-set-member-name "!r:s" "@bob:matrix.org" "Bob")
+    (neoment-test-set-member-name "!r:s" "@carol:host:8448" "Carol")
+    (let ((c (neoment-compose-message-content
+              "ask @bob:matrix.org. or @carol:host:8448!" :room-id "!r:s")))
+      (should (equal (alist-get 'formatted_body c)
+                     (concat "ask <a href=\"https://matrix.to/#/@bob:matrix.org\">Bob</a>."
+                             " or <a href=\"https://matrix.to/#/@carol:host:8448\">Carol</a>!")))
+      (should (equal (alist-get 'm.mentions c)
+                     '((user_ids . ["@bob:matrix.org" "@carol:host:8448"])))))))
+
+(ert-deftest neoment-compose-mention-localpart-with-dots ()
+  (neoment-compose-test
+    (neoment-test-set-member-name "!r:s" "@first.last:s" "First")
+    (let ((c (neoment-compose-message-content "hi @first.last:s, there" :room-id "!r:s")))
+      (should (equal (alist-get 'formatted_body c)
+                     "hi <a href=\"https://matrix.to/#/@first.last:s\">First</a>, there"))
+      (should (equal (alist-get 'm.mentions c) '((user_ids . ["@first.last:s"])))))))
+
+(ert-deftest neoment-compose-mention-end-of-line ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content "hi @bob:s\nthere" :room-id "!r:s")))
+      (should (equal (alist-get 'formatted_body c)
+                     (format "hi %s<br />there" (neoment-compose-test-bob-link "Bob")))))))
+
+(ert-deftest neoment-compose-mention-not-in-code ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content "run `@bob:s`" :room-id "!r:s")))
+      (should (equal (alist-get 'formatted_body c) "run <code>@bob:s</code>"))
+      (should-not (alist-get 'm.mentions c)))))
+
+(ert-deftest neoment-compose-mention-not-in-link ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-message-content
+              "[profile](https://matrix.to/#/@bob:s)" :room-id "!r:s")))
+      (should (equal (alist-get 'formatted_body c)
+                     "<a href=\"https://matrix.to/#/@bob:s\">profile</a>"))
+      (should-not (alist-get 'm.mentions c)))))
+
+(ert-deftest neoment-compose-unnamed-mentions-before-punctuation ()
+  (should-not (neoment-compose--unnamed-mentions
+               (neoment-message--create :id "$m" :sender "@me:s"
+                                        :content "thanks @bob:s." :mentions '("@bob:s")))))
+
+(ert-deftest neoment-compose-unnamed-mentions-in-code-or-link ()
+  ;; An id only inside code or a link is not named, so the stored
+  ;; mention is kept.
+  (should (equal (neoment-compose--unnamed-mentions
+                  (neoment-message--create :id "$m" :sender "@me:s"
+                                           :content "see `@bob:s`" :mentions '("@bob:s")))
+                 '("@bob:s")))
+  (should (equal (neoment-compose--unnamed-mentions
+                  (neoment-message--create
+                   :id "$m" :sender "@me:s"
+                   :content "[x](https://matrix.to/#/@bob:s) @al:s"
+                   :mentions '("@bob:s" "@al:s")))
+                 '("@bob:s"))))
+
 (ert-deftest neoment-compose-payloads ()
   (neoment-compose-test
     ;; Known mention.

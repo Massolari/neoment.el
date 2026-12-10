@@ -121,8 +121,8 @@ In TEMPLATE, %N stands for group N."
       (,(concat "```\\(" any "\\)```") . "<code>%1</code>")
       (,(concat "```\\([[:alnum:]]+\\)\n\\(" any "\\)\n```")
        . "<pre><code class=\"language-%1\">%2</code></pre>")
-      ("\\`[[:space:]]*[-*][[:space:]]+\\([^\n]+\\)" . "<li>%1</li>")
-      ("\n[[:space:]]*[-*][[:space:]]+\\([^\n]+\\)" . "\n<li>%1</li>")
+      ("\\`[ \t]*[-*][ \t]+\\([^\n]+\\)" . "<li>%1</li>")
+      ("\n[ \t]*[-*][ \t]+\\([^\n]+\\)" . "\n<li>%1</li>")
       ("\\`[[:space:]]*#[[:space:]]+\\([^\n]+\\)" . "<h1>%1</h1>")
       ("\n[[:space:]]*#[[:space:]]+\\([^\n]+\\)" . "\n<h1>%1</h1>")
       ("\\`[[:space:]]*##[[:space:]]+\\([^\n]+\\)" . "<h2>%1</h2>")
@@ -233,13 +233,16 @@ order they appear.  Without it the id goes in as is."
           (setq html (neoment-markdown--apply-patterns html))
           (dolist (link links)
             (setq html (string-replace (car link) (cdr link) html))))
+        ;; Group each run of item lines into one list before newlines
+        ;; become <br />, so there is no break between items.  Code and
+        ;; mentions are still placeholders, so they cannot look like items.
+        (setq html (neoment-markdown--gsub
+                    "^\\(?:<li>.*</li>\n+\\)*<li>.*</li>$" html
+                    (lambda (g)
+                      (concat "<ul>" (string-replace "\n" "" (nth 0 g)) "</ul>"))))
         (setq html (string-replace "\n" "<br />" html))
         (dolist (block preserved)
           (setq html (string-replace (car block) (cdr block) html)))
-        (setq html (neoment-markdown--replace
-                    (concat "\\(<li>" any "</li>\\)[[:space:]]*\\(<li>\\)") html "%1%2"))
-        (setq html (neoment-markdown--replace "\\(<li>\\(?:.\\|\n\\)*</li>\\)" html
-                                              "<ul>%1</ul>"))
         (setq html (string-replace "\\n" "<br />" html))
         (dolist (mention mentions html)
           (setq html (string-replace (car mention) (cdr mention) html)))))))

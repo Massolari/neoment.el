@@ -31,9 +31,9 @@
     ("```lua\nprint('Hello, World!')\n```"
      "<pre><code class=\"language-lua\">print('Hello, World!')</code></pre>")
     ("- Item 1\n- Item 2\n- Item 3"
-     "<ul><li>Item 1</li><br /><li>Item 2</li><br /><li>Item 3</li></ul>")
+     "<ul><li>Item 1</li><li>Item 2</li><li>Item 3</li></ul>")
     ("* Item 1\n* Item 2\n* Item 3"
-     "<ul><li>Item 1</li><br /><li>Item 2</li><br /><li>Item 3</li></ul>")
+     "<ul><li>Item 1</li><li>Item 2</li><li>Item 3</li></ul>")
     ("[Matrix](https://matrix.org)" "<a href=\"https://matrix.org\">Matrix</a>")
     ("# Header 1\n## Header 2\n### Header 3"
      "<h1>Header 1</h1><br /><h2>Header 2</h2><br /><h3>Header 3</h3>")
@@ -56,6 +56,30 @@
     ("[x](https://matrix.to/#/@bob:s)" "<a href=\"https://matrix.to/#/@bob:s\">x</a>")
     ("hi @foo_bar:s, *there*" "hi @foo_bar:s, <em>there</em>")
     ("" "")))
+
+(ert-deftest neoment-markdown-to-html-lists ()
+  ;; Issue #173: no line breaks between items, one <ul> per run of items.
+  (neoment-markdown-test-cases neoment-markdown-to-html
+    ("- one\n- two" "<ul><li>one</li><li>two</li></ul>")
+    ("- a\n\n- b" "<ul><li>a</li><li>b</li></ul>")
+    ("- one\n  - nested\n- two" "<ul><li>one</li><li>nested</li><li>two</li></ul>")
+    ("intro\n- one\n- two\nafter" "intro<br /><ul><li>one</li><li>two</li></ul><br />after")
+    ("- a\n- b\n\ntext\n\n- c\n- d"
+     "<ul><li>a</li><li>b</li></ul><br /><br />text<br /><br /><ul><li>c</li><li>d</li></ul>")
+    ("1. one\n2. two" "1. one<br />2. two")
+    ("- one" "<ul><li>one</li></ul>")
+    ("- `a`\n- b" "<ul><li><code>a</code></li><li>b</li></ul>"))
+  (dolist (input '("- one\n- two" "- a\n\n- b" "- one\n  - nested\n- two"
+                   "intro\n- one\n- two\nafter" "- a\n- b\n\ntext\n\n- c\n- d"
+                   "* Item 1\n* Item 2\n* Item 3" "- `a`\n- b"))
+    (should-not (string-search "</li><br />" (neoment-markdown-to-html input))))
+  ;; The compose buffer is in `text-mode', where a newline is whitespace;
+  ;; an item line must not take the blank line before it.
+  (with-temp-buffer
+    (text-mode)
+    (should (equal (neoment-markdown-to-html "- a\n- b\n\ntext\n\n- c\n- d")
+                   (concat "<ul><li>a</li><li>b</li></ul><br /><br />text<br /><br />"
+                           "<ul><li>c</li><li>d</li></ul>")))))
 
 (defun neoment-markdown-test-mention (text)
   "Return the first match of `neoment-markdown-mention-regexp' in TEXT."

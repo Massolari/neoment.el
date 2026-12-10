@@ -284,13 +284,16 @@ comes from the `neoment-mention' style of the `neoment-user' category."
 (defun neoment-compose--mention-all-completions (string table pred point)
   "Return the completions of STRING in TABLE, matched anywhere.
 PRED and POINT are those of a completion style.  This is the
-`all-completions' function of the `neoment-mention' style, the one of
-the `substring' style."
+`all-completions' function of the `neoment-mention' style, used by the
+`neoment-user' and `neoment-emoji' categories, the one of the
+`substring' style."
   (completion-substring-all-completions string table pred point))
 
 (defun neoment-compose--mention-try-completion (string table pred point)
   "Complete STRING in TABLE without merging common substrings.
-PRED and POINT are those of a completion style.  STRING is matched
+PRED and POINT are those of a completion style.  This is the
+`try-completion' function of the `neoment-mention' style, used by the
+`neoment-user' and `neoment-emoji' categories.  STRING is matched
 anywhere in the candidates, as by `substring'.  No match returns nil.
 A sole match returns t when it is STRING, and otherwise itself.  With
 several matches that all start with STRING, ignoring case when
@@ -314,7 +317,8 @@ returns, their common prefix.  Otherwise STRING is kept as typed."
                neoment-compose--mention-all-completions
                "Match anywhere in the candidate and never merge substrings.
 A sole match is completed.  With several matches the text is kept, or
-extended to their common prefix when they all start with it."))
+extended to their common prefix when they all start with it.  Used for
+mentions and emoji names."))
 
 ;; Match the typed text in the user id and the display name by default.
 (add-to-list 'completion-category-defaults '(neoment-user (styles neoment-mention)))
@@ -388,23 +392,33 @@ emoji name and matches STRING as a prefix, like a plain list, so each
 completion style filters it in its own way and it narrows when a
 completion UI queries it again with a longer STRING.  Matching a word
 inside the name, as `joy' in `face_with_tears_of_joy', comes from the
-`substring' style of the `neoment-emoji' category."
+`neoment-mention' style of the `neoment-emoji' category."
   (if (eq action 'metadata)
       '(metadata (category . neoment-emoji))
     (complete-with-action action (nth 2 (neoment-compose--emoji-cache))
                           string pred)))
 
-;; Match the typed text anywhere in the name by default.
-(add-to-list 'completion-category-defaults '(neoment-emoji (styles substring)))
+;; Match the typed text anywhere in the name by default, without merging
+;; the common part of the names.  `setf' replaces an older entry.
+(setf (alist-get 'neoment-emoji completion-category-defaults)
+      '((styles neoment-mention)))
 
 (defun neoment-compose-emoji-capf ()
   "Complete the emoji name before point, as in `:joy'.
 The completed text is the name after the `:'.  Candidates are shown as
 `:name:' with the emoji, and choosing one replaces the `:' and the name
-with the emoji itself."
+with the emoji itself.
+
+When no emoji matches, other completion functions run.  When one does,
+this one is exclusive: `completion-at-point' skips a non-exclusive
+function whose table has no prefix match for the text, which is the
+case of a word inside the name, as `tears_of'."
   (when (looking-back neoment-compose--emoji-regexp (line-beginning-position))
-    (let ((start (match-beginning 1))
-          (end (save-excursion (skip-chars-forward "a-zA-Z0-9_+-") (point))))
+    (let* ((start (match-beginning 1))
+           (end (save-excursion (skip-chars-forward "a-zA-Z0-9_+-") (point)))
+           (matches (completion-all-completions
+                     (buffer-substring-no-properties start end)
+                     #'neoment-compose--emoji-table nil (- (point) start))))
       (list start end #'neoment-compose--emoji-table
             :affixation-function
             (lambda (names)
@@ -420,7 +434,7 @@ with the emoji itself."
                            (looking-back (concat ":" (regexp-quote name) ":?")
                                          (line-beginning-position)))
                   (replace-match emoji t t))))
-            :exclusive 'no))))
+            :exclusive (if (consp matches) t 'no)))))
 
 ;;;; Mode
 

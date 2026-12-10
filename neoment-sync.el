@@ -324,6 +324,8 @@ in one warning.  Return the ids of the rooms that changed."
 
 (defun neoment-sync--run ()
   "Send the next sync request, unless one is in flight."
+  (when (timerp neoment-sync--timer)
+    (cancel-timer neoment-sync--timer))
   (setq neoment-sync--timer nil)
   (when (and neoment-sync--running (not neoment-sync--in-flight)
              (neoment-logged-in-p))
@@ -348,8 +350,10 @@ in one warning.  Return the ids of the rooms that changed."
 (defun neoment-sync--error-delay (count)
   "Return the seconds to wait after COUNT consecutive sync errors.
 The delay doubles with each error, up to `neoment-sync--max-retry-delay'."
+  ;; The `min' against `neoment-sync--max-retry-delay' does the real
+  ;; capping; the exponent is only clamped to keep the numbers small.
   (min neoment-sync--max-retry-delay
-       (* neoment-sync--retry-delay (expt 2 (1- (min count 7))))))
+       (* neoment-sync--retry-delay (expt 2 (1- (min count 30))))))
 
 (defun neoment-sync--error (message)
   "Report the sync error MESSAGE and schedule a retry."

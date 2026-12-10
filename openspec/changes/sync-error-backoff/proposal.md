@@ -6,6 +6,7 @@ After a sync error the next sync always runs 1 s later (`neoment-sync--retry-del
 
 ## What Changes
 
+- Any sync error counts toward the backoff, including a failure to process a response the server sent (an error raised by `neoment-sync-process`). This limits error spam and load, and a response that fails to process every time is rare.
 - The delay before retrying after a sync error doubles with each consecutive error: 1 s, 2 s, 4 s, 8 s, 16 s, 32 s, then 60 s for every later error.
 - `neoment-sync--error-count` keeps counting past 3, so it can drive the delay. The message rule stays: `Error syncing: <error>\nRetrying...` for the first 3 consecutive errors, `Error syncing: <error>` after that.
 - A successful sync resets the backoff, so the next error waits 1 s again (the count is already reset there today).
@@ -28,6 +29,6 @@ None.
 
 ## Impact
 
-- `neoment-sync.el`: `neoment-sync--error` (delay and counting), a small helper that returns the delay for the current count, a maximum-delay constant, and `neoment-sync-start` (reset the count).
+- `neoment-sync.el`: `neoment-sync--error` (delay and counting), a small helper that returns the delay for the current count, a maximum-delay constant, and `neoment-sync-start` (reset the count), and `neoment-sync--run` (cancel a pending timer, so a start while a retry is pending does not leave it armed).
 - `test/neoment-sync-test.el`: `neoment-sync-retries` expects growing delays; new tests for the 60 s cap, the reset after a success and the reset in `neoment-sync-start`.
 - No API, storage or dependency changes.

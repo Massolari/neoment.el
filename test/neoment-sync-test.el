@@ -276,9 +276,26 @@ BEFORE is evaluated just before the throw."
       (neoment-sync-test-throwing-event "$quit" nil
         (catch 'neoment-sync-test-quit
           (neoment-sync--run)))
+      (should (null (neoment-client-sync-token neoment--client)))
       (setq quit nil)
       (neoment-sync--run)
+      (should (equal (neoment-sync-test-last-error)
+                     "[Neoment] Error syncing: Timeout\nRetrying..."))
       (should (equal neoment-sync-test--scheduled '(4 1 2 1))))))
+
+;; A start while a retry timer is pending cancels that timer, so it
+;; cannot fire an extra sync later.
+(ert-deftest neoment-sync-start-cancels-pending-timer ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (let* ((timer (run-at-time 1000 nil #'ignore))
+           (neoment-sync--timer timer))
+      (unwind-protect
+          (progn
+            (neoment-sync-start)
+            (should-not (memq timer timer-list))
+            (should-not neoment-sync--timer)
+            (should (= (length neoment-test--requests) 1)))
+        (cancel-timer timer)))))
 
 (ert-deftest neoment-sync-non-local-exit-after-stop-no-retry ()
   (neoment-sync-test
@@ -302,6 +319,22 @@ BEFORE is evaluated just before the throw."
                "[Neoment] Skipped 1 event(s) that failed to process: !r:s $bad: Boom $bad"))
       (should (neoment-test-message-p "Error syncing: Top\nRetrying..."))
       (should (equal (neoment-client-sync-token neoment--client) "s2")))))
+
+(ert-deftest neoment-sync-processing-error-counts-toward-backoff ()
+  (let ((debug-on-error nil)
+        (fail t))
+    (neoment-sync-test
+        (lambda (_) (if fail
+                        '(:error (:status nil :error "Timeout"))
+                      '(:ok ((next_batch . "s2")))))
+      (cl-letf (((symbol-function 'neoment-sync--process-presence)
+                 (lambda (_) (error "Top"))))
+        (neoment-sync-start)
+        (setq fail nil)
+        (neoment-sync--run))
+      (should (equal (neoment-sync-test-last-error)
+                     "[Neoment] Error syncing: Top\nRetrying..."))
+      (should (equal neoment-sync-test--scheduled '(2 1))))))
 
 (ert-deftest neoment-sync-non-string-next-batch-ignored ()
   (neoment-sync-test (lambda (_) 'pending)

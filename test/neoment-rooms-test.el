@@ -611,10 +611,10 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
 (ert-deftest neoment-rooms-refresh-state-invite ()
   (neoment-rooms-test
     (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "invroom")
-    (neoment-test-with-http (lambda (_) '(:ok nil))
-      (neoment-rooms-test-at "invroom"
-        (neoment-rooms-refresh-room-state))
-      (should-not neoment-test--requests))
+    (neoment-rooms-test-at "invroom"
+      (neoment-test-with-http (lambda (_) '(:ok nil))
+        (neoment-rooms-refresh-room-state)
+        (should-not neoment-test--requests)))
     (should (neoment-test-message-p "You cannot refresh the state of an invited room."))
     (should-not (neoment-has-room "!i:s"))))
 

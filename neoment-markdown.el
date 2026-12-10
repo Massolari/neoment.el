@@ -110,12 +110,37 @@ In TEMPLATE, %N stands for group N."
 
 ;;;; Markdown -> HTML
 
+(defun neoment-markdown--underscore-emphasis (text)
+  "Convert the `_text_' emphasis of TEXT to `<em>'.
+An `_' opens emphasis only at the start of TEXT or after a character
+that is not a letter or digit, and closes it only before the end of
+TEXT or a character that is neither a letter, a digit nor `_'.  The
+character after the closing `_' is not consumed, so it can precede the
+next opening `_'."
+  (let ((case-fold-search nil)
+        (regexp (concat "_\\([^_]" neoment-markdown--any
+                        "\\)_\\(?:[^[:alnum:]_]\\|\\'\\)"))
+        (start 0)
+        (parts nil))
+    (while (string-match regexp text start)
+      (let ((open (match-beginning 0))
+            (close (match-end 1)))
+        (if (and (> open 0)
+                 (string-match-p "[[:alnum:]]" (string (aref text (1- open)))))
+            (progn
+              (push (substring text start (1+ open)) parts)
+              (setq start (1+ open)))
+          (push (substring text start open) parts)
+          (push (concat "<em>" (match-string 1 text) "</em>") parts)
+          (setq start (1+ close)))))
+    (push (substring text start) parts)
+    (apply #'concat (nreverse parts))))
+
 (defconst neoment-markdown--patterns
   (let ((any neoment-markdown--any))
     `((,(concat "\\*\\*\\(" any "\\)\\*\\*") . "<strong>%1</strong>")
       (,(concat "__\\(" any "\\)__") . "<strong>%1</strong>")
-      (,(concat "\\([^_]\\)_\\([^_]" any "\\)_\\([^_]\\)") . "%1<em>%2</em>%3")
-      (,(concat "_\\([^_]" any "\\)_") . "<em>%1</em>")
+      neoment-markdown--underscore-emphasis
       ("\\*\\([^*\n]*?\\)\\*" . "<em>%1</em>")
       (,(concat "`\\(" any "\\)`") . "<code>%1</code>")
       (,(concat "```\\(" any "\\)```") . "<code>%1</code>")
@@ -129,12 +154,17 @@ In TEMPLATE, %N stands for group N."
       ("\n[[:space:]]*##[[:space:]]+\\([^\n]+\\)" . "\n<h2>%1</h2>")
       ("\\`[[:space:]]*###[[:space:]]+\\([^\n]+\\)" . "<h3>%1</h3>")
       ("\n[[:space:]]*###[[:space:]]+\\([^\n]+\\)" . "\n<h3>%1</h3>")))
-  "Inline and line patterns of the markdown -> HTML converter.")
+  "Inline and line patterns of the markdown -> HTML converter.
+Each entry is a (REGEXP . TEMPLATE) pair or a function on the text.")
 
 (defun neoment-markdown--apply-patterns (text)
-  "Apply `neoment-markdown--patterns' to TEXT."
+  "Apply `neoment-markdown--patterns' to TEXT.
+A pattern is either a (REGEXP . TEMPLATE) pair or a function called
+with the text and returning the converted text."
   (dolist (pattern neoment-markdown--patterns text)
-    (setq text (neoment-markdown--replace (car pattern) text (cdr pattern)))))
+    (setq text (if (functionp pattern)
+                   (funcall pattern text)
+                 (neoment-markdown--replace (car pattern) text (cdr pattern))))))
 
 (defun neoment-markdown--quotes-and-spoilers (text)
   "Convert the blockquote and spoiler lines of TEXT, escaping the rest."

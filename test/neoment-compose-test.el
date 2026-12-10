@@ -259,14 +259,20 @@ MEMBERS is a list of (ID . NAME), where a nil NAME means no known name."
   (neoment-compose-test-mentions neoment-compose-test-smiths
     (insert "hi @smith")
     (let ((completion-auto-help t))
-      (save-window-excursion
-        (switch-to-buffer (current-buffer))
-        (completion-at-point)
-        ;; The default UI lists both members, with `@' and their names.
-        (with-current-buffer "*Completions*"
-          (should (string-match-p "@jane:s Jane Smith" (buffer-string)))
-          (should (string-match-p "@john:s John Smith" (buffer-string)))
-          (should-not (string-match-p "bob" (buffer-string))))))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer (current-buffer))
+            (when (get-buffer "*Completions*")
+              (kill-buffer "*Completions*"))
+            (completion-at-point)
+            (should (get-buffer-window "*Completions*"))
+            ;; The default UI lists both members, with `@' and their names.
+            (with-current-buffer "*Completions*"
+              (should (string-match-p "@jane:s Jane Smith" (buffer-string)))
+              (should (string-match-p "@john:s John Smith" (buffer-string)))
+              (should-not (string-match-p "bob" (buffer-string)))))
+        (when (get-buffer "*Completions*")
+          (kill-buffer "*Completions*"))))
     (should (equal (buffer-string) "hi @smith"))
     (should (equal (neoment-compose-test-mention-all "smith")
                    '("jane:s Jane Smith" "john:s John Smith")))))
@@ -508,13 +514,20 @@ BODY runs once under each of the `completion-styles' lists of
   (neoment-compose-test-with-other-capf
     (insert "lol :tears_of")
     (let ((completion-auto-help t))
-      (save-window-excursion
-        (switch-to-buffer (current-buffer))
-        (completion-at-point)
-        (with-current-buffer "*Completions*"
-          (should (string-match-p "face_with_tears_of_joy" (buffer-string)))
-          (should (string-match-p "cat_with_tears_of_joy" (buffer-string)))
-          (should-not (string-match-p "tears_offline" (buffer-string))))))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer (current-buffer))
+            ;; Stale content from another style must not pass the test.
+            (when (get-buffer "*Completions*")
+              (kill-buffer "*Completions*"))
+            (completion-at-point)
+            (should (get-buffer-window "*Completions*"))
+            (with-current-buffer "*Completions*"
+              (should (string-match-p "face_with_tears_of_joy" (buffer-string)))
+              (should (string-match-p "cat_with_tears_of_joy" (buffer-string)))
+              (should-not (string-match-p "tears_offline" (buffer-string)))))
+        (when (get-buffer "*Completions*")
+          (kill-buffer "*Completions*"))))
     (should (equal (buffer-string) "lol :tears_of"))
     (erase-buffer)
     (insert "x :of_joy")

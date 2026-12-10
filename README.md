@@ -190,8 +190,9 @@ emoji. Candidates are the emoji whose name contains the typed text, shown as
 bare name and the emoji); choosing one replaces the typed `:joy` with the emoji itself (😂), not
 the shortcode. Names are the CLDR names used by `C-x 8 e`, the same as in the reaction picker
 (`a`). A single match is inserted (`hi :exhal` becomes 😮‍💨); with several, the typed text is kept
-(`lol :tears_of` stays and offers 😂 and 😹). When no emoji matches, other completion functions,
-such as spell checking, run instead. The completion function is `neoment-compose-emoji-capf`; its
+(or extended to the common prefix of the names when they all start with it, so `:smiling_face_w`
+becomes `:smiling_face_with_`); `lol :tears_of` stays and offers 😂 and 😹. When no emoji
+matches, other completion functions, such as spell checking, run instead. The completion function is `neoment-compose-emoji-capf`; its
 completion category is named neoment-emoji and uses the neoment-mention style by default, like
 mentions, which matches anywhere in the name but never inserts a common part of several names.
 `completion-category-overrides` can give it another completion style, as in

@@ -1,0 +1,7 @@
+# Tasks
+
+## 1. Restore point by item
+
+- [x] 1.1 In `neoment-space.el`, change `neoment-space--insert` as in design decisions 1–3. Before `erase-buffer`, save the `:room-id` and `:parent` of the `neoment-space-item` at `line-beginning-position`. After `insert`, go to the start of the first line whose item has `equal` `:room-id` and `:parent`. If there is none, keep the current line-number fallback, including the avatar adjustment. Update the docstring. Verify that `make` (byte-compile and lint) shows no new warnings.
+- [x] 1.2 In `test/neoment-space-info-test.el`, add ERT tests for the spec scenarios. Use `neoment-space-test-buffer` and change `neoment-space-test--rooms-response` in place between reloads. Cover these cases: point on `sala-x` stays on `!x:s` after a reload that adds a new child of `!sp:s` before `!geral:s`, and `d` then prompts for `sala-x`. Point on `sala-x` stays on `!x:s` after a reload that drops `!off:s`. Point on the root line stays on the root after a room is added. Verify that the new tests fail before 1.1 and pass after it.
+- [x] 1.3 Run the full suite (`make test`). Verify that the existing tests for point still pass unchanged: `neoment-space-reload-keeps-point-and-one-avatar`, `neoment-space-reload-point-on-title`, `neoment-space-reload-point-on-avatar-line`, `neoment-space-remove-point-on-next-item` and `neoment-space-remove-last-item-point-on-last-line`.

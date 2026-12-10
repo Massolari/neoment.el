@@ -102,7 +102,42 @@ instead of running."
                      "[Neoment] Error syncing: Timeout\nRetrying..."
                      "[Neoment] Error syncing: Timeout\nRetrying..."
                      "[Neoment] Error syncing: Timeout")))
-    (should (equal neoment-sync-test--scheduled '(1 1 1 1)))))
+    (should (equal neoment-sync-test--scheduled '(8 4 2 1)))))
+
+(defun neoment-sync-test-last-error ()
+  "Return the last sync error message shown."
+  (car (last (seq-filter (lambda (m) (string-prefix-p "[Neoment] Error" m))
+                         neoment-test--messages))))
+
+(ert-deftest neoment-sync-retry-delay-capped ()
+  (neoment-sync-test (lambda (_) '(:error (:status nil :error "Timeout")))
+    (neoment-sync-start)
+    (dotimes (_ 8) (neoment-sync--run))
+    (should (equal neoment-sync-test--scheduled
+                   '(60 60 60 32 16 8 4 2 1)))))
+
+(ert-deftest neoment-sync-success-resets-backoff ()
+  (let ((fail t))
+    (neoment-sync-test (lambda (_) (if fail
+                                       '(:error (:status nil :error "Timeout"))
+                                     '(:ok ((next_batch . "s2")))))
+      (neoment-sync-start)
+      (dotimes (_ 2) (neoment-sync--run))
+      (setq fail nil)
+      (neoment-sync--run)
+      (setq fail t)
+      (neoment-sync--run)
+      (should (equal neoment-sync-test--scheduled '(1 0 4 2 1)))
+      (should (string-suffix-p "Retrying..." (neoment-sync-test-last-error))))))
+
+(ert-deftest neoment-sync-start-resets-backoff ()
+  (neoment-sync-test (lambda (_) '(:error (:status nil :error "Timeout")))
+    (neoment-sync-start)
+    (dotimes (_ 4) (neoment-sync--run))
+    (should (equal (car neoment-sync-test--scheduled) 16))
+    (neoment-sync-start)
+    (should (equal (car neoment-sync-test--scheduled) 1))
+    (should (string-suffix-p "Retrying..." (neoment-sync-test-last-error)))))
 
 (defun neoment-sync-test-msg (id ts)
   "Return the JSON text of a message event ID with timestamp TS."
@@ -227,6 +262,23 @@ BEFORE is evaluated just before the throw."
     (should (null (neoment-client-sync-token neoment--client)))
     (should (equal neoment-sync-test--scheduled
                    (list neoment-sync--retry-delay)))))
+
+(ert-deftest neoment-sync-non-local-exit-keeps-error-count ()
+  (let ((quit nil))
+    (neoment-sync-test
+        (lambda (_) (if quit
+                        (list :ok (neoment-sync-test-timeline
+                                   "!r:s" (neoment-sync-test-msg "$quit" 20)))
+                      '(:error (:status nil :error "Timeout"))))
+      (neoment-sync-start)
+      (neoment-sync--run)
+      (setq quit t)
+      (neoment-sync-test-throwing-event "$quit" nil
+        (catch 'neoment-sync-test-quit
+          (neoment-sync--run)))
+      (setq quit nil)
+      (neoment-sync--run)
+      (should (equal neoment-sync-test--scheduled '(4 1 2 1))))))
 
 (ert-deftest neoment-sync-non-local-exit-after-stop-no-retry ()
   (neoment-sync-test

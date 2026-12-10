@@ -28,6 +28,9 @@
 ;; token advances to the response's `next_batch', so one bad response
 ;; never stops or stalls the loop.  A non-local exit out of processing,
 ;; such as quitting the debugger, keeps the token and schedules a retry.
+;; Sync errors are retried after a delay that doubles with each
+;; consecutive error (1 s, 2 s, 4 s, ...), capped at 60 s.  A
+;; successful sync or `neoment-sync-start' resets the delay to 1 s.
 
 ;;; Code:
 
@@ -337,16 +340,25 @@ in one warning.  Return the ids of the rooms that changed."
                          (neoment-sync--handle client generation result)))))))
 
 (defconst neoment-sync--retry-delay 1
-  "Seconds to wait before retrying after a sync error.")
+  "Seconds to wait before retrying after the first sync error.")
+
+(defconst neoment-sync--max-retry-delay 60
+  "Most seconds to wait before retrying after a sync error.")
+
+(defun neoment-sync--error-delay (count)
+  "Return the seconds to wait after COUNT consecutive sync errors.
+The delay doubles with each error, up to `neoment-sync--max-retry-delay'."
+  (min neoment-sync--max-retry-delay
+       (* neoment-sync--retry-delay (expt 2 (1- (min count 7))))))
 
 (defun neoment-sync--error (message)
   "Report the sync error MESSAGE and schedule a retry."
-  (if (< neoment-sync--error-count 3)
-      (progn
-        (cl-incf neoment-sync--error-count)
-        (neoment-notify--error (format "Error syncing: %s\nRetrying..." message)))
-    (neoment-notify--error (format "Error syncing: %s" message)))
-  (neoment-sync--schedule neoment-sync--retry-delay))
+  (cl-incf neoment-sync--error-count)
+  (neoment-notify--error
+   (if (<= neoment-sync--error-count 3)
+       (format "Error syncing: %s\nRetrying..." message)
+     (format "Error syncing: %s" message)))
+  (neoment-sync--schedule (neoment-sync--error-delay neoment-sync--error-count)))
 
 (defun neoment-sync--handle (client generation result)
   "Handle the sync RESULT of CLIENT for the loop GENERATION."
@@ -399,7 +411,8 @@ in one warning.  Return the ids of the rooms that changed."
 (defun neoment-sync-start ()
   "Start the sync loop."
   (interactive)
-  (setq neoment-sync--running t)
+  (setq neoment-sync--running t
+        neoment-sync--error-count 0)
   (neoment-notify--message "Synchronization started")
   (neoment-sync--run))
 

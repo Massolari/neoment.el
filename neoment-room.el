@@ -1501,6 +1501,10 @@ Otherwise show an error and return nil."
        ;; location into text.
        ((eq (plist-get (neoment-message-attachment message) :type) 'location)
         (neoment-notify--error "Location messages cannot be edited"))
+       ;; A replacement must have the type of the event it replaces, and
+       ;; compose only sends `m.room.message'.
+       ((neoment-message-is-sticker message)
+        (neoment-notify--error "Stickers cannot be edited"))
        ((neoment-room--ensure-can-post neoment--room-id)
         (require 'neoment-compose)
         (neoment-compose-open neoment--room-id

@@ -654,6 +654,41 @@ Return the sent content."
       (should-not opened))
     (should (neoment-test-message-p "Location messages cannot be edited"))))
 
+(defun neoment-actions-test-sticker (id sender)
+  "Handle the sticker ID from SENDER and render."
+  (neoment-events-handle
+   (neoment-get-room "!r:s")
+   (neoment-test-event "m.sticker" :id id :sender sender
+                       :ts (* 1000 1795424400)
+                       :content '((body . "cat") (url . "mxc://s/st")
+                                  (info . ((mimetype . "image/png"))))))
+  (neoment-actions-test-render))
+
+(ert-deftest neoment-actions-edit-own-sticker ()
+  (neoment-actions-test
+    (neoment-actions-test-sticker "$st" "@me:s")
+    (neoment-actions-test-goto-id "$st")
+    (setq neoment-test--requests nil)
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-compose-open)
+                 (lambda (&rest args) (push args opened))))
+        (neoment-room-edit))
+      (should-not opened))
+    (should-not neoment-test--requests)
+    (should (neoment-test-message-p "Stickers cannot be edited"))))
+
+(ert-deftest neoment-actions-edit-others-sticker ()
+  (neoment-actions-test
+    (neoment-actions-test-sticker "$st" "@bob:s")
+    (neoment-actions-test-goto-id "$st")
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-compose-open)
+                 (lambda (&rest args) (push args opened))))
+        (neoment-room-edit))
+      (should-not opened))
+    (should (neoment-test-message-p "You can only edit your own messages"))
+    (should-not (neoment-test-message-p "Stickers cannot be edited"))))
+
 (ert-deftest neoment-actions-edit-passes-attachment ()
   (neoment-actions-test
     (neoment-actions-test-own-event

@@ -165,5 +165,51 @@
     ("<mx-reply><blockquote><a href=\"x\">In reply to</a> <a href=\"y\">@a:s</a><br>quoted</blockquote></mx-reply>answer"
      "answer")))
 
+;; Mention pills
+
+(ert-deftest neoment-markdown-unlink-mentions-cases ()
+  (dolist (case '(("hi [Alice](https://matrix.to/#/@alice:s), x" "hi @alice:s, x")
+                  ("[A](https://matrix.to/#/%40alice%3As)" "@alice:s")
+                  ("[here](https://matrix.to/#/#room:s)" "[here](https://matrix.to/#/#room:s)")
+                  ("[e](https://matrix.to/#/!r:s/$e)" "[e](https://matrix.to/#/!r:s/$e)")
+                  ("[x](https://example.com/@alice:s)" "[x](https://example.com/@alice:s)")
+                  ("[A](https://matrix.to/#/@alice:s) and [B](https://matrix.to/#/@bob:s)"
+                   "@alice:s and @bob:s")
+                  ("no links" "no links")
+                  ;; A display name with brackets, as bridges set.
+                  ("hi [[Discord] Carol](https://matrix.to/#/@carol:s)!" "hi @carol:s!")
+                  ("[[a] b [c]](https://matrix.to/#/@c:s) [x]" "@c:s [x]")))
+    (should (equal (neoment-markdown-unlink-mentions (car case)) (cadr case)))))
+
+;; Editable markdown: the compose syntax of blockquotes, spoilers and
+;; custom emoticons, which reads back to the same HTML.
+
+(ert-deftest neoment-markdown-from-html-editable ()
+  (dolist (case '(("<blockquote>a\nb</blockquote>reply" "> a\n> b\nreply")
+                  ("<blockquote><p>q</p></blockquote>" "> q\n")
+                  ("<span data-mx-spoiler>secret</span>" ">!secret<!")
+                  ("<span data-mx-spoiler=\"why\">a <b>b</b>\nc &amp; d</span>"
+                   ">!a b c & d<!")
+                  ("x <span data-mx-spoiler><code>run</code></span>" "x >!run<!")
+                  ("<img data-mx-emoticon src=\"mxc://s/a\" title=\":party:\">" ":party:")
+                  ("<img data-mx-emoticon src=\"mxc://s/a\" alt=\":cat:\">!" ":cat:!")
+                  ("<img src=\"mxc://s/a\">" "<img src=\"mxc://s/a\">")
+                  ("<strong>b</strong>" "**b**")))
+    (should (equal (neoment-markdown-from-html (car case) t) (cadr case))))
+  ;; Display output is not editable.
+  (should (equal (neoment-markdown-from-html "<blockquote>q</blockquote>")
+                 "┃ q\n")))
+
+(ert-deftest neoment-markdown-editable-round-trip ()
+  (dolist (html '("<blockquote>quoted</blockquote>"
+                  "<span data-mx-spoiler>secret</span>"
+                  "see <span data-mx-spoiler>secret</span> now"))
+    ;; The compose buffer drops empty lines, as the edit prefill does.
+    (should (equal (neoment-markdown-to-html
+                    (string-join (split-string (neoment-markdown-from-html html t)
+                                               "\n" t)
+                                 "\n"))
+                   html))))
+
 (provide 'neoment-markdown-test)
 ;;; neoment-markdown-test.el ends here

@@ -730,6 +730,30 @@ Return the sent content."
       (should (equal (alist-get 'm.relates_to json)
                      '((rel_type . "m.replace") (event_id . "$i")))))))
 
+;; Issue #146: an edit of a formatted message keeps its formatting and
+;; its mentions when the prefill is sent unchanged.
+(ert-deftest neoment-actions-edit-formatted-message ()
+  (neoment-actions-test
+    (puthash "@alice:s" t (neoment-room-members (neoment-get-room "!r:s")))
+    (neoment-actions-test-own-event
+     "$b" '((msgtype . "m.text") (body . "see docs")
+            (format . "org.matrix.custom.html")
+            (formatted_body . "see <strong>docs</strong>")))
+    (neoment-actions-test-own-event
+     "$p" '((msgtype . "m.text") (body . "hi Alice, see this")
+            (format . "org.matrix.custom.html")
+            (formatted_body . "hi <a href=\"https://matrix.to/#/@alice:s\">Alice</a>, see <em>this</em>")))
+    (let ((prefill (car (neoment-actions-test-edit-prefill "$b"))))
+      (should (equal prefill "see **docs**"))
+      (let ((new (alist-get 'm.new_content (neoment-actions-test-edit-send "$b" prefill))))
+        (should (equal (alist-get 'formatted_body new) "see <strong>docs</strong>"))))
+    (let ((prefill (car (neoment-actions-test-edit-prefill "$p"))))
+      (should (equal prefill "hi @alice:s, see *this*"))
+      (let ((new (alist-get 'm.new_content (neoment-actions-test-edit-send "$p" prefill))))
+        (should (equal (alist-get 'formatted_body new)
+                       "hi <a href=\"https://matrix.to/#/@alice:s\">Alice</a>, see <em>this</em>"))
+        (should (equal (alist-get 'm.mentions new) '((user_ids . ["@alice:s"]))))))))
+
 (ert-deftest neoment-actions-edit-file-stays-file ()
   (neoment-actions-test
     (neoment-actions-test-own-event

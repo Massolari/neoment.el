@@ -94,6 +94,122 @@
                 (should (equal (buffer-string) "a.png")))
             (kill-buffer buffer)))))))
 
+;; Issue #146: an edit is prefilled with the markdown of the formatted
+;; content when the plain content does not reproduce it.
+(defun neoment-compose-test-edit-prefill (content formatted &optional attachment)
+  "Return the edit prefill of a message with CONTENT and FORMATTED.
+ATTACHMENT, when non-nil, is the message's and the edit's attachment."
+  (let* ((msg (neoment-message--create :id "$m" :sender "@me:s"
+                                       :content content
+                                       :formatted-content formatted
+                                       :attachment attachment))
+         (buffer (neoment-compose-open
+                  "!r:s" :relation (list :type 'replace :message msg)
+                  :attachment attachment)))
+    (unwind-protect (with-current-buffer buffer (buffer-string))
+      (kill-buffer buffer))))
+
+(ert-deftest neoment-compose-edit-prefill-formatted ()
+  (neoment-compose-test
+    (save-window-excursion
+      ;; Formatting the body does not carry.
+      (should (equal (neoment-compose-test-edit-prefill
+                      "see docs" "see <strong>docs</strong>")
+                     "see **docs**"))
+      ;; A body whose own HTML is the formatted content stays as typed.
+      (should (equal (neoment-compose-test-edit-prefill
+                      "my_var here"
+                      (car (neoment-compose--html-with-mentions "my_var here" "!r:s")))
+                     "my_var here"))
+      (should (equal (neoment-compose-test-edit-prefill
+                      "hi @alice:s"
+                      "hi <a href=\"https://matrix.to/#/@alice:s\">Alice</a>")
+                     "hi @alice:s"))
+      ;; No formatted content.
+      (should (equal (neoment-compose-test-edit-prefill "hello" nil) "hello"))
+      ;; A mention pill becomes the user id.
+      (should (equal (neoment-compose-test-edit-prefill
+                      "hi Alice, see this"
+                      "hi <a href=\"https://matrix.to/#/@alice:s\">Alice</a>, see <em>this</em>")
+                     "hi @alice:s, see *this*"))
+      ;; A pill with an old display name.
+      (should (equal (neoment-compose-test-edit-prefill
+                      "hi @alice:s"
+                      "hi <a href=\"https://matrix.to/#/@alice:s\">Ally</a>")
+                     "hi @alice:s"))
+      ;; Other matrix.to links stay links.
+      (should (equal (neoment-compose-test-edit-prefill
+                      "go here now"
+                      "go <a href=\"https://matrix.to/#/#room:s\">here</a> <b>now</b>")
+                     "go [here](https://matrix.to/#/#room:s) **now**"))
+      ;; The reply fallback is not prefilled.
+      (should (equal (neoment-compose-test-edit-prefill
+                      "> <@bob:s> hi\n\nhello"
+                      "<mx-reply><blockquote>hi</blockquote></mx-reply><b>hello</b>")
+                     "**hello**"))
+      ;; Attachments: a formatted caption, and no caption.
+      (let ((attachment '(:type image :url "mxc://s/a" :filename "a.png"
+                                :mimetype "image/png")))
+        (should (equal (neoment-compose-test-edit-prefill
+                        "nice view" "<em>nice</em> view" attachment)
+                       "*nice* view"))
+        (should (equal (neoment-compose-test-edit-prefill
+                        "a.png" "<em>a.png</em>" attachment)
+                       ""))))))
+
+(ert-deftest neoment-compose-edit-prefill-editable-markdown ()
+  (neoment-compose-test
+    (save-window-excursion
+      ;; A blockquote becomes `> ' lines, which send as a blockquote.
+      (let ((prefill (neoment-compose-test-edit-prefill
+                      "> quoted\n\nanswer"
+                      "<blockquote>quoted</blockquote><b>answer</b>")))
+        (should (equal prefill "> quoted\n**answer**"))
+        (should (equal (neoment-markdown-to-html prefill)
+                       "<blockquote>quoted</blockquote><br /><strong>answer</strong>")))
+      ;; A spoiler becomes the compose spoiler syntax.
+      (let ((prefill (neoment-compose-test-edit-prefill
+                      "see secret"
+                      "see <span data-mx-spoiler=\"plot\">secret</span>")))
+        (should (equal prefill "see >!secret<!"))
+        (should (equal (neoment-markdown-to-html prefill)
+                       "see <span data-mx-spoiler>secret</span>")))
+      ;; A custom emoticon becomes its shortcode.
+      (should (equal (neoment-compose-test-edit-prefill
+                      ":party: done"
+                      "<img data-mx-emoticon src=\"mxc://s/p\" alt=\":party:\" title=\":party:\"> <b>done</b>")
+                     ":party: **done**")))))
+
+;; A message sent by neoment still prefills its plain body after a
+;; mentioned user renames: pills are compared by user id only.
+(ert-deftest neoment-compose-edit-prefill-renamed-mention ()
+  (neoment-compose-test
+    (save-window-excursion
+      (let* ((content "> quoted\nhi @alice:s")
+             (formatted (car (neoment-compose--html-with-mentions content "!r:s"))))
+        (should (string-match-p ">Alice</a>" formatted))
+        (neoment-test-set-member-name "!r:s" "@alice:s" "Alicia")
+        (should (equal (neoment-compose-test-edit-prefill content formatted)
+                       content))
+        ;; A user whose name is no longer known: no pill is sent now.
+        (should (equal (neoment-compose-test-edit-prefill
+                        "hi @zed:s"
+                        "hi <a href=\"https://matrix.to/#/@zed:s\">Zed</a>")
+                       "hi @zed:s"))
+        ;; A pill whose user id differs is not the plain body.
+        (should (equal (neoment-compose-test-edit-prefill
+                        "hi @alice:s"
+                        "hi <a href=\"https://matrix.to/#/@bob:s\">Alice</a>")
+                       "hi @bob:s"))))))
+
+(ert-deftest neoment-compose-edit-prefill-bracketed-pill ()
+  (neoment-compose-test
+    (save-window-excursion
+      (should (equal (neoment-compose-test-edit-prefill
+                      "hi [Discord] Carol"
+                      "<b>hi</b> <a href=\"https://matrix.to/#/@carol:s\">[Discord] Carol</a>")
+                     "**hi** @carol:s")))))
+
 (ert-deftest neoment-compose-empty-send-does-nothing ()
   (neoment-compose-test
     (save-window-excursion
@@ -676,6 +792,23 @@ BODY runs once under each of the `completion-styles' lists of
                    :content "[x](https://matrix.to/#/@bob:s) @al:s"
                    :mentions '("@bob:s" "@al:s")))
                  '("@bob:s"))))
+
+(ert-deftest neoment-compose-unnamed-mentions-from-edit-text ()
+  ;; The plain body names no one, the edit text names the pill's user.
+  (neoment-compose-test
+    (should-not (neoment-compose--unnamed-mentions
+                 (neoment-message--create
+                  :id "$m" :sender "@me:s" :content "hi Bob"
+                  :formatted-content "hi <a href=\"https://matrix.to/#/@bob:s\">Bob</a>"
+                  :mentions '("@bob:s"))
+                 "!r:s"))
+    (should (equal (neoment-compose--unnamed-mentions
+                    (neoment-message--create
+                     :id "$m" :sender "@me:s" :content "hi @bob:s"
+                     :formatted-content "<b>hi</b>"
+                     :mentions '("@bob:s"))
+                    "!r:s")
+                   '("@bob:s")))))
 
 (ert-deftest neoment-compose-payloads ()
   (neoment-compose-test

@@ -15,4 +15,4 @@
 ## 3. Verification
 
 - [x] 3.1 Run `make deps && make test && make compile && make lint` locally and confirm all exit 0 (1016 tests, 0 unexpected), so CI failures can only come from version differences
-- [ ] 3.2 After the PR is opened, confirm on the PR's checks that the `test` and `compile` jobs ran on 29.1, 31.1 and snapshot and the `lint` job ran once, that 29.1 and 31.1 pass, and that a re-run restores `.deps` from the cache and skips `make deps`; if 29.1 or 31.1 fail for a genuine incompatibility, fix it if trivial or record it in a follow-up issue (design, Risks)
+- [x] 3.2 After the PR is opened, confirm on the PR's checks that the `test` and `compile` jobs ran on 29.1, 31.1 and snapshot and the `lint` job ran once, that 29.1 and 31.1 pass, and that a re-run restores `.deps` from the cache and skips `make deps`; if 29.1 or 31.1 fail for a genuine incompatibility, fix it if trivial or record it in a follow-up issue (design, Risks)

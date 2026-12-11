@@ -1,5 +1,7 @@
 # Neoment for Emacs
 
+[![CI](https://github.com/Massolari/neoment.el/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/Massolari/neoment.el/actions/workflows/test.yml)
+
 A Matrix client for Emacs, ported from [Neoment](https://github.com/Massolari/neoment) for
 Neovim. It has the same features, layouts and messages: a room list in a side window, room
 and thread timelines, a markdown compose buffer, reactions, threads, media, spaces, room
@@ -319,3 +321,7 @@ make test     # run the ERT suite
 make compile  # byte-compile with warnings as errors
 make lint     # checkdoc and package-lint
 ```
+
+CI runs `make test`, `make compile` and `make lint` on every push to `main` and on every pull
+request, on Emacs 29.1, 31.1 and snapshot (lint only on 31.1; snapshot failures do not fail the
+run).

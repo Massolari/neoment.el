@@ -29,6 +29,9 @@
 (require 'cl-lib)
 (require 'neoment-config)
 
+;; Defined only in Emacs builds with window-system support.
+(declare-function set-fontset-font "fontset.c")
+
 (defgroup neoment-faces nil
   "Faces used by Neoment."
   :group 'neoment
@@ -236,6 +239,7 @@ is nil, when the family is not installed, or when already applied."
   (let ((family neoment-icon-font-family))
     (when (and family
                (display-graphic-p)
+               (fboundp 'set-fontset-font)
                (not (equal family neoment-icon--font-applied))
                (find-font (font-spec :family family)))
       (dolist (char (neoment-faces--private-use-chars))

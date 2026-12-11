@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   test:
+    name: test (${{ matrix.emacs }})
     runs-on: ubuntu-latest
     continue-on-error: ${{ matrix.experimental }}
     strategy:
@@ -45,6 +46,7 @@ jobs:
         run: make test
 
   compile:
+    name: compile (${{ matrix.emacs }})
     runs-on: ubuntu-latest
     continue-on-error: ${{ matrix.experimental }}
     strategy:

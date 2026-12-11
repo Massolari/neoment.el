@@ -401,18 +401,13 @@ With CREATE-SOCKET, create a plain file at the requested socket path."
 
 (ert-deftest neoment-player-menu-suffixes ()
   (should (commandp 'neoment-player-menu))
-  (let (commands)
-    (cl-labels ((walk (x)
-                  (cond ((and (listp x) (plist-get (cdr-safe x) :command))
-                         (push (plist-get (cdr x) :command) commands))
-                        ((vectorp x) (mapc #'walk x))
-                        ((consp x) (mapc #'walk x)))))
-      (walk (get 'neoment-player-menu 'transient--layout)))
-    (dolist (command '(neoment-player-toggle-pause neoment-player-seek-backward
-                       neoment-player-seek-forward neoment-player-speed-up
-                       neoment-player-speed-down neoment-player-speed-reset
-                       neoment-player-stop))
-      (should (memq command commands)))))
+  ;; `transient-get-suffix' rather than walking `transient--layout', whose
+  ;; format differs between the transient bundled with Emacs 29 and later.
+  (dolist (command '(neoment-player-toggle-pause neoment-player-seek-backward
+                     neoment-player-seek-forward neoment-player-speed-up
+                     neoment-player-speed-down neoment-player-speed-reset
+                     neoment-player-stop))
+    (should (transient-get-suffix 'neoment-player-menu command))))
 
 (ert-deftest neoment-player-room-key ()
   (require 'neoment-room)

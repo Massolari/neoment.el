@@ -1218,6 +1218,9 @@ existing directory."
   "A 1x1 PNG.")
 
 (ert-deftest neoment-media-reaction-image-sizing ()
+  ;; `create-image' needs real PNG support, which Emacs builds without a
+  ;; window system lack.
+  (skip-unless (image-type-available-p 'png))
   (neoment-test-with-temp-dir
     (let ((png (expand-file-name "image-png" user-emacs-directory))
           (text (expand-file-name "image-text" user-emacs-directory)))

@@ -361,15 +361,19 @@ NAME that ends on a glyph boundary."
   (save-window-excursion
     (with-temp-buffer
       (set-window-buffer nil (current-buffer))
-      (should (= (string-width "❤️") 2))
       (neoment-room-test-pad-name-cases))))
 
 (defun neoment-room-test-pad-name-cases ()
-  "Check `neoment-room--pad-name' on names with wide and composed glyphs."
-  ;; Emoji + VS16: each displays 2 columns but counts 1 per character.
-  (let ((visible (neoment-room-test-check-pad-name
-                  (apply #'concat (make-list 20 "❤️")))))
-    (should (equal visible (apply #'concat (make-list 9 "❤️")))))
+  "Check `neoment-room--pad-name' on names with wide and composed glyphs.
+Emoji sequences compose to one 2-column glyph where Emacs can compose
+them; Emacs builds without a window system do not, and measure each
+character on its own, so expectations follow `string-width'."
+  ;; Emoji + VS16: two characters, one 2-column glyph when composed.
+  (let* ((heart-width (string-width "❤️"))
+         (visible (neoment-room-test-check-pad-name
+                   (apply #'concat (make-list 20 "❤️")))))
+    (should (memq heart-width '(1 2)))
+    (should (equal visible (apply #'concat (make-list (/ 19 heart-width) "❤️")))))
   ;; Fullwidth characters: nine fit (18 columns) after one space.
   (should (equal (neoment-room--pad-name (make-string 20 ?Ａ))
                  (concat " " (make-string 9 ?Ａ))))
@@ -379,7 +383,8 @@ NAME that ends on a glyph boundary."
                   (apply #'concat (make-list 12 "👨‍👩‍👧‍👦")))))
     (should (string-suffix-p "👨‍👩‍👧‍👦" visible)))
   ;; Emoji sequences followed by text (`string-glyph-split' hangs here).
-  (should (equal (neoment-room-test-check-pad-name "❤️ Alice Wonderland Smith")
+  (should (equal (string-trim-right
+                  (neoment-room-test-check-pad-name "❤️ Alice Wonderland Smith"))
                  "❤️ Alice Wonderland"))
   (dolist (name '("Alice 👍🏽 Wonderland Smith" "👨‍👩‍👧 Alice Wonderland Smith"
                   "🇧🇷 Alice Wonderland Smith"))

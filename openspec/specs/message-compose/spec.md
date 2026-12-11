@@ -170,7 +170,7 @@ A reply SHALL add `m.relates_to.m.in_reply_to.event_id = <effective id>`. A thre
 - **THEN** `m.new_content.m.mentions.user_ids` is `["@bob:s"]` and the top-level `m.mentions.user_ids` is `["@bob:s"]`
 
 ### Requirement: Edit event
-An edit SHALL send `{msgtype:"m.text", body:"* "+body, "m.new_content":<the text content>, "m.mentions":{user_ids:<new>}, "m.relates_to":{rel_type:"m.replace", event_id:<edit_data.id or id>}}`. `m.new_content` SHALL have no `m.relates_to`, even from a thread, and always the full `m.mentions` of the new text, `[]` when none. The top-level `m.mentions` SHALL always be present; `<new>` lists, in order, those users absent from the edited message's mentions (none unless a list).
+An edit SHALL send `{msgtype:<see Edit msgtype>, body:"* "+body, "m.new_content":<the text content>, "m.mentions":{user_ids:<new>}, "m.relates_to":{rel_type:"m.replace", event_id:<edit_data.id or id>}}`. `m.new_content` SHALL have no `m.relates_to`, even from a thread, and always the full `m.mentions` of the new text, `[]` when none. The top-level `m.mentions` SHALL always be present; `<new>` lists, in order, those users absent from the edited message's mentions (none unless a list).
 
 #### Scenario: Edit body
 - **WHEN** the user edits a message to `fixed`
@@ -401,3 +401,22 @@ When at least one emoji name contains the typed text, `completion-at-point` SHAL
 #### Scenario: No emoji matches
 - **WHEN** the user types `lol :zzqx` and a completion function registered after emoji completion can complete `zzqx`
 - **THEN** that completion function answers
+
+### Requirement: Edit msgtype
+An edit without an attachment SHALL use the edited message's msgtype when it is `m.emote` or `m.notice`, both as the `msgtype` of `m.new_content` and of the outer `"* "` fallback. Any other msgtype, or none recorded, SHALL give `m.text`. An edit with an attachment keeps the msgtype rules of "Edit with an attachment".
+
+#### Scenario: Edit of an emote
+- **WHEN** the user edits a message of msgtype `m.emote` to `waves`
+- **THEN** the outer content and `m.new_content` both have `msgtype` `m.emote`, the event body is `* waves` and `m.new_content.body` is `waves`
+
+#### Scenario: Edit of a notice
+- **WHEN** the user edits a message of msgtype `m.notice` to `build passed`
+- **THEN** the outer content and `m.new_content` both have `msgtype` `m.notice`
+
+#### Scenario: Edit of a message with another or no msgtype
+- **WHEN** the user edits a message whose msgtype is `m.text`, an unknown string such as `org.example.custom`, or not recorded
+- **THEN** the outer content and `m.new_content` both have `msgtype` `m.text`
+
+#### Scenario: Attachment msgtype wins
+- **WHEN** an edit carries an `image/png` attachment and the edited message's recorded msgtype is `m.notice`
+- **THEN** `m.new_content` has `msgtype` `m.image` and the outer content has `msgtype` `m.text`, as in "Edit with an attachment"

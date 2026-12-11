@@ -4231,6 +4231,54 @@ The room also saw the older message `$old' while it was tracked."
             (should (equal (neoment-room-read-receipt back) '(:event-id "$1" :ts 1 :is-local t)))
             (should (neoment-room-is-member-p "!r:s"))))))))
 
+(defun neoment-events-test-sorted-keys (alist)
+  "Return the keys of ALIST as sorted strings."
+  (sort (mapcar (lambda (pair) (symbol-name (car pair))) alist) #'string<))
+
+(ert-deftest neoment-storage-cache-saved-room-fields ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-test-with-http (lambda (_) 'pending)
+      (let ((room (neoment-get-room "!r:s")))
+        (neoment-room-set-tracked room t)
+        (neoment-events-handle room (neoment-events-test-text "hi" :id "$1" :ts 10))
+        (let* ((data (neoment-json-decode
+                      (neoment-json-encode (neoment-storage-cache-json))))
+               (saved (cdr (assq '!r:s (alist-get 'rooms data)))))
+          (should (equal (neoment-events-test-sorted-keys data)
+                         '("invited_rooms" "rooms" "sync_token")))
+          (should (equal (neoment-events-test-sorted-keys saved)
+                         (sort (list "id" "name" "explicit_name" "aliases" "tombstone"
+                                     "avatar_url" "topic" "messages" "last_activity"
+                                     "unread_activity" "is_direct" "is_favorite"
+                                     "is_lowpriority" "space_rooms" "members"
+                                     "unread_notifications" "unread_highlights"
+                                     "joined_member_count" "unread" "read_receipt"
+                                     "fully_read" "fully_read_ts" "summary"
+                                     "power_levels" "creators" "creators_known"
+                                     "room_type" "events" "pending_events" "typing"
+                                     "is_tracked")
+                               #'string<)))
+          (should (null (alist-get 'events saved)))
+          (should (null (alist-get 'pending_events saved)))
+          (should (null (alist-get 'typing saved)))
+          (should (eq (alist-get 'is_tracked saved) :false))
+          (should-not (assq 'prev_batch saved)))))))
+
+(ert-deftest neoment-storage-cache-saved-invited-room-fields ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (puthash "!i:s" (neoment-invited-room--create
+                     :id "!i:s" :name "invite" :alias "#i:s" :topic "t"
+                     :members '(("@a:s" . "A")) :avatar-url "mxc://s/a")
+             (neoment-client-invited-rooms neoment--client))
+    (let* ((data (neoment-json-decode
+                  (neoment-json-encode (neoment-storage-cache-json))))
+           (saved (cdr (assq '!i:s (alist-get 'invited_rooms data)))))
+      (should (equal (neoment-events-test-sorted-keys saved)
+                     (sort (list "id" "name" "alias" "topic" "members" "avatar_url")
+                           #'string<))))))
+
 (defun neoment-events-test-cache-round-trip ()
   "Save the cache to JSON and load it into a fresh client.  Return the data."
   (let ((data (neoment-json-decode (neoment-json-encode (neoment-storage-cache-json)))))

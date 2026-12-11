@@ -22,7 +22,7 @@ When sending, the converter SHALL:
 - turn `**`/`__` into `<strong>`, and `*`/`_` into `<em>`
 - turn `#`, `##`, `###` into `<h1..3>`
 - turn `- ` and `* ` into `<li>` grouped in `<ul>`
-- turn newlines into `<br />`
+- turn newlines outside code into `<br />`
 
 `@local:server` mentions MUST NOT be formatted.
 
@@ -107,3 +107,22 @@ When sending, a single `_` SHALL open emphasis only when it is at the start of t
 #### Scenario: Asterisk inside a word
 - **WHEN** the input is `my*var*name`
 - **THEN** the output is `my<em>var</em>name`
+
+### Requirement: Literal backslash-n kept when sending
+When sending, a backslash followed by `n` SHALL be kept as typed, in text, inline code and fenced code. It is text, not a line break: only real newline characters become `<br />`.
+
+#### Scenario: Literal backslash-n in text
+- **WHEN** the input is the text `C:\new`, whose `\` is a backslash character
+- **THEN** the output is `C:\new`
+
+#### Scenario: Literal backslash-n in inline code
+- **WHEN** the input is `` `printf("hi\n")` ``, whose `\` is a backslash character
+- **THEN** the output is `<code>printf("hi\n")</code>`, with the backslash and `n` kept
+
+#### Scenario: Literal backslash-n in a fenced block
+- **WHEN** the input is a ```` ```py ```` fenced block whose only line is `"\n".join(xs)`, whose `\` is a backslash character
+- **THEN** the output is `<pre><code class="language-py">"\n".join(xs)</code></pre>`, with the backslash and `n` kept
+
+#### Scenario: Real newline outside code
+- **WHEN** the input is `a`, a newline character and `b`
+- **THEN** the output is `a<br />b`

@@ -121,7 +121,7 @@ as `w', `h' and `mimetype'."
 (cl-defun neoment-compose-message-content (body &key room-id reply-to reply-sender
                                                 thread-root-id replace
                                                 replaced-mentions kept-mentions
-                                                attachment)
+                                                attachment msgtype)
   "Return the `m.room.message' content for the markdown BODY.
 ROOM-ID is the room the message is sent to, whose display names the
 mention links use.  REPLY-TO is the event id replied to and
@@ -147,8 +147,16 @@ With ATTACHMENT and a blank BODY (see `string-blank-p'), the body is
 the attachment's `:filename', or \"attachment\" when that is not a
 non-blank string, also in an edit's \"* \" fallback; the content then
 has no `format' or `formatted_body', and the filename is not scanned
-for mentions."
-  (let* ((blank-caption (and attachment (string-blank-p (or body ""))))
+for mentions.
+Without ATTACHMENT, a MSGTYPE of \"m.emote\" or \"m.notice\" replaces
+\"m.text\" in the content and, with REPLACE, in the outer \"* \"
+fallback, so an edit keeps the edited message's msgtype.  Any other
+MSGTYPE, and any MSGTYPE with ATTACHMENT, is ignored."
+  (let* ((text-msgtype (if (and (not attachment)
+                                (member msgtype '("m.emote" "m.notice")))
+                           msgtype
+                         "m.text"))
+         (blank-caption (and attachment (string-blank-p (or body ""))))
          (body (if blank-caption
                    (let ((name (plist-get attachment :filename)))
                      (if (and (stringp name) (not (string-blank-p name)))
@@ -161,7 +169,7 @@ for mentions."
          (content (if blank-caption
                       `((msgtype . "m.text")
                         (body . ,body))
-                    `((msgtype . "m.text")
+                    `((msgtype . ,text-msgtype)
                       (body . ,body)
                       (format . "org.matrix.custom.html")
                       (formatted_body . ,(car html))))))
@@ -199,7 +207,7 @@ for mentions."
         ;; servers skip the legacy push rules.
         (let ((new (seq-difference mentions (and (listp replaced-mentions)
                                                  replaced-mentions))))
-          (setq content `((msgtype . "m.text")
+          (setq content `((msgtype . ,text-msgtype)
                           (body . ,(concat "* " body))
                           (m.new_content . ,content)
                           (m.mentions . ((user_ids . ,(vconcat new))))
@@ -216,10 +224,11 @@ for mentions."
 
 (cl-defun neoment-compose-send (room-id body &key reply-to reply-sender
                                         thread-root-id replace replaced-mentions
-                                        kept-mentions attachment callback)
+                                        kept-mentions attachment msgtype
+                                        callback)
   "Send BODY to ROOM-ID, see `neoment-compose-message-content'.
 REPLY-TO, REPLY-SENDER, THREAD-ROOT-ID, REPLACE, REPLACED-MENTIONS,
-KEPT-MENTIONS and ATTACHMENT are passed to it unchanged.
+KEPT-MENTIONS, ATTACHMENT and MSGTYPE are passed to it unchanged.
 On success the room's fully read marker moves to the new event, so
 the user's own message never shows as new.  CALLBACK, if non-nil,
 receives the result and the sent content."
@@ -228,7 +237,8 @@ receives the result and the sent content."
                   :reply-to reply-to :reply-sender reply-sender
                   :thread-root-id thread-root-id :replace replace
                   :replaced-mentions replaced-mentions
-                  :kept-mentions kept-mentions :attachment attachment)))
+                  :kept-mentions kept-mentions :attachment attachment
+                  :msgtype msgtype)))
     (neoment-api-send-event
      room-id "m.room.message" content
      (lambda (result)
@@ -640,6 +650,8 @@ Nothing happens when the message is empty and there is no attachment."
                               message neoment--room-id))
          :thread-root-id neoment-compose--thread-root-id
          :attachment attachment
+         ;; An edit keeps the msgtype of an emote or a notice.
+         :msgtype (and editing (neoment-message-msgtype message))
          ;; Until the edit comes back through sync, the message keeps
          ;; its old mentions: record the new ones so that a quick
          ;; second edit does not ping the same users again.

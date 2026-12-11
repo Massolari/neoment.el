@@ -227,6 +227,7 @@ data, and EVENT's version as its `original', and keeps EVENT's timestamp."
               (neoment-message-formatted-content message)
               (neoment-message-formatted-content edited)
               (neoment-message-mentions message) (neoment-message-mentions edited)
+              (neoment-message-msgtype message) (neoment-message-msgtype edited)
               ;; Without a usable attachment, the edit keeps the old one.
               (neoment-message-attachment message)
               (or (neoment-message-attachment edited)
@@ -376,7 +377,9 @@ valid event id."
   (setf (neoment-message-content message) (alist-get 'body new-content)
         (neoment-message-formatted-content message)
         (neoment-events--formatted-body new-content)
-        (neoment-message-mentions message) (neoment-events--mentions new-content)))
+        (neoment-message-mentions message) (neoment-events--mentions new-content)
+        (neoment-message-msgtype message)
+        (neoment-events--string (alist-get 'msgtype new-content))))
 
 (defun neoment-events--reset-attachment (message)
   "Show the attachment of MESSAGE's version before its first edit.
@@ -680,6 +683,7 @@ Replies are not resolved here."
                                             neoment-events-attachment-types))))
                           (neoment-events--content-attachment content type)))
      :is-sticker (equal (alist-get 'type event) "m.sticker")
+     :msgtype (neoment-events--string (alist-get 'msgtype source))
      :thread-root-id (and (equal (alist-get 'rel_type relates) "m.thread")
                           (alist-get 'event_id relates))
      :thread-replies-count (and (neoment-events--get event 'unsigned 'm.relations
@@ -881,7 +885,8 @@ Return non-nil when an entry was removed."
           (list :content (neoment-message-content message)
                 :formatted-content (neoment-message-formatted-content message)
                 :attachment (neoment-message-attachment message)
-                :mentions (neoment-message-mentions message)))))
+                :mentions (neoment-message-mentions message)
+                :msgtype (neoment-message-msgtype message)))))
 
 (defun neoment-events--restore-original (message)
   "Show the version of MESSAGE kept in its `original' slot, unedited."
@@ -891,7 +896,8 @@ Return non-nil when an entry was removed."
           (neoment-message-formatted-content message)
           (plist-get original :formatted-content)
           (neoment-message-attachment message) (plist-get original :attachment)
-          (neoment-message-mentions message) (plist-get original :mentions))))
+          (neoment-message-mentions message) (plist-get original :mentions)
+          (neoment-message-msgtype message) (plist-get original :msgtype))))
 
 (defun neoment-events--apply-edit (message new-content original-id timestamp edit-id)
   "Show NEW-CONTENT, the edit EDIT-ID sent at TIMESTAMP, on MESSAGE.

@@ -31,9 +31,9 @@
     ("```lua\nprint('Hello, World!')\n```"
      "<pre><code class=\"language-lua\">print('Hello, World!')</code></pre>")
     ("- Item 1\n- Item 2\n- Item 3"
-     "<ul><li>Item 1</li><br /><li>Item 2</li><br /><li>Item 3</li></ul>")
+     "<ul><li>Item 1</li><li>Item 2</li><li>Item 3</li></ul>")
     ("* Item 1\n* Item 2\n* Item 3"
-     "<ul><li>Item 1</li><br /><li>Item 2</li><br /><li>Item 3</li></ul>")
+     "<ul><li>Item 1</li><li>Item 2</li><li>Item 3</li></ul>")
     ("[Matrix](https://matrix.org)" "<a href=\"https://matrix.org\">Matrix</a>")
     ("# Header 1\n## Header 2\n### Header 3"
      "<h1>Header 1</h1><br /><h2>Header 2</h2><br /><h3>Header 3</h3>")
@@ -68,6 +68,63 @@
     ("a__b_c_" "a__b_c_")
     ("my_var\n_name here" "my_var<br />_name here")
     ("" "")))
+
+(defun neoment-markdown-test-well-formed-p (html)
+  "Return non-nil if the tags of HTML nest and each <li> is in a <ul>."
+  (let ((stack nil) (start 0) (ok t))
+    (while (and ok (string-match "<\\(/?\\)\\([a-z0-9]+\\)[^>]*?\\(/?\\)>" html start))
+      (setq start (match-end 0))
+      (let ((closing (not (string-empty-p (match-string 1 html))))
+            (tag (match-string 2 html))
+            (empty (not (string-empty-p (match-string 3 html)))))
+        (cond
+         (empty)
+         (closing (if (equal (car stack) tag) (pop stack) (setq ok nil)))
+         (t (when (and (equal tag "li") (not (equal (car stack) "ul")))
+              (setq ok nil))
+            (push tag stack)))))
+    (and ok (null stack))))
+
+(ert-deftest neoment-markdown-to-html-list-in-link ()
+  ;; Items in a link's text are grouped in the link, never left bare.
+  (neoment-markdown-test-cases neoment-markdown-to-html
+    ("[x\n- y](u)" "<a href=\"u\">x<br /><ul><li>y</li></ul></a>")
+    ("- [a\n- b](u)\n- c"
+     "<ul><li><a href=\"u\">a<br /><ul><li>b</li></ul></a></li><li>c</li></ul>"))
+  (dolist (input '("[x\n- y](u)" "- [a\n- b](u)\n- c"))
+    (should (neoment-markdown-test-well-formed-p (neoment-markdown-to-html input)))))
+
+(ert-deftest neoment-markdown-to-html-lists ()
+  ;; Issue #173: no line breaks between items, one <ul> per run of items.
+  (neoment-markdown-test-cases neoment-markdown-to-html
+    ("- one\n- two" "<ul><li>one</li><li>two</li></ul>")
+    ("- a\n\n- b" "<ul><li>a</li><li>b</li></ul>")
+    ("- one\n  - nested\n- two" "<ul><li>one</li><li>nested</li><li>two</li></ul>")
+    ("intro\n- one\n- two\nafter" "intro<br /><ul><li>one</li><li>two</li></ul><br />after")
+    ("- a\n- b\n\ntext\n\n- c\n- d"
+     "<ul><li>a</li><li>b</li></ul><br /><br />text<br /><br /><ul><li>c</li><li>d</li></ul>")
+    ("1. one\n2. two" "1. one<br />2. two")
+    ("- one" "<ul><li>one</li></ul>")
+    ("- `a`\n- b" "<ul><li><code>a</code></li><li>b</li></ul>")
+    ("- a\n  \n- b" "<ul><li>a</li><li>b</li></ul>")
+    ("- a\n\t\n- b" "<ul><li>a</li><li>b</li></ul>")
+    ("- a\n- b\n" "<ul><li>a</li><li>b</li></ul><br />"))
+  (dolist (input '("- one\n- two" "- a\n\n- b" "- one\n  - nested\n- two"
+                   "intro\n- one\n- two\nafter" "- a\n- b\n\ntext\n\n- c\n- d"
+                   "* Item 1\n* Item 2\n* Item 3" "- `a`\n- b"))
+    (should-not (string-search "</li><br />" (neoment-markdown-to-html input))))
+  ;; The compose buffer is in `text-mode', where a newline is whitespace;
+  ;; an item line must not take the blank line before it.
+  (with-temp-buffer
+    (text-mode)
+    (should (equal (neoment-markdown-to-html "- a\n- b\n\ntext\n\n- c\n- d")
+                   (concat "<ul><li>a</li><li>b</li></ul><br /><br />text<br /><br />"
+                           "<ul><li>c</li><li>d</li></ul>")))
+    (should (equal (neoment-markdown-to-html "- a\n\n- b")
+                   "<ul><li>a</li><li>b</li></ul>"))
+    ;; Headings must not take the blank line before them either.
+    (should (equal (neoment-markdown-to-html "x\n\n# h")
+                   "x<br /><br /><h1>h</h1>"))))
 
 (ert-deftest neoment-markdown-to-html-underscore-linear ()
   "Many intraword underscores convert fast and unchanged (#172)."

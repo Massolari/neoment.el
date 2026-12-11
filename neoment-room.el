@@ -716,7 +716,7 @@ THREAD-ROOT-ID is the thread of the buffer, if any."
          (attachment (neoment-message-attachment message))
          (content-lines nil))
     ;; Reply quote
-    (let ((replied (neoment-message-replying-to message))
+    (let ((replied (neoment-room-replied-message room message))
           (bar (neoment-icon 'vertical_bar_thick)))
       (when replied
         (if (neoment-message-placeholder replied)
@@ -1766,11 +1766,15 @@ a non-empty string and BODY looks like a file name for the mimetype
   "Move point to the message ID (or original id ID).  Return non-nil if found."
   (let ((pos (text-property-any (point-min) (point-max) 'neoment-message id)))
     (unless pos
+      ;; The property holds the message's effective id, which
+      ;; `text-property-any' compares with `eq': find that string.
       (let ((room (neoment-get-room neoment--room-id)))
-        (maphash (lambda (key m)
-                   (when (and (not pos) (equal (neoment-message-id m) id))
-                     (setq pos (text-property-any (point-min) (point-max)
-                                                  'neoment-message key))))
+        (maphash (lambda (_key m)
+                   (let ((key (neoment-message-effective-id m)))
+                     (when (and (not pos)
+                                (or (equal key id) (equal (neoment-message-id m) id)))
+                       (setq pos (text-property-any (point-min) (point-max)
+                                                    'neoment-message key)))))
                  (neoment-room-messages room))))
     (when pos
       (push-mark)

@@ -1001,6 +1001,21 @@ BODY sees `room', `a', `c' and `messages' (the list of A and C)."
         (should (memq 'neoment-code (neoment-room-test-faces text "y`")))
         (should (memq 'neoment-italic (neoment-room-test-faces text "cap")))))))
 
+;; The quote shows the room's message while it is loaded, not the
+;; reply's cached copy.
+(ert-deftest neoment-room-render-reply-quote-from-loaded-message ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$orig" "@alice:s" "new" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$b" "@bob:s" "ok" (neoment-room-test-ts 9 1 0)
+                           :replying-to (neoment-message--create
+                                         :id "$orig" :sender "@alice:s" :content "old"))
+    (let ((lines (neoment-room-test-displayed "!r:s")))
+      (should (member "┃ new" lines))
+      (should-not (member "┃ old" lines)))
+    ;; Once the room no longer stores $orig, the cached copy is shown.
+    (remhash "$orig" (neoment-room-messages room))
+    (should (member "┃ old" (neoment-room-test-displayed "!r:s")))))
+
 ;;;; 5.2 Mode
 
 (defun neoment-room-test-buffer ()

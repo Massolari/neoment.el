@@ -219,7 +219,7 @@ the output instead of the id; it is called once per mention, in the
 order they appear.  Without it the id goes in as is."
   (if (or (null markdown) (string-empty-p markdown))
       ""
-    (let* ((html (neoment-markdown--quotes-and-spoilers markdown))
+    (let* ((html markdown)
            (preserved nil)
            (mentions nil)
            (count 0)
@@ -234,15 +234,23 @@ order they appear.  Without it the id goes in as is."
                     (lambda (g)
                       (preserve "CODEBLOCK"
                                 (format "<pre><code class=\"language-%s\">%s</code></pre>"
-                                        (nth 1 g) (nth 2 g))))))
+                                        (nth 1 g)
+                                        (neoment-markdown--escape (nth 2 g)))))))
         (setq html (neoment-markdown--gsub
                     (concat "```\\(" any "\\)```") html
                     (lambda (g)
-                      (preserve "CODEBLOCK" (format "<pre><code>%s</code></pre>" (nth 1 g))))))
+                      (preserve "CODEBLOCK"
+                                (format "<pre><code>%s</code></pre>"
+                                        (neoment-markdown--escape (nth 1 g)))))))
         (setq html (neoment-markdown--gsub
                     (concat "`\\(" any "\\)`") html
                     (lambda (g)
-                      (preserve "INLINECODE" (format "<code>%s</code>" (nth 1 g))))))
+                      (preserve "INLINECODE"
+                                (format "<code>%s</code>"
+                                        (neoment-markdown--escape (nth 1 g)))))))
+        ;; Code is set aside first, so quote and spoiler syntax inside
+        ;; it is sent as typed.
+        (setq html (neoment-markdown--quotes-and-spoilers html))
         (let ((links nil) (link-count 0))
           ;; Links go first, so a user id in a link's text or URL is not
           ;; set aside as a mention.  The placeholder has characters a

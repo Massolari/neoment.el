@@ -62,6 +62,16 @@
     ("```\n>! s\n```" "<pre><code>\n&gt;! s\n</code></pre>")
     ("> see `a<b`" "<blockquote>see <code>a&lt;b</code></blockquote>")
     (">!run `ls`<!" "<span data-mx-spoiler>run <code>ls</code></span>")
+    (">!a `x\ny` b<!" "<span data-mx-spoiler>a <code>x\ny</code> b</span>")
+    ;; A fence typed inside a quote is code inside the blockquote
+    ("> ```py\n> code\n> ```"
+     "<blockquote><pre><code class=\"language-py\">code</code></pre></blockquote>")
+    ("> ```\n> code\n> ```" "<blockquote><pre><code>\ncode\n</code></pre></blockquote>")
+    ("> hi\n> ```\n> a `b` >! c\n>   d\n> ```"
+     "<blockquote>hi<br /><pre><code>\na `b` &gt;! c\n  d\n</code></pre></blockquote>")
+    ;; Code contents are escaped exactly once
+    ("`a & b`" "<code>a &amp; b</code>")
+    ("```\na & b\n```" "<pre><code>\na &amp; b\n</code></pre>")
     ;; Underscore emphasis only at word boundaries (#172)
     ("my_var_name here" "my_var_name here")
     ("an _italic_ word, (_this_)." "an <em>italic</em> word, (<em>this</em>).")
@@ -296,7 +306,10 @@
 (ert-deftest neoment-markdown-editable-round-trip ()
   (dolist (html '("<blockquote>quoted</blockquote>"
                   "<span data-mx-spoiler>secret</span>"
-                  "see <span data-mx-spoiler>secret</span> now"))
+                  "see <span data-mx-spoiler>secret</span> now"
+                  ;; Quote and spoiler syntax inside code survives (#181)
+                  "<pre><code class=\"language-r\">&gt; x &lt;- 1</code></pre>"
+                  "<code>&gt;!x&lt;!</code>"))
     ;; The compose buffer drops empty lines, as the edit prefill does.
     (should (equal (neoment-markdown-to-html
                     (string-join (split-string (neoment-markdown-from-html html t)

@@ -23,6 +23,14 @@ Fenced blocks ```` ```lang ```` SHALL become `<pre><code class="language-lang">`
 - **WHEN** the input is ```` ```\n>! s\n``` ````
 - **THEN** the output is `<pre><code>\n&gt;! s\n</code></pre>`
 
+#### Scenario: Fenced block inside a quote
+- **WHEN** the input is ```` > ```py\n> code\n> ``` ````
+- **THEN** the output is `<blockquote><pre><code class="language-py">code</code></pre></blockquote>`
+
+#### Scenario: Fenced block without a language inside a quote
+- **WHEN** the input is ```` > ```\n> code\n> ``` ````
+- **THEN** the output is `<blockquote><pre><code>\ncode\n</code></pre></blockquote>`
+
 #### Scenario: Inline code inside a quote
 - **WHEN** the input is `` > see `a<b` ``
 - **THEN** the output is `<blockquote>see <code>a&lt;b</code></blockquote>`

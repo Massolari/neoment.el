@@ -259,6 +259,7 @@ version and remembered edits, so that redacting that edit can revert it."
         (neoment-message-timestamp target) (neoment-message-timestamp source)
         (neoment-message-mentions target) (neoment-message-mentions source)
         (neoment-message-attachment target) (neoment-message-attachment source)
+        (neoment-message-msgtype target) (neoment-message-msgtype source)
         (neoment-message-was-redacted target) (neoment-message-was-redacted source)
         (neoment-message-placeholder target) nil))
 
@@ -1066,8 +1067,9 @@ yet, so history never increments a server count."
           (neoment-message-formatted-content message) text
           (neoment-message-was-redacted message) t
           (neoment-message-attachment message) nil
-          ;; A message that arrives redacted has no mentions either.
+          ;; A message that arrives redacted has no mentions or msgtype either.
           (neoment-message-mentions message) nil
+          (neoment-message-msgtype message) nil
           ;; Drop any applied edit, so the message is not
           ;; shown as edited and keeps its original id.
           (neoment-message-edit-data message) nil

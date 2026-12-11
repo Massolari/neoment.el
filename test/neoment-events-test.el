@@ -2505,6 +2505,16 @@ $e2, an image edit with url mxc://s/b at ts 20, redacted at ts 30."
       (should (neoment-message-was-redacted m))
       (should-not (neoment-message-mentions m)))))
 
+(ert-deftest neoment-events-redaction-clears-msgtype ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-test-event "m.room.message" :id "$e" :ts 1
+                                                    :content '((msgtype . "m.emote")
+                                                               (body . "waves"))))
+    (should (neoment-events-test-redact room "$e" 2))
+    (let ((m (neoment-room-get-message room "$e")))
+      (should (neoment-message-was-redacted m))
+      (should-not (neoment-message-msgtype m)))))
+
 (ert-deftest neoment-events-redact-newest-edit-restores-previous-mentions ()
   (neoment-events-test
     (neoment-events-handle-multiple
@@ -5537,6 +5547,38 @@ Each element of EDITS is (ID BODY TS).  Return the room."
       (should (equal (neoment-message-content m) "v2"))
       (should (equal (neoment-events-test-edit-ids m) '("$e2" "$e1"))))))
 
+(defun neoment-events-test-typed-edit (id target msgtype body ts)
+  "Return an edit event ID of TARGET to BODY of MSGTYPE at TS."
+  (neoment-events-test-text (concat "* " body) :id id :ts ts
+                            :extra `((m.new_content . ((msgtype . ,msgtype) (body . ,body)))
+                                     (m.relates_to . ((rel_type . "m.replace")
+                                                      (event_id . ,target))))))
+
+(ert-deftest neoment-events-msgtype-revert-to-remaining-edit ()
+  (dolist (tracked '(t nil))
+    (neoment-events-test
+      ;; An untracked room reverts from its remembered edits.
+      (neoment-room-set-tracked room tracked)
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-typed "m.emote" "waves" :id "$e" :ts 1)
+                  (neoment-events-test-typed-edit "$x1" "$e" "m.emote" "nods" 10)
+                  (neoment-events-test-typed-edit "$x2" "$e" "m.text" "hi" 20)))
+      (should (equal (neoment-message-msgtype (neoment-room-get-message room "$e"))
+                     "m.text"))
+      (should (neoment-events-test-redact room "$x2" 21))
+      (let ((m (neoment-room-get-message room "$e")))
+        (should (equal (neoment-message-content m) "nods"))
+        (should (equal (neoment-message-msgtype m) "m.emote"))))))
+
+(ert-deftest neoment-events-msgtype-edit-not-a-string ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-typed "m.emote" "waves" :id "$e" :ts 1)
+                (neoment-events-test-typed-edit "$x" "$e" 5 "new" 2)))
+    (let ((m (neoment-room-get-message room "$e")))
+      (should (equal (neoment-message-content m) "new"))
+      (should-not (neoment-message-msgtype m)))))
+
 (ert-deftest neoment-events-foreign-edit-not-remembered ()
   (neoment-events-test
     (neoment-events-handle-multiple
@@ -5682,6 +5724,12 @@ Each element of EDITS is (ID BODY TS).  Return the room."
     (neoment-events--forget-edit quote "$e1")
     (should (equal (neoment-events-test-edit-ids quote) '("$e2")))
     (should (equal (neoment-events-test-edit-ids m) '("$e2" "$e1")))))
+
+(ert-deftest neoment-events-fill-message-copies-msgtype ()
+  (let ((m (neoment-message--create :id "$h" :content "waves" :msgtype "m.emote"))
+        (quote (neoment-message--create :id "$h" :placeholder t)))
+    (neoment-events--fill-message quote m)
+    (should (equal (neoment-message-msgtype quote) "m.emote"))))
 
 (ert-deftest neoment-events-reply-quote-unloaded-redact-newest-of-two ()
   (dolist (tracked '(t nil))

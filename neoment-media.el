@@ -78,7 +78,9 @@ well below the 255-byte limit of common filesystems.")
 
 (defun neoment-media--cap-stem (stem)
   "Return STEM cut by whole characters to `neoment-media--max-stem-bytes'."
-  (let ((end (length stem)))
+  ;; Each character takes at least one byte, so no more than the byte
+  ;; limit in characters can fit: start there to keep this linear.
+  (let ((end (min (length stem) neoment-media--max-stem-bytes)))
     (while (> (string-bytes (encode-coding-string (substring stem 0 end) 'utf-8))
               neoment-media--max-stem-bytes)
       (setq end (1- end)))

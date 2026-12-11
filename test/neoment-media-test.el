@@ -132,14 +132,21 @@ Downloads write \"data\" to the requested output file."
     (let ((name (neoment-media--file-name "mxc://s/l" (concat (make-string 300 ?a) ".png"))))
       (should (funcall fits name))
       (should (string-suffix-p ".png" name)))
-    (dolist (char '(?é ?漢))
-      (let* ((name (neoment-media--file-name
-                    "mxc://s/m" (concat (make-string 200 char) ".jpg")))
-             (bytes (encode-coding-string name 'utf-8)))
+    ;; Multibyte stems keep the most whole characters that fit in 150
+    ;; bytes: 75 two-byte or 50 three-byte characters.
+    (dolist (case '((?é . 75) (?漢 . 50)))
+      (let ((name (neoment-media--file-name
+                   "mxc://s/m" (concat (make-string 200 (car case)) ".jpg"))))
         (should (funcall fits name))
-        (should (string-suffix-p ".jpg" name))
-        (should (string-prefix-p (string char) name))
-        (should (equal (decode-coding-string bytes 'utf-8) name))))
+        (should (equal name (concat (make-string (cdr case) (car case)) "-"
+                                    (funcall hash "mxc://s/m") ".jpg")))))
+    ;; Very long names are capped quickly.
+    (let* ((start (float-time))
+           (name (neoment-media--file-name
+                  "mxc://s/h" (concat (make-string 60000 ?a) ".png"))))
+      (should (< (- (float-time) start) 1.0))
+      (should (equal name (concat (make-string 150 ?a) "-"
+                                  (funcall hash "mxc://s/h") ".png"))))
     ;; Unusual extensions stay in the stem.
     (let ((long-ext (concat "x." (make-string 20 ?b))))
       (should (equal (neoment-media--file-name "mxc://s/e" long-ext)

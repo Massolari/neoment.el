@@ -559,6 +559,80 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
       (should (neoment-test-message-p "Left room: invroom"))
       (should-not (neoment-has-invited-room "!i:s")))))
 
+(defconst neoment-rooms-test-marked-unread-url
+  "https://hs.example/_matrix/client/v3/user/%40me%3As/rooms/%21r%3As/account_data/m.marked_unread"
+  "The marked unread account data URL of @me:s in !r:s.")
+
+(ert-deftest neoment-api-set-room-account-data-request ()
+  (neoment-rooms-test
+    (let (results)
+      (neoment-test-with-http
+          (lambda (_) '(:error (:status 403 :errcode "M_FORBIDDEN")))
+        (neoment-api-set-room-account-data
+         "!r:s" "m.marked_unread" '((unread . t))
+         (lambda (result) (push result results)))
+        (let ((req (car neoment-test--requests)))
+          (should (eq (plist-get req :method) 'put))
+          (should (equal (plist-get req :url) neoment-rooms-test-marked-unread-url))
+          (should (equal (plist-get req :json) '((unread . t))))))
+      (should (equal results '((:error (:status 403 :errcode "M_FORBIDDEN"))))))))
+
+(ert-deftest neoment-rooms-mark-unread-fails ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!r:s" "dev" :ago 1)
+    (neoment-test-with-http
+        (lambda (_) '(:error (:status 403 :errcode "M_FORBIDDEN")))
+      (neoment-rooms-test-at "dev 1m"
+        (neoment-rooms-toggle-read)))
+    (should (neoment-test-message-p
+             "Failed to mark room 'dev' as unread: M_FORBIDDEN"))
+    (should-not (neoment-test-message-p "Room 'dev' marked as unread"))
+    (should-not (neoment-room-unread (neoment-get-room "!r:s")))
+    (should-not (neoment-room-unread-p (neoment-get-room "!r:s")))))
+
+(ert-deftest neoment-rooms-mark-read-clears-marked-unread ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!r:s" "dev" :ago 1)
+    (setf (neoment-room-unread (neoment-get-room "!r:s")) t)
+    (neoment-test-with-http (lambda (_) '(:ok nil))
+      (neoment-rooms-test-at "dev 1m"
+        (neoment-rooms-toggle-read))
+      (should (seq-find (lambda (r) (string-suffix-p "/read_markers" (plist-get r :url)))
+                        neoment-test--requests))
+      (let ((req (seq-find (lambda (r) (equal (plist-get r :url)
+                                              neoment-rooms-test-marked-unread-url))
+                           neoment-test--requests)))
+        (should req)
+        (should (eq (plist-get req :method) 'put))
+        (should (equal (plist-get req :json) '((unread . :false))))))
+    (should (neoment-test-message-p "Room 'dev' marked as read"))
+    (should-not (neoment-room-unread (neoment-get-room "!r:s")))))
+
+(ert-deftest neoment-rooms-mark-read-clear-flag-fails ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!r:s" "dev" :ago 1)
+    (setf (neoment-room-unread (neoment-get-room "!r:s")) t)
+    (neoment-test-with-http
+        (lambda (req)
+          (if (string-search "/account_data/" (plist-get req :url))
+              '(:error (:status 403 :errcode "M_FORBIDDEN"))
+            '(:ok nil)))
+      (neoment-rooms-test-at "dev 1m"
+        (neoment-rooms-toggle-read)))
+    (should (neoment-test-message-p
+             "Failed to mark room 'dev' as read: M_FORBIDDEN"))))
+
+(ert-deftest neoment-rooms-mark-read-counts-only ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!r:s" "dev" :ago 1 :notifications 1)
+    (neoment-test-with-http (lambda (_) '(:ok nil))
+      (neoment-rooms-test-at "dev 1m"
+        (neoment-rooms-toggle-read))
+      (should (seq-find (lambda (u) (string-suffix-p "/read_markers" u))
+                        (neoment-test-request-urls)))
+      (should-not (seq-find (lambda (u) (string-search "/account_data/" u))
+                            (neoment-test-request-urls))))))
+
 (ert-deftest neoment-rooms-direct-read-status ()
   (neoment-rooms-test
     (neoment-rooms-test-room "!r:s" "dev" :ago 1)
@@ -571,13 +645,20 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
         (neoment-rooms-test-goto "dev 1m")
         (neoment-rooms-toggle-read)
         (let ((req (car neoment-test--requests)))
-          (should (string-match-p "/send/m.marked_unread/neoment-el-" (plist-get req :url)))
+          (should (eq (plist-get req :method) 'put))
+          (should (equal (plist-get req :url) neoment-rooms-test-marked-unread-url))
           (should (equal (plist-get req :json) '((unread . t)))))
+        (should-not (seq-find (lambda (u) (string-search "/send/" u))
+                              (neoment-test-request-urls)))
         (should (neoment-test-message-p "Room 'dev' marked as unread"))
-        ;; Unread room -> private receipt.
+        ;; Unread room -> marked unread flag cleared and private receipt.
         (neoment-rooms-test-goto "dev 1m")
         (neoment-rooms-toggle-read)
-        (let ((req (cadr neoment-test--requests)))
+        (let ((req (nth 1 neoment-test--requests)))
+          (should (eq (plist-get req :method) 'put))
+          (should (equal (plist-get req :url) neoment-rooms-test-marked-unread-url))
+          (should (equal (plist-get req :json) '((unread . :false)))))
+        (let ((req (nth 2 neoment-test--requests)))
           (should (string-suffix-p "/read_markers" (plist-get req :url)))
           (should (equal (plist-get req :json) '((m.read.private . "$!r:s")))))
         (should (neoment-test-message-p "Room 'dev' marked as read"))))

@@ -1179,9 +1179,18 @@ still shown or not."
   (let ((room (neoment-has-room room-id)))
     (when room
       (when (eq (neoment-room-unread room) t)
+        ;; The flag is not restored on failure: this runs after every
+        ;; update of a visible buffer, so it would retry on each sync.
         (setf (neoment-room-unread room) nil)
-        (neoment-api-send-event room-id "m.marked_unread" '((unread . :false))
-                                (lambda (_) (neoment-rooms-schedule-refresh))))
+        (neoment-api-set-room-account-data
+         room-id "m.marked_unread" '((unread . :false))
+         (lambda (result)
+           (if (plist-get result :error)
+               (neoment-notify--error
+                (format "Failed to mark room '%s' as read: %s"
+                        (neoment-room-display-name room-id)
+                        (neoment-http-error-message (plist-get result :error))))
+             (neoment-rooms-schedule-refresh)))))
       (let ((event-id (plist-get (neoment-room-last-activity room) :event-id)))
         (when (and event-id (neoment-room-unread-p room))
           (neoment-api-set-read-markers

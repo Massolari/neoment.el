@@ -727,6 +727,17 @@ Show a message and return nil when there is none, unless SILENT."
               (if (not event-id)
                   (neoment-notify--message
                    "No activity found in this room to mark as read.")
+                ;; Clear the marked unread flag on the server too; the
+                ;; read markers below clear it locally.
+                (when (eq (neoment-room-unread room) t)
+                  (neoment-api-set-room-account-data
+                   room-id "m.marked_unread" '((unread . :false))
+                   (lambda (result)
+                     (when (plist-get result :error)
+                       (neoment-notify--error
+                        (format "Failed to mark room '%s' as read: %s" name
+                                (neoment-http-error-message
+                                 (plist-get result :error))))))))
                 (neoment-api-set-read-markers
                  room-id (list :read-private event-id)
                  (lambda (result)
@@ -741,7 +752,7 @@ Show a message and return nil when there is none, unless SILENT."
                      (neoment-rooms-refresh)
                      (neoment-notify--message
                       (format "Room '%s' marked as read" name))))))
-            (neoment-api-send-event
+            (neoment-api-set-room-account-data
              room-id "m.marked_unread" '((unread . t))
              (lambda (result)
                (if (plist-get result :error)

@@ -772,6 +772,44 @@ BEFORE is evaluated just before the throw."
     (should (equal (neoment-client-push-rules neoment--client) '((global (override)))))
     (should (equal (plist-get (neoment-get-presence "@bob:s") :presence) "unavailable"))))
 
+(defun neoment-sync-test-marked-unread (account-data &optional timeline)
+  "Process a sync of !r:s with the ACCOUNT-DATA and TIMELINE event lists.
+Each is a list of (TYPE . UNREAD) pairs.  Return whether !r:s is
+marked unread."
+  (let ((n 0))
+    (cl-flet ((events (pairs)
+                (mapcar (lambda (pair)
+                          (setq n (1+ n))
+                          `((type . ,(car pair))
+                            (event_id . ,(format "$mu%d" n))
+                            (sender . "@other:s")
+                            (origin_server_ts . ,(* 1000 n))
+                            (content . ((unread . ,(cdr pair))))))
+                        pairs)))
+      (neoment-sync-process
+       `((rooms . ((join . ((!r:s . ((account_data . ((events . ,(events account-data))))
+                                     (timeline . ((events . ,(events timeline))))))))))))))
+  (eq (neoment-room-unread (neoment-get-room "!r:s")) t))
+
+(ert-deftest neoment-sync-marked-unread-stable ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (should (neoment-sync-test-marked-unread '(("m.marked_unread" . t))))))
+
+(ert-deftest neoment-sync-marked-unread-unstable ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (should (neoment-sync-test-marked-unread '(("com.famedly.marked_unread" . t))))))
+
+(ert-deftest neoment-sync-marked-unread-stable-wins ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (should-not (neoment-sync-test-marked-unread
+                 '(("com.famedly.marked_unread" . t) ("m.marked_unread" . :false))))
+    (should-not (neoment-sync-test-marked-unread
+                 '(("m.marked_unread" . :false) ("com.famedly.marked_unread" . t))))))
+
+(ert-deftest neoment-sync-marked-unread-timeline-ignored ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (should-not (neoment-sync-test-marked-unread nil '(("m.marked_unread" . t))))))
+
 (ert-deftest neoment-sync-bad-global-account-data-skipped ()
   (let ((debug-on-error nil))
     (neoment-sync-test (lambda (_) 'pending)

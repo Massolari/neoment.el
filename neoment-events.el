@@ -802,6 +802,11 @@ page or the fetched room state.  Its events update the room but add no
 state message, and are not recorded as seen, so the same event still
 adds its message when it later arrives in a timeline.")
 
+(defvar neoment-events--account-data nil
+  "Non-nil while applying the events of a room's account data block.
+The marked unread flag is only read from there, so the same event
+types in a timeline or state block do not change it.")
+
 (defvar neoment-events--batch-ids nil
   "Hash set of ids of thread roots with a server count, or nil.
 It holds the messages stored in the current batch that carry a positive
@@ -1383,9 +1388,10 @@ when the room changed in a way that needs a re-render."
         ("m.fully_read"
          (neoment-room-set-fully-read room (alist-get 'event_id content))
          t)
-        ("m.marked_unread"
-         (setf (neoment-room-unread room) (eq (alist-get 'unread content) t))
-         t)
+        ((or "m.marked_unread" "com.famedly.marked_unread")
+         (when neoment-events--account-data
+           (setf (neoment-room-unread room) (eq (alist-get 'unread content) t))
+           t))
         ("m.tag"
          (let ((tags (alist-get 'tags content)))
            (setf (neoment-room-is-favorite room) (and (assq 'm.favourite tags) t)

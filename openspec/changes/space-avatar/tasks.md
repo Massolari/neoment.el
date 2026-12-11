@@ -25,4 +25,4 @@
 
 ## Workflow follow-up
 
-- Archive the change after review, which syncs the `spaces` delta into `openspec/specs/spaces/spec.md`.
+- The `spaces` delta is already synced into `openspec/specs/spaces/spec.md` (done when archiving `detect-avatar-image-type` and `hash-media-cache-names`, which modify `Space avatar actions`). Archive this change with `openspec archive space-avatar --skip-specs` so the older `Space avatar actions` text does not overwrite the newer one.

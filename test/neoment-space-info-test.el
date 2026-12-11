@@ -301,7 +301,8 @@ stubbed `neoment-media-image-file' passes to its callback.  In BODY,
                                        (expand-file-name "image-av" (neoment-storage-media-dir))
                                        'webp))))))
         (neoment-space-open-avatar))
-      (should (equal (file-name-nondirectory (car opened)) "Neovim_Brasil.webp"))
+      (should (string-match-p "\\`Neovim_Brasil-[0-9a-f]\\{32\\}\\.webp\\'"
+                              (file-name-nondirectory (car opened))))
       (should (equal (plist-get (cadr opened) :filename) "Neovim_Brasil.webp"))
       (should (equal (plist-get (cadr opened) :mimetype) "image/webp"))
       (should (eq (plist-get (cadr opened) :origin) 'avatar))
@@ -1122,7 +1123,8 @@ The room is the first child of PARENT, or the last when APPEND."
                                                                  (neoment-storage-media-dir))
                                                'jpeg))))))
                 (neoment-room-info-open-avatar))
-              (should (equal (file-name-nondirectory (car opened)) "Dev_Room.jpg"))
+              (should (string-match-p "\\`Dev_Room-[0-9a-f]\\{32\\}\\.jpg\\'"
+                                              (file-name-nondirectory (car opened))))
               (should (equal (plist-get (cadr opened) :filename) "Dev_Room.jpg"))
               (should (equal (plist-get (cadr opened) :mimetype) "image/jpeg"))
               (should (eq (plist-get (cadr opened) :origin) 'avatar)))

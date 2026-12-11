@@ -68,15 +68,49 @@ next request for one of these files downloads it again."
   "Return NAME with characters unsafe in file names replaced."
   (replace-regexp-in-string "[^[:alnum:]._$-]" "_" name))
 
+(defconst neoment-media--hash-length 32
+  "Number of hex characters of the mxc:// URL hash in media file names.")
+
+(defconst neoment-media--max-stem-bytes 150
+  "Most UTF-8 bytes of the readable part of a media file name.
+With the hash, an extension and the \".part\" suffix, a name stays
+well below the 255-byte limit of common filesystems.")
+
+(defun neoment-media--cap-stem (stem)
+  "Return STEM cut by whole characters to `neoment-media--max-stem-bytes'."
+  (let ((end (length stem)))
+    (while (> (string-bytes (encode-coding-string (substring stem 0 end) 'utf-8))
+              neoment-media--max-stem-bytes)
+      (setq end (1- end)))
+    (substring stem 0 end)))
+
+(defun neoment-media--file-name (mxc name)
+  "Return the media file name for MXC requested as NAME.
+The result is \"<stem>-<hash><ext>\": NAME is sanitised, its extension
+is kept at the end when it is 1 to 15 ASCII letters or digits, the stem
+is length-capped (\"media\" when empty) and the hash comes from MXC."
+  (let* ((clean (neoment-media-sanitize (or name "")))
+         (ext (file-name-extension clean t))
+         (ext (if (and ext (string-match-p "\\`\\.[A-Za-z0-9]\\{1,15\\}\\'" ext))
+                  ext
+                ""))
+         (stem (neoment-media--cap-stem
+                (substring clean 0 (- (length clean) (length ext)))))
+         (stem (if (string-empty-p stem) "media" stem)))
+    (concat stem "-"
+            (substring (secure-hash 'sha256 mxc) 0 neoment-media--hash-length)
+            ext)))
+
 (defun neoment-media-download (mxc name callback)
-  "Download the media MXC to NAME in the media directory.
-CALLBACK receives (:ok PATH) or (:error ERR).  Only mxc:// URLs are
-fetched, with the token in a header.  A file already present is
+  "Download the media MXC, requested as NAME, to the media directory.
+The file is named by `neoment-media--file-name', so it belongs to MXC
+only.  CALLBACK receives (:ok PATH) or (:error ERR).  Only mxc:// URLs
+are fetched, with the token in a header.  A file already present is
 reused and concurrent downloads of the same file are merged."
   (let ((url (and (neoment-events-mxc-p mxc) (neoment-events-mxc-to-url mxc))))
     (if (not url)
         (funcall callback (list :error (list :error "Not homeserver media")))
-      (let ((path (expand-file-name (neoment-media-sanitize name)
+      (let ((path (expand-file-name (neoment-media--file-name mxc name)
                                     (neoment-storage-media-dir))))
         (cond
          ((file-exists-p path) (funcall callback (list :ok path)))
@@ -104,8 +138,7 @@ reused and concurrent downloads of the same file are merged."
 
 (defun neoment-media-image-file (mxc callback)
   "Download the image MXC to a file named after it and call CALLBACK."
-  (neoment-media-download
-   mxc (concat "image-" (substring (secure-hash 'sha256 mxc) 0 32)) callback))
+  (neoment-media-download mxc "image" callback))
 
 ;;;; Inline images
 
@@ -553,17 +586,20 @@ type and the extension always agree."
 
 (defun neoment-media--open-image-file (cache mxc name origin)
   "Open the downloaded image CACHE of MXC as NAME, with ORIGIN.
-CACHE is copied to NAME plus the extension of its detected type in the
-media directory, and the copy is passed to the attachment handler.
-An empty NAME is replaced by \"image\"."
-  (let* ((base (and name (neoment-media-sanitize name)))
+CACHE is copied in the media directory to the name that
+`neoment-media--file-name' gives for MXC and NAME plus the extension of
+its detected type, and the copy is passed to the attachment handler
+with the readable :filename NAME plus that extension.  An empty NAME
+is replaced by \"image\"."
+  (let* ((base (and name (neoment-media--cap-stem (neoment-media-sanitize name))))
          (base (if (or (null base) (string-empty-p base)) "image" base))
          mimetype filename target)
     (condition-case err
         (let ((detected (neoment-media--image-type-and-extension cache)))
           (setq mimetype (car detected)
                 filename (concat base (cdr detected))
-                target (expand-file-name filename (neoment-storage-media-dir)))
+                target (expand-file-name (neoment-media--file-name mxc filename)
+                                         (neoment-storage-media-dir)))
           (copy-file cache target t))
       (error
        (neoment-notify--error
@@ -614,10 +650,10 @@ directory part is dropped, so the result is a bare file name."
                     ""))))))
 
 (defun neoment-media--attachment-file-name (message)
-  "Return the media file name of MESSAGE's attachment."
-  (concat (neoment-message-effective-id message)
-          (neoment-media-attachment-file-name (neoment-message-attachment message)
-                                              (neoment-message-content message))))
+  "Return the name MESSAGE's attachment is downloaded as.
+The media file name adds a hash of the attachment's mxc:// URL."
+  (neoment-media-attachment-file-name (neoment-message-attachment message)
+                                      (neoment-message-content message)))
 
 (defun neoment-room-open-attachment ()
   "Open the link, attachment, emoticon or reaction under the cursor.

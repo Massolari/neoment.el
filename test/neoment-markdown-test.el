@@ -55,6 +55,18 @@
     ("a < b & c > d" "a &lt; b &amp; c &gt; d")
     ("[x](https://matrix.to/#/@bob:s)" "<a href=\"https://matrix.to/#/@bob:s\">x</a>")
     ("hi @foo_bar:s, *there*" "hi @foo_bar:s, <em>there</em>")
+    ;; Underscore emphasis only at word boundaries (#172)
+    ("my_var_name here" "my_var_name here")
+    ("an _italic_ word, (_this_)." "an <em>italic</em> word, (<em>this</em>).")
+    ("_my_var_" "<em>my_var</em>")
+    ("_a_ _b_" "<em>a</em> <em>b</em>")
+    ("my*var*name" "my<em>var</em>name")
+    ("[a_b_c](u)" "<a href=\"u\">a_b_c</a>")
+    ("`x` _y_ @a_b:s" "<code>x</code> <em>y</em> @a_b:s")
+    ("café_x_ y" "café_x_ y")
+    ("1_000_000" "1_000_000")
+    ("a__b_c_" "a__b_c_")
+    ("my_var\n_name here" "my_var<br />_name here")
     ("" "")))
 
 (defun neoment-markdown-test-well-formed-p (html)
@@ -113,6 +125,14 @@
     ;; Headings must not take the blank line before them either.
     (should (equal (neoment-markdown-to-html "x\n\n# h")
                    "x<br /><br /><h1>h</h1>"))))
+
+(ert-deftest neoment-markdown-to-html-underscore-linear ()
+  "Many intraword underscores convert fast and unchanged (#172)."
+  (let* ((text (apply #'concat (make-list 4000 "my_var_x ")))
+         (start (float-time))
+         (html (neoment-markdown-to-html text)))
+    (should (< (- (float-time) start) 1.0))
+    (should (equal html text))))
 
 (defun neoment-markdown-test-mention (text)
   "Return the first match of `neoment-markdown-mention-regexp' in TEXT."
@@ -221,6 +241,52 @@
     ("<p data-mx-forwarded-notice>Forwarded message</p>hello" "_↪️ Forwarded:_\n\nhello")
     ("<mx-reply><blockquote><a href=\"x\">In reply to</a> <a href=\"y\">@a:s</a><br>quoted</blockquote></mx-reply>answer"
      "answer")))
+
+;; Mention pills
+
+(ert-deftest neoment-markdown-unlink-mentions-cases ()
+  (dolist (case '(("hi [Alice](https://matrix.to/#/@alice:s), x" "hi @alice:s, x")
+                  ("[A](https://matrix.to/#/%40alice%3As)" "@alice:s")
+                  ("[here](https://matrix.to/#/#room:s)" "[here](https://matrix.to/#/#room:s)")
+                  ("[e](https://matrix.to/#/!r:s/$e)" "[e](https://matrix.to/#/!r:s/$e)")
+                  ("[x](https://example.com/@alice:s)" "[x](https://example.com/@alice:s)")
+                  ("[A](https://matrix.to/#/@alice:s) and [B](https://matrix.to/#/@bob:s)"
+                   "@alice:s and @bob:s")
+                  ("no links" "no links")
+                  ;; A display name with brackets, as bridges set.
+                  ("hi [[Discord] Carol](https://matrix.to/#/@carol:s)!" "hi @carol:s!")
+                  ("[[a] b [c]](https://matrix.to/#/@c:s) [x]" "@c:s [x]")))
+    (should (equal (neoment-markdown-unlink-mentions (car case)) (cadr case)))))
+
+;; Editable markdown: the compose syntax of blockquotes, spoilers and
+;; custom emoticons, which reads back to the same HTML.
+
+(ert-deftest neoment-markdown-from-html-editable ()
+  (dolist (case '(("<blockquote>a\nb</blockquote>reply" "> a\n> b\nreply")
+                  ("<blockquote><p>q</p></blockquote>" "> q\n")
+                  ("<span data-mx-spoiler>secret</span>" ">!secret<!")
+                  ("<span data-mx-spoiler=\"why\">a <b>b</b>\nc &amp; d</span>"
+                   ">!a b c & d<!")
+                  ("x <span data-mx-spoiler><code>run</code></span>" "x >!run<!")
+                  ("<img data-mx-emoticon src=\"mxc://s/a\" title=\":party:\">" ":party:")
+                  ("<img data-mx-emoticon src=\"mxc://s/a\" alt=\":cat:\">!" ":cat:!")
+                  ("<img src=\"mxc://s/a\">" "<img src=\"mxc://s/a\">")
+                  ("<strong>b</strong>" "**b**")))
+    (should (equal (neoment-markdown-from-html (car case) t) (cadr case))))
+  ;; Display output is not editable.
+  (should (equal (neoment-markdown-from-html "<blockquote>q</blockquote>")
+                 "┃ q\n")))
+
+(ert-deftest neoment-markdown-editable-round-trip ()
+  (dolist (html '("<blockquote>quoted</blockquote>"
+                  "<span data-mx-spoiler>secret</span>"
+                  "see <span data-mx-spoiler>secret</span> now"))
+    ;; The compose buffer drops empty lines, as the edit prefill does.
+    (should (equal (neoment-markdown-to-html
+                    (string-join (split-string (neoment-markdown-from-html html t)
+                                               "\n" t)
+                                 "\n"))
+                   html))))
 
 (provide 'neoment-markdown-test)
 ;;; neoment-markdown-test.el ends here

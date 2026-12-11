@@ -29,6 +29,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'url-util)
 
 (defconst neoment-markdown--any "\\(?:.\\|\n\\)*?"
   "Regexp matching any text, including newlines, as little as possible.")
@@ -110,12 +111,35 @@ In TEMPLATE, %N stands for group N."
 
 ;;;; Markdown -> HTML
 
+(defun neoment-markdown--underscore-emphasis (text)
+  "Convert the `_text_' emphasis of TEXT to `<em>'.
+An `_' opens emphasis only when it is followed by a character other
+than `_' and is at the start of TEXT or after a character that is
+neither a letter, a digit nor `_'.  It closes at the first later `_'
+that is at the end of TEXT or before a character that is neither a
+letter, a digit nor `_'; the content may span lines.  The character
+after the closing `_' is not consumed, so it can precede the next
+opening `_'.  When an opening `_' has no closing one, no later `_' can
+have one either, so the scan stops: it is linear in the length of TEXT."
+  (let ((case-fold-search nil)
+        (start 0)
+        (parts nil))
+    (while (and (string-match "\\(?:\\`\\|[^[:alnum:]_]\\)\\(_\\)[^_]" text start)
+                (let ((open (match-beginning 1)))
+                  (when (string-match "_\\(?:[^[:alnum:]_]\\|\\'\\)" text (+ open 2))
+                    (let ((close (match-beginning 0)))
+                      (push (substring text start open) parts)
+                      (push (concat "<em>" (substring text (1+ open) close) "</em>")
+                            parts)
+                      (setq start (1+ close)))))))
+    (push (substring text start) parts)
+    (apply #'concat (nreverse parts))))
+
 (defconst neoment-markdown--patterns
   (let ((any neoment-markdown--any))
     `((,(concat "\\*\\*\\(" any "\\)\\*\\*") . "<strong>%1</strong>")
       (,(concat "__\\(" any "\\)__") . "<strong>%1</strong>")
-      (,(concat "\\([^_]\\)_\\([^_]" any "\\)_\\([^_]\\)") . "%1<em>%2</em>%3")
-      (,(concat "_\\([^_]" any "\\)_") . "<em>%1</em>")
+      neoment-markdown--underscore-emphasis
       ("\\*\\([^*\n]*?\\)\\*" . "<em>%1</em>")
       (,(concat "`\\(" any "\\)`") . "<code>%1</code>")
       (,(concat "```\\(" any "\\)```") . "<code>%1</code>")
@@ -129,12 +153,17 @@ In TEMPLATE, %N stands for group N."
       ("\n[ \t]*##[ \t]+\\([^\n]+\\)" . "\n<h2>%1</h2>")
       ("\\`[ \t]*###[ \t]+\\([^\n]+\\)" . "<h3>%1</h3>")
       ("\n[ \t]*###[ \t]+\\([^\n]+\\)" . "\n<h3>%1</h3>")))
-  "Inline and line patterns of the markdown -> HTML converter.")
+  "Inline and line patterns of the markdown -> HTML converter.
+Each entry is a (REGEXP . TEMPLATE) pair or a function on the text.")
 
 (defun neoment-markdown--apply-patterns (text)
-  "Apply `neoment-markdown--patterns' to TEXT."
+  "Apply `neoment-markdown--patterns' to TEXT.
+A pattern is either a (REGEXP . TEMPLATE) pair or a function called
+with the text and returning the converted text."
   (dolist (pattern neoment-markdown--patterns text)
-    (setq text (neoment-markdown--replace (car pattern) text (cdr pattern)))))
+    (setq text (if (functionp pattern)
+                   (funcall pattern text)
+                 (neoment-markdown--replace (car pattern) text (cdr pattern))))))
 
 (defun neoment-markdown--group-items (text)
   "Wrap each run of item lines of TEXT in one list.
@@ -269,6 +298,19 @@ order they appear.  Without it the id goes in as is."
    ((string-match "\\``\\(\\(?:.\\|\n\\)*\\)`\\'" code) (match-string 1 code))
    (t code)))
 
+(defun neoment-markdown--spoiler-text (content &optional codes)
+  "Return the plain text of the spoiler CONTENT, HTML.
+Its tags are dropped, its entities decoded and its code placeholders,
+keys of the alist CODES, replaced by the plain code."
+  (replace-regexp-in-string
+   "{{CODEBLOCK[0-9]+}}"
+   (lambda (p)
+     (save-match-data
+       (neoment-markdown--plain-code (or (cdr (assoc p codes)) p))))
+   (neoment-markdown--decode-entities
+    (replace-regexp-in-string "<[^>]*>" "" content))
+   t t))
+
 (defun neoment-markdown--spoiler (description content &optional codes)
   "Return the markdown of a spoiler with DESCRIPTION and CONTENT.
 CONTENT is HTML: its tags are dropped, its entities decoded and its
@@ -277,14 +319,7 @@ It always goes within `<…>', so the room styler can tell it apart, with `\\',
 `<' and `>' escaped by a backslash and newlines written as `\\n'.
 DESCRIPTION, also HTML, has its brackets, backticks and newlines replaced so it
 stays a valid link text."
-  (let* ((text (replace-regexp-in-string
-                "{{CODEBLOCK[0-9]+}}"
-                (lambda (p)
-                  (save-match-data
-                    (neoment-markdown--plain-code (or (cdr (assoc p codes)) p))))
-                (neoment-markdown--decode-entities
-                 (replace-regexp-in-string "<[^>]*>" "" content))
-                t t))
+  (let* ((text (neoment-markdown--spoiler-text content codes))
          (content (format "<%s>"
                           (string-replace
                            "\n" "\\n"
@@ -331,8 +366,19 @@ Nested spans are kept in the content.  An unclosed spoiler is left as is."
     (push (substring html start) parts)
     (apply #'concat (nreverse parts))))
 
-(defun neoment-markdown-from-html (html)
-  "Convert the Matrix HTML to markdown for display."
+(defun neoment-markdown--editable-spoiler (content &optional codes)
+  "Return the compose syntax `>!TEXT<!' of a spoiler with CONTENT.
+TEXT is the plain text of CONTENT, see `neoment-markdown--spoiler-text'
+for CODES, on one line: the syntax holds no newline."
+  (let ((text (neoment-markdown--spoiler-text content codes)))
+    (concat ">!" (string-trim (replace-regexp-in-string "[ \t\n]+" " " text)) "<!")))
+
+(defun neoment-markdown-from-html (html &optional editable)
+  "Convert the Matrix HTML to markdown for display.
+When EDITABLE is non-nil, the markdown is for the compose buffer, to be
+sent again: blockquotes become `> ' lines, spoilers `>!TEXT<!' (without
+their reason) and custom emoticons their title or alt text, which
+`neoment-markdown-to-html' reads back, instead of their display form."
   (if (or (null html) (string-empty-p html))
       ""
     (let* ((any neoment-markdown--any)
@@ -387,12 +433,16 @@ Nested spans are kept in the content.  An unclosed spoiler is left as is."
         ;; Spoilers
         (setq md (neoment-markdown--replace-spoilers
                   md (lambda (description content)
-                       (preserve (neoment-markdown--spoiler description content preserved)))))
+                       (preserve (if editable
+                                     (neoment-markdown--editable-spoiler content preserved)
+                                   (neoment-markdown--spoiler description content
+                                                              preserved))))))
         ;; Blockquotes
         (setq md (neoment-markdown--gsub
                   (concat "<blockquote[^>]*>\\(" any "\\)</blockquote>") md
                   (lambda (g)
-                    (mapconcat (lambda (line) (concat "┃ " line "\n"))
+                    (mapconcat (lambda (line)
+                                 (concat (if editable "> " "┃ ") line "\n"))
                                (split-string (nth 1 g) "\n" t) ""))))
         ;; Emoticons
         (setq md (neoment-markdown--gsub
@@ -401,15 +451,18 @@ Nested spans are kept in the content.  An unclosed spoiler is left as is."
                     (let ((attrs (nth 1 g)))
                       (if (not (string-match-p "data-mx-emoticon" attrs))
                           (nth 0 g)
-                        (format "[img: %s](%s)"
-                                (or (and (string-match "title=\"\\([^\"]+\\)\"" attrs)
-                                         (match-string 1 attrs))
-                                    (and (string-match "alt=\"\\([^\"]+\\)\"" attrs)
-                                         (match-string 1 attrs))
-                                    "")
-                                (or (and (string-match "src=\"\\([^\"]+\\)\"" attrs)
-                                         (match-string 1 attrs))
-                                    "")))))))
+                        (let ((name (or (and (string-match "title=\"\\([^\"]+\\)\"" attrs)
+                                             (match-string 1 attrs))
+                                        (and (string-match "alt=\"\\([^\"]+\\)\"" attrs)
+                                             (match-string 1 attrs))
+                                        "")))
+                          (if editable
+                              name
+                            (format "[img: %s](%s)"
+                                    name
+                                    (or (and (string-match "src=\"\\([^\"]+\\)\"" attrs)
+                                             (match-string 1 attrs))
+                                        "")))))))))
         ;; data-md
         (setq md (neoment-markdown--gsub
                   (concat "<\\([[:alnum:]]+\\)[[:space:]]+data-md=[\"']\\(" any
@@ -458,6 +511,24 @@ Nested spans are kept in the content.  An unclosed spoiler is left as is."
                                                md (lambda (_) (cdr block)))
                      (string-replace (car block) (cdr block) md))))
         md))))
+
+;; Mention pills
+
+(defun neoment-markdown-unlink-mentions (markdown)
+  "Replace the mention pills in MARKDOWN by their user ids.
+A mention pill is a markdown link `[TEXT](https://matrix.to/#/ID)' whose
+ID, percent-decoded, is a whole user id as matched by
+`neoment-markdown-mention-regexp'.  TEXT may hold one level of
+brackets, as in `[Discord] Carol'.  Other links are kept."
+  (neoment-markdown--gsub
+   (concat "\\[\\(?:[^][\n]\\|\\[[^][\n]*\\]\\)*\\]"
+           "(https://matrix\\.to/#/\\([^)[:space:]]*\\))")
+   markdown
+   (lambda (groups)
+     (let ((id (decode-coding-string (url-unhex-string (nth 1 groups)) 'utf-8)))
+       (if (string-match-p (concat "\\`" neoment-markdown-mention-regexp "\\'") id)
+           id
+         (nth 0 groups))))))
 
 (provide 'neoment-markdown)
 ;;; neoment-markdown.el ends here

@@ -19,7 +19,7 @@
 - Steps 1 to 5 never write a backslash.
 - The only place that writes a literal `\n` is `neoment-markdown--spoiler` in the HTML → markdown direction, for the *display* form `[Spoiler](<…>)` shown in the room buffer. It is not sent.
 - The compose buffer's edit prefill (`neoment-markdown-from-html` with EDITABLE) writes a spoiler as `>!TEXT<!` with its newlines folded into spaces, so it holds no `\n` either.
-- The only callers, `neoment-compose--html-with-mentions` and the edit path in `neoment-compose.el`, pass the user's text unchanged.
+- The only callers, in `neoment-compose.el`, pass the user's text unchanged. `neoment-compose--html-with-mentions` converts the text being sent. `neoment-compose--edit-text` (via `neoment-compose--html-with-mentions`, ~:526) and `neoment-compose--unnamed-mentions` (~:592) re-run the converter on a sent message's stored plain body to compare the result against its stored HTML.
 
 ## Goals / Non-Goals
 
@@ -40,3 +40,4 @@
 ## Risks / Trade-offs
 
 - [Someone relied on typing `\n` to get a line break] → Unlikely: the compose buffer takes real newlines, and the behaviour was never documented or tested. The new behaviour matches other Matrix clients.
+- [Messages sent before the fix whose body has a literal `\n`] → Their stored HTML has `<br />` there, so re-converting the body no longer matches it. Edit prefill then falls back to `neoment-markdown-from-html` and shows a line break where the `\n` was, which is what other clients displayed for that message. Such messages are rare, so no compatibility shim is worth adding.

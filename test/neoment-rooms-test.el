@@ -622,6 +622,24 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
     (should (neoment-test-message-p
              "Failed to mark room 'dev' as read: M_FORBIDDEN"))))
 
+(ert-deftest neoment-rooms-mark-read-clears-flag-without-event-id ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+      (setf (neoment-room-unread room) t
+            (neoment-room-last-activity room)
+            (plist-put (neoment-room-last-activity room) :event-id nil)))
+    (neoment-test-with-http (lambda (_) '(:ok nil))
+      (neoment-rooms-test-at "dev 1m"
+        (neoment-rooms-toggle-read))
+      (should (equal (neoment-test-request-urls)
+                     (list neoment-rooms-test-marked-unread-url)))
+      (should (equal (plist-get (car neoment-test--requests) :json)
+                     '((unread . :false)))))
+    (should (neoment-test-message-p "Room 'dev' marked as read"))
+    (should-not (neoment-test-message-p
+                 "No activity found in this room to mark as read."))
+    (should-not (neoment-room-unread (neoment-get-room "!r:s")))))
+
 (ert-deftest neoment-rooms-mark-read-counts-only ()
   (neoment-rooms-test
     (neoment-rooms-test-room "!r:s" "dev" :ago 1 :notifications 1)

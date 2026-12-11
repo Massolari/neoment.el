@@ -781,7 +781,6 @@ marked unread."
                 (mapcar (lambda (pair)
                           (setq n (1+ n))
                           `((type . ,(car pair))
-                            (event_id . ,(format "$mu%d" n))
                             (sender . "@other:s")
                             (origin_server_ts . ,(* 1000 n))
                             (content . ((unread . ,(cdr pair))))))
@@ -801,10 +800,19 @@ marked unread."
 
 (ert-deftest neoment-sync-marked-unread-stable-wins ()
   (neoment-sync-test (lambda (_) 'pending)
-    (should-not (neoment-sync-test-marked-unread
-                 '(("com.famedly.marked_unread" . t) ("m.marked_unread" . :false))))
-    (should-not (neoment-sync-test-marked-unread
-                 '(("m.marked_unread" . :false) ("com.famedly.marked_unread" . t))))))
+    ;; Applying both events in order would leave the last value, so
+    ;; each order checks that the stable one wins.
+    (dolist (stable '(t :false))
+      (let ((unstable (if (eq stable t) :false t)))
+        (dolist (events (list `(("m.marked_unread" . ,stable)
+                                ("com.famedly.marked_unread" . ,unstable))
+                              `(("com.famedly.marked_unread" . ,unstable)
+                                ("m.marked_unread" . ,stable))))
+          ;; Start from the unstable value so ignoring it is visible.
+          (setf (neoment-room-unread (neoment-get-room "!r:s"))
+                (eq unstable t))
+          (should (eq (neoment-sync-test-marked-unread events)
+                      (eq stable t))))))))
 
 (ert-deftest neoment-sync-marked-unread-timeline-ignored ()
   (neoment-sync-test (lambda (_) 'pending)

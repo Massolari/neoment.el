@@ -269,7 +269,6 @@ order they appear.  Without it the id goes in as is."
                     (concat "\\(<li>" any "</li>\\)[[:space:]]*\\(<li>\\)") html "%1%2"))
         (setq html (neoment-markdown--replace "\\(<li>\\(?:.\\|\n\\)*</li>\\)" html
                                               "<ul>%1</ul>"))
-        (setq html (string-replace "\\n" "<br />" html))
         (dolist (mention mentions html)
           (setq html (string-replace (car mention) (cdr mention) html)))))))
 

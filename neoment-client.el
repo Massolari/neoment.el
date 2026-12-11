@@ -103,7 +103,7 @@ insertion order, oldest first."
   "A message shown in a room timeline."
   id sender content formatted-content timestamp age
   edit-data                             ; plist (:id :timestamp), and :edit-id on quotes
-  original                              ; plist (:content :formatted-content :attachment :mentions), not persisted
+  original                              ; plist (:content :formatted-content :attachment :mentions :msgtype), not persisted
   edits                                 ; list of (:edit-id :timestamp :new-content),
                                         ; newest first, not persisted
   was-redacted mentions
@@ -113,6 +113,7 @@ insertion order, oldest first."
   attachment                            ; plist
   is-state
   is-sticker                            ; from an `m.sticker' event
+  msgtype                               ; msgtype string of the version shown, or nil
   thread-root-id thread-replies-count
   placeholder)
 

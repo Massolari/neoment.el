@@ -40,6 +40,11 @@
 (declare-function neoment-emoji-label "neoment-emoji")
 (declare-function posframe-show "posframe")
 (declare-function posframe-hide "posframe")
+;; image.el is not preloaded in Emacs builds without window-system support.
+(declare-function image-animate "image")
+(declare-function image-animate-timer "image")
+(declare-function image-multi-frame-p "image")
+(declare-function image-size "image.c")
 
 ;;;; Download
 
@@ -992,7 +997,8 @@ show nothing."
                                                       :max-height (* 8 (frame-char-height))))))
                            (when image
                              (neoment-media--stop-popup-animation)
-                             (when (image-multi-frame-p image)
+                             (when (and (fboundp 'image-animate)
+                                        (image-multi-frame-p image))
                                (setq neoment-media--popup-image image)
                                (image-animate image 0 t))
                              (posframe-show neoment-media--posframe-buffer

@@ -1,0 +1,72 @@
+# Spec Delta
+
+## Purpose
+
+Runs the project's automated checks (ERT tests, byte-compilation and lint) on every push to `main` and every pull request, across the supported Emacs versions, and reports the result.
+
+## ADDED Requirements
+
+### Requirement: Checks run on pushes to main and on pull requests
+The CI workflow SHALL run automatically on every push to the `main` branch and on every pull request.
+
+#### Scenario: Pull request opened
+- **WHEN** a pull request is opened or updated
+- **THEN** the CI workflow runs against the pull request's code
+
+#### Scenario: Push to main
+- **WHEN** a commit is pushed to `main`
+- **THEN** the CI workflow runs against that commit
+
+#### Scenario: Push to another branch
+- **WHEN** a commit is pushed to a branch other than `main` with no pull request open
+- **THEN** the CI workflow does not run for that push
+
+### Requirement: Test suite runs on the supported Emacs versions
+The CI workflow SHALL run the full ERT suite, with the test dependencies installed, on Emacs 29.1 (the minimum the package declares), on the latest stable Emacs release, and on an Emacs development snapshot.
+
+#### Scenario: Tests run on each version
+- **WHEN** the CI workflow runs
+- **THEN** the ERT suite runs once on Emacs 29.1, once on the latest stable release and once on the snapshot
+
+#### Scenario: Dependency-backed tests run
+- **WHEN** the ERT suite runs in CI
+- **THEN** the tests that need the `plz` package run instead of failing or being skipped for lack of it
+
+### Requirement: A failing test fails the workflow
+The CI workflow SHALL report failure when any ERT test fails, or the suite cannot run, on Emacs 29.1 or on the latest stable release.
+
+#### Scenario: Test fails on a supported release
+- **WHEN** an ERT test fails on Emacs 29.1 or on the latest stable release
+- **THEN** the workflow run is reported as failed
+
+#### Scenario: All tests pass
+- **WHEN** every ERT test passes on Emacs 29.1 and on the latest stable release
+- **THEN** the test jobs are reported as successful
+
+### Requirement: Snapshot results do not block
+Failures on the Emacs development snapshot SHALL be visible in the run but SHALL NOT make the workflow run fail.
+
+#### Scenario: Test fails only on the snapshot
+- **WHEN** a check fails on the snapshot but passes on Emacs 29.1 and the latest stable release
+- **THEN** the snapshot job shows the failure and the workflow run is still reported as successful
+
+### Requirement: Byte-compilation is checked
+The CI workflow SHALL byte-compile the package with warnings treated as errors on Emacs 29.1 and on the latest stable release, and report failure when compilation produces an error or warning.
+
+#### Scenario: Compilation warning
+- **WHEN** a source file produces a byte-compile warning on Emacs 29.1 or the latest stable release
+- **THEN** the workflow run is reported as failed
+
+### Requirement: Lint is checked
+The CI workflow SHALL run checkdoc and `package-lint` on the package sources and report failure when either reports a problem.
+
+#### Scenario: Lint problem
+- **WHEN** checkdoc or `package-lint` reports a problem in a source file
+- **THEN** the workflow run is reported as failed
+
+### Requirement: README shows the CI status
+`README.md` SHALL display a status badge for the CI workflow on `main` that links to the workflow's runs.
+
+#### Scenario: Reading the README
+- **WHEN** someone views `README.md` on GitHub
+- **THEN** a badge near the title shows whether the latest CI run on `main` passed, and clicking it opens the workflow's runs

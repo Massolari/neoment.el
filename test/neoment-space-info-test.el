@@ -324,7 +324,9 @@ stubbed `neoment-media-image-file' passes to its callback.  In BODY,
       (goto-char (point-min))
       (search-forward "sala-x")
       (let ((item (get-text-property (line-beginning-position) 'neoment-space-item))
-            (large (list (window-body-width window t) (window-body-height window t))))
+            (large (list (window-body-width window t)
+                         (- (window-body-height window t)
+                            (* 3 (frame-char-height (window-frame window)))))))
         (should (equal (neoment-space-test--image-size images) small))
         ;; Zoom in, reload (the zoom survives it), zoom out.
         (dolist (step (list (cons #'neoment-space-toggle-avatar-zoom large)
@@ -1134,6 +1136,34 @@ The room is the first child of PARENT, or the last when APPEND."
           (neoment-room-info-toggle-favorite)
           (should (neoment-test-message-p "Cannot modify status for invited rooms")))
         (kill-buffer buffer)))))
+
+(ert-deftest neoment-room-info-toggle-avatar-zoom-size ()
+  (neoment-space-test
+    (setf (neoment-room-name (neoment-get-room "!r:s")) "dev"
+          (neoment-room-avatar-url (neoment-get-room "!r:s")) "mxc://s/dev")
+    (save-window-excursion
+      (let ((images nil))
+        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                  ((symbol-function 'neoment-media-image-file)
+                   (lambda (_mxc callback) (funcall callback '(:ok "/tmp/av.png"))))
+                  ((symbol-function 'create-image)
+                   (lambda (file &rest args)
+                     (push (cons file args) images)
+                     (list 'image :file file))))
+          (let ((buffer (neoment-room-info-open "!r:s")))
+            (unwind-protect
+                (with-current-buffer buffer
+                  (let ((window (get-buffer-window buffer)))
+                    (should (equal (neoment-space-test--image-size images)
+                                   (list (* 16 (frame-char-width))
+                                         (* 8 (frame-char-height)))))
+                    (neoment-room-info-toggle-avatar-zoom)
+                    (should (equal (neoment-space-test--image-size images)
+                                   (list (window-body-width window t)
+                                         (- (window-body-height window t)
+                                            (* 3 (frame-char-height
+                                                  (window-frame window)))))))))
+              (kill-buffer buffer))))))))
 
 (ert-deftest neoment-room-info-quit-side-window ()
   (neoment-space-test

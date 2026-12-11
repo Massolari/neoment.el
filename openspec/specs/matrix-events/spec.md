@@ -20,7 +20,7 @@ Within a room, an event whose `event_id` was already seen SHALL be ignored. Each
 ### Requirement: Room account data and state events
 The client SHALL apply:
 - `m.fully_read` → `fully_read`
-- `m.marked_unread` → `unread`
+- `m.marked_unread` → `unread` (see Marked unread flag)
 - `m.tag` → favourite / lowpriority
 - `m.room.name` → name (the explicit name; a missing or empty `name` clears it, leaving the room unnamed)
 - `m.room.topic` → topic
@@ -36,6 +36,25 @@ The client SHALL apply:
 #### Scenario: Empty name falls back to the alias
 - **WHEN** a room with name `dev` and aliases `#dev:s` receives an `m.room.name` with an empty `name`
 - **THEN** the room has no explicit name and its display name is `#dev:s`
+
+### Requirement: Marked unread flag
+The room's `unread` flag SHALL be set from `m.marked_unread` or the unstable `com.famedly.marked_unread` in the room's `account_data`: true when `content.unread` is `true`, false otherwise. When one account data batch holds both types, `m.marked_unread` SHALL win. Either type arriving in a room's timeline or state SHALL NOT change the flag.
+
+#### Scenario: Stable type sets the flag
+- **WHEN** a sync's room `account_data` holds `m.marked_unread` with `{"unread": true}`
+- **THEN** the room is marked unread
+
+#### Scenario: Unstable type sets the flag
+- **WHEN** a sync's room `account_data` holds only `com.famedly.marked_unread` with `{"unread": true}`
+- **THEN** the room is marked unread
+
+#### Scenario: Stable type wins
+- **WHEN** one sync's room `account_data` holds `com.famedly.marked_unread` with `{"unread": true}` and `m.marked_unread` with `{"unread": false}`, in either order
+- **THEN** the room is not marked unread
+
+#### Scenario: Timeline event is ignored
+- **WHEN** another member's `m.marked_unread` event with `{"unread": true}` arrives in the room's timeline
+- **THEN** the user's room is not marked unread
 
 ### Requirement: Canonical alias handling
 `m.room.canonical_alias` SHALL set `aliases = [alias] + alt_aliases`, each shown on one trimmed line, ignoring blank entries. It MUST NOT change the room's explicit name. When it comes from a timeline, it SHALL also add a state message: `<sender> set the room aliases to <a, b>`, or `<sender> removed the room aliases` when the alias list is empty.

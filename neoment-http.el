@@ -716,6 +716,18 @@ M_FORBIDDEN counts as success.  On success the room is forgotten."
    :json (and add '((order . 0)))
    :callback callback))
 
+(defun neoment-api-set-room-account-data (room-id type content callback)
+  "Set the room account data TYPE of ROOM-ID to CONTENT.
+CONTENT is an alist encoded as the JSON body.  CALLBACK receives the
+result, (:ok ...) or (:error ERR)."
+  (neoment-api-request
+   'put
+   (format "/_matrix/client/v3/user/%s/rooms/%s/account_data/%s"
+           (neoment-api-encode (neoment-user-id)) (neoment-api-encode room-id)
+           (neoment-api-encode type))
+   :json content
+   :callback callback))
+
 (defun neoment-api-create-dm (user-id callback)
   "Create a direct message room with USER-ID.
 CALLBACK receives (:ok ROOM-ID) or (:error ERR)."

@@ -1393,7 +1393,12 @@ That is its margin string, then its text without invisible characters."
     (should (equal (neoment-room-read-receipt room) '(:event-id "$1" :ts 1000 :is-local t :event-ts 1000)))
     (should (equal (neoment-room-fully-read room) "$1"))
     (let ((urls (neoment-test-request-urls)))
-      (should (seq-find (lambda (u) (string-match-p "/send/m.marked_unread/" u)) urls))
+      (should-not (seq-find (lambda (u) (string-search "/send/" u)) urls))
+      (let ((req (seq-find (lambda (r) (equal (plist-get r :url) "https://hs.example/_matrix/client/v3/user/%40me%3As/rooms/%21r%3As/account_data/m.marked_unread"))
+                           neoment-test--requests)))
+        (should req)
+        (should (eq (plist-get req :method) 'put))
+        (should (equal (plist-get req :json) '((unread . :false)))))
       (should (seq-find (lambda (u) (string-suffix-p "/read_markers" u)) urls)))
     (should (equal (plist-get (seq-find (lambda (r) (string-suffix-p "/read_markers" (plist-get r :url)))
                                         neoment-test--requests)
@@ -1403,6 +1408,20 @@ That is its margin string, then its text without invisible characters."
     (let ((n (length neoment-test--requests)))
       (neoment-room-mark-read "!r:s")
       (should (= n (length neoment-test--requests))))))
+
+(ert-deftest neoment-room-mark-read-clear-flag-fails ()
+  (neoment-room-test
+    (setf (neoment-room-unread room) t)
+    (neoment-test-with-http
+        (lambda (_) '(:error (:status 403 :errcode "M_FORBIDDEN")))
+      (neoment-room-mark-read "!r:s")
+      (should (= (length neoment-test--requests) 1))
+      (should (equal (plist-get (car neoment-test--requests) :url) "https://hs.example/_matrix/client/v3/user/%40me%3As/rooms/%21r%3As/account_data/m.marked_unread"))
+      (should (neoment-test-message-p "Failed to mark room 'dev' as read: M_FORBIDDEN"))
+      ;; The flag stays cleared, so a later update does not retry.
+      (should-not (neoment-room-unread room))
+      (neoment-room-mark-read "!r:s")
+      (should (= (length neoment-test--requests) 1)))))
 
 (defun neoment-room-test-read-markers-requests ()
   "Return the read_markers requests sent so far."

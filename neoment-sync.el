@@ -146,10 +146,19 @@ Return non-nil when the room changed."
          (summary (alist-get 'summary data))
          (counts (alist-get 'unread_notifications data)))
     (remhash room-id (neoment-client-invited-rooms neoment--client))
-    (dolist (event (neoment-json-get data 'account_data 'events))
-      (when (neoment-events--guard room event
-              (neoment-events-handle room event))
-        (setq changed t)))
+    ;; The stable marked unread type wins over the unstable one
+    ;; when one batch holds both.
+    (let* ((events (neoment-json-get data 'account_data 'events))
+           (stable (seq-some (lambda (event)
+                               (equal (alist-get 'type event) "m.marked_unread"))
+                             events))
+           (neoment-events--account-data t))
+      (dolist (event events)
+        (unless (and stable (equal (alist-get 'type event)
+                                   "com.famedly.marked_unread"))
+          (when (neoment-events--guard room event
+                  (neoment-events-handle room event))
+            (setq changed t)))))
     ;; The state block is the room state at the start of the
     ;; timeline, so apply it first and let timeline state win.
     ;; Its events add no timeline messages.

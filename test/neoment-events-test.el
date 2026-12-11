@@ -628,11 +628,34 @@ Its timeline holds message $a at 10, the reaction to it and message $c at 110."
        invited (neoment-test-event "m.room.name" :content '((name . "Dev"))))
       (should (equal (neoment-room-display-name "!i:s") "Dev")))))
 
+(ert-deftest neoment-events-marked-unread-timeline-ignored ()
+  (neoment-events-test
+    (should-not (neoment-events-handle
+                 room (neoment-test-event "m.marked_unread" :content '((unread . t)))))
+    (should-not (neoment-room-unread room))
+    (should-not (neoment-events-handle
+                 room (neoment-test-event "com.famedly.marked_unread"
+                                          :content '((unread . t)))))
+    (should-not (neoment-room-unread room))))
+
+(ert-deftest neoment-events-marked-unread-unstable-type ()
+  (neoment-events-test
+    (let ((neoment-events--account-data t))
+      (should (neoment-events-handle
+               room (neoment-test-event "com.famedly.marked_unread"
+                                        :content '((unread . t)))))
+      (should (eq (neoment-room-unread room) t))
+      (neoment-events-handle
+       room (neoment-test-event "com.famedly.marked_unread"
+                                :content '((unread . :false))))
+      (should-not (neoment-room-unread room)))))
+
 (ert-deftest neoment-events-account-data-and-state ()
   (neoment-events-test
     (neoment-events-handle room (neoment-test-event "m.fully_read" :content '((event_id . "$f"))))
     (should (equal (neoment-room-fully-read room) "$f"))
-    (neoment-events-handle room (neoment-test-event "m.marked_unread" :content '((unread . t))))
+    (let ((neoment-events--account-data t))
+      (neoment-events-handle room (neoment-test-event "m.marked_unread" :content '((unread . t)))))
     (should (eq (neoment-room-unread room) t))
     (neoment-events-handle room (neoment-test-event "m.tag" :content '((tags . ((m.favourite . ((order . 0))))))))
     (should (neoment-room-is-favorite room))

@@ -296,10 +296,11 @@ Network errors, timeouts and other statuses may succeed later."
             ((not (neoment-message-placeholder placeholder))
              (when entry (plist-put entry :waiting nil)))
             ;; The room loaded the message meanwhile: it is the quote's
-            ;; source, whatever the answer, and the entry is kept.
+            ;; source, whatever the answer, and the entry is kept.  An
+            ;; entry dropped or replaced meanwhile is left alone.
             (loaded
-             (neoment-events--fill-message placeholder loaded)
              (when entry
+               (neoment-events--fill-message placeholder loaded)
                (plist-put entry :waiting nil)
                (plist-put entry :failed nil)))
             (fetched

@@ -3638,6 +3638,47 @@ The replacement's top-level content mentions @dan:s."
       (neoment-events-test-redact room "$he" 30)
       (should (equal (neoment-message-content quote) "hello")))))
 
+;; Spec: Quote shows a pending edit released when the message loads.
+(ert-deftest neoment-events-reply-quote-pending-edit-released-on-load ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle
+       room (neoment-events-test-edit "$e" "$orig" "new" 20 "@bob:s"))
+      (should-not (neoment-room-get-message room "$orig"))
+      (should (equal (neoment-message-content quote) "new"))
+      (should (gethash "$orig" (neoment-room-pending-events room)))
+      ;; Pending events are released only when handling several events.
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-text "question" :id "$orig" :ts 5
+                                            :sender "@bob:s")))
+      (let ((shown (neoment-room-replied-message room reply)))
+        (should (eq shown (neoment-room-get-message room "$orig")))
+        (should (equal (neoment-message-content shown) "new")))
+      (neoment-room-set-tracked room nil)
+      (should (equal (neoment-message-content quote) "new")))))
+
+;; Tracking a room again snapshots its kept message into the quote.
+(ert-deftest neoment-events-reply-quote-retrack-fills-from-kept-message ()
+  (neoment-events-test
+    (let ((quote (neoment-message-replying-to
+                  (neoment-events-test-reply-fetch
+                   '(:ok ((type . "m.room.message") (event_id . "$h") (sender . "@bob:s")
+                          (origin_server_ts . 5)
+                          (content . ((msgtype . "m.text") (body . "hello")))))
+                   :target "$h" :ts 3))))
+      (neoment-room-set-tracked room nil)
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-text "hello" :id "$h" :ts 5 :sender "@bob:s")
+                  (neoment-events-test-edit "$he" "$h" "hi" 10 "@bob:s")))
+      (should (equal (hash-table-keys (neoment-room-messages room)) '("$h")))
+      (should (equal (neoment-message-content quote) "hello"))
+      (should (gethash "!r:s $h" neoment-events--reply-cache))
+      (neoment-room-set-tracked room t)
+      (should (zerop (hash-table-count (neoment-room-messages room))))
+      (should (equal (neoment-message-content quote) "hi"))
+      (should (equal (neoment-message-id quote) "$h")))))
+
 ;; $orig is known only through the fetched quote, which shows the edit $e.
 (ert-deftest neoment-events-reply-quote-unloaded-redacted-edit ()
   (neoment-events-test

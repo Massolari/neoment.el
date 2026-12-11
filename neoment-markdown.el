@@ -219,30 +219,54 @@ the output instead of the id; it is called once per mention, in the
 order they appear.  Without it the id goes in as is."
   (if (or (null markdown) (string-empty-p markdown))
       ""
-    (let* ((html (neoment-markdown--quotes-and-spoilers markdown))
+    (let* ((html markdown)
            (preserved nil)
            (mentions nil)
            (count 0)
            (any neoment-markdown--any))
-      (cl-flet ((preserve (kind value)
-                  (setq count (1+ count))
-                  (let ((placeholder (format "{{%s%d}}" kind count)))
-                    (push (cons placeholder value) preserved)
-                    placeholder)))
+      (cl-labels ((preserve (kind value)
+                    (setq count (1+ count))
+                    (let ((placeholder (format "{{%s%d}}" kind count)))
+                      (push (cons placeholder value) preserved)
+                      placeholder))
+                  (fences (text)
+                    (setq text (neoment-markdown--gsub
+                                (concat "```\\([[:alnum:]]+\\)\n\\(" any "\\)\n```") text
+                                (lambda (g)
+                                  (preserve "CODEBLOCK"
+                                            (format "<pre><code class=\"language-%s\">%s</code></pre>"
+                                                    (nth 1 g)
+                                                    (neoment-markdown--escape (nth 2 g)))))))
+                    (neoment-markdown--gsub
+                     (concat "```\\(" any "\\)```") text
+                     (lambda (g)
+                       (preserve "CODEBLOCK"
+                                 (format "<pre><code>%s</code></pre>"
+                                         (neoment-markdown--escape (nth 1 g))))))))
+        ;; A fence whose lines are all quoted is code inside the quote:
+        ;; it is converted without its `> ' prefixes and put back as one
+        ;; quote line holding its placeholder.
         (setq html (neoment-markdown--gsub
-                    (concat "```\\([[:alnum:]]+\\)\n\\(" any "\\)\n```") html
+                    (concat "^[ \t]*>[ \t]+```[[:alnum:]]*\n"
+                            "\\(?:[ \t]*>\\(?:[ \t].*\\)?\n\\)*?"
+                            "[ \t]*>[ \t]+```")
+                    html
                     (lambda (g)
-                      (preserve "CODEBLOCK"
-                                (format "<pre><code class=\"language-%s\">%s</code></pre>"
-                                        (nth 1 g) (nth 2 g))))))
-        (setq html (neoment-markdown--gsub
-                    (concat "```\\(" any "\\)```") html
-                    (lambda (g)
-                      (preserve "CODEBLOCK" (format "<pre><code>%s</code></pre>" (nth 1 g))))))
+                      (concat "> "
+                              (string-replace
+                               "\n" "\n> "
+                               (fences (replace-regexp-in-string
+                                        "^[ \t]*>[ \t]?" "" (nth 0 g))))))))
+        (setq html (fences html))
         (setq html (neoment-markdown--gsub
                     (concat "`\\(" any "\\)`") html
                     (lambda (g)
-                      (preserve "INLINECODE" (format "<code>%s</code>" (nth 1 g))))))
+                      (preserve "INLINECODE"
+                                (format "<code>%s</code>"
+                                        (neoment-markdown--escape (nth 1 g)))))))
+        ;; Code is set aside first, so quote and spoiler syntax inside
+        ;; it is sent as typed.
+        (setq html (neoment-markdown--quotes-and-spoilers html))
         (let ((links nil) (link-count 0))
           ;; Links go first, so a user id in a link's text or URL is not
           ;; set aside as a mention.  The placeholder has characters a

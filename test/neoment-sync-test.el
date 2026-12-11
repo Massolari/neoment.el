@@ -772,6 +772,52 @@ BEFORE is evaluated just before the throw."
     (should (equal (neoment-client-push-rules neoment--client) '((global (override)))))
     (should (equal (plist-get (neoment-get-presence "@bob:s") :presence) "unavailable"))))
 
+(defun neoment-sync-test-marked-unread (account-data &optional timeline)
+  "Process a sync of !r:s with the ACCOUNT-DATA and TIMELINE event lists.
+Each is a list of (TYPE . UNREAD) pairs.  Return whether !r:s is
+marked unread."
+  (let ((n 0))
+    (cl-flet ((events (pairs)
+                (mapcar (lambda (pair)
+                          (setq n (1+ n))
+                          `((type . ,(car pair))
+                            (sender . "@other:s")
+                            (origin_server_ts . ,(* 1000 n))
+                            (content . ((unread . ,(cdr pair))))))
+                        pairs)))
+      (neoment-sync-process
+       `((rooms . ((join . ((!r:s . ((account_data . ((events . ,(events account-data))))
+                                     (timeline . ((events . ,(events timeline))))))))))))))
+  (eq (neoment-room-unread (neoment-get-room "!r:s")) t))
+
+(ert-deftest neoment-sync-marked-unread-stable ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (should (neoment-sync-test-marked-unread '(("m.marked_unread" . t))))))
+
+(ert-deftest neoment-sync-marked-unread-unstable ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (should (neoment-sync-test-marked-unread '(("com.famedly.marked_unread" . t))))))
+
+(ert-deftest neoment-sync-marked-unread-stable-wins ()
+  (neoment-sync-test (lambda (_) 'pending)
+    ;; Applying both events in order would leave the last value, so
+    ;; each order checks that the stable one wins.
+    (dolist (stable '(t :false))
+      (let ((unstable (if (eq stable t) :false t)))
+        (dolist (events (list `(("m.marked_unread" . ,stable)
+                                ("com.famedly.marked_unread" . ,unstable))
+                              `(("com.famedly.marked_unread" . ,unstable)
+                                ("m.marked_unread" . ,stable))))
+          ;; Start from the unstable value so ignoring it is visible.
+          (setf (neoment-room-unread (neoment-get-room "!r:s"))
+                (eq unstable t))
+          (should (eq (neoment-sync-test-marked-unread events)
+                      (eq stable t))))))))
+
+(ert-deftest neoment-sync-marked-unread-timeline-ignored ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (should-not (neoment-sync-test-marked-unread nil '(("m.marked_unread" . t))))))
+
 (ert-deftest neoment-sync-bad-global-account-data-skipped ()
   (let ((debug-on-error nil))
     (neoment-sync-test (lambda (_) 'pending)

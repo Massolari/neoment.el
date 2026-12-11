@@ -716,7 +716,7 @@ THREAD-ROOT-ID is the thread of the buffer, if any."
          (attachment (neoment-message-attachment message))
          (content-lines nil))
     ;; Reply quote
-    (let ((replied (neoment-message-replying-to message))
+    (let ((replied (neoment-room-replied-message room message))
           (bar (neoment-icon 'vertical_bar_thick)))
       (when replied
         (if (neoment-message-placeholder replied)
@@ -1179,9 +1179,18 @@ still shown or not."
   (let ((room (neoment-has-room room-id)))
     (when room
       (when (eq (neoment-room-unread room) t)
+        ;; The flag is not restored on failure: this runs after every
+        ;; update of a visible buffer, so it would retry on each sync.
         (setf (neoment-room-unread room) nil)
-        (neoment-api-send-event room-id "m.marked_unread" '((unread . :false))
-                                (lambda (_) (neoment-rooms-schedule-refresh))))
+        (neoment-api-set-room-account-data
+         room-id "m.marked_unread" '((unread . :false))
+         (lambda (result)
+           (if (plist-get result :error)
+               (neoment-notify--error
+                (format "Failed to mark room '%s' as read: %s"
+                        (neoment-room-display-name room-id)
+                        (neoment-http-error-message (plist-get result :error))))
+             (neoment-rooms-schedule-refresh)))))
       (let ((event-id (plist-get (neoment-room-last-activity room) :event-id)))
         (when (and event-id (neoment-room-unread-p room))
           (neoment-api-set-read-markers
@@ -1766,11 +1775,15 @@ a non-empty string and BODY looks like a file name for the mimetype
   "Move point to the message ID (or original id ID).  Return non-nil if found."
   (let ((pos (text-property-any (point-min) (point-max) 'neoment-message id)))
     (unless pos
+      ;; The property holds the message's effective id, which
+      ;; `text-property-any' compares with `eq': find that string.
       (let ((room (neoment-get-room neoment--room-id)))
-        (maphash (lambda (key m)
-                   (when (and (not pos) (equal (neoment-message-id m) id))
-                     (setq pos (text-property-any (point-min) (point-max)
-                                                  'neoment-message key))))
+        (maphash (lambda (_key m)
+                   (let ((key (neoment-message-effective-id m)))
+                     (when (and (not pos)
+                                (or (equal key id) (equal (neoment-message-id m) id)))
+                       (setq pos (text-property-any (point-min) (point-max)
+                                                    'neoment-message key)))))
                  (neoment-room-messages room))))
     (when pos
       (push-mark)

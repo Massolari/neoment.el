@@ -610,7 +610,12 @@ Nothing happens when the message is empty and there is no attachment."
       (let* ((relation neoment-compose--relation)
              (message (plist-get relation :message))
              (editing (eq (plist-get relation :type) 'replace))
-             (replied (and message (neoment-message-replying-to message))))
+             (room (neoment-has-room neoment--room-id))
+             ;; The room's message when it is loaded, else the quote.
+             (replied (and message
+                           (if room
+                               (neoment-room-replied-message room message)
+                             (neoment-message-replying-to message)))))
         (neoment-compose-send
          neoment--room-id body
          :reply-to (and (eq (plist-get relation :type) 'reply)

@@ -724,24 +724,45 @@ Show a message and return nil when there is none, unless SILENT."
                (name (neoment-room-display-name room-id))
                (event-id (plist-get (neoment-room-last-activity room) :event-id)))
           (if (or (neoment-rooms--has-counts room) (neoment-room-unread-p room))
-              (if (not event-id)
-                  (neoment-notify--message
-                   "No activity found in this room to mark as read.")
-                (neoment-api-set-read-markers
-                 room-id (list :read-private event-id)
-                 (lambda (result)
-                   (if (plist-get result :error)
+              (let ((flagged (eq (neoment-room-unread room) t)))
+                ;; Clear the marked unread flag on the server too; the
+                ;; read markers below clear it locally, or this request
+                ;; does when there are none to send.
+                (when flagged
+                  (neoment-api-set-room-account-data
+                   room-id "m.marked_unread" '((unread . :false))
+                   (lambda (result)
+                     (cond
+                      ((plist-get result :error)
                        (neoment-notify--error
                         (format "Failed to mark room '%s' as read: %s" name
-                                (neoment-http-error-message (plist-get result :error))))
-                     ;; Clear the counts now so the room leaves the top of
-                     ;; its section without waiting for the next sync.
-                     (setf (neoment-room-unread-highlights room) 0
-                           (neoment-room-unread-notifications room) 0)
-                     (neoment-rooms-refresh)
-                     (neoment-notify--message
-                      (format "Room '%s' marked as read" name))))))
-            (neoment-api-send-event
+                                (neoment-http-error-message
+                                 (plist-get result :error)))))
+                      ((not event-id)
+                       (setf (neoment-room-unread room) nil)
+                       (neoment-rooms-refresh)
+                       (neoment-notify--message
+                        (format "Room '%s' marked as read" name)))))))
+                (cond
+                 (event-id
+                  (neoment-api-set-read-markers
+                   room-id (list :read-private event-id)
+                   (lambda (result)
+                     (if (plist-get result :error)
+                         (neoment-notify--error
+                          (format "Failed to mark room '%s' as read: %s" name
+                                  (neoment-http-error-message (plist-get result :error))))
+                       ;; Clear the counts now so the room leaves the top of
+                       ;; its section without waiting for the next sync.
+                       (setf (neoment-room-unread-highlights room) 0
+                             (neoment-room-unread-notifications room) 0)
+                       (neoment-rooms-refresh)
+                       (neoment-notify--message
+                        (format "Room '%s' marked as read" name))))))
+                 ((not flagged)
+                  (neoment-notify--message
+                   "No activity found in this room to mark as read."))))
+            (neoment-api-set-room-account-data
              room-id "m.marked_unread" '((unread . t))
              (lambda (result)
                (if (plist-get result :error)

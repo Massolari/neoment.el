@@ -20,7 +20,7 @@ Within a room, an event whose `event_id` was already seen SHALL be ignored. Each
 ### Requirement: Room account data and state events
 The client SHALL apply:
 - `m.fully_read` → `fully_read`
-- `m.marked_unread` → `unread`
+- `m.marked_unread` → `unread` (see Marked unread flag)
 - `m.tag` → favourite / lowpriority
 - `m.room.name` → name (the explicit name; a missing or empty `name` clears it, leaving the room unnamed)
 - `m.room.topic` → topic
@@ -36,6 +36,25 @@ The client SHALL apply:
 #### Scenario: Empty name falls back to the alias
 - **WHEN** a room with name `dev` and aliases `#dev:s` receives an `m.room.name` with an empty `name`
 - **THEN** the room has no explicit name and its display name is `#dev:s`
+
+### Requirement: Marked unread flag
+The room's `unread` flag SHALL be set from `m.marked_unread` or the unstable `com.famedly.marked_unread` in the room's `account_data`: true when `content.unread` is `true`, false otherwise. When one account data batch holds both types, `m.marked_unread` SHALL win. Either type arriving in a room's timeline or state SHALL NOT change the flag.
+
+#### Scenario: Stable type sets the flag
+- **WHEN** a sync's room `account_data` holds `m.marked_unread` with `{"unread": true}`
+- **THEN** the room is marked unread
+
+#### Scenario: Unstable type sets the flag
+- **WHEN** a sync's room `account_data` holds only `com.famedly.marked_unread` with `{"unread": true}`
+- **THEN** the room is marked unread
+
+#### Scenario: Stable type wins
+- **WHEN** one sync's room `account_data` holds `com.famedly.marked_unread` with `{"unread": true}` and `m.marked_unread` with `{"unread": false}`, in either order
+- **THEN** the room is not marked unread
+
+#### Scenario: Timeline event is ignored
+- **WHEN** another member's `m.marked_unread` event with `{"unread": true}` arrives in the room's timeline
+- **THEN** the user's room is not marked unread
 
 ### Requirement: Canonical alias handling
 `m.room.canonical_alias` SHALL set `aliases = [alias] + alt_aliases`, each shown on one trimmed line, ignoring blank entries. It MUST NOT change the room's explicit name. When it comes from a timeline, it SHALL also add a state message: `<sender> set the room aliases to <a, b>`, or `<sender> removed the room aliases` when the alias list is empty.
@@ -1021,7 +1040,7 @@ A reply's quote SHALL show the replied message's current version, and SHALL reco
 - **THEN** the quote shows `new`, keeps the id `$orig` and the timestamp 5, and records the edit `$e` with ts 20 for `$orig`; a later edit of `$orig` with ts 15 does not change it, one with ts 30 does, and a redaction of `$e` (before any later edit) makes it show `question` again
 
 ### Requirement: Reply quotes follow the room's message
-When the replied message is added to the room after a reply quoted it, including from paginated history or after the room's buffer is opened again, every reply quoting it SHALL show that message's content, formatted content, attachment and redaction state. A message that arrives already redacted or with a bundled edit SHALL update the quote the same way.
+When the replied message is added to the room after a reply quoted it, including from paginated history or after the room's buffer is opened again, every reply quoting it SHALL show that message's content, formatted content, attachment and redaction state, as long as the room stores it (see Reply quotes show the loaded replied message). A message that arrives already redacted or with a bundled edit SHALL be shown the same way.
 
 #### Scenario: Reopened room delivers the replied message already redacted
 - **WHEN** `$reply` quotes `$orig` with content `question`, the buffer is closed and opened again, and history delivers `$orig` with empty content and `unsigned.redacted_because`
@@ -1032,15 +1051,56 @@ When the replied message is added to the room after a reply quoted it, including
 - **THEN** the quote shows `new`, and after the buffer is closed again, a redaction of `$e` makes it show `question`
 
 ### Requirement: A loaded message fills a pending quote
-A quote still waiting for its fetch, or whose fetch failed, SHALL be filled from the replied message when the room stores it, and SHALL no longer be marked as failed. A fetch answered after that SHALL NOT change the quote.
+A quote still waiting for its fetch, or whose fetch failed, SHALL show the replied message once the room stores it, and the next reply to that message SHALL NOT fetch it again while the room stores it. A fetch answered after that SHALL NOT change what the quote shows, and a final fetch failure SHALL NOT remove the quote from the replies waiting for it.
 
 #### Scenario: A quote whose fetch failed is filled when the message loads
 - **WHEN** the fetch of `$orig` for the quote in `$reply` failed transiently, and `$orig` from `@bob:s` with content `question` is then added to the room
-- **THEN** the quote shows `question` from `@bob:s`, is no longer a placeholder, and is no longer marked as failed
+- **THEN** the quote shows `question` from `@bob:s` and is not a placeholder, and a new reply to `$orig` sends no request for it
 
 #### Scenario: A late fetch does not override the loaded message
 - **WHEN** the fetch of `$orig` is still in flight, `$orig` is loaded with the applied edit `new`, and the fetch then answers with content `question`
 - **THEN** the quote still shows `new`
+
+#### Scenario: A late final failure keeps the quote of a loaded message
+- **WHEN** the fetch of `$orig` is still in flight, `$orig` is loaded, and the fetch then fails with HTTP 404
+- **THEN** `$reply` still quotes `$orig` and shows it
+
+### Requirement: Reply quotes show the loaded replied message
+While the room stores the replied message, a reply's quote SHALL show that stored message as it currently is: its sender, content, formatted content, attachment, mentions, redaction state and edit state. This SHALL hold on every path that changes the stored message, without a separate update of the quote. Readers of the quote (the timeline, editing a reply) SHALL see the same message.
+
+#### Scenario: Quote shows an edit of a loaded message
+- **WHEN** `$orig` from `@bob:s` is loaded, `$reply` quotes it, and `@bob:s` edits `$orig` to `new`
+- **THEN** the rendered quote of `$reply` shows `new`
+
+#### Scenario: Quote shows a pending edit released when the message loads
+- **WHEN** `$reply` quotes `$orig`, an edit of `$orig` to `new` from its sender arrives before `$orig`, and `$orig` is then added to the room
+- **THEN** the rendered quote of `$reply` shows `new`
+
+#### Scenario: Quote shows the loaded message whatever its stored id
+- **WHEN** `$orig` is loaded showing its applied edit `$e`, and `$reply` quotes `$orig`
+- **THEN** the rendered quote shows the content of `$e`, and going to the replied message from `$reply` lands on `$orig`
+
+#### Scenario: Editing a reply to a loaded message
+- **WHEN** the user edits their reply whose replied message `$orig` from `@bob:s` is loaded
+- **THEN** the edit treats `$orig` as loaded and keeps `@bob:s` in `m.new_content.m.mentions`
+
+### Requirement: Replies to loaded messages are not fetched
+A reply whose replied message is stored in the room when the reply is processed SHALL NOT send `GET /rooms/<r>/event/<id>` for it and SHALL show the stored message's quote at once, without a placeholder.
+
+#### Scenario: Reply to a loaded message
+- **WHEN** `$orig` from `@bob:s` with content `question` is loaded and a reply to `$orig` arrives
+- **THEN** no request to `/rooms/<r>/event/$orig` is sent and the reply's quote shows `question` from `@bob:s`
+
+### Requirement: Reply quotes keep the version of a message that leaves the room
+When the room stops storing a replied message that a reply quote is kept for (its buffer is closed, its buffer is opened again, or an untracked room replaces its kept message with a newer one), the quote SHALL keep the version the message showed at that moment, with the edits it remembered, so that later edits, redactions and reverts apply to it as for a quote of an unloaded message.
+
+#### Scenario: Closing the buffer keeps the loaded message's version
+- **WHEN** the newest message `$reply` quotes the loaded `$orig`, which shows its edit `$e2` (`newer`) after `$e` (`new`), and the buffer is closed
+- **THEN** the quote of `$reply` shows `newer`, and a redaction of `$e2` then makes it show `new`
+
+#### Scenario: Untracked room replaces its kept replied message
+- **WHEN** a quote is kept for `$h`, the untracked room keeps `$h` and receives an edit of it to `hi`, and a newer message `$n` then replaces `$h` as the kept message
+- **THEN** the quote of `$h` shows `hi`
 
 ### Requirement: Untracked rooms still update reply quotes
 In an untracked room, an edit or redaction that is dropped because its target is not kept SHALL still update every reply quote of that target (see Reply quotes follow edits and redactions). Nothing SHALL be added to `pending_events`. The room SHALL be marked as changed only when a quote changed. This refines Untracked rooms keep no pending events.

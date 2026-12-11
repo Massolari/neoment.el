@@ -172,6 +172,23 @@ fraction of the window height."
       (cons (truncate (if (usable image-width) (min image-width max-w) max-w))
             (truncate (if (usable image-height) (min image-height max-h) max-h))))))
 
+(defconst neoment-media--avatar-reserved-lines 3
+  "Lines of window height a zoomed avatar leaves free.
+They keep the title above the avatar and the line after it visible.")
+
+(defun neoment-media-avatar-size (window zoomed)
+  "Return (MAX-WIDTH . MAX-HEIGHT) in pixels for an avatar in WINDOW.
+When WINDOW is non-nil and ZOOMED is non-nil, the size is the window
+body width and the body height minus
+`neoment-media--avatar-reserved-lines' lines, but at least one line.
+Otherwise it is 16x8 characters."
+  (if (and window zoomed)
+      (let ((line (frame-char-height (window-frame window))))
+        (cons (window-body-width window t)
+              (max line (- (window-body-height window t)
+                           (* neoment-media--avatar-reserved-lines line)))))
+    (cons (* 16 (frame-char-width)) (* 8 (frame-char-height)))))
+
 (defun neoment-media--image-window (buffer)
   "Return the window to size BUFFER's inline images for, or nil.
 A window on a graphical frame is preferred, from any frame."

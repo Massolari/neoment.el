@@ -164,16 +164,10 @@ property, so the result is the start of the avatar line."
   "Return the image of FILE at the 16x8 size, or at window size if ZOOMED.
 The window size is used only when the buffer is shown in a window.
 Return nil when FILE cannot be made into an image."
-  (let* ((window (get-buffer-window (current-buffer)))
-         (zoomed (and window zoomed)))
+  (let ((size (neoment-media-avatar-size (get-buffer-window (current-buffer))
+                                         zoomed)))
     (ignore-errors
-      (create-image file nil nil
-                    :max-width (if zoomed
-                                   (window-body-width window t)
-                                 (* 16 (frame-char-width)))
-                    :max-height (if zoomed
-                                    (window-body-height window t)
-                                  (* 8 (frame-char-height)))))))
+      (create-image file nil nil :max-width (car size) :max-height (cdr size)))))
 
 (defun neoment-space--show-avatar (mxc file)
   "Show the avatar FILE of MXC on the line after the space name.

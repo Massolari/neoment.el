@@ -162,15 +162,13 @@ WIDTH is the window width.  EXPANDED shows the member list."
 (defun neoment-room-info--show-avatar (file)
   "Display the avatar FILE under the title of the current buffer."
   (let* ((window (get-buffer-window (current-buffer)))
-         (image (and window
+         (size (and window (neoment-media-avatar-size
+                            window neoment-room-info--avatar-zoomed)))
+         (image (and size
                      (ignore-errors
                        (create-image file nil nil
-                                     :max-width (if neoment-room-info--avatar-zoomed
-                                                    (window-body-width window t)
-                                                  (* 16 (frame-char-width)))
-                                     :max-height (if neoment-room-info--avatar-zoomed
-                                                     (window-body-height window t)
-                                                   (* 8 (frame-char-height))))))))
+                                     :max-width (car size)
+                                     :max-height (cdr size))))))
     (when image
       (let ((pos (text-property-any (point-min) (point-max) 'neoment-avatar t))
             (inhibit-read-only t))

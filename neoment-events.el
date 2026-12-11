@@ -166,6 +166,8 @@ return nil."
 (add-hook 'neoment-client-reset-hook #'neoment-events-reset-caches)
 (add-hook 'neoment-client-room-untracked-functions
           #'neoment-events-forget-room-replies)
+(add-hook 'neoment-client-messages-removing-functions
+          #'neoment-events--keep-reply-versions)
 
 (defun neoment-events--same-sender-p (a b)
   "Return non-nil when sender A is a string equal to sender B."
@@ -283,6 +285,7 @@ Network errors, timeouts and other statuses may succeed later."
                 ;; for a later fetch, which this one must leave alone.
                 (entry (and (eq (plist-get current :message) placeholder)
                             current))
+                (loaded (neoment-room-get-message room event-id))
                 (data (plist-get result :ok))
                 (fetched nil))
            (when (and data (or (alist-get 'content data)
@@ -292,6 +295,14 @@ Network errors, timeouts and other statuses may succeed later."
             ;; The room's message already filled the quote: keep it.
             ((not (neoment-message-placeholder placeholder))
              (when entry (plist-put entry :waiting nil)))
+            ;; The room loaded the message meanwhile: it is the quote's
+            ;; source, whatever the answer, and the entry is kept.  An
+            ;; entry dropped or replaced meanwhile is left alone.
+            (loaded
+             (when entry
+               (neoment-events--fill-message placeholder loaded)
+               (plist-put entry :waiting nil)
+               (plist-put entry :failed nil)))
             (fetched
              (neoment-events--fill-message placeholder fetched)
              (setf (neoment-message-id placeholder) event-id)
@@ -314,16 +325,29 @@ Network errors, timeouts and other statuses may succeed later."
            (neoment-client-mark-room-changed room-id)))))))
 
 (defun neoment-events--reply-to (room event-id message)
-  "Return the message EVENT-ID of ROOM that MESSAGE replies to.
-When it is not known yet, return a placeholder and fetch the event.  A
-placeholder whose fetch failed transiently is fetched again.  Return nil
-when EVENT-ID is not a valid event id."
+  "Return the quote of the message EVENT-ID of ROOM that MESSAGE replies to.
+A message ROOM stores is never fetched: its quote is filled from it, and
+the room's message is what readers show while it is stored, see
+`neoment-room-replied-message'.  Otherwise, when the message is not known
+yet, return a placeholder and fetch the event.  A placeholder whose fetch
+failed transiently is fetched again.  Return nil when EVENT-ID is not a
+valid event id."
   (let* ((valid (neoment-events--event-id-p event-id))
          (room-id (neoment-room-id room))
          (key (and valid (concat room-id " " event-id)))
-         (entry (and valid (gethash key neoment-events--reply-cache))))
+         (entry (and valid (gethash key neoment-events--reply-cache)))
+         (loaded (and valid (neoment-room-get-message room event-id))))
     (cond
      ((not valid) nil)
+     ((and entry loaded)
+      (plist-put entry :failed nil)
+      (plist-get entry :message))
+     (loaded
+      (let ((quote (neoment-message--create :id event-id)))
+        (neoment-events--fill-message quote loaded)
+        (puthash key (list :message quote :waiting nil)
+                 neoment-events--reply-cache)
+        quote))
      (entry
       (let ((replied (plist-get entry :message)))
         (when (neoment-message-placeholder replied)
@@ -362,26 +386,23 @@ kept.  A message that kept no such version keeps the attachment it shows."
   (when-let* ((original (neoment-message-original message)))
     (setf (neoment-message-attachment message) (plist-get original :attachment))))
 
-(defun neoment-events--refresh-reply (room event-id &optional source)
-  "Update the cached quote of message EVENT-ID of ROOM after a change.
-The room's message is the source when it is loaded.  Otherwise SOURCE,
-the redaction or the edit event that was just received, is applied to
-the quote with the same validation as for a message.  A quote still
-waiting for its fetch, or whose fetch failed, is filled from the room's
-message, and is otherwise left alone.  An invalid EVENT-ID is left alone."
+(defun neoment-events--refresh-reply (room event-id source)
+  "Apply SOURCE to the cached quote of message EVENT-ID of ROOM.
+SOURCE is the redaction or the edit event that was just received; it is
+applied with the same validation as for a message.  Only the quote of a
+message ROOM does not store is changed: a stored message is the quote's
+source while it is stored, and fills the quote when it leaves the room
+\(see `neoment-events--keep-reply-versions').  A quote still waiting for
+its fetch, or whose fetch failed, and an invalid EVENT-ID are left alone."
   (let* ((room-id (neoment-room-id room))
          (entry (and (neoment-events--event-id-p event-id)
                      (gethash (concat room-id " " event-id)
                               neoment-events--reply-cache)))
-         (quote (plist-get entry :message))
-         (message (and quote (neoment-room-get-message room event-id))))
-    (when (and quote (or message (not (neoment-message-placeholder quote))))
+         (quote (plist-get entry :message)))
+    (when (and quote
+               (not (neoment-message-placeholder quote))
+               (not (neoment-room-get-message room event-id)))
       (cond
-       (message
-        (neoment-events--fill-message quote message)
-        (plist-put entry :failed nil)
-        (plist-put entry :waiting nil))
-       ((null source) nil)
        ((equal (alist-get 'type source) "m.room.redaction")
         (neoment-events--apply-redaction room-id quote event-id source))
        (t
@@ -405,25 +426,26 @@ message, and is otherwise left alone.  An invalid EVENT-ID is left alone."
                           :edit-id (alist-get 'event_id source))))))))
       (neoment-client-mark-room-changed room-id))))
 
-(defun neoment-events--copy-reply-edits (room event-id)
-  "Copy the remembered edits of message EVENT-ID of ROOM into its quote.
-For a change to the stored message's edits that changes nothing shown:
-the quote keeps them for when the room no longer stores the message, and
-the room is not marked changed.  A quote still waiting for its fetch is
-filled from the message later, and is left alone."
-  (when-let* ((message (neoment-room-get-message room event-id))
-              (entry (gethash (concat (neoment-room-id room) " " event-id)
-                              neoment-events--reply-cache))
-              (quote (plist-get entry :message))
-              ((not (neoment-message-placeholder quote))))
-    ;; A copy: the quote and the message each forget entries.
-    (setf (neoment-message-edits quote)
-          (copy-sequence (neoment-message-edits message)))))
+(defun neoment-events--keep-reply-versions (room messages)
+  "Fill the cached quotes of MESSAGES, about to leave ROOM, from them.
+Each quote then keeps the version its message shows, with the edits it
+remembers, and follows later edits and redactions as the quote of a
+message ROOM does not store.  It is no longer waiting for a fetch."
+  (unless (zerop (hash-table-count neoment-events--reply-cache))
+    (let ((prefix (concat (neoment-room-id room) " ")))
+      (dolist (message messages)
+        (when-let* ((entry (gethash (concat prefix
+                                            (neoment-message-effective-id message))
+                                    neoment-events--reply-cache))
+                    (quote (plist-get entry :message)))
+          (neoment-events--fill-message quote message)
+          (plist-put entry :failed nil)
+          (plist-put entry :waiting nil))))))
 
 (defun neoment-events--revert-reply-edit (room edit-id)
   "Revert the cached quotes of ROOM that show the redacted edit EDIT-ID.
 Only the quote of a message ROOM does not store is reverted: a stored
-message is reverted by the redaction and refills its quote.  The quote
+message is reverted by the redaction and is the quote's source.  The quote
 shows the newest edit it still remembers, else its version before its
 first edit, and keeps the replied message's id.  A quote that remembers
 EDIT-ID without showing it forgets it, which changes nothing shown.
@@ -981,16 +1003,11 @@ yet, so history never increments a server count."
           ;; to it in an untracked room.
           (neoment-events--remember-edit target (alist-get 'event_id event)
                                          event-ts new-content)
-          (if (and (neoment-message-edit-data target)
-                   (>= (plist-get (neoment-message-edit-data target) :timestamp)
-                       event-ts))
-              ;; Not applied: nothing shown changes, but the quote must
-              ;; remember the edit too.
-              (progn (neoment-events--copy-reply-edits room target-id)
-                     nil)
+          (unless (and (neoment-message-edit-data target)
+                       (>= (plist-get (neoment-message-edit-data target) :timestamp)
+                           event-ts))
             (neoment-events--apply-edit target new-content target-id event-ts
                                         (alist-get 'event_id event))
-            (neoment-events--refresh-reply room target-id)
             t)))))
      (t
       (let* ((message (neoment-events-event-to-message (neoment-room-id room) event))
@@ -1019,10 +1036,6 @@ yet, so history never increments a server count."
         (when-let* ((replace (neoment-events--get event 'unsigned 'm.relations
                                                   'm.replace)))
           (neoment-events-handle room replace is-history))
-        ;; A quote cached before the message was (re)loaded, for example
-        ;; before its buffer was reopened, shows its current version.
-        (unless (zerop (hash-table-count neoment-events--reply-cache))
-          (neoment-events--refresh-reply room (alist-get 'event_id event)))
         ;; A message redacted before it arrived is not new activity.
         (unless (neoment-message-was-redacted message)
           (let ((id (alist-get 'event_id event))
@@ -1146,14 +1159,12 @@ The target is the first valid id among the top-level `redacts' and
      ;; An untracked room keeps no raw events, only its last message:
      ;; redact that message when it is the target, or drop it when the
      ;; target is its applied edit, as a tracked room does.  The target
-     ;; cannot arrive later, so nothing is kept pending.  Reply quotes
-     ;; of the target still follow the redaction, refreshed after the
-     ;; kept message so that a loaded message is already redacted.  The
-     ;; quote is keyed by the message's original id, not by REDACTS when
-     ;; it is the applied edit.  When REDACTS is neither the kept
-     ;; message nor its applied edit, it may be a reaction on the kept
-     ;; message, removed as a tracked room does, or the edit shown by a
-     ;; quote: revert that quote.
+     ;; cannot arrive later, so nothing is kept pending.  A quote of the
+     ;; kept message shows that message, so only the quote of a message
+     ;; the room does not keep follows the redaction.  When REDACTS is
+     ;; neither the kept message nor its applied edit, it may be a
+     ;; reaction on the kept message, removed as a tracked room does, or
+     ;; the edit shown by a quote: revert that quote.
      ((null target)
       (let* ((message (neoment-room-find-message room redacts))
              (changed
@@ -1176,8 +1187,8 @@ The target is the first valid id among the top-level `redacts' and
                 (neoment-events--redact-message room redacts event)
                 t)
                (t (neoment-events--revert-edit room message redacts)))))
-        (neoment-events--refresh-reply
-         room (if message (neoment-message-effective-id message) redacts) event)
+        (unless message
+          (neoment-events--refresh-reply room redacts event))
         changed))
      ((null (alist-get 'content target)) nil)
      ((member (alist-get 'type target) neoment-events--redactable-state-types)
@@ -1189,8 +1200,7 @@ The target is the first valid id among the top-level `redacts' and
             (changed t))
         (cond
          ((not (equal (alist-get 'rel_type relates) "m.replace"))
-          (neoment-events--redact-message room redacts event)
-          (neoment-events--refresh-reply room redacts event))
+          (neoment-events--redact-message room redacts event))
          ;; An edit without a valid target was never applied, so
          ;; redacting it changes nothing shown.
          ((not (neoment-events--event-id-p (alist-get 'event_id relates)))
@@ -1200,10 +1210,8 @@ The target is the first valid id among the top-level `redacts' and
                  (edited (neoment-room-get-message room edited-id)))
             ;; Whether or not it was applied, a redacted edit is never
             ;; shown again, even after the room is untracked.
-            ;; The quote forgets it too, even when that changes nothing
-            ;; shown, as it may outlive the stored message.
-            (when (and edited (neoment-events--forget-edit edited redacts))
-              (neoment-events--copy-reply-edits room edited-id))
+            (when edited
+              (neoment-events--forget-edit edited redacts))
             ;; Only the applied edit reverts the message: one from the
             ;; message's own sender, never of a state message, and never
             ;; of a redacted message (whose redaction placeholder must
@@ -1215,9 +1223,7 @@ The target is the first valid id among the top-level `redacts' and
                        (neoment-events--same-sender-p
                         (alist-get 'sender target) (neoment-message-sender edited))
                        (equal (neoment-message-id edited) redacts)
-                       (neoment-events--revert-edit room edited redacts)))
-            (when changed
-              (neoment-events--refresh-reply room edited-id)))))
+                       (neoment-events--revert-edit room edited redacts))))))
         ;; The target event is now empty, so it is not redacted twice.
         (setf (alist-get 'content target) nil)
         changed))

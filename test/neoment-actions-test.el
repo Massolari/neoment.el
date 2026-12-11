@@ -897,6 +897,23 @@ Return the sent content."
     (neoment-actions-test-goto "hello")
     (neoment-room-goto-replied)
     (should (neoment-test-message-p "This message is not replying to another message")))
+  ;; The loaded replied message shows an applied edit, whose id it holds:
+  ;; the quote shows the edit and going to it lands on $orig.
+  (neoment-actions-test
+    (neoment-actions-test-msg "$orig" "@alice:s" "edited text" 0
+                              :edit-data '(:id "$orig" :timestamp 2))
+    (setf (neoment-message-id (neoment-room-get-message (neoment-get-room "!r:s") "$orig"))
+          "$e")
+    (neoment-actions-test-msg "$b" "@bob:s" "reply" 5
+                              :replying-to (neoment-message--create :id "$orig" :sender "@alice:s"
+                                                                    :content "original text"))
+    (neoment-actions-test-render)
+    (goto-char (point-min))
+    (should (search-forward "┃ edited text" nil t))
+    (neoment-actions-test-goto "reply")
+    (neoment-room-goto-replied)
+    (should (equal (get-text-property (point) 'neoment-message) "$orig"))
+    (should (neoment-test-message-p "Found replied message")))
   ;; Found after one page.
   (neoment-actions-test
     (neoment-actions-test-msg "$b" "@bob:s" "reply" 5

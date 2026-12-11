@@ -1215,6 +1215,17 @@ so exactly TEXT is sent.  Return the sent content."
       (neoment-compose-test-should-mentions
        (plist-get (car neoment-test--requests) :json) [] ["@bob:s"]))))
 
+;; The reply's cached quote is still a placeholder, but the room stores
+;; the replied message: the edit treats it as loaded.
+(ert-deftest neoment-compose-edit-reply-to-loaded-message ()
+  (neoment-compose-test
+    (puthash "$orig" (neoment-message--create :id "$orig" :sender "@bob:s" :content "q")
+             (neoment-room-messages room))
+    (neoment-compose-test-should-mentions
+     (neoment-compose-test-edit (neoment-compose-test-placeholder)
+                                '("@bob:s" "@carol:s") "fixed" "ok")
+     [] ["@bob:s"])))
+
 (ert-deftest neoment-compose-edit-adds-mention ()
   (neoment-compose-test
     (let ((content (neoment-compose-test-edit nil nil "hi @alice:s")))

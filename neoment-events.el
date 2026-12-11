@@ -354,6 +354,14 @@ when EVENT-ID is not a valid event id."
         (neoment-events--formatted-body new-content)
         (neoment-message-mentions message) (neoment-events--mentions new-content)))
 
+(defun neoment-events--reset-attachment (message)
+  "Show the attachment of MESSAGE's version before its first edit.
+Run before reverting MESSAGE to a remaining edit, whose own usable
+attachment then replaces it: the redacted edit's attachment is never
+kept.  A message that kept no such version keeps the attachment it shows."
+  (when-let* ((original (neoment-message-original message)))
+    (setf (neoment-message-attachment message) (plist-get original :attachment))))
+
 (defun neoment-events--refresh-reply (room event-id &optional source)
   "Update the cached quote of message EVENT-ID of ROOM after a change.
 The room's message is the source when it is loaded.  Otherwise SOURCE,
@@ -436,6 +444,7 @@ Return non-nil when a quote changed."
                  (let ((remaining (car (neoment-message-edits quote))))
                    (cond
                     (remaining
+                     (neoment-events--reset-attachment quote)
                      (neoment-events--apply-new-content
                       quote (plist-get remaining :new-content))
                      (setf (neoment-message-edit-data quote)
@@ -910,6 +919,8 @@ MESSAGE unchanged when neither exists.  Return non-nil when it changed."
         (original (neoment-message-original message)))
     (cond
      (edit
+      ;; MESSAGE already shows an edit: `apply-edit' keeps no new original.
+      (neoment-events--reset-attachment message)
       (neoment-events--apply-edit
        message (plist-get edit :new-content)
        (plist-get (neoment-message-edit-data message) :id)

@@ -2399,6 +2399,69 @@ be left alone: the quote unchanged and the candidate kept."
                               :mxc-url)
                    "mxc://s/a"))))
 
+;; Reverting to a remaining edit drops the redacted edit's attachment:
+;; it takes that edit's own, else the original's (issue #123).
+(defun neoment-events-test-revert-attachment (room message-event e1)
+  "Edit MESSAGE-EVENT in ROOM twice, redact the second edit, return the message.
+MESSAGE-EVENT is $h or $i.  E1 is the first edit, at ts 10; the second is
+$e2, an image edit with url mxc://s/b at ts 20, redacted at ts 30."
+  (let ((id (alist-get 'event_id message-event)))
+    (neoment-events-handle room message-event)
+    (neoment-events-handle-multiple
+     room (list e1 (neoment-events-test-attachment-edit
+                    "$e2" id "m.image" '((url . "mxc://s/b")) 20)))
+    (let ((m (neoment-room-get-message room id)))
+      (should (equal (plist-get (neoment-message-attachment m) :mxc-url)
+                     "mxc://s/b"))
+      (neoment-events-test-redact room "$e2" 30)
+      m)))
+
+(ert-deftest neoment-events-revert-to-text-edit-drops-attachment ()
+  (neoment-events-test
+    (let ((m (neoment-events-test-revert-attachment
+              room (neoment-events-test-text "hello" :id "$h" :ts 1)
+              (neoment-events-test-edit "$e1" "$h" "v1" 10))))
+      (should (equal (neoment-message-content m) "v1"))
+      (should-not (neoment-message-attachment m)))))
+
+(ert-deftest neoment-events-revert-to-text-edit-restores-original-attachment ()
+  (neoment-events-test
+    (let ((m (neoment-events-test-revert-attachment
+              room (neoment-test-event "m.room.message" :id "$i" :ts 1
+                                       :content '((msgtype . "m.image") (body . "pic")
+                                                  (url . "mxc://s/a")))
+              (neoment-events-test-edit "$e1" "$i" "v1" 10))))
+      (should (equal (neoment-message-content m) "v1"))
+      (should (equal (plist-get (neoment-message-attachment m) :mxc-url)
+                     "mxc://s/a")))))
+
+(ert-deftest neoment-events-revert-to-attachment-edit ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$i" :ts 1
+                              :content '((msgtype . "m.image") (body . "pic")
+                                         (url . "mxc://s/a"))))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-attachment-edit
+                 "$e1" "$i" "m.image" '((url . "mxc://s/b")) 10)
+                (neoment-events-test-attachment-edit
+                 "$e2" "$i" "m.image" '((url . "mxc://s/c")) 20)))
+    (neoment-events-test-redact room "$e2" 30)
+    (should (equal (plist-get (neoment-message-attachment
+                               (neoment-room-get-message room "$i"))
+                              :mxc-url)
+                   "mxc://s/b"))))
+
+(ert-deftest neoment-events-untracked-revert-to-text-edit-drops-attachment ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    (let ((m (neoment-events-test-revert-attachment
+              room (neoment-events-test-text "hello" :id "$h" :ts 1)
+              (neoment-events-test-edit "$e1" "$h" "v1" 10))))
+      (should (equal (hash-table-keys (neoment-room-messages room)) '("$h")))
+      (should (equal (neoment-message-content m) "v1"))
+      (should-not (neoment-message-attachment m)))))
+
 (ert-deftest neoment-events-redact-edit-restores-mentions ()
   (neoment-events-test
     (neoment-events-handle-multiple
@@ -5324,6 +5387,69 @@ Each element of EDITS is (ID BODY TS).  Return the room."
       (neoment-room-set-tracked room nil)
       (neoment-events-test-redact room "$e2" 30)
       (should (equal (neoment-message-content quote) "new")))))
+
+;; Reverting the quote of an unloaded message to a text edit drops the
+;; redacted edit's attachment (issue #123).
+(ert-deftest neoment-events-reply-quote-unloaded-revert-drops-attachment ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch neoment-events-test-fetched-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-edit "$e1" "$orig" "v1" 10 "@bob:s")
+                  (neoment-events-test-attachment-edit
+                   "$e2" "$orig" "m.image" '((url . "mxc://s/b")) 20 "@bob:s")))
+      (should (equal (plist-get (neoment-message-attachment quote) :mxc-url)
+                     "mxc://s/b"))
+      (neoment-events-test-redact room "$e2" 30)
+      (should (equal (neoment-message-content quote) "v1"))
+      (should-not (neoment-message-attachment quote))
+      (should (equal (neoment-message-id quote) "$orig")))))
+
+(defconst neoment-events-test-fetched-image-orig
+  '(:ok ((type . "m.room.message") (event_id . "$orig") (sender . "@bob:s")
+         (origin_server_ts . 5)
+         (content . ((msgtype . "m.image") (body . "pic") (url . "mxc://s/a")))))
+  "Fetch result of the replied image event $orig, sent by @bob:s.")
+
+;; Reverting the quote of an unloaded image message to a text edit shows
+;; the original's attachment (issue #123).
+(ert-deftest neoment-events-reply-quote-unloaded-revert-restores-original-attachment ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch
+                   neoment-events-test-fetched-image-orig))
+           (quote (neoment-message-replying-to reply)))
+      (should (equal (plist-get (neoment-message-attachment quote) :mxc-url)
+                     "mxc://s/a"))
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-edit "$e1" "$orig" "v1" 10 "@bob:s")
+                  (neoment-events-test-attachment-edit
+                   "$e2" "$orig" "m.image" '((url . "mxc://s/b")) 20 "@bob:s")))
+      (should (equal (plist-get (neoment-message-attachment quote) :mxc-url)
+                     "mxc://s/b"))
+      (neoment-events-test-redact room "$e2" 30)
+      (should (equal (neoment-message-content quote) "v1"))
+      (should (equal (plist-get (neoment-message-attachment quote) :mxc-url)
+                     "mxc://s/a"))
+      (should (equal (neoment-message-id quote) "$orig")))))
+
+;; Reverting the quote of an unloaded message to an image edit shows that
+;; edit's attachment (issue #123).
+(ert-deftest neoment-events-reply-quote-unloaded-revert-to-attachment-edit ()
+  (neoment-events-test
+    (let* ((reply (neoment-events-test-reply-fetch
+                   neoment-events-test-fetched-image-orig))
+           (quote (neoment-message-replying-to reply)))
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-attachment-edit
+                   "$e1" "$orig" "m.image" '((url . "mxc://s/b")) 10 "@bob:s")
+                  (neoment-events-test-attachment-edit
+                   "$e2" "$orig" "m.image" '((url . "mxc://s/c")) 20 "@bob:s")))
+      (should (equal (plist-get (neoment-message-attachment quote) :mxc-url)
+                     "mxc://s/c"))
+      (neoment-events-test-redact room "$e2" 30)
+      (should (equal (plist-get (neoment-message-attachment quote) :mxc-url)
+                     "mxc://s/b"))
+      (should (equal (neoment-message-id quote) "$orig")))))
 
 (ert-deftest neoment-events-remember-edit-non-number-timestamp ()
   (let ((m (neoment-message--create :id "$h")))

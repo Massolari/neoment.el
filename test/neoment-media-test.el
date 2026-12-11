@@ -82,6 +82,12 @@ Downloads write \"data\" to the requested output file."
   "Return the max height of an image without a known size at FRACTION."
   (cdr (neoment-media-image-size (get-buffer-window (current-buffer)) nil nil fraction)))
 
+(defun neoment-media-test-hashed-p (path stem ext)
+  "Return non-nil when the file name of PATH is STEM, a hash and EXT."
+  (string-match-p (concat "\\`" (regexp-quote stem) "-[0-9a-f]\\{32\\}"
+                          (regexp-quote ext) "\\'")
+                  (file-name-nondirectory path)))
+
 (defun neoment-media-test-on-image-p (key)
   "Return non-nil when point is on the image line of KEY."
   (equal (get-text-property (line-beginning-position) 'neoment-image) key))
@@ -100,11 +106,67 @@ Downloads write \"data\" to the requested output file."
         (should (equal (cdr (assoc "Authorization" (plist-get req :headers))) "Bearer TOKEN")))
       (should (equal a b))
       (should (file-exists-p (plist-get a :ok)))
-      (should (string-prefix-p (neoment-storage-media-dir) (plist-get a :ok))))
+      (should (string-prefix-p (neoment-storage-media-dir) (plist-get a :ok)))
+      ;; Inline image cache names are the same as before the hashed names.
+      (should (equal (file-name-nondirectory (plist-get a :ok))
+                     (concat "image-" (substring (secure-hash 'sha256 "mxc://s/img") 0 32)))))
     (let (r)
       (neoment-media-download "https://evil.example/x.png" "x.png" (lambda (x) (setq r x)))
       (should (plist-get r :error))
       (should (= (length neoment-test--requests) 1)))))
+
+(ert-deftest neoment-media-file-name ()
+  (let ((hash (lambda (mxc) (substring (secure-hash 'sha256 mxc) 0 32)))
+        (fits (lambda (name)
+                (< (string-bytes (encode-coding-string (concat name ".part") 'utf-8))
+                   255))))
+    (should (equal (neoment-media--file-name "mxc://s/doc" "report.pdf")
+                   (concat "report-" (funcall hash "mxc://s/doc") ".pdf")))
+    (should (equal (neoment-media--file-name "mxc://s/x" "notes")
+                   (concat "notes-" (funcall hash "mxc://s/x"))))
+    (should-not (equal (neoment-media--file-name "mxc://s/a1" "General.png")
+                       (neoment-media--file-name "mxc://s/a2" "General.png")))
+    (should (equal (neoment-media--file-name "mxc://s/img" "image")
+                   (concat "image-" (funcall hash "mxc://s/img"))))
+    ;; Long names are cut so the name and ".part" fit in 255 bytes.
+    (let ((name (neoment-media--file-name "mxc://s/l" (concat (make-string 300 ?a) ".png"))))
+      (should (funcall fits name))
+      (should (string-suffix-p ".png" name)))
+    ;; Multibyte stems keep the most whole characters that fit in 150
+    ;; bytes: 75 two-byte or 50 three-byte characters.
+    (dolist (case '((?é . 75) (?漢 . 50)))
+      (let ((name (neoment-media--file-name
+                   "mxc://s/m" (concat (make-string 200 (car case)) ".jpg"))))
+        (should (funcall fits name))
+        (should (equal name (concat (make-string (cdr case) (car case)) "-"
+                                    (funcall hash "mxc://s/m") ".jpg")))))
+    ;; Very long names are capped quickly.
+    (let* ((start (float-time))
+           (name (neoment-media--file-name
+                  "mxc://s/h" (concat (make-string 60000 ?a) ".png"))))
+      (should (< (- (float-time) start) 1.0))
+      (should (equal name (concat (make-string 150 ?a) "-"
+                                  (funcall hash "mxc://s/h") ".png"))))
+    ;; Unusual extensions stay in the stem.
+    (let ((long-ext (concat "x." (make-string 20 ?b))))
+      (should (equal (neoment-media--file-name "mxc://s/e" long-ext)
+                     (concat long-ext "-" (funcall hash "mxc://s/e")))))
+    (should (equal (neoment-media--file-name "mxc://s/e" "x.a b")
+                   (concat "x.a_b-" (funcall hash "mxc://s/e"))))
+    (should (string-prefix-p "media-" (neoment-media--file-name "mxc://s/e" "")))))
+
+(ert-deftest neoment-media-download-same-name ()
+  (neoment-media-test
+    (let (a1 a2 again)
+      (neoment-media-download "mxc://s/a1" "General.png" (lambda (r) (setq a1 r)))
+      (neoment-media-download "mxc://s/a2" "General.png" (lambda (r) (setq a2 r)))
+      (should (= (length neoment-test--requests) 2))
+      (should-not (equal (plist-get a1 :ok) (plist-get a2 :ok)))
+      (should (neoment-media-test-hashed-p (plist-get a1 :ok) "General" ".png"))
+      (should (neoment-media-test-hashed-p (plist-get a2 :ok) "General" ".png"))
+      (neoment-media-download "mxc://s/a1" "General.png" (lambda (r) (setq again r)))
+      (should (= (length neoment-test--requests) 2))
+      (should (equal again a1)))))
 
 ;;;; 8.2 Inline images
 
@@ -464,8 +526,9 @@ Downloads write \"data\" to the requested output file."
                   (should (equal (buffer-local-value 'default-directory image)
                                  (file-name-as-directory (neoment-storage-media-dir))))
                   ;; The full attachment shares the cache name of `o'.
-                  (should (file-exists-p (expand-file-name "$icat.png"
-                                                           (neoment-storage-media-dir))))
+                  (should (file-exists-p (expand-file-name
+                                          (neoment-media--file-name "mxc://s/i" "cat.png")
+                                          (neoment-storage-media-dir))))
                   (switch-to-buffer buffer)
                   (neoment-room-image-open)
                   (should (eq (get-buffer "*neoment-image: cat.png*") image))
@@ -490,7 +553,7 @@ Downloads write \"data\" to the requested output file."
           (forward-line 1)
           (should (neoment-media-test-on-image-p "$v"))
           (neoment-room-image-open)
-          (should (equal (file-name-nondirectory (car (car got))) "$vclip.mp4"))
+          (should (neoment-media-test-hashed-p (car (car got)) "clip" ".mp4"))
           (should (eq (plist-get (cadr (car got)) :type) 'video))
           (kill-buffer buffer))
         (let ((buffer (neoment-media-test-gui
@@ -772,7 +835,7 @@ In BODY, `got' holds the (PATH ATTACHMENT) handler calls, newest first."
     (cl-letf (((symbol-function 'executable-find) #'ignore))
       (neoment-media-open-image "mxc://s/j" "Dev Room" 'avatar)
       (let ((path (car (car got))) (att (cadr (car got))))
-        (should (equal (file-name-nondirectory path) "Dev_Room.jpg"))
+        (should (neoment-media-test-hashed-p path "Dev_Room" ".jpg"))
         (should (equal (file-name-directory path) (neoment-storage-media-dir)))
         (should (equal (plist-get att :mimetype) "image/jpeg"))
         (should (equal (plist-get att :filename) "Dev_Room.jpg"))
@@ -784,22 +847,51 @@ In BODY, `got' holds the (PATH ATTACHMENT) handler calls, newest first."
                       ("mxc://s/g" "pic.gif" "image/gif")
                       ("mxc://s/u" "pic.png" "image/png")))
         (neoment-media-open-image (car case) "pic" 'emoticon)
-        (should (equal (file-name-nondirectory (car (car got))) (nth 1 case)))
+        (should (neoment-media-test-hashed-p
+                 (car (car got)) "pic" (file-name-extension (nth 1 case) t)))
+        (should (equal (plist-get (cadr (car got)) :filename) (nth 1 case)))
         (should (equal (plist-get (cadr (car got)) :mimetype) (nth 2 case))))
       ;; Images of different types under one name get separate copies.
       (neoment-media-open-image "mxc://s/p" "Dev" 'avatar)
-      (should (equal (file-name-nondirectory (car (car got))) "Dev.png"))
-      (neoment-media-open-image "mxc://s/j" "Dev" 'avatar)
-      (should (equal (file-name-nondirectory (car (car got))) "Dev.jpg"))
-      (should (file-exists-p (expand-file-name "Dev.png" (neoment-storage-media-dir))))
-      ;; A second image of the same type under the same name replaces the copy.
+      (let ((png (car (car got))))
+        (should (neoment-media-test-hashed-p png "Dev" ".png"))
+        (neoment-media-open-image "mxc://s/j" "Dev" 'avatar)
+        (should (neoment-media-test-hashed-p (car (car got)) "Dev" ".jpg"))
+        (should (file-exists-p png)))
+      ;; Two images of the same type under the same name get separate copies.
       (neoment-media-open-image "mxc://s/w" "Dev" 'avatar)
-      (should (equal (file-name-nondirectory (car (car got))) "Dev.webp"))
-      (setf (alist-get "mxc://s/w2" served nil nil #'equal) 'webp)
-      (let ((coding-system-for-write 'binary))
-        (write-region "stale" nil (car (car got)) nil 'silent))
-      (neoment-media-open-image "mxc://s/w2" "Dev" 'avatar)
-      (should (equal (neoment-media--image-mimetype (car (car got))) "image/webp"))
+      (let ((first (car (car got))))
+        (should (neoment-media-test-hashed-p first "Dev" ".webp"))
+        (setf (alist-get "mxc://s/w2" served nil nil #'equal) 'png)
+        (neoment-media-open-image "mxc://s/w2" "Dev" 'avatar)
+        (should (equal (plist-get (cadr (car got)) :filename) "Dev.png"))
+        (setf (alist-get "mxc://s/w3" served nil nil #'equal) 'webp)
+        (neoment-media-open-image "mxc://s/w3" "Dev" 'avatar)
+        (should-not (equal (car (car got)) first))
+        (should (equal (plist-get (cadr (car got)) :filename) "Dev.webp"))
+        (should (equal (neoment-media--image-mimetype first) "image/webp"))
+        ;; The copy of the first image is a copy of its own cache file.
+        (should (equal (with-temp-buffer
+                         (set-buffer-multibyte nil)
+                         (insert-file-contents-literally first)
+                         (buffer-string))
+                       (with-temp-buffer
+                         (set-buffer-multibyte nil)
+                         (insert-file-contents-literally
+                          (expand-file-name (concat "image-" (md5 "mxc://s/w"))
+                                            (neoment-storage-media-dir)))
+                         (buffer-string)))))
+      ;; A very long name still fits the file name limit.
+      (let ((calls (length got)))
+        (neoment-media-open-image "mxc://s/p" (make-string 300 ?R) 'avatar)
+        (should (= (length got) (1+ calls)))
+        (should (< (string-bytes (encode-coding-string
+                                  (concat (file-name-nondirectory (car (car got))) ".part")
+                                  'utf-8))
+                   255))
+        (should (string-suffix-p ".png" (car (car got))))
+        (should (file-exists-p (car (car got))))
+        (should-not (neoment-test-message-p "Error fetching attachment: ")))
       ;; A failed download calls no handler.
       (let ((calls (length got)))
         (neoment-media-open-image "mxc://s/missing" "Dev" 'avatar)
@@ -861,23 +953,23 @@ existing directory."
     ;; A type found by the `file' tool gets its own extension.
     (neoment-media-test-file-tool "image/avif\n"
       (neoment-media-open-image "mxc://s/u" "pic" 'emoticon))
-    (should (equal (file-name-nondirectory (car (car got))) "pic.avif"))
+    (should (neoment-media-test-hashed-p (car (car got)) "pic" ".avif"))
     (should (equal (plist-get (cadr (car got)) :filename) "pic.avif"))
     (should (equal (plist-get (cadr (car got)) :mimetype) "image/avif"))
     ;; An image type without a known extension falls back to a PNG pair.
     (neoment-media-test-file-tool "image/x-neoment-unmapped\n"
       (neoment-media-open-image "mxc://s/u" "pic" 'emoticon))
-    (should (equal (file-name-nondirectory (car (car got))) "pic.png"))
+    (should (neoment-media-test-hashed-p (car (car got)) "pic" ".png"))
     (should (equal (plist-get (cadr (car got)) :filename) "pic.png"))
     (should (equal (plist-get (cadr (car got)) :mimetype) "image/png"))
     ;; A name that sanitizes to nothing, or no name, uses "image".
     (cl-letf (((symbol-function 'executable-find) #'ignore))
-      (cl-letf (((symbol-function 'neoment-media-sanitize) (lambda (_) "")))
-        (neoment-media-open-image "mxc://s/p" "x" 'avatar))
-      (should (equal (file-name-nondirectory (car (car got))) "image.png"))
+      (neoment-media-open-image "mxc://s/p" "" 'avatar)
+      (should (neoment-media-test-hashed-p (car (car got)) "image" ".png"))
       (should (equal (plist-get (cadr (car got)) :filename) "image.png"))
       (neoment-media-open-image "mxc://s/p" nil 'avatar)
-      (should (equal (file-name-nondirectory (car (car got))) "image.png")))))
+      (should (neoment-media-test-hashed-p (car (car got)) "image" ".png"))
+      (should (equal (plist-get (cadr (car got)) :filename) "image.png")))))
 
 (ert-deftest neoment-media-open-image-missing-cache ()
   (neoment-media-test
@@ -903,7 +995,8 @@ existing directory."
         (search-forward "[img")
         (should (get-text-property (point) 'neoment-emoticon))
         (neoment-room-open-attachment)
-        (should (equal (file-name-nondirectory (car (car got))) "party.gif"))
+        (should (neoment-media-test-hashed-p (car (car got)) "party" ".gif"))
+        (should (equal (plist-get (cadr (car got)) :filename) "party.gif"))
         (should (equal (plist-get (cadr (car got)) :mimetype) "image/gif"))
         (should (eq (plist-get (cadr (car got)) :origin) 'emoticon))
         (kill-buffer buffer))
@@ -915,7 +1008,8 @@ existing directory."
         (goto-char (next-single-property-change (point-min) 'neoment-reaction-image))
         (should (get-text-property (point) 'neoment-reaction))
         (neoment-room-open-attachment)
-        (should (equal (file-name-nondirectory (car (car got))) "blob.webp"))
+        (should (neoment-media-test-hashed-p (car (car got)) "blob" ".webp"))
+        (should (equal (plist-get (cadr (car got)) :filename) "blob.webp"))
         (should (equal (plist-get (cadr (car got)) :mimetype) "image/webp"))
         (should (eq (plist-get (cadr (car got)) :origin) 'reaction))
         (kill-buffer buffer)))))
@@ -933,7 +1027,7 @@ existing directory."
                           :attachment '(:type video :mimetype "video/quicktime"
                                               :mxc-url "mxc://s/v")))))
             (neoment-room-open-attachment)
-            (should (string-suffix-p "clip.mov" (car (car got))))
+            (should (neoment-media-test-hashed-p (car (car got)) "clip" ".mov"))
             (kill-buffer buffer))
           (let ((buffer (neoment-media-test-buffer
                          (neoment-message--create
@@ -941,7 +1035,7 @@ existing directory."
                           :attachment '(:type video :mimetype "video/mp4"
                                               :mxc-url "mxc://s/w")))))
             (neoment-room-open-attachment)
-            (should (string-suffix-p "attachment.mp4" (car (car got))))
+            (should (neoment-media-test-hashed-p (car (car got)) "attachment" ".mp4"))
             (kill-buffer buffer)))))))
 
 (ert-deftest neoment-media-open-attachment ()
@@ -957,11 +1051,59 @@ existing directory."
         (unwind-protect
             (progn
               (neoment-room-open-attachment)
-              (should (equal (file-name-nondirectory (car (car got))) "$fdoc.pdf"))
+              (should (neoment-media-test-hashed-p (car (car got)) "doc" ".pdf"))
               (should (eq (plist-get (cadr (car got)) :origin) 'message))
               (should (neoment-test-message-p "Fetching attachment doc.pdf..."))
               (should (neoment-test-message-p "Opening attachment doc.pdf...")))
           (kill-buffer buffer))))))
+
+(ert-deftest neoment-media-open-attachment-after-edit ()
+  (neoment-media-test
+    (save-window-excursion
+      (setq neoment-media-test--http
+            (lambda (args)
+              (if (eq (plist-get args :as) 'file)
+                  (progn (with-temp-file (plist-get args :output-file)
+                           (insert (plist-get args :url)))
+                         (list :ok (plist-get args :output-file)))
+                '(:ok nil))))
+      (let* ((got nil)
+             (neoment-on-open-attachment-function
+              (lambda (path att) (push (list path att) got)))
+             (messages (neoment-room-messages (neoment-get-room "!r:s")))
+             (contents (lambda (file)
+                         (with-temp-buffer (insert-file-contents file) (buffer-string)))))
+        (let ((buffer (neoment-media-test-buffer
+                       (neoment-message--create
+                        :id "$f" :sender "@a:s" :content "report.pdf" :timestamp 1000
+                        :attachment '(:type file :filename "report.pdf"
+                                            :mxc-url "mxc://s/old")))))
+          (neoment-room-open-attachment)
+          (kill-buffer buffer))
+        (should (string-suffix-p "/s/old" (funcall contents (car (car got)))))
+        ;; An edit keeps the original id and file name but replaces the media.
+        (clrhash messages)
+        (let* ((edited (neoment-message--create
+                        :id "$f2" :sender "@a:s" :content "report.pdf" :timestamp 1000
+                        :edit-data '(:id "$f" :timestamp 2000)
+                        :attachment '(:type file :filename "report.pdf"
+                                            :mxc-url "mxc://s/new")))
+               (buffer (neoment-media-test-buffer edited)))
+          ;; Messages are kept under their effective id.
+          (remhash "$f2" messages)
+          (puthash "$f" edited messages)
+          (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
+            (neoment-room-render-buffer))
+          (goto-char (point-min))
+          (forward-line 1)
+          (neoment-room-open-attachment)
+          (kill-buffer buffer))
+        (should (= (length got) 2))
+        (should (= 2 (seq-count (lambda (r) (eq (plist-get r :as) 'file))
+                                neoment-test--requests)))
+        (should (neoment-media-test-hashed-p (car (car got)) "report" ".pdf"))
+        (should-not (equal (car (car got)) (car (cadr got))))
+        (should (string-suffix-p "/s/new" (funcall contents (car (car got)))))))))
 
 (ert-deftest neoment-media-open-special-cases ()
   (neoment-media-test
@@ -993,7 +1135,8 @@ existing directory."
                                                 :timestamp 1000))))
           (search-forward "[img")
           (neoment-room-open-attachment)
-          (should (equal (file-name-nondirectory (car (car got))) "_party_.png"))
+          (should (neoment-media-test-hashed-p (car (car got)) "_party_" ".png"))
+          (should (equal (plist-get (cadr (car got)) :filename) "_party_.png"))
           (should (eq (plist-get (cadr (car got)) :origin) 'emoticon))
           (should (equal (plist-get (cadr (car got)) :mimetype) "image/png"))
           (kill-buffer buffer))))))
@@ -1013,7 +1156,9 @@ existing directory."
                                                        (car case))))))
             (goto-char (next-single-property-change (point-min) 'neoment-reaction-image))
             (neoment-room-open-attachment)
-            (should (equal (file-name-nondirectory (car (car got))) (cdr case)))
+            (should (neoment-media-test-hashed-p
+                     (car (car got)) (file-name-sans-extension (cdr case)) ".png"))
+            (should (equal (plist-get (cadr (car got)) :filename) (cdr case)))
             (should (eq (plist-get (cadr (car got)) :origin) 'reaction))
             (kill-buffer buffer)))))))
 
@@ -1073,7 +1218,8 @@ existing directory."
                                                 :timestamp 1000))))
           (search-forward "img")
           (neoment-room-open-attachment)
-          (should (equal (file-name-nondirectory (car (car got))) "_ok_.png"))
+          (should (neoment-media-test-hashed-p (car (car got)) "_ok_" ".png"))
+          (should (equal (plist-get (cadr (car got)) :filename) "_ok_.png"))
           (should (eq (plist-get (cadr (car got)) :origin) 'emoticon))
           (kill-buffer buffer))))))
 

@@ -8,4 +8,4 @@
 
 ## Workflow follow-up
 
-- Archive the change so the delta replaces the "Compact room cache" requirement in `openspec/specs/session-management/spec.md`.
+- Archive the change so the delta replaces the "Compact room cache" requirement and adds "Compact joined room fields" in `openspec/specs/session-management/spec.md`.

@@ -13,3 +13,12 @@ The avatar zoomed with `z` SHALL be no wider than the window body and no taller 
 #### Scenario: Zoom in a very small window
 - **WHEN** the window body is at most three lines tall and the user presses `z`
 - **THEN** the avatar's max height is one line
+
+## MODIFIED Requirements
+
+### Requirement: Avatar actions
+`o` SHALL open the avatar with the attachment handler (origin `avatar`), or show `No avatar image to open`. `z` SHALL toggle the avatar between 16×8 and the zoomed size, or show `No avatar image to zoom`. Only `mxc://` avatars are downloaded. `f`/`F` open the pickers.
+
+#### Scenario: No avatar
+- **WHEN** the room has no avatar and the user presses `o`
+- **THEN** `No avatar image to open` is shown

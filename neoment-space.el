@@ -161,8 +161,10 @@ property, so the result is the start of the avatar line."
   (text-property-any (point-min) (point-max) 'neoment-space-avatar t))
 
 (defun neoment-space--avatar-image (file zoomed)
-  "Return the image of FILE at the 16x8 size, or at window size if ZOOMED.
-The window size is used only when the buffer is shown in a window.
+  "Return the image of FILE at the 16x8 size, or the zoomed size if ZOOMED.
+The zoomed size comes from `neoment-media-avatar-size': the window body
+width, and its height minus three lines.  It is used only when the
+buffer is shown in a window.
 Return nil when FILE cannot be made into an image."
   (let ((size (neoment-media-avatar-size (get-buffer-window (current-buffer))
                                          zoomed)))

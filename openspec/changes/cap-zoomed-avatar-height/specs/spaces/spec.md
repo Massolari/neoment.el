@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Space avatar zoom
-`z` in the space buffer SHALL toggle the avatar between 16×8 and window size, swapping the image in place so point does not move, or show `No avatar image to zoom`. The zoomed avatar SHALL be no wider than the window body and no taller than the window body height minus three lines (at least one line), so the space name and the line after the avatar stay visible with it. The size is taken when `z` is pressed; it does not follow later window resizes.
+`z` in the space buffer SHALL toggle the avatar between 16×8 and the zoomed size, swapping the image in place so point does not move, or show `No avatar image to zoom`. The zoomed avatar SHALL be no wider than the window body and no taller than the window body height minus three lines (at least one line), so the space name and the line after the avatar stay visible with it. The size is taken when `z` is pressed; it does not follow later window resizes.
 
 #### Scenario: Zoomed avatar leaves room for the name and the next line
 - **WHEN** the space avatar is shown in a graphical window and the user presses `z`

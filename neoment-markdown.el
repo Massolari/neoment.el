@@ -284,7 +284,6 @@ order they appear.  Without it the id goes in as is."
         (setq html (string-replace "\n" "<br />" html))
         (dolist (block preserved)
           (setq html (string-replace (car block) (cdr block) html)))
-        (setq html (string-replace "\\n" "<br />" html))
         (dolist (mention mentions html)
           (setq html (string-replace (car mention) (cdr mention) html)))))))
 

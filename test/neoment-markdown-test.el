@@ -67,6 +67,15 @@
     ("1_000_000" "1_000_000")
     ("a__b_c_" "a__b_c_")
     ("my_var\n_name here" "my_var<br />_name here")
+    ;; Literal backslash-n kept as typed (#177)
+    ("C:\\new" "C:\\new")
+    ("`printf(\"hi\\n\")`" "<code>printf(\"hi\\n\")</code>")
+    ("```py\n\"\\n\".join(xs)\n```"
+     "<pre><code class=\"language-py\">\"\\n\".join(xs)</code></pre>")
+    ("```\nprintf(\"a\\n\");\n```"
+     "<pre><code>\nprintf(\"a\\n\");\n</code></pre>")
+    ("[x](C:\\new)" "<a href=\"C:\\new\">x</a>")
+    ("a\nb" "a<br />b")
     ("" "")))
 
 (defun neoment-markdown-test-well-formed-p (html)

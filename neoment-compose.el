@@ -46,9 +46,10 @@
 
 (defvar-local neoment-compose--attachment nil
   "Attachment plist (:filename :url :mimetype :size :type), or nil.
-:type and :filename are optional, as are :width, :height, :duration and
-:thumbnail, a plist (:mxc-url :width :height :mimetype); see
-`neoment-compose-message-content'.")
+:type, :filename, :mimetype and :size are optional; an unknown or
+invalid :mimetype or :size is left out of `info'.  :width, :height,
+:duration and :thumbnail, a plist (:mxc-url :width :height :mimetype),
+are optional too; see `neoment-compose-message-content'.")
 
 (defvar-local neoment-compose--room-window nil
   "The window of the room the compose buffer belongs to.")

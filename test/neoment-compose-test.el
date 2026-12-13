@@ -963,7 +963,7 @@ BODY runs once under each of the `completion-styles' lists of
       (should (equal (alist-get 'msgtype new) "m.file"))
       (should-not (assq 'info new))
       (neoment-compose-test-should-be-text-fallback c)
-      (should-not (string-search "null" (neoment-json-encode c))))))
+      (should-not (string-search ":null" (neoment-json-encode c))))))
 
 ;;;; Optional attachment info (issue #126)
 
@@ -1018,7 +1018,7 @@ BODY runs once under each of the `completion-styles' lists of
              (json (neoment-json-encode c)))
         (should (equal (alist-get 'info c) '((mimetype . "application/pdf"))))
         (should-not (string-search "\"size\"" json))
-        (should-not (string-search "null" json))))))
+        (should-not (string-search ":null" json))))))
 
 (ert-deftest neoment-compose-attachment-info-unknown-mimetype ()
   "An unknown or non-string mimetype is left out of `info'."
@@ -1030,7 +1030,7 @@ BODY runs once under each of the `completion-styles' lists of
              (json (neoment-json-encode c)))
         (should (equal (alist-get 'info c) '((size . 10))))
         (should-not (string-search "\"mimetype\"" json))
-        (should-not (string-search "null" json))))))
+        (should-not (string-search ":null" json))))))
 
 (ert-deftest neoment-compose-attachment-info-none-known ()
   "An attachment with only an mxc url has no `info' key."
@@ -1040,8 +1040,22 @@ BODY runs once under each of the `completion-styles' lists of
            (json (neoment-json-encode c)))
       (should (equal (alist-get 'url c) "mxc://s/f"))
       (should-not (assq 'info c))
-      (should-not (string-search "null" json))
+      (should-not (string-search ":null" json))
       (should-not (string-search "{}" json)))))
+
+(ert-deftest neoment-compose-attachment-info-thumbnail-only ()
+  "An attachment whose only known info is an mxc thumbnail."
+  (neoment-compose-test
+    (let* ((c (neoment-compose-message-content
+               "cap" :attachment '(:url "mxc://s/f"
+                                        :thumbnail (:mxc-url "mxc://s/t" :width 3))))
+           (info (alist-get 'info c))
+           (json (neoment-json-encode c)))
+      (should (equal (alist-get 'thumbnail_url info) "mxc://s/t"))
+      (should (equal (alist-get 'thumbnail_info info) '((w . 3))))
+      (should-not (assq 'mimetype info))
+      (should-not (assq 'size info))
+      (should-not (string-search ":null" json)))))
 
 (ert-deftest neoment-compose-reply-uses-effective-id ()
   (neoment-compose-test

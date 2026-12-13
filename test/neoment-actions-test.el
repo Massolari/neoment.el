@@ -423,7 +423,7 @@ content character and the next `forward-char' moves it."
         (should (equal (alist-get 'url json) "mxc://s/pic"))
         (should (equal (alist-get 'msgtype json) "m.file"))
         (should-not (assq 'info json))
-        (should-not (string-search "null" (neoment-json-encode json)))))))
+        (should-not (string-search ":null" (neoment-json-encode json)))))))
 
 ;; Issue #98: the forwarded msgtype comes from the attachment type, and
 ;; a missing or malformed filename is left out instead of sent as `{}'.
@@ -734,7 +734,7 @@ Return the sent content."
                  '((msgtype . "m.image") (body . "a view") (url . "mxc://s/a")
                    (info . ((mimetype . "image/png")))))))
       (should (equal (alist-get 'info json) '((mimetype . "image/png"))))
-      (should-not (string-search "null" (neoment-json-encode json))))))
+      (should-not (string-search ":null" (neoment-json-encode json))))))
 
 (ert-deftest neoment-actions-forward-file-without-size ()
   (neoment-actions-test
@@ -743,7 +743,7 @@ Return the sent content."
                    (url . "mxc://s/r") (info . ((mimetype . "application/pdf")))))))
       (should (equal (alist-get 'msgtype json) "m.file"))
       (should (equal (alist-get 'info json) '((mimetype . "application/pdf"))))
-      (should-not (string-search "null" (neoment-json-encode json))))))
+      (should-not (string-search ":null" (neoment-json-encode json))))))
 
 (ert-deftest neoment-actions-edit-file-without-size ()
   (neoment-actions-test
@@ -754,7 +754,7 @@ Return the sent content."
            (new (alist-get 'm.new_content c)))
       (should (equal (alist-get 'msgtype new) "m.file"))
       (should (equal (alist-get 'info new) '((mimetype . "application/pdf"))))
-      (should-not (string-search "null" (neoment-json-encode c))))))
+      (should-not (string-search ":null" (neoment-json-encode c))))))
 
 (ert-deftest neoment-actions-edit-location ()
   (neoment-actions-test

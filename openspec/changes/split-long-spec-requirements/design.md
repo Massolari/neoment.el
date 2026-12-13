@@ -18,7 +18,7 @@ The CLI checks MODIFIED deltas against the main spec. A MODIFIED block must keep
 **Non-Goals:**
 
 - No change to behavior, Elisp code or tests.
-- No rewording beyond what the split needs. The new texts reuse the original sentences. The only additions are subjects ("When `content.filename` gives no name, ...") and SHALL in place of a plain present tense, with the same meaning.
+- No rewording beyond what the split needs. The new texts reuse the original sentences. The only additions are subjects ("When `content.filename` gives no name, ..."), short phrases that tie a piece back to the rule it came from ("inside the brackets", "before any reason", "see Open link at point"), and SHALL in place of a plain present tense, with the same meaning.
 - No fix for other spec problems found along the way (listed under Risks).
 
 ## Decisions
@@ -60,7 +60,7 @@ Three of these updated texts would have gone over 500 characters with long refer
 ### 3. Splitting rules
 
 - Sentences move as they are. A sentence that said "is"/"are" where a rule was meant (for example "Unknown tags are dropped", "Locations pass the map URL") gets SHALL in its new requirement, because every requirement must contain SHALL or MUST. This makes nothing stricter than the original sentence already was.
-- When a piece depends on an earlier one ("Otherwise ..."), its condition is written out ("When `content.filename` gives no name, ..."; "When not on such a link, ...").
+- When a piece depends on an earlier one ("Otherwise ..."), its condition is written out ("When `content.filename` gives no name, ..."; "When not on a link (see Open link at point), ...").
 - Key lists are split by subject: message keys and room keys in `neoment-room-mode`, and room-line actions and general keys in `neoment-rooms-mode`. Each list still says that its keys call named interactive commands, where the original did.
 - Two pieces have no original scenario that tests them alone, so each gets one new scenario that only restates its text: "Plain text message request" (message-compose, "Text message request") and "Close the rooms list" (rooms-list, "Rooms list general keys"). The first was checked against `neoment-compose.el`, which sends `format` `org.matrix.custom.html` for every message except an attachment with a blank caption.
 

@@ -27,7 +27,7 @@ When the event is an edit (`m.relates_to.rel_type` is `m.replace`) and `m.new_co
 - **THEN** the edit is ignored and the message keeps its content and formatted content
 
 ### Requirement: Edit content of fetched events
-The edit content rule SHALL apply whether the edit was received live or came as the replacement of a fetched event; a bundled replacement without an `m.replace` relation SHALL be ignored and the fetched event shown as is. An `m.new_content` on an event that is not an `m.replace` MUST be ignored.
+The rule in Edit content replaces the message content SHALL apply whether the edit was received live or came as the replacement of a fetched event; a bundled replacement without an `m.replace` relation SHALL be ignored and the fetched event shown as is. An `m.new_content` on an event that is not an `m.replace` MUST be ignored.
 
 #### Scenario: Stray m.new_content ignored
 - **WHEN** an image message with body `pic`, url `mxc://s/img` and mentions `["@bob:s"]` has no `m.replace` relation but an `m.new_content` with body `other`, url `mxc://s/other` and mentions `["@carol:s"]`

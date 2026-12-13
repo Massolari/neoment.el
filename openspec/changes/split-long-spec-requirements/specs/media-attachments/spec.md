@@ -37,14 +37,14 @@ When neither `content.filename` nor `body` gives a name, the attachment file nam
 - **THEN** the echo area shows `the end`
 
 ### Requirement: Open emoticon or reaction at point
-When not on such a link, `o` on an `mxc://` emoticon or reaction SHALL open it as described in Open mxc image, with origin `emoticon`/`reaction`.
+When not on a link (see Open link at point), `o` on an `mxc://` emoticon or reaction SHALL open it as described in Open mxc image, with origin `emoticon`/`reaction`.
 
 #### Scenario: Open a GIF emoticon
 - **WHEN** the user presses `o` on an emoticon titled `party` whose `mxc://` media is a GIF
 - **THEN** the handler gets a file ending in `.gif`, with `:filename` `party.gif`, `:mimetype` `image/gif` and origin `emoticon`
 
 ### Requirement: Open message attachment
-When on neither such a link nor an `mxc://` emoticon or reaction, `o` SHALL use the message attachment, download it to the media directory under the attachment file name (see Media file names; showing `Fetching attachment <f>...` and `Opening attachment <f>...`), and call `neoment-on-open-attachment-function` with the path and the attachment, origin `message`. Locations SHALL pass the map URL.
+When not on a link or an `mxc://` emoticon or reaction, `o` SHALL use the message attachment, download it to the media directory under the attachment file name (see Media file names; showing `Fetching attachment <f>...` and `Opening attachment <f>...`), and call `neoment-on-open-attachment-function` with the path and the attachment, origin `message`. Locations SHALL pass the map URL.
 
 #### Scenario: No attachment
 - **WHEN** the message has no attachment

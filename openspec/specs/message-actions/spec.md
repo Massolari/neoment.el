@@ -13,12 +13,21 @@ Message actions SHALL act on the message that owns the current line. When there 
 - **WHEN** the user presses `r` on a date separator line
 - **THEN** `No message under the cursor` is shown
 
-### Requirement: Room mode key bindings
+### Requirement: Room mode message keys
 `neoment-room-mode` SHALL bind:
 - `RET` compose, `r` reply, `e` edit, `t` thread
 - `n`/`p` next/previous message
 - `a`/`A` react (emoji/text), `d` redact, `w` forward
 - `R` go to replied message, `m` set read marker, `V` show event
+
+Each of these keys SHALL call a named interactive command.
+
+#### Scenario: Remap
+- **WHEN** the user binds another key to `neoment-room-reply` in `neoment-room-mode-map`
+- **THEN** that key starts a reply
+
+### Requirement: Room mode room keys
+`neoment-room-mode` SHALL bind:
 - `P` load previous, `L` leave
 - `o`/`s` open/save attachment, `u`/`U` upload/upload clipboard, `z` zoom
 - `O` audio player menu
@@ -26,11 +35,7 @@ Message actions SHALL act on the message that owns the current line. When there 
 - `f`/`F` pickers, `l` toggle the room list
 - `q` quit, `g` revert
 
-Each key SHALL call a named interactive command.
-
-#### Scenario: Remap
-- **WHEN** the user binds another key to `neoment-room-reply` in `neoment-room-mode-map`
-- **THEN** that key starts a reply
+Each of these keys SHALL call a named interactive command.
 
 #### Scenario: Player menu key
 - **WHEN** the user presses `O` in a room buffer

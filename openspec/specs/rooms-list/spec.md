@@ -143,19 +143,14 @@ TAB SHALL toggle the fold of the section or space on the current line. On any ot
 - **WHEN** the user folds People and restarts Emacs
 - **THEN** People is still folded
 
-### Requirement: Rooms list actions
-In `neoment-rooms-mode`:
+### Requirement: Rooms list room actions
+In `neoment-rooms-mode`, these keys SHALL act on the room on the current line:
 - RET opens the room or space, or answers an invite
-- `q` closes the window
 - `a`/`l` toggle the `m.favourite`/`m.lowpriority` tags
 - `d` toggles `is_direct` locally only
-- `f`/`F` open the pickers
 - `i` opens room info
-- `n`/`p` move to the next/previous room, space or section line, skipping preview lines
 - `N` opens the room notification settings
-- `M-n` opens the global notification settings
 - `r` toggles read
-- `s` changes presence
 - `u` refreshes room state
 
 Without a room on the line, actions SHALL show `No room found on this line. Position the cursor directly over the room name.`.
@@ -171,6 +166,18 @@ Without a room on the line, actions SHALL show `No room found on this line. Posi
 #### Scenario: Room settings for invite
 - **WHEN** the user presses `N` on an invited room
 - **THEN** `Notification settings are available after joining the room.` is shown
+
+### Requirement: Rooms list general keys
+In `neoment-rooms-mode`, these keys SHALL be bound:
+- `q` closes the window
+- `f`/`F` open the pickers
+- `n`/`p` move to the next/previous room, space or section line, skipping preview lines
+- `M-n` opens the global notification settings
+- `s` changes presence
+
+#### Scenario: Close the rooms list
+- **WHEN** the user presses `q` in the rooms list
+- **THEN** the rooms list window is closed
 
 ### Requirement: Room list navigation
 `n`/`p` SHALL move to the start of the next/previous line that has a room, a space or a section header, skipping preview and blank lines. With nothing further in that direction they SHALL show `No more rooms in this direction`.

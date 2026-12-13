@@ -83,8 +83,15 @@ After `@`, `completion-at-point` SHALL offer the room's members except the user,
 - **WHEN** the buffer is empty and there is no attachment
 - **THEN** nothing is sent and the buffer stays open
 
-### Requirement: Text message event
-A message SHALL be sent as `PUT /rooms/<r>/send/m.room.message/<txn>` with a unique per-client txn prefix. The content is `{msgtype:"m.text", body:<raw markdown>, format:"org.matrix.custom.html", formatted_body:<html>, "m.mentions":{user_ids}}`. In the HTML, `@user:server` SHALL become a `matrix.to` link with the display name, and be listed in `m.mentions`, only when the display name is known (differs from the id). Which text is a `@user:server` mention is defined in "Mention extent". The display name in the link SHALL be HTML-escaped. The display name is the mentioned user's display name in the room the message is sent to.
+### Requirement: Text message request
+A message SHALL be sent as `PUT /rooms/<r>/send/m.room.message/<txn>` with a unique per-client txn prefix. The content SHALL be `{msgtype:"m.text", body:<raw markdown>, format:"org.matrix.custom.html", formatted_body:<html>, "m.mentions":{user_ids}}`.
+
+#### Scenario: Plain text message request
+- **WHEN** the user sends `hello` in room `!r:s`
+- **THEN** a `PUT /rooms/!r:s/send/m.room.message/<txn>` request is sent whose content has `msgtype` `m.text`, `body` `hello` and `format` `org.matrix.custom.html`
+
+### Requirement: Mention links in sent messages
+In the HTML of a sent message, `@user:server` SHALL become a `matrix.to` link with the display name, and be listed in `m.mentions`, only when the display name is known (differs from the id). Which text is a `@user:server` mention is defined in "Mention extent". The display name in the link SHALL be HTML-escaped. The display name is the mentioned user's display name in the room the message is sent to.
 
 #### Scenario: Known mention
 - **WHEN** the body is `hi @alice:s` and Alice's display name is known
@@ -130,12 +137,22 @@ A mention in the body SHALL be `@`, a localpart of `a-z`, `A-Z`, `0-9`, `.`, `_`
 - **WHEN** the body is `[profile](https://matrix.to/#/@bob:s)` and Bob's display name is known
 - **THEN** `formatted_body` is `<a href="https://matrix.to/#/@bob:s">profile</a>` and the content has no `m.mentions`
 
-### Requirement: Reply and thread relations
-A reply SHALL add `m.relates_to.m.in_reply_to.event_id = <effective id>`. A thread message SHALL set `m.relates_to = {rel_type:"m.thread", event_id:<root>, is_falling_back:true}`. When it is a reply it SHALL instead set `m.in_reply_to` and omit `is_falling_back`. A reply SHALL add the replied message's sender to `m.mentions.user_ids` (after any body mentions, without duplicates), unless that sender is the current user. An edit of a reply SHALL keep that sender in `m.new_content.m.mentions` when the replied message is loaded. It SHALL be in the top-level `m.mentions` only when the edited version did not mention it (see Edit event).
+### Requirement: Reply relation
+A reply SHALL add `m.relates_to.m.in_reply_to.event_id = <effective id>`.
 
 #### Scenario: Reply to edited message
 - **WHEN** replying to a message that was edited
 - **THEN** `in_reply_to.event_id` is the original event id
+
+### Requirement: Thread relation
+A thread message SHALL set `m.relates_to = {rel_type:"m.thread", event_id:<root>, is_falling_back:true}`. When it is a reply it SHALL instead set `m.in_reply_to` and omit `is_falling_back`.
+
+#### Scenario: Reply inside a thread
+- **WHEN** the user replies `ok` to a message from `@bob:s` inside a thread
+- **THEN** `m.relates_to` has `m.in_reply_to` and no `is_falling_back`, and `m.mentions.user_ids` is `["@bob:s"]`
+
+### Requirement: Reply mentions the replied-to sender
+A reply SHALL add the replied message's sender to `m.mentions.user_ids` (after any body mentions, without duplicates), unless that sender is the current user.
 
 #### Scenario: Reply mentions the replied-to sender
 - **WHEN** the user replies `ok` to a message from `@bob:s`
@@ -157,9 +174,8 @@ A reply SHALL add `m.relates_to.m.in_reply_to.event_id = <effective id>`. A thre
 - **WHEN** the user sends `ok` in a thread without replying to a message
 - **THEN** the content has no `m.mentions`
 
-#### Scenario: Reply inside a thread
-- **WHEN** the user replies `ok` to a message from `@bob:s` inside a thread
-- **THEN** `m.relates_to` has `m.in_reply_to` and no `is_falling_back`, and `m.mentions.user_ids` is `["@bob:s"]`
+### Requirement: Edit of a reply mentions the replied-to sender
+An edit of a reply SHALL keep the replied message's sender in `m.new_content.m.mentions` when the replied message is loaded. It SHALL be in the top-level `m.mentions` only when the edited version did not mention it (see Edit event).
 
 #### Scenario: Edit of a reply
 - **WHEN** the user edits their reply, whose mentions are `["@bob:s"]`, to a loaded message from `@bob:s`
@@ -325,7 +341,7 @@ When the user clears the prefilled caption of an edit that carries an attachment
 - **THEN** `m.new_content` has `msgtype` `m.image`, `body` `a.png`, `filename` `a.png`, the original `url`, and no `format` or `formatted_body`, and the outer content has `body` `* a.png`
 
 ### Requirement: Edit text
-A message's edit text SHALL be its plain `content` when it has no formatted content, or when its formatted content equals the HTML a message with that `content` would be sent with to the same room (see "Text message event"), comparing user mention links by user id only. Otherwise it SHALL be the formatted content as editable markdown (see "Editable markdown"), each link to `https://matrix.to/#/<user id>` replaced by that user id, even when its text holds brackets.
+A message's edit text SHALL be its plain `content` when it has no formatted content, or when its formatted content equals the HTML a message with that `content` would be sent with to the same room (see "Mention links in sent messages"), comparing user mention links by user id only. Otherwise it SHALL be the formatted content as editable markdown (see "Editable markdown"), each link to `https://matrix.to/#/<user id>` replaced by that user id, even when its text holds brackets.
 
 #### Scenario: Formatting from another client
 - **WHEN** the user edits their message with body `see docs` and `formatted_body` `see <strong>docs</strong>`

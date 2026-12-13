@@ -43,8 +43,8 @@ A read-only `*neoment-player*` buffer SHALL be shown in a small window and SHALL
 - **WHEN** the user presses `m` in the player buffer
 - **THEN** the buffer shows `muted`
 
-### Requirement: Key forwarding
-While `neoment-player-forward-keys` is non-nil (default), every unmodified key typed in `*neoment-player*` SHALL be sent to mpv as that key, so mpv's bindings, including the user's `input.conf`, apply. Forwarded keys are printable characters, `SPC`, `RET`, `TAB`, `DEL`, the arrow keys, `Home`/`End`, `PgUp`/`PgDn` and `F1`–`F12`. Keys with `C-` or `M-` modifiers SHALL NOT be forwarded and keep their Emacs meaning. `q` SHALL NOT be forwarded: it stops the player and closes the window. When the option is nil, only the dedicated bindings `SPC` pause, `<left>`/`<right>` seek, `[`/`]` slower/faster, `=` reset speed and `q` stop apply. Keys mpv cannot act on without a window (fullscreen, stats overlay, on-screen display) have no visible effect.
+### Requirement: Forwarded player keys
+While `neoment-player-forward-keys` is non-nil (default), every unmodified key typed in `*neoment-player*` SHALL be sent to mpv as that key, so mpv's bindings, including the user's `input.conf`, apply. Forwarded keys are printable characters, `SPC`, `RET`, `TAB`, `DEL`, the arrow keys, `Home`/`End`, `PgUp`/`PgDn` and `F1`–`F12`. Keys mpv cannot act on without a window (fullscreen, stats overlay, on-screen display) have no visible effect.
 
 #### Scenario: Speed key
 - **WHEN** the user presses `]` in the player buffer
@@ -54,6 +54,9 @@ While `neoment-player-forward-keys` is non-nil (default), every unmodified key t
 - **WHEN** the user presses `<left>`
 - **THEN** mpv receives the key `LEFT`
 
+### Requirement: Player keys kept by Emacs
+Keys typed in `*neoment-player*` with `C-` or `M-` modifiers SHALL NOT be forwarded to mpv and keep their Emacs meaning. `q` SHALL NOT be forwarded: it stops the player and closes the window.
+
 #### Scenario: Chord not forwarded
 - **WHEN** the user presses `C-x`
 - **THEN** nothing is sent to mpv and Emacs handles the prefix
@@ -61,6 +64,9 @@ While `neoment-player-forward-keys` is non-nil (default), every unmodified key t
 #### Scenario: Quit
 - **WHEN** the user presses `q`
 - **THEN** the player stops and its window closes
+
+### Requirement: Player keys without forwarding
+When `neoment-player-forward-keys` is nil, only the dedicated bindings `SPC` pause, `<left>`/`<right>` seek, `[`/`]` slower/faster, `=` reset speed and `q` stop SHALL apply in `*neoment-player*`.
 
 #### Scenario: Forwarding disabled
 - **WHEN** `neoment-player-forward-keys` is nil and the user presses `m`

@@ -1,0 +1,7 @@
+# Tasks
+
+## 1. Forward a filename body as captionless
+
+- [x] 1.1 In `neoment-room-forward` (`neoment-room.el`), build the attachment with `(neoment-room--compose-attachment (neoment-message-attachment message) (neoment-message-content message))`, and send `""` as the body when that attachment's `:filename` is a string equal to `(neoment-message-content message)`, else `neoment-room--body-text` as before; verify `make compile` and `make lint` pass with no new warnings.
+- [x] 1.2 Add ERT tests in `test/neoment-actions-test.el` for the spec scenarios "Forward attachment whose body is its filename" (body and filename `my_file_name.png`: sent `body` `my_file_name.png`, `filename` present, no `format`/`formatted_body`), "Forward attachment whose body is a file name, without filename" and its captionless variant (no `filename`, mimetype `image/png`: `filename` `my_file_name.png` sent, no `format`/`formatted_body`), "Body that is not a file name" (already covered by `neoment-actions-forward-type-without-filename`; confirm it still passes) and "Forward attachment with a caption" (body `look **here**` with `formatted_body`: `format` and `formatted_body` kept); verify they fail before 1.1 and pass after.
+- [x] 1.3 Update `neoment-actions-forward` so its fixture keeps testing a caption (e.g. body `pic` with `formatted_body` `<strong>pic</strong>` and filename `pic.png`, still expecting `body` `**pic**`), and verify the full suite passes with `make test`.

@@ -1736,10 +1736,17 @@ a non-empty string and BODY looks like a file name for the mimetype
                            (neoment-rooms--member-rooms)))
        "Forward to room: "
        (lambda (target)
-         (neoment-compose-send
-          target (neoment-room--body-text message)
-          :attachment (neoment-room--compose-attachment
-                       (neoment-message-attachment message)))
+         ;; Resolve the filename like edit does, and forward a body
+         ;; that is just the filename as no caption.
+         (let* ((content (neoment-message-content message))
+                (attachment (neoment-room--compose-attachment
+                             (neoment-message-attachment message) content))
+                (filename (plist-get attachment :filename)))
+           (neoment-compose-send
+            target (if (and (stringp filename) (equal filename content))
+                       ""
+                     (neoment-room--body-text message))
+            :attachment attachment))
          (neoment-notify--message
           (format "Message forwarded to %s" (neoment-room-display-name target)))
          (neoment-room-open target))))))

@@ -379,12 +379,12 @@ content character and the next `forward-char' moves it."
     (let ((target (neoment-get-room "!t:s")))
       (setf (neoment-room-name target) "target")
       (puthash "@me:s" t (neoment-room-members target)))
-    (neoment-actions-test-msg "$i" "@alice:s" "pic.png" 0
+    (neoment-actions-test-msg "$i" "@alice:s" "pic" 0
                               :formatted-content "<strong>pic</strong>"
                               :attachment '(:type image :filename "pic.png" :mimetype "image/png"
                                                   :mxc-url "mxc://s/pic" :size 5))
     (neoment-actions-test-render)
-    (neoment-actions-test-goto "Image")
+    (neoment-actions-test-goto-id "$i")
     (let (opened prompt)
       (cl-letf (((symbol-function 'neoment-room-open) (lambda (id) (setq opened id)))
                 (neoment-room-picker-function
@@ -641,6 +641,58 @@ Return the sent content."
                      (thumbnail_url . "mxc://s/t")
                      (thumbnail_info . ((w . 64) (h . 48)
                                         (mimetype . "image/png"))))))))
+
+;; Issue #129: a media message whose body is just its filename is
+;; forwarded without a caption, so the filename is not sent as markdown.
+(defun neoment-actions-test-forward-event (content)
+  "Forward the event `$i' with CONTENT to `!t:s'; return the sent JSON."
+  (let ((target (neoment-get-room "!t:s")))
+    (setf (neoment-room-name target) "target")
+    (puthash "@me:s" t (neoment-room-members target)))
+  (neoment-actions-test-own-event "$i" content)
+  (neoment-actions-test-goto-id "$i")
+  (setq neoment-test--requests nil)
+  (cl-letf (((symbol-function 'neoment-room-open) #'ignore)
+            (neoment-room-picker-function
+             (lambda (_items callback _p) (funcall callback "!t:s"))))
+    (neoment-room-forward))
+  (plist-get (car neoment-test--requests) :json))
+
+(ert-deftest neoment-actions-forward-filename-body-captionless ()
+  (neoment-actions-test
+    (let ((json (neoment-actions-test-forward-event
+                 '((msgtype . "m.image") (body . "my_file_name.png")
+                   (filename . "my_file_name.png") (url . "mxc://s/a")
+                   (info . ((mimetype . "image/png") (size . 10)))))))
+      (should (equal (alist-get 'body json) "my_file_name.png"))
+      (should (equal (alist-get 'filename json) "my_file_name.png"))
+      (should-not (assq 'format json))
+      (should-not (assq 'formatted_body json)))))
+
+(ert-deftest neoment-actions-forward-filename-body-without-filename ()
+  (neoment-actions-test
+    (let ((json (neoment-actions-test-forward-event
+                 '((msgtype . "m.image") (body . "my_file_name.png")
+                   (url . "mxc://s/a")
+                   (info . ((mimetype . "image/png") (size . 10)))))))
+      (should (equal (alist-get 'body json) "my_file_name.png"))
+      (should (equal (alist-get 'filename json) "my_file_name.png"))
+      (should-not (assq 'format json))
+      (should-not (assq 'formatted_body json)))))
+
+(ert-deftest neoment-actions-forward-attachment-caption ()
+  (neoment-actions-test
+    (let ((json (neoment-actions-test-forward-event
+                 '((msgtype . "m.image") (body . "look **here**")
+                   (format . "org.matrix.custom.html")
+                   (formatted_body . "look <strong>here</strong>")
+                   (filename . "a.png") (url . "mxc://s/a")
+                   (info . ((mimetype . "image/png") (size . 10)))))))
+      (should (equal (alist-get 'body json) "look **here**"))
+      (should (equal (alist-get 'filename json) "a.png"))
+      (should (equal (alist-get 'format json) "org.matrix.custom.html"))
+      (should (string-search "<strong>here</strong>"
+                             (alist-get 'formatted_body json))))))
 
 (ert-deftest neoment-actions-edit-location ()
   (neoment-actions-test

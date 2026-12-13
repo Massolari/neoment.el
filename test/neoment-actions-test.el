@@ -1029,7 +1029,58 @@ Return the sent content."
   (neoment-actions-test
     (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil)))
       (neoment-room-leave))
-    (should (null neoment-test--requests))))
+    (should (null neoment-test--requests)))
+  ;; Leaving from the room buffer kills its thread buffers; other rooms stay.
+  (neoment-actions-test
+    (let ((thread (generate-new-buffer "neoment-actions-test-thread"))
+          (other (generate-new-buffer "neoment-actions-test-other")))
+      (unwind-protect
+          (progn
+            (neoment-room--setup-buffer thread "!r:s" "$root")
+            (neoment-room--setup-buffer other "!other:s")
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+              (neoment-room-leave))
+            (should (neoment-test-message-p "Left room dev"))
+            (should-not (buffer-live-p buffer))
+            (should-not (buffer-live-p thread))
+            (should (buffer-live-p other)))
+        (dolist (b (list thread other))
+          (when (buffer-live-p b) (kill-buffer b))))))
+  ;; Leaving from a thread buffer kills the main room buffer.
+  (neoment-actions-test
+    (let ((thread (generate-new-buffer "neoment-actions-test-thread"))
+          (other (generate-new-buffer "neoment-actions-test-other")))
+      (unwind-protect
+          (progn
+            (neoment-room--setup-buffer thread "!r:s" "$root")
+            (neoment-room--setup-buffer other "!other:s")
+            (with-current-buffer thread
+              (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+                (neoment-room-leave)))
+            (should (neoment-test-message-p "Left room dev"))
+            (should-not (buffer-live-p thread))
+            (should-not (buffer-live-p buffer))
+            (should (buffer-live-p other)))
+        (dolist (b (list thread other))
+          (when (buffer-live-p b) (kill-buffer b))))))
+  ;; "Not a known room" kills every buffer of the room.
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) '(:error (:status 404 :error "Not a known room"))))
+    (let ((thread (generate-new-buffer "neoment-actions-test-thread"))
+          (other (generate-new-buffer "neoment-actions-test-other")))
+      (unwind-protect
+          (progn
+            (neoment-room--setup-buffer thread "!r:s" "$root")
+            (neoment-room--setup-buffer other "!other:s")
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+              (neoment-room-leave))
+            (should (neoment-test-message-p "Removed room dev from list"))
+            (should-not (neoment-has-room "!r:s"))
+            (should-not (buffer-live-p buffer))
+            (should-not (buffer-live-p thread))
+            (should (buffer-live-p other)))
+        (dolist (b (list thread other))
+          (when (buffer-live-p b) (kill-buffer b)))))))
 
 (ert-deftest neoment-actions-join ()
   (neoment-actions-test

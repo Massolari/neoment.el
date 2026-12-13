@@ -170,7 +170,9 @@ through to the room keys):
 | `C-c C-k` | `neoment-compose-cancel` |
 
 Type `@` and a part of a room member's user id or display name, then use `completion-at-point`
-(`C-M-i`) to mention them; with point inside a mention, the whole mention is completed.
+(`C-M-i`) to mention them; with point inside a mention, the whole mention is completed. The `@`
+must start the line or follow a space or one of `( [ { " '`, as in `ask (@jane`, so `foo@bar` and
+email addresses are not completed.
 Candidates are every member except you whose id or display name in the room contains the typed
 text, ignoring case, shown as `@jane:s Jane Smith` (the name is dimmed and left out when unknown).
 A single match is completed; with several, the typed text is kept (or extended to the common

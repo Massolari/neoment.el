@@ -450,6 +450,28 @@ MEMBERS is a list of (ID . NAME), where a nil NAME means no known name."
       (should (equal (neoment-compose-test-mention-all "")
                      '("alice:s Alice" "bob:s Bob"))))))
 
+(ert-deftest neoment-compose-mention-not-inside-word ()
+  "An `@' inside a word, URL or after another `@' starts no completion (#141)."
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (dolist (text '("foo@ja" "mail jo.doe@ja" "https://example.org/@ja" "@@ja"))
+      (erase-buffer)
+      (insert text)
+      (should-not (neoment-compose-mention-capf)))
+    (erase-buffer)
+    (insert "foo@ja")
+    (completion-at-point)
+    (should (equal (buffer-string) "foo@ja"))))
+
+(ert-deftest neoment-compose-mention-start-allowed ()
+  "An `@' at line start or after whitespace or an opener starts completion."
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (dolist (prefix '("" "hi " "hi\n" "ask (" "ask [" "ask {" "ask \"" "ask '"))
+      (erase-buffer)
+      (insert prefix "@ja")
+      (should (= (nth 0 (neoment-compose-mention-capf)) (+ (length prefix) 2)))
+      (completion-at-point)
+      (should (equal (buffer-string) (concat prefix "@jane:s"))))))
+
 ;;;; Emoji completion
 
 (defun neoment-compose-test-emoji-choose (candidate)

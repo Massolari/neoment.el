@@ -336,6 +336,9 @@ mentions and emoji names."))
 
 (defun neoment-compose-mention-capf ()
   "Complete the user mention at point, as in `@jane'.
+The `@' must be at the start of a line or follow whitespace or one of
+the characters ( [ { \" \=', so an `@' inside a word, as in `foo@bar'
+or an email address, does not start a completion.
 The completed text is the one after the `@', up to the end of the
 mention after point.  Candidates are shown as `@id Name', and choosing
 one replaces the `@' and the candidate with the user id.
@@ -344,7 +347,8 @@ When no member matches, other completion functions run.  When one
 does, this one is exclusive: `completion-at-point' skips a
 non-exclusive function whose table has no prefix match for the text,
 which is the case of a member matched by display name."
-  (when (looking-back "@\\([^[:space:]@]*\\)" (line-beginning-position))
+  (when (looking-back "\\(?:^\\|[[:space:]([{\"']\\)@\\([^[:space:]@]*\\)"
+                     (line-beginning-position))
     (let* ((start (match-beginning 1))
            (end (save-excursion (skip-chars-forward "^[:space:]@") (point)))
            (table (neoment-compose--mention-table))

@@ -127,6 +127,14 @@ When the replied message is not loaded, `R` SHALL ask `The replied message is ol
 - **WHEN** the user forwards an image message whose event had `info` `{mimetype:"image/png", size:10, w:640, h:480}`
 - **THEN** the forwarded content's `info` has `w` 640 and `h` 480
 
+#### Scenario: Forward image keeps its size
+- **WHEN** the user forwards an image message whose event had `info` `{mimetype:"image/png", size:2048}`
+- **THEN** the forwarded content's `info` has `size` 2048, and the sent JSON does not contain `"size":null`
+
+#### Scenario: Forward image without a size
+- **WHEN** the user forwards an image message whose event had `info` `{mimetype:"image/png"}` with no `size`
+- **THEN** the forwarded content's `info` is `{mimetype:"image/png"}`, with no `size` key
+
 #### Scenario: Forward image keeps its thumbnail
 - **WHEN** the user forwards an image message whose event had `info.thumbnail_url` `mxc://s/t` and `thumbnail_info` `{w:64, h:48, mimetype:"image/png"}`
 - **THEN** the forwarded content's `info` has that `thumbnail_url` and `thumbnail_info`
@@ -162,11 +170,11 @@ When the replied message is not loaded, `R` SHALL ask `The replied message is ol
 - **THEN** the room buffer is killed, the room stays tracked, and the room list no longer shows the room under Buffers
 
 ### Requirement: Forwarding ignores stale attachment info
-When a message is forwarded, its saved attachment `mimetype` SHALL be sent only when a string and its `size` only when a non-negative integer, else as unknown. Its `filename` SHALL be sent only when a non-empty string; otherwise "Forwarded attachment filename" applies (a file-name body replaces it, else none is sent). A mimetype that is not a string SHALL give `m.file` when the type gives no msgtype. Forwarding SHALL never signal an error because of such values.
+When a message is forwarded, its saved attachment `mimetype` SHALL be sent only when a string and its `size` only when a non-negative integer; otherwise that key is left out of `info`, never sent as `null`. Its `filename` SHALL be sent only when a non-empty string; otherwise "Forwarded attachment filename" applies (a file-name body replaces it, else none is sent). A mimetype that is not a string SHALL give `m.file` when the type gives no msgtype. Forwarding SHALL never signal an error because of such values.
 
 #### Scenario: Forwarding a message saved with malformed info
 - **WHEN** the user forwards a message whose saved attachment has type `file`, mimetype `3` and size `"5"`, with mxc url `mxc://s/pic`
-- **THEN** the forwarded message has msgtype `m.file`, url `mxc://s/pic`, and `info` with `null` mimetype and size, and no error is signaled
+- **THEN** the forwarded message has msgtype `m.file`, url `mxc://s/pic`, no `info` key and no `null` in the sent JSON, and no error is signaled
 
 #### Scenario: Forwarding a message saved with a malformed filename
 - **WHEN** the user forwards a message whose saved attachment has filename `5` and whose body does not look like a file name
@@ -211,19 +219,23 @@ When the edited attachment has no `filename` and the message body counts as its 
 - **THEN** `m.new_content` has `body` `attachment` and no `filename` key
 
 ### Requirement: Attachment info sent again
-When an attachment shown in the timeline is sent again, by an edit or a forward, its `info` SHALL keep `mimetype` only when it is a string and `size` only when it is a non-negative integer, else each is null. It SHALL also keep `w` and `h` when positive integers, `duration` when a non-negative integer, and `thumbnail_url` when the thumbnail has an mxc url, with `thumbnail_info` holding its valid `w`, `h` and `mimetype`. Other values SHALL be left out, never signal an error.
+When an attachment shown in the timeline is sent again, by an edit or a forward, its `info` SHALL keep `mimetype` only when it is a string and `size` only when it is a non-negative integer; otherwise each is left out, never sent as `null`. It SHALL also keep `w` and `h` when positive integers, `duration` when a non-negative integer, and `thumbnail_url` when the thumbnail has an mxc url, with `thumbnail_info` holding its valid `w`, `h` and `mimetype`. Other values SHALL be left out, never signal an error. When nothing is kept, the content SHALL have no `info` key.
 
 #### Scenario: Video keeps its size, duration and thumbnail
 - **WHEN** a video message with `info` `{mimetype:"video/mp4", size:100, duration:5000, w:1280, h:720, thumbnail_url:"mxc://s/t", thumbnail_info:{w:320, h:240, mimetype:"image/jpeg"}}` is edited or forwarded
-- **THEN** the sent `info` has `w` 1280, `h` 720, `duration` 5000, `thumbnail_url` `mxc://s/t` and `thumbnail_info` `{w:320, h:240, mimetype:"image/jpeg"}`
+- **THEN** the sent `info` has `size` 100, `w` 1280, `h` 720, `duration` 5000, `thumbnail_url` `mxc://s/t` and `thumbnail_info` `{w:320, h:240, mimetype:"image/jpeg"}`
 
 #### Scenario: Saved attachment with malformed extra info
 - **WHEN** a message whose saved image attachment has width `"640"` and duration `-1` is edited or forwarded
 - **THEN** the sent `info` has no `w` and no `duration`, and no error is signaled
 
 #### Scenario: Attachment without extra info
-- **WHEN** a file message with no `w`, `h`, `duration` or thumbnail is edited or forwarded
+- **WHEN** a file message with mimetype `application/pdf`, size 10 and no `w`, `h`, `duration` or thumbnail is edited or forwarded
 - **THEN** the sent `info` has only `mimetype` and `size`
+
+#### Scenario: File without a size
+- **WHEN** a file message whose event had `info` `{mimetype:"application/pdf"}` is edited or forwarded
+- **THEN** the sent `info` is `{mimetype:"application/pdf"}`, with no `size` key
 
 ### Requirement: Stickers cannot be edited
 On the user's own sticker, `e` SHALL show `Stickers cannot be edited` and open no compose buffer, so no `m.room.message` replacement of an `m.sticker` event is ever sent. On another user's sticker, `e` SHALL show `You can only edit your own messages`, as for any other message. Editing the user's own `m.room.message` messages, including images, is unchanged.

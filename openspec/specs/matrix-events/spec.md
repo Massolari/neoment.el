@@ -1252,11 +1252,15 @@ When a batch of events is applied to a room (sync, paginated history, or a state
 - **THEN** the topic is updated and one `warn` message is shown for the skipped entry
 
 ### Requirement: Attachment info validation
-An image, sticker, file, audio or video attachment SHALL read `content.info` only when it is an object. Its `w` and `h` SHALL be used only when they are positive integers, `size` and `duration` only when they are non-negative integers, and `mimetype` only when it is a string. Any other value, including an `info` that is not an object, SHALL leave that detail unknown. The attachment SHALL still be created from its mxc `url`, and none of these cases SHALL cause an error.
+An image, sticker, file, audio or video attachment SHALL read `content.info` only when it is an object. Its `w` and `h` SHALL be used only when they are positive integers, `size` and `duration` only when they are non-negative integers, and `mimetype` only when it is a string. An image or sticker SHALL keep a valid `size` like file, audio and video do. Any other value, including an `info` that is not an object, SHALL leave that detail unknown. The attachment SHALL still be created from its mxc `url`, and none of these cases SHALL cause an error.
 
 #### Scenario: Well-formed info
 - **WHEN** an `m.image` with url `mxc://s/i` has `info` `{"mimetype": "image/png", "w": 10, "h": 20, "size": 300}`
-- **THEN** its attachment has mimetype `image/png`, width 10 and height 20
+- **THEN** its attachment has mimetype `image/png`, width 10, height 20 and size 300
+
+#### Scenario: Sticker keeps its size
+- **WHEN** an `m.sticker` event with url `mxc://s/st` has `info.size` `42`
+- **THEN** its image attachment has size 42
 
 #### Scenario: info that is not an object
 - **WHEN** an `m.image`, `m.file`, `m.audio` or `m.video` message with an mxc `url` has `info` `"x"`, `5`, `true`, `false` or `["a"]`
@@ -1271,7 +1275,7 @@ An image, sticker, file, audio or video attachment SHALL read `content.info` onl
 - **THEN** its attachment has no width or height, and processing the event signals no error
 
 #### Scenario: Malformed size and duration
-- **WHEN** an `m.audio` or `m.video` message with an mxc `url` has `info.size` and `info.duration` both `"1"`, both `-1`, both `1.5` or both `false`, or an `m.file` message has `info.size` set to one of those values
+- **WHEN** an `m.audio` or `m.video` message with an mxc `url` has `info.size` and `info.duration` both `"1"`, both `-1`, both `1.5` or both `false`, or an `m.file` or `m.image` message has `info.size` set to one of those values
 - **THEN** its attachment has no size or duration
 
 #### Scenario: Zero size and duration are kept

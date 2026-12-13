@@ -1834,7 +1834,6 @@ a non-empty string and BODY looks like a file name for the mimetype
   "Leave the current room."
   (interactive)
   (let* ((room-id neoment--room-id)
-         (buffer (current-buffer))
          (name (neoment-room-display-name room-id)))
     (when (y-or-n-p (format "Are you sure you want to leave the room %s? " name))
       (neoment-api-leave
@@ -1844,12 +1843,14 @@ a non-empty string and BODY looks like a file name for the mimetype
            (cond
             ((null err)
              (neoment-notify--message (concat "Left room " name))
-             (when (buffer-live-p buffer) (kill-buffer buffer))
+             (dolist (buffer (neoment-room-buffers room-id))
+               (when (buffer-live-p buffer) (kill-buffer buffer)))
              (neoment-rooms-refresh))
             ((string-search "Not a known room" (neoment-http-error-message err))
              (neoment-remove-room room-id)
              (neoment-notify--message (format "Removed room %s from list" name))
-             (when (buffer-live-p buffer) (kill-buffer buffer))
+             (dolist (buffer (neoment-room-buffers room-id))
+               (when (buffer-live-p buffer) (kill-buffer buffer)))
              (neoment-rooms-refresh))
             (t (neoment-notify--error
                 (concat "Error leaving room: " (neoment-http-error-message err)))))))))))

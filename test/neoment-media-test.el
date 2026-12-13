@@ -142,6 +142,26 @@ Downloads write \"data\" to the requested output file."
         (should (equal (neoment-media-image-size w nil 5000 1.0) '(960 . 1000)))
         (should (equal (neoment-media-image-size w 300 700 1.0) '(300 . 700)))))))
 
+(ert-deftest neoment-media-avatar-size ()
+  (save-window-excursion
+    (let ((w (selected-window))
+          (body-height 600))
+      (cl-letf (((symbol-function 'window-body-width) (lambda (&rest _) 800))
+                ((symbol-function 'window-body-height) (lambda (&rest _) body-height))
+                ((symbol-function 'frame-char-width) (lambda (&rest _) 10))
+                ((symbol-function 'frame-char-height) (lambda (&rest _) 20)))
+        ;; Zoomed: body width, body height minus three lines.
+        (should (equal (neoment-media-avatar-size w t) '(800 . 540)))
+        ;; A body of at most three lines gives one line.
+        (setq body-height 60)
+        (should (equal (neoment-media-avatar-size w t) '(800 . 20)))
+        (setq body-height 10)
+        (should (equal (neoment-media-avatar-size w t) '(800 . 20)))
+        ;; Not zoomed, or no window: 16x8 characters.
+        (should (equal (neoment-media-avatar-size w nil) '(160 . 160)))
+        (should (equal (neoment-media-avatar-size nil t) '(160 . 160)))
+        (should (equal (neoment-media-avatar-size nil nil) '(160 . 160)))))))
+
 (ert-deftest neoment-media-video-thumbnail-without-size ()
   ;; A video whose thumbnail has no thumbnail_info is shown at the window limits.
   (neoment-media-test

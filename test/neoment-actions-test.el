@@ -422,7 +422,8 @@ content character and the next `forward-char' moves it."
       (let ((json (plist-get (car neoment-test--requests) :json)))
         (should (equal (alist-get 'url json) "mxc://s/pic"))
         (should (equal (alist-get 'msgtype json) "m.file"))
-        (should (equal (alist-get 'info json) '((mimetype . :null) (size . :null))))))))
+        (should-not (assq 'info json))
+        (should-not (string-search "null" (neoment-json-encode json)))))))
 
 ;; Issue #98: the forwarded msgtype comes from the attachment type, and
 ;; a missing or malformed filename is left out instead of sent as `{}'.
@@ -716,6 +717,45 @@ Return the sent content."
       (should (string-search "<strong>here</strong>"
                              (alist-get 'formatted_body json))))))
 
+;; Issue #132: a forwarded image keeps a valid size, and an unknown
+;; size or mimetype is left out instead of sent as null.
+(ert-deftest neoment-actions-forward-image-keeps-size ()
+  (neoment-actions-test
+    (let ((json (neoment-actions-test-forward-event
+                 '((msgtype . "m.image") (body . "a view") (url . "mxc://s/a")
+                   (info . ((mimetype . "image/png") (size . 2048)))))))
+      (should (equal (alist-get 'msgtype json) "m.image"))
+      (should (equal (alist-get 'info json) '((mimetype . "image/png") (size . 2048))))
+      (should-not (string-search "\"size\":null" (neoment-json-encode json))))))
+
+(ert-deftest neoment-actions-forward-image-without-size ()
+  (neoment-actions-test
+    (let ((json (neoment-actions-test-forward-event
+                 '((msgtype . "m.image") (body . "a view") (url . "mxc://s/a")
+                   (info . ((mimetype . "image/png")))))))
+      (should (equal (alist-get 'info json) '((mimetype . "image/png"))))
+      (should-not (string-search "null" (neoment-json-encode json))))))
+
+(ert-deftest neoment-actions-forward-file-without-size ()
+  (neoment-actions-test
+    (let ((json (neoment-actions-test-forward-event
+                 '((msgtype . "m.file") (body . "the report") (filename . "r.pdf")
+                   (url . "mxc://s/r") (info . ((mimetype . "application/pdf")))))))
+      (should (equal (alist-get 'msgtype json) "m.file"))
+      (should (equal (alist-get 'info json) '((mimetype . "application/pdf"))))
+      (should-not (string-search "null" (neoment-json-encode json))))))
+
+(ert-deftest neoment-actions-edit-file-without-size ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event
+     "$f" '((msgtype . "m.file") (body . "the report") (filename . "r.pdf")
+            (url . "mxc://s/r") (info . ((mimetype . "application/pdf")))))
+    (let* ((c (neoment-actions-test-edit-send "$f" "new report"))
+           (new (alist-get 'm.new_content c)))
+      (should (equal (alist-get 'msgtype new) "m.file"))
+      (should (equal (alist-get 'info new) '((mimetype . "application/pdf"))))
+      (should-not (string-search "null" (neoment-json-encode c))))))
+
 (ert-deftest neoment-actions-edit-location ()
   (neoment-actions-test
     (neoment-actions-test-own-event
@@ -899,8 +939,7 @@ Return the sent content."
                           (neoment-actions-test-edit-send "$f" "the report"))))
       (should (equal (alist-get 'msgtype new) "m.file"))
       (should (equal (alist-get 'url new) "mxc://s/r"))
-      (should (equal (alist-get 'info new)
-                     '((mimetype . "application/pdf") (size . :null)))))))
+      (should (equal (alist-get 'info new) '((mimetype . "application/pdf")))))))
 
 (ert-deftest neoment-actions-edit-after-lost-attachment ()
   (neoment-actions-test

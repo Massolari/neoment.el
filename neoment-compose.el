@@ -90,17 +90,23 @@ Mentions of users with a known display name in ROOM-ID become links."
           (nreverse mentions))))
 
 (defun neoment-compose--attachment-info (attachment)
-  "Return the `info' object of ATTACHMENT, a plist.
-`mimetype' and `size' are always present, null when missing.  `w',
-`h' and `duration' come from :width, :height and :duration, and are
-present only when non-nil.  `thumbnail_url' and `thumbnail_info' are
-present only when :thumbnail has an mxc :mxc-url; `thumbnail_info'
-holds only the non-nil :width, :height and :mimetype of the thumbnail,
-as `w', `h' and `mimetype'."
+  "Return the `info' object of ATTACHMENT, a plist, or nil when empty.
+`mimetype' is present only when :mimetype is a string, and `size' only
+when :size is a non-negative integer; an unknown value is left out,
+never sent as null.  `w', `h' and `duration' come from :width, :height
+and :duration, and are present only when non-nil.  `thumbnail_url' and
+`thumbnail_info' are present only when :thumbnail has an mxc :mxc-url;
+`thumbnail_info' holds only the non-nil :width, :height and :mimetype
+of the thumbnail, as `w', `h' and `mimetype'."
   (let* ((thumbnail (plist-get attachment :thumbnail))
          (thumbnail-url (plist-get thumbnail :mxc-url))
-         (info `((mimetype . ,(or (plist-get attachment :mimetype) :null))
-                 (size . ,(or (plist-get attachment :size) :null)))))
+         (mimetype (plist-get attachment :mimetype))
+         (size (plist-get attachment :size))
+         (info nil))
+    (when (stringp mimetype)
+      (setq info (list (cons 'mimetype mimetype))))
+    (when (natnump size)
+      (setq info (append info (list (cons 'size size)))))
     (dolist (field '((w . :width) (h . :height) (duration . :duration)))
       (let ((value (plist-get attachment (cdr field))))
         (when value
@@ -137,12 +143,14 @@ and the top-level `m.mentions' always lists the mentions absent from
 REPLACED-MENTIONS, possibly none.  REPLACED-MENTIONS is ignored unless
 it is a list.  With REPLACE, ATTACHMENT goes in `m.new_content' and the
 outer content stays an `m.text' fallback.  ATTACHMENT has :url and
-these optional keys: :mimetype and :size, each sent as null when
-missing; :width, :height, :duration and :thumbnail, sent in `info' only
-when present (see `neoment-compose--attachment-info'); :type, which
-gives the msgtype as in `neoment-compose-msgtype'; and :filename, sent
-only when it is a non-empty string.  A thread
-message is marked `is_falling_back' only when it is not a real reply.
+these optional keys: :mimetype, sent only when a string, and :size,
+sent only when a non-negative integer; :width, :height, :duration and
+:thumbnail, sent in `info' only when present (see
+`neoment-compose--attachment-info'); :type, which gives the msgtype as
+in `neoment-compose-msgtype'; and :filename, sent only when it is a
+non-empty string.  When `info' would be empty, the content has no
+`info' key.  A thread message is marked `is_falling_back' only when it
+is not a real reply.
 With ATTACHMENT and a blank BODY (see `string-blank-p'), the body is
 the attachment's `:filename', or \"attachment\" when that is not a
 non-blank string, also in an edit's \"* \" fallback; the content then
@@ -197,9 +205,11 @@ MSGTYPE, and any MSGTYPE with ATTACHMENT, is ignored."
         ;; A nil value would be written as `{}', so leave the key out.
         (when (and (stringp filename) (not (string-empty-p filename)))
           (setq content (append content `((filename . ,filename))))))
-      (setq content (append content
-                            `((url . ,(plist-get attachment :url))
-                              (info . ,(neoment-compose--attachment-info attachment))))))
+      (setq content (append content `((url . ,(plist-get attachment :url)))))
+      ;; A nil `info' would be written as `{}', so leave the key out.
+      (let ((info (neoment-compose--attachment-info attachment)))
+        (when info
+          (setq content (append content `((info . ,info)))))))
     (if replace
         ;; Receivers ignore `m.relates_to' in `m.new_content', so an edit
         ;; only has the `m.replace' relation.  The top-level `m.mentions'

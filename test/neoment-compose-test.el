@@ -961,9 +961,9 @@ BODY runs once under each of the `completion-styles' lists of
                :attachment '(:filename "x" :url "mxc://s/x")))
            (new (alist-get 'm.new_content c)))
       (should (equal (alist-get 'msgtype new) "m.file"))
-      (should (equal (alist-get 'info new) '((mimetype . :null) (size . :null))))
+      (should-not (assq 'info new))
       (neoment-compose-test-should-be-text-fallback c)
-      (should (stringp (neoment-json-encode c))))))
+      (should-not (string-search "null" (neoment-json-encode c))))))
 
 ;;;; Optional attachment info (issue #126)
 
@@ -1003,8 +1003,45 @@ BODY runs once under each of the `completion-styles' lists of
     (let ((c (neoment-compose-message-content
               "cap" :attachment '(:url "mxc://s/v"
                                        :thumbnail (:mxc-url "https://x/t" :width 3)))))
-      (should (equal (alist-get 'info c) '((mimetype . :null) (size . :null))))
+      (should-not (assq 'info c))
       (should-not (string-search "{}" (neoment-json-encode c))))))
+
+;;;; Unknown attachment info is left out (issue #132)
+
+(ert-deftest neoment-compose-attachment-info-unknown-size ()
+  "An unknown or malformed size is left out of `info'."
+  (neoment-compose-test
+    (dolist (size '(nil "5" -1 1.5))
+      (let* ((c (neoment-compose-message-content
+                 "cap" :attachment `(:filename "r.pdf" :url "mxc://s/f"
+                                               :mimetype "application/pdf" :size ,size)))
+             (json (neoment-json-encode c)))
+        (should (equal (alist-get 'info c) '((mimetype . "application/pdf"))))
+        (should-not (string-search "\"size\"" json))
+        (should-not (string-search "null" json))))))
+
+(ert-deftest neoment-compose-attachment-info-unknown-mimetype ()
+  "An unknown or non-string mimetype is left out of `info'."
+  (neoment-compose-test
+    (dolist (mimetype '(nil 3))
+      (let* ((c (neoment-compose-message-content
+                 "cap" :attachment `(:filename "r.bin" :url "mxc://s/f"
+                                               :mimetype ,mimetype :size 10)))
+             (json (neoment-json-encode c)))
+        (should (equal (alist-get 'info c) '((size . 10))))
+        (should-not (string-search "\"mimetype\"" json))
+        (should-not (string-search "null" json))))))
+
+(ert-deftest neoment-compose-attachment-info-none-known ()
+  "An attachment with only an mxc url has no `info' key."
+  (neoment-compose-test
+    (let* ((c (neoment-compose-message-content
+               "cap" :attachment '(:url "mxc://s/f")))
+           (json (neoment-json-encode c)))
+      (should (equal (alist-get 'url c) "mxc://s/f"))
+      (should-not (assq 'info c))
+      (should-not (string-search "null" json))
+      (should-not (string-search "{}" json)))))
 
 (ert-deftest neoment-compose-reply-uses-effective-id ()
   (neoment-compose-test

@@ -1541,6 +1541,13 @@ Its timeline holds message $a at 10, the reaction to it and message $c at 110."
           (let ((f (att "m.file" `((url . "mxc://s/f") (info . ((size . ,value)))))))
             (should (equal (plist-get f :mxc-url) "mxc://s/f"))
             (should-not (plist-get f :size))))
+        ;; Image sizes that are not non-negative integers are dropped.
+        (dolist (value '("1" -1 1.5 :false))
+          (let ((img (att "m.image" `((url . "mxc://s/i") (info . ((size . ,value)))))))
+            (should (equal (plist-get img :mxc-url) "mxc://s/i"))
+            (should-not (plist-get img :size))))
+        (let ((img (att "m.image" '((url . "mxc://s/i") (info . ((size . 0)))))))
+          (should (eql (plist-get img :size) 0)))
         ;; File sizes that are non-negative integers are kept.
         (dolist (value '(0 42))
           (let ((f (att "m.file" `((url . "mxc://s/f") (info . ((size . ,value)))))))
@@ -1554,6 +1561,28 @@ Its timeline holds message $a at 10, the reaction to it and message $c at 110."
           (let ((f (att "m.file" `((url . "mxc://s/f") (info . ((mimetype . ,mimetype)))))))
             (should (equal (plist-get f :mxc-url) "mxc://s/f"))
             (should-not (plist-get f :mimetype))))))))
+
+(ert-deftest neoment-events-attachment-image-and-sticker-size ()
+  "An image or sticker keeps a valid `info.size' (issue #132)."
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$img"
+                              :content '((msgtype . "m.image") (body . "b")
+                                         (url . "mxc://s/i")
+                                         (info . ((mimetype . "image/png") (w . 10)
+                                                  (h . 20) (size . 300))))))
+    (let ((img (neoment-message-attachment (neoment-room-get-message room "$img"))))
+      (should (equal (plist-get img :mimetype) "image/png"))
+      (should (eql (plist-get img :width) 10))
+      (should (eql (plist-get img :height) 20))
+      (should (eql (plist-get img :size) 300)))
+    (neoment-events-handle
+     room (neoment-test-event "m.sticker" :id "$st"
+                              :content '((body . "b") (url . "mxc://s/st")
+                                         (info . ((size . 42))))))
+    (let ((st (neoment-message-attachment (neoment-room-get-message room "$st"))))
+      (should (eq (plist-get st :type) 'image))
+      (should (eql (plist-get st :size) 42)))))
 
 (ert-deftest neoment-events-edit-malformed-info ()
   (neoment-events-test

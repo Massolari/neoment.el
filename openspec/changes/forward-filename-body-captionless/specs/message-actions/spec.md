@@ -23,6 +23,21 @@
 - **WHEN** the user forwards an image message whose event had `info.thumbnail_url` `mxc://s/t` and `thumbnail_info` `{w:64, h:48, mimetype:"image/png"}`
 - **THEN** the forwarded content's `info` has that `thumbnail_url` and `thumbnail_info`
 
+### Requirement: Forwarding ignores stale attachment info
+When a message is forwarded, its saved attachment `mimetype` SHALL be sent only when a string and its `size` only when a non-negative integer, else as unknown. Its `filename` SHALL be sent only when a non-empty string; otherwise "Forwarded attachment filename" applies (a file-name body replaces it, else none is sent). A mimetype that is not a string SHALL give `m.file` when the type gives no msgtype. Forwarding SHALL never signal an error because of such values.
+
+#### Scenario: Forwarding a message saved with malformed info
+- **WHEN** the user forwards a message whose saved attachment has type `file`, mimetype `3` and size `"5"`, with mxc url `mxc://s/pic`
+- **THEN** the forwarded message has msgtype `m.file`, url `mxc://s/pic`, and `info` with `null` mimetype and size, and no error is signaled
+
+#### Scenario: Forwarding a message saved with a malformed filename
+- **WHEN** the user forwards a message whose saved attachment has filename `5` and whose body does not look like a file name
+- **THEN** the forwarded content has no `filename` key and no error is signaled
+
+#### Scenario: Malformed filename replaced by a file-name body
+- **WHEN** the user forwards an image message whose saved attachment has filename `5`, mimetype `image/png`, and whose body is `pic.png`
+- **THEN** the forwarded content has `filename` `pic.png` and no error is signaled
+
 ## ADDED Requirements
 
 ### Requirement: Forwarded attachment filename

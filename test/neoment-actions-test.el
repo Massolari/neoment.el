@@ -680,6 +680,28 @@ Return the sent content."
       (should-not (assq 'format json))
       (should-not (assq 'formatted_body json)))))
 
+(ert-deftest neoment-actions-forward-filename-body-drops-formatted-body ()
+  (neoment-actions-test
+    (let ((json (neoment-actions-test-forward-event
+                 '((msgtype . "m.image") (body . "pic.png")
+                   (format . "org.matrix.custom.html")
+                   (formatted_body . "<em>pic</em>.png")
+                   (filename . "pic.png") (url . "mxc://s/a")
+                   (info . ((mimetype . "image/png") (size . 10)))))))
+      (should (equal (alist-get 'body json) "pic.png"))
+      (should (equal (alist-get 'filename json) "pic.png"))
+      (should-not (assq 'format json))
+      (should-not (assq 'formatted_body json)))))
+
+(ert-deftest neoment-actions-forward-malformed-filename-body ()
+  (neoment-actions-test
+    (let ((json (neoment-actions-test-forward-event
+                 '((msgtype . "m.image") (body . "pic.png")
+                   (filename . 5) (url . "mxc://s/a")
+                   (info . ((mimetype . "image/png") (size . 10)))))))
+      (should (equal (alist-get 'body json) "pic.png"))
+      (should (equal (alist-get 'filename json) "pic.png")))))
+
 (ert-deftest neoment-actions-forward-attachment-caption ()
   (neoment-actions-test
     (let ((json (neoment-actions-test-forward-event

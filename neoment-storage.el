@@ -208,13 +208,15 @@ Each alist maps a name (string) to non-nil when folded."
                      :null))
     (is_state . ,(neoment-storage--bool (neoment-message-is-state message)))
     (is_sticker . ,(neoment-storage--bool (neoment-message-is-sticker message)))
+    (msgtype . ,(or (neoment-message-msgtype message) :null))
     (thread_root_id . ,(or (neoment-message-thread-root-id message) :null))
     (thread_replies_count . ,(or (neoment-message-thread-replies-count message)
                                  :null))))
 
 (defun neoment-storage--message-from-json (data)
   "Return the message described by the parsed JSON DATA."
-  (let ((attachment (alist-get 'attachment data)))
+  (let ((attachment (alist-get 'attachment data))
+        (msgtype (alist-get 'msgtype data)))
     (when attachment
       (setq attachment (neoment-storage--alist-to-plist attachment))
       (plist-put attachment :type (intern (format "%s" (plist-get attachment :type)))))
@@ -242,6 +244,7 @@ Each alist maps a name (string) to non-nil when folded."
      :attachment attachment
      :is-state (neoment-storage--parse-bool (alist-get 'is_state data))
      :is-sticker (neoment-storage--parse-bool (alist-get 'is_sticker data))
+     :msgtype (and (stringp msgtype) msgtype)
      :thread-root-id (alist-get 'thread_root_id data)
      :thread-replies-count (alist-get 'thread_replies_count data))))
 

@@ -1077,6 +1077,72 @@ BODY runs once under each of the `completion-styles' lists of
                      '((rel_type . "m.thread") (event_id . "$root")
                        (m.in_reply_to . ((event_id . "$r")))))))))
 
+;;;; Edit msgtype (issue #148)
+
+(defun neoment-compose-test-edit-msgtype (msgtype text &optional attachment)
+  "Return the content of an edit of $m to TEXT, of recorded MSGTYPE.
+ATTACHMENT, when non-nil, is sent with the edit."
+  (neoment-compose-message-content text :replace "$m" :msgtype msgtype
+                                   :attachment attachment))
+
+(ert-deftest neoment-compose-edit-emote-keeps-msgtype ()
+  (neoment-compose-test
+    (let* ((c (neoment-compose-test-edit-msgtype "m.emote" "waves"))
+           (new (alist-get 'm.new_content c)))
+      (should (equal (alist-get 'msgtype c) "m.emote"))
+      (should (equal (alist-get 'msgtype new) "m.emote"))
+      (should (equal (alist-get 'body c) "* waves"))
+      (should (equal (alist-get 'body new) "waves")))))
+
+(ert-deftest neoment-compose-edit-notice-keeps-msgtype ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-test-edit-msgtype "m.notice" "build passed")))
+      (should (equal (alist-get 'msgtype c) "m.notice"))
+      (should (equal (alist-get 'msgtype (alist-get 'm.new_content c)) "m.notice")))))
+
+(ert-deftest neoment-compose-edit-other-msgtype-is-text ()
+  (neoment-compose-test
+    (dolist (msgtype '("m.text" "org.example.custom" nil))
+      (let ((c (neoment-compose-test-edit-msgtype msgtype "fixed")))
+        (should (equal (alist-get 'msgtype c) "m.text"))
+        (should (equal (alist-get 'msgtype (alist-get 'm.new_content c)) "m.text"))))))
+
+(ert-deftest neoment-compose-edit-attachment-msgtype-wins ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-test-edit-msgtype
+              "m.notice" "new caption"
+              '(:filename "a.png" :url "mxc://s/a" :mimetype "image/png" :size 5))))
+      (should (equal (alist-get 'msgtype (alist-get 'm.new_content c)) "m.image"))
+      (neoment-compose-test-should-be-text-fallback c))))
+
+;; Only an edit takes the msgtype of the message it acts on.
+(ert-deftest neoment-compose-reply-to-emote-is-text ()
+  (neoment-compose-test
+    (let ((c (neoment-compose-test-send
+              "ok" :relation (list :type 'reply
+                                   :message (neoment-message--create
+                                             :id "$e" :sender "@bob:s"
+                                             :content "waves" :msgtype "m.emote")))))
+      (should (equal (alist-get 'msgtype c) "m.text")))))
+
+;; `neoment-compose-send-and-close' passes the edited message's msgtype.
+(ert-deftest neoment-compose-send-and-close-edit-keeps-emote ()
+  (neoment-compose-test
+    (save-window-excursion
+      (with-current-buffer
+          (neoment-compose-open
+           "!r:s" :relation
+           (list :type 'replace
+                 :message (neoment-message--create :id "$m" :sender "@me:s"
+                                                   :content "waves"
+                                                   :msgtype "m.emote")))
+        (erase-buffer)
+        (insert "waves back")
+        (neoment-compose-send-and-close)))
+    (let ((c (plist-get (car neoment-test--requests) :json)))
+      (should (equal (alist-get 'msgtype c) "m.emote"))
+      (should (equal (alist-get 'msgtype (alist-get 'm.new_content c)) "m.emote")))))
+
 ;;;; Edit mentions
 
 (defun neoment-compose-test-edit (replied &optional mentions text body)

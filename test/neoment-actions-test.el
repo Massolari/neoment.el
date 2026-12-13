@@ -730,6 +730,68 @@ Return the sent content."
       (should (equal (alist-get 'm.relates_to json)
                      '((rel_type . "m.replace") (event_id . "$i")))))))
 
+;; Issue #148: an edit of an emote or a notice keeps its msgtype.
+(defun neoment-actions-test-should-msgtype (json msgtype)
+  "Check that the edit JSON and its `m.new_content' have MSGTYPE."
+  (should (equal (alist-get 'msgtype json) msgtype))
+  (should (equal (alist-get 'msgtype (alist-get 'm.new_content json)) msgtype)))
+
+(ert-deftest neoment-actions-edit-emote ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event "$e" '((msgtype . "m.emote") (body . "waves")))
+    (let ((json (neoment-actions-test-edit-send "$e" "waves back")))
+      (neoment-actions-test-should-msgtype json "m.emote")
+      (should (equal (alist-get 'body json) "* waves back"))
+      (should (equal (alist-get 'body (alist-get 'm.new_content json)) "waves back"))
+      (should (equal (alist-get 'm.relates_to json)
+                     '((rel_type . "m.replace") (event_id . "$e")))))))
+
+(ert-deftest neoment-actions-edit-notice ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event "$n" '((msgtype . "m.notice") (body . "build failed")))
+    (neoment-actions-test-should-msgtype
+     (neoment-actions-test-edit-send "$n" "build passed") "m.notice")))
+
+(ert-deftest neoment-actions-edit-emote-edited-before ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event "$e" '((msgtype . "m.emote") (body . "waves")))
+    (neoment-actions-test-own-event
+     "$x" '((msgtype . "m.emote") (body . "* waves twice")
+            (m.new_content . ((msgtype . "m.emote") (body . "waves twice")))
+            (m.relates_to . ((rel_type . "m.replace") (event_id . "$e")))))
+    (let ((json (neoment-actions-test-edit-send "$e" "waves thrice")))
+      (should (equal (alist-get 'msgtype (alist-get 'm.new_content json)) "m.emote"))
+      (should (equal (alist-get 'm.relates_to json)
+                     '((rel_type . "m.replace") (event_id . "$e")))))))
+
+(ert-deftest neoment-actions-edit-cached-emote ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event "$e" '((msgtype . "m.emote") (body . "waves")))
+    ;; Reload the room from the cache: it keeps only its last message,
+    ;; and no raw event.
+    (let ((data (neoment-json-decode (neoment-json-encode (neoment-storage-cache-json))))
+          (old (neoment-get-room "!r:s")))
+      (neoment-storage-load-cache-json data)
+      (let ((room (neoment-get-room "!r:s")))
+        (should-not (eq room old))
+        (should-not (gethash "$e" (neoment-room-events room)))
+        (should (equal (neoment-message-msgtype (neoment-room-get-message room "$e"))
+                       "m.emote"))
+        (setf (neoment-room-name room) "dev")
+        (puthash "@me:s" t (neoment-room-members room))))
+    ;; The room is not tracked again: that would drop the cached message.
+    (neoment-actions-test-render)
+    (should (equal (alist-get 'msgtype
+                              (alist-get 'm.new_content
+                                         (neoment-actions-test-edit-send "$e" "waves back")))
+                   "m.emote"))))
+
+(ert-deftest neoment-actions-edit-text-message ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event "$t" '((msgtype . "m.text") (body . "hello")))
+    (neoment-actions-test-should-msgtype
+     (neoment-actions-test-edit-send "$t" "hello there") "m.text")))
+
 ;; Issue #146: an edit of a formatted message keeps its formatting and
 ;; its mentions when the prefill is sent unchanged.
 (ert-deftest neoment-actions-edit-formatted-message ()

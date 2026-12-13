@@ -459,8 +459,18 @@ MEMBERS is a list of (ID . NAME), where a nil NAME means no known name."
       (should-not (neoment-compose-mention-capf)))
     (erase-buffer)
     (insert "foo@ja")
-    (completion-at-point)
-    (should (equal (buffer-string) "foo@ja"))))
+    ;; In place of the other functions, such as ispell's, whose answers
+    ;; depend on the system.
+    (setq-local completion-at-point-functions
+                (list #'neoment-compose-mention-capf
+                      #'neoment-compose-emoji-capf))
+    (unwind-protect
+        (save-window-excursion
+          (switch-to-buffer (current-buffer))
+          (completion-at-point)
+          (should (equal (buffer-string) "foo@ja")))
+      (when (get-buffer "*Completions*")
+        (kill-buffer "*Completions*")))))
 
 (ert-deftest neoment-compose-mention-start-allowed ()
   "An `@' at line start or after whitespace or an opener starts completion."
@@ -471,6 +481,17 @@ MEMBERS is a list of (ID . NAME), where a nil NAME means no known name."
       (should (= (nth 0 (neoment-compose-mention-capf)) (+ (length prefix) 2)))
       (completion-at-point)
       (should (equal (buffer-string) (concat prefix "@jane:s"))))))
+
+(ert-deftest neoment-compose-mention-inside-opener-extent ()
+  "With point inside a mention after an opener, the capf covers just the name."
+  (neoment-compose-test-mentions neoment-compose-test-smiths
+    (insert "ask (@jane there")
+    ;; Point inside `jane': "ask (@" is 6 characters, so `jane' is 7-11.
+    (goto-char 9)
+    (let ((capf (neoment-compose-mention-capf)))
+      (should (= (nth 0 capf) 7))
+      (should (= (nth 1 capf) 11))
+      (should (equal (buffer-substring (nth 0 capf) (nth 1 capf)) "jane")))))
 
 ;;;; Emoji completion
 

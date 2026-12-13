@@ -18,7 +18,7 @@ Mention completion in the compose buffer starts on any `@` followed by non-space
 
 ### Modified Capabilities
 
-- `message-compose`: a new "Mention completion start" requirement sets which `@` starts mention completion, with scenarios for an `@` inside a word, after a slash, after an opening parenthesis, and at line start or after a space. The existing "Mention completion" requirement is unchanged.
+- `message-compose`: a new "Mention completion start" requirement sets which `@` starts mention completion, with scenarios for an `@` inside a word, after a slash, after an opening parenthesis, and at line start or after whitespace. The existing "Mention completion" requirement is unchanged.
 
 ## Impact
 

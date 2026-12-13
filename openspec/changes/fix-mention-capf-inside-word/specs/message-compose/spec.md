@@ -15,6 +15,6 @@ Mention completion SHALL start only when the `@` is at the start of a line or fo
 - **WHEN** the room has `@jane:s` "Jane Smith", the user types `ask (@ja` and asks for completion
 - **THEN** the buffer text becomes `ask (@jane:s`
 
-#### Scenario: At sign at line start or after a space
+#### Scenario: At sign at line start or after whitespace
 - **WHEN** the room has `@jane:s` "Jane Smith" and the user types `@ja` at the start of a line, or `hi @ja`, and asks for completion
 - **THEN** `@jane:s` is completed

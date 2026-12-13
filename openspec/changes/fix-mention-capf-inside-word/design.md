@@ -19,7 +19,7 @@
 ### Allowed characters before `@`
 The `@` must be at the start of the line or follow whitespace or one of the opening punctuation characters `(`, `[`, `{`, `"`, `'`. The trigger regexp becomes `\(?:^\|[[:space:]([{"']\)@\([^[:space:]@]*\)`. In the Lisp string, the `"` is escaped. The `(line-beginning-position)` limit stays, and group 1 still marks where completion starts.
 
-- Why an allow-list instead of "any non-word character": a rule that only rejects word characters would still trigger on `https://host/@user` (Mastodon-style URLs), `a.@b`, `x:@y` or `@@`, and none of these start a mention. The allow-list follows the emoji trigger and adds only the openers a user plausibly types before a mention: a parenthetical `(@jane)`, markdown link text `[@jane]`, and quotes `"@jane"`.
+- Why an allow-list instead of "any non-word character": a rule that only rejects word characters would still trigger on `https://host/@user` (Mastodon-style URLs), `a.@b`, `x:@y` or `@@`, and none of these start a mention. The allow-list follows the emoji trigger and adds only the openers a user plausibly types before a mention: a parenthetical `(@jane)`, a bracketed aside `[@jane]` (a user id inside real markdown link text is not a mention when sent, per the "Mention extent" requirement, but completion there is harmless), and quotes `"@jane"`.
 - `looking-back` without GREEDY still works. The leading alternation is anchored by its own character class, and `[^[:space:]@]*` cannot cross another `@`, so the match ends at point and starts at the nearest `@`.
 
 ### Exit function unchanged

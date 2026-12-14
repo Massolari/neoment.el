@@ -121,6 +121,11 @@ that entry; both are nil for the root."
         (when root (add root 0 nil nil nil))))
     (nreverse lines)))
 
+(defun neoment-space--entry (room-id rooms)
+  "Return the entry of the hierarchy ROOMS whose `room_id' is ROOM-ID.
+Return nil when there is none; no other entry is used."
+  (seq-find (lambda (r) (equal (alist-get 'room_id r) room-id)) rooms))
+
 (defun neoment-space--display-name (room-id rooms)
   "Return the name of ROOM-ID given the hierarchy ROOMS.
 A joined or invited room has its local display name.  Otherwise the
@@ -129,17 +134,22 @@ ROOMS whose `room_id' is ROOM-ID is used, else ROOM-ID.  No other
 entry is used, so another room's name never labels ROOM-ID."
   (if (neoment--any-room room-id)
       (neoment-room-display-name room-id)
-    (let ((entry (seq-find (lambda (r) (equal (alist-get 'room_id r) room-id)) rooms)))
+    (let ((entry (neoment-space--entry room-id rooms)))
       (or (seq-find (lambda (v) (and (stringp v) (not (string-empty-p v))))
                     (list (alist-get 'name entry) (alist-get 'canonical_alias entry)))
           room-id))))
 
 (defun neoment-space-render (space-id rooms)
-  "Return the text of the space buffer of SPACE-ID with hierarchy ROOMS."
+  "Return the text of the space buffer of SPACE-ID with hierarchy ROOMS.
+The topic is the local one of a joined space, else the `topic' of the
+entry of ROOMS whose `room_id' is SPACE-ID."
   (let* ((space (neoment-has-room space-id))
-         (topic (and space (neoment-room-topic space)))
-         (topic-lines (and topic (seq-filter (lambda (l) (string-match-p "[^[:space:]]" l))
-                                             (split-string topic "\n"))))
+         (topic (if space
+                    (neoment-room-topic space)
+                  (alist-get 'topic (neoment-space--entry space-id rooms))))
+         (topic-lines (and (stringp topic)
+                           (seq-filter (lambda (l) (string-match-p "[^[:space:]]" l))
+                                       (split-string topic "\n"))))
          (tree (neoment-space--tree space-id rooms)))
     (concat
      (propertize (neoment-space--display-name space-id rooms) 'face 'neoment-rooms-title) "\n"
@@ -159,8 +169,7 @@ entry is used, so another room's name never labels ROOM-ID."
 The first `mxc://' URL among the root entry's `avatar_url' and the
 avatar of the locally known space room is used, so a root URL that is
 not `mxc://' does not hide a valid local one."
-  (let* ((root (or (seq-find (lambda (r) (equal (alist-get 'room_id r) space-id)) rooms)
-                   (car rooms)))
+  (let* ((root (or (neoment-space--entry space-id rooms) (car rooms)))
          (space (neoment-has-room space-id)))
     (seq-find #'neoment-events-mxc-p
               (list (alist-get 'avatar_url root)
@@ -439,8 +448,7 @@ cycle) and its direct children, those listed in the `children_state'
 of its entry in the hierarchy ROOMS.  The local children of SPACE-ID
 are not excluded: the hierarchy is the server's view, and a cache may
 hold children removed since."
-  (let* ((root (or (seq-find (lambda (r) (equal (alist-get 'room_id r) space-id)) rooms)
-                   (car rooms)))
+  (let* ((root (or (neoment-space--entry space-id rooms) (car rooms)))
          (excluded (append (list space-id)
                            (neoment-space--ancestors space-id)
                            (mapcar (lambda (c) (alist-get 'state_key c))

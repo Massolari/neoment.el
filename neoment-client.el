@@ -131,6 +131,10 @@ insertion order, oldest first."
 (defvar neoment-client-room-changed-functions nil
   "Functions called with a room id when that room changed.")
 
+(defvar neoment-client-room-removed-functions nil
+  "Functions called with a room id after that room is removed.
+`neoment-remove-room' runs them once the room is forgotten.")
+
 (defvar neoment-client-fetch-display-name-function nil
   "Function called with a user id to fetch its display name.")
 
@@ -214,7 +218,8 @@ Run `neoment-client-reset-hook' and return the new client."
   "Forget the joined or invited room ROOM-ID."
   (remhash room-id (neoment-client-rooms neoment--client))
   (remhash room-id (neoment-client-invited-rooms neoment--client))
-  (clrhash (neoment-client-space-cache neoment--client)))
+  (clrhash (neoment-client-space-cache neoment--client))
+  (run-hook-with-args 'neoment-client-room-removed-functions room-id))
 
 (defun neoment-rooms ()
   "Return the list of joined rooms."

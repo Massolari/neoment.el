@@ -888,6 +888,13 @@ AUTHOR is nil when the thread root is not loaded yet."
                      (equal (buffer-local-value 'neoment--room-id buffer) room-id)))
               (buffer-list)))
 
+(defun neoment-room-kill-buffers (room-id)
+  "Kill every live room and thread buffer of ROOM-ID."
+  (dolist (buffer (neoment-room-buffers room-id))
+    (when (buffer-live-p buffer) (kill-buffer buffer))))
+
+(add-hook 'neoment-client-room-removed-functions #'neoment-room-kill-buffers)
+
 (defun neoment-room--find-buffer (room-id &optional thread-root-id)
   "Return the buffer of ROOM-ID (or its thread THREAD-ROOT-ID), or nil."
   (seq-find (lambda (buffer)
@@ -1894,14 +1901,10 @@ a non-empty string and BODY looks like a file name for the mimetype
            (cond
             ((null err)
              (neoment-notify--message (concat "Left room " name))
-             (dolist (buffer (neoment-room-buffers room-id))
-               (when (buffer-live-p buffer) (kill-buffer buffer)))
              (neoment-rooms-refresh))
             ((string-search "Not a known room" (neoment-http-error-message err))
              (neoment-remove-room room-id)
              (neoment-notify--message (format "Removed room %s from list" name))
-             (dolist (buffer (neoment-room-buffers room-id))
-               (when (buffer-live-p buffer) (kill-buffer buffer)))
              (neoment-rooms-refresh))
             (t (neoment-notify--error
                 (concat "Error leaving room: " (neoment-http-error-message err)))))))))))

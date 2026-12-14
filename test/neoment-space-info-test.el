@@ -134,6 +134,100 @@
           (kill-buffer buffer)))
       (should (neoment-test-message-p "Failed to fetch space hierarchy: Forbidden")))))
 
+;;;; Space name
+
+(ert-deftest neoment-space-display-name ()
+  (neoment-space-test
+    (let ((entry (lambda (id &rest props) (cons (cons 'room_id id) props))))
+      ;; A joined space keeps its local name.
+      (should (equal (neoment-space--display-name
+                      "!sp:s" (list (funcall entry "!sp:s" '(name . "Other"))))
+                     "Neovim Brasil"))
+      ;; An unknown room takes the hierarchy name.
+      (should (equal (neoment-space--display-name
+                      "!abc:s" (list (funcall entry "!abc:s" '(name . "Plugins")
+                                              '(canonical_alias . "#plugins:s"))))
+                     "Plugins"))
+      ;; An empty name falls back to the canonical alias.
+      (should (equal (neoment-space--display-name
+                      "!abc:s" (list (funcall entry "!abc:s" '(name . "")
+                                              '(canonical_alias . "#plugins:s"))))
+                     "#plugins:s"))
+      ;; No usable name or alias gives the room ID.
+      (should (equal (neoment-space--display-name
+                      "!abc:s" (list (funcall entry "!abc:s" '(name . "")
+                                              '(canonical_alias . ""))))
+                     "!abc:s"))
+      (should (equal (neoment-space--display-name "!abc:s" (list (funcall entry "!abc:s")))
+                     "!abc:s"))
+      (should (equal (neoment-space--display-name "!abc:s" nil) "!abc:s"))
+      ;; Another room's entry is never used.
+      (should (equal (neoment-space--display-name
+                      "!abc:s" (list (funcall entry "!other:s" '(name . "Other"))))
+                     "!abc:s"))
+      ;; An invited room keeps its invite name.
+      (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+      (should (equal (neoment-space--display-name
+                      "!i:s" (list (funcall entry "!i:s" '(name . "Hier"))))
+                     "inv")))))
+
+(defconst neoment-space-test-unjoined-hierarchy
+  (neoment-json-decode
+   "{\"rooms\":[
+     {\"room_id\":\"!abc:s\",\"name\":\"Plugins\",\"room_type\":\"m.space\",
+      \"avatar_url\":\"mxc://s/plug\",\"num_joined_members\":3,\"children_state\":[]}]}")
+  "A /hierarchy response of the unjoined space !abc:s.")
+
+(defmacro neoment-space-test-unjoined (result &rest body)
+  "Open the unjoined space !abc:s with hierarchy RESULT and run BODY in it.
+The avatar is not downloaded.  The buffer is killed afterwards."
+  (declare (indent 1))
+  `(neoment-space-test
+     (save-window-excursion
+       (neoment-test-with-http
+           (lambda (args)
+             (if (string-search "/hierarchy" (plist-get args :url)) ,result 'pending))
+         (cl-letf (((symbol-function 'neoment-space--fetch-avatar) #'ignore))
+           (let ((buffer (neoment-space-open "!abc:s")))
+             (unwind-protect
+                 (with-current-buffer buffer ,@body)
+               (kill-buffer buffer))))))))
+
+(ert-deftest neoment-space-unjoined-name ()
+  (neoment-space-test-unjoined (list :ok neoment-space-test-unjoined-hierarchy)
+    (should-not (neoment-has-room "!abc:s"))
+    (should (equal (buffer-name) "*neoment-space: Plugins*"))
+    (should (equal (buffer-substring-no-properties (point-min) (line-end-position 1))
+                   "Plugins"))
+    (let* ((opened nil)
+           (neoment-on-open-attachment-function
+            (lambda (file info) (setq opened (list file info)))))
+      (cl-letf (((symbol-function 'neoment-media-image-file)
+                 (lambda (mxc callback)
+                   (should (equal mxc "mxc://s/plug"))
+                   (funcall callback
+                            (list :ok (neoment-test-write-image
+                                       (expand-file-name "image-plug" (neoment-storage-media-dir))
+                                       'webp))))))
+        (neoment-space-open-avatar))
+      (should (equal (plist-get (cadr opened) :filename) "Plugins.webp")))
+    ;; A reload keeps the name.
+    (revert-buffer)
+    (should (equal (buffer-name) "*neoment-space: Plugins*"))))
+
+(ert-deftest neoment-space-unjoined-name-taken ()
+  (let ((other (get-buffer-create "*neoment-space: Plugins*")))
+    (unwind-protect
+        (neoment-space-test-unjoined (list :ok neoment-space-test-unjoined-hierarchy)
+          (should (string-match-p "\\`\\*neoment-space: Plugins\\*<[0-9]+>\\'" (buffer-name)))
+          (should (equal (buffer-name other) "*neoment-space: Plugins*")))
+      (kill-buffer other))))
+
+(ert-deftest neoment-space-unjoined-name-error ()
+  (neoment-space-test-unjoined '(:error (:status 403 :error "Forbidden"))
+    (should (equal (buffer-name) "*neoment-space: !abc:s*"))
+    (should (equal (buffer-string) "Loading space..."))))
+
 ;;;; Space avatar
 
 (defun neoment-space-test--rooms-with-avatar (url)

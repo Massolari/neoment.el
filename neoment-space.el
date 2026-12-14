@@ -121,6 +121,19 @@ that entry; both are nil for the root."
         (when root (add root 0 nil nil nil))))
     (nreverse lines)))
 
+(defun neoment-space--display-name (room-id rooms)
+  "Return the name of ROOM-ID given the hierarchy ROOMS.
+A joined or invited room has its local display name.  Otherwise the
+non-empty `name', else the non-empty `canonical_alias', of the entry of
+ROOMS whose `room_id' is ROOM-ID is used, else ROOM-ID.  No other
+entry is used, so another room's name never labels ROOM-ID."
+  (if (neoment--any-room room-id)
+      (neoment-room-display-name room-id)
+    (let ((entry (seq-find (lambda (r) (equal (alist-get 'room_id r) room-id)) rooms)))
+      (or (seq-find (lambda (v) (and (stringp v) (not (string-empty-p v))))
+                    (list (alist-get 'name entry) (alist-get 'canonical_alias entry)))
+          room-id))))
+
 (defun neoment-space-render (space-id rooms)
   "Return the text of the space buffer of SPACE-ID with hierarchy ROOMS."
   (let* ((space (neoment-has-room space-id))
@@ -129,7 +142,7 @@ that entry; both are nil for the root."
                                              (split-string topic "\n"))))
          (tree (neoment-space--tree space-id rooms)))
     (concat
-     (propertize (neoment-room-display-name space-id) 'face 'neoment-rooms-title) "\n"
+     (propertize (neoment-space--display-name space-id rooms) 'face 'neoment-rooms-title) "\n"
      "\n"
      (propertize "Topic:" 'face 'bold) "\n"
      (if topic-lines (mapconcat #'identity topic-lines "\n") "No topic") "\n"
@@ -293,6 +306,7 @@ load of BUFFER, or BUFFER was killed."
                (let ((neoment--bubble-edges (neoment-faces-bubble-edges)))
                  (neoment-space--insert
                   (neoment-space-render space-id neoment-space--hierarchy)))
+               (rename-buffer (neoment-space-buffer-name space-id neoment-space--hierarchy) t)
                (setq neoment-space--avatar
                      (neoment-space--avatar-url space-id neoment-space--hierarchy))
                (neoment-space--fetch-avatar buffer)))))))))
@@ -317,9 +331,10 @@ the permission of managing its rooms."
       (neoment-room--fetch-power-levels space-id))
     (neoment-space--fetch-page buffer space-id load nil nil nil)))
 
-(defun neoment-space-buffer-name (space-id)
-  "Return the buffer name of SPACE-ID."
-  (format "*neoment-space: %s*" (neoment-room-display-name space-id)))
+(defun neoment-space-buffer-name (space-id &optional rooms)
+  "Return the buffer name of SPACE-ID given the hierarchy ROOMS.
+The name is from `neoment-space--display-name'."
+  (format "*neoment-space: %s*" (neoment-space--display-name space-id rooms)))
 
 (defun neoment-space-open (space-id)
   "Show the hierarchy of SPACE-ID."
@@ -375,13 +390,9 @@ user may, and the server decides."
 
 (defun neoment-space--name (room-id)
   "Return the name of ROOM-ID for messages.
-It is the display name of a known room, else the name in the
-hierarchy, else ROOM-ID."
-  (if (neoment-has-room room-id)
-      (neoment-room-display-name room-id)
-    (let ((name (alist-get 'name (seq-find (lambda (r) (equal (alist-get 'room_id r) room-id))
-                                           neoment-space--hierarchy))))
-      (if (and (stringp name) (not (string-empty-p name))) name room-id))))
+See `neoment-space--display-name'; the rooms are the hierarchy of the
+current space buffer."
+  (neoment-space--display-name room-id neoment-space--hierarchy))
 
 (defun neoment-space--reload-buffer (buffer)
   "Reload the space BUFFER when it is still live."
@@ -554,7 +565,8 @@ needs the permission to manage the rooms of the parent."
   (let ((avatar neoment-space--avatar))
     (if (not (neoment-events-mxc-p avatar))
         (neoment-notify--message "No avatar image to open")
-      (neoment-media-open-image avatar (neoment-room-display-name neoment-space--id)
+      (neoment-media-open-image avatar (neoment-space--display-name
+                                        neoment-space--id neoment-space--hierarchy)
                                 'avatar))))
 
 (defun neoment-space-toggle-avatar-zoom ()

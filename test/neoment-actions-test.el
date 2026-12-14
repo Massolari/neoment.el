@@ -1208,6 +1208,19 @@ shows !other:s.  Both are killed afterwards if still live."
          (dolist (b (list ,thread ,other))
            (when (buffer-live-p b) (kill-buffer b)))))))
 
+;; A failing room-removed function does not stop `neoment-api-leave'
+;; from forgetting the room and calling its success callback.
+(ert-deftest neoment-actions-leave-hook-error ()
+  (neoment-actions-test
+    (let ((result nil)
+          (neoment-client-room-removed-functions
+           (list (lambda (_room-id) (error "Boom")) #'neoment-room-kill-buffers)))
+      (cl-letf (((symbol-function 'message) #'ignore))
+        (neoment-api-leave "!r:s" (lambda (r) (setq result r))))
+      (should (equal result '(:ok nil)))
+      (should-not (neoment-has-room "!r:s"))
+      (should-not (buffer-live-p buffer)))))
+
 (ert-deftest neoment-actions-leave ()
   (neoment-actions-test
     (cl-letf (((symbol-function 'y-or-n-p)

@@ -2493,5 +2493,254 @@ The paths requested are collected in `requests'; refreshed room ids in
       (should-not neoment-test--requests)
       (should (neoment-test-message-p "The thread root belongs to the room timeline")))))
 
+;;;; Emotes and notices (issue #192)
+
+(defun neoment-room-test-face-at (text s)
+  "Return the faces of TEXT at the start of the first S, as a list."
+  (ensure-list (get-text-property (string-search s text) 'face text)))
+
+(defun neoment-room-test-emote (room id sender body ts &rest props)
+  "Add an `m.emote' ID from SENDER with BODY at TS to ROOM, with PROPS."
+  (apply #'neoment-room-test-msg room id sender body ts :msgtype "m.emote" props))
+
+(defun neoment-room-test-notice-msg (room id sender body ts &rest props)
+  "Add an `m.notice' ID from SENDER with BODY at TS to ROOM, with PROPS."
+  (apply #'neoment-room-test-msg room id sender body ts :msgtype "m.notice" props))
+
+(defun neoment-room-test-edit-event (id target msgtype body ts sender)
+  "Return an edit event ID by SENDER of TARGET to MSGTYPE and BODY at TS."
+  (neoment-test-event "m.room.message" :id id :ts ts :sender sender
+                      :content `((msgtype . ,msgtype) (body . ,(concat "* " body))
+                                 (m.new_content . ((msgtype . ,msgtype) (body . ,body)))
+                                 (m.relates_to . ((rel_type . "m.replace")
+                                                  (event_id . ,target))))))
+
+(ert-deftest neoment-room-emote-sender-prefix ()
+  (neoment-room-test
+    (neoment-room-test-emote room "$a" "@alice:s" "waves" (neoment-room-test-ts 9 12 44))
+    (should (equal (cdr (neoment-room-test-displayed "!r:s"))
+                   '("09:12:44               Alice * Alice waves")))
+    (let* ((text (neoment-room-render "!r:s"))
+           (anchor (1- (string-search "* Alice" text)))
+           (margin (neoment-test-margin (substring text anchor)))
+           (margin-face (get-text-property (string-search "Alice" margin) 'face margin)))
+      (should margin-face)
+      (should (equal (get-text-property (string-search "Alice" text) 'face text) margin-face))
+      (should (get-text-property (string-search "* Alice" text) 'neoment-decoration text))
+      (should-not (get-text-property (string-search "waves" text) 'neoment-decoration text)))))
+
+(ert-deftest neoment-room-emote-multi-line ()
+  (neoment-room-test
+    (neoment-room-test-emote room "$a" "@alice:s" "waves\nagain" (neoment-room-test-ts 9 12 44))
+    (should (equal (cdr (neoment-room-test-displayed "!r:s"))
+                   '("09:12:44               Alice * Alice waves" "again")))))
+
+(ert-deftest neoment-room-emote-formatted ()
+  (neoment-room-test
+    (neoment-room-test-emote room "$a" "@alice:s" "waves" (neoment-room-test-ts 9 12 44)
+                             :formatted-content "<strong>waves</strong>")
+    (let ((buffer (neoment-room-test-buffer)))
+      (with-current-buffer buffer
+        (goto-char (point-min))
+        (search-forward "waves")
+        (should (equal (neoment-room-test-visible-line)
+                       "09:12:44               Alice * Alice waves"))
+        (should (memq 'neoment-bold
+                      (ensure-list (get-text-property (match-beginning 0) 'face)))))
+      (kill-buffer buffer))))
+
+(ert-deftest neoment-room-emote-reply ()
+  (neoment-room-test
+    (let ((alice (neoment-room-test-msg room "$a" "@alice:s" "hi" (neoment-room-test-ts 9 0 0)
+                                        :msgtype "m.text")))
+      (neoment-room-test-emote room "$b" "@bob:s" "nods" (neoment-room-test-ts 9 1 0)
+                               :replying-to (copy-neoment-message alice))
+      (should (equal (last (neoment-room-test-displayed "!r:s") 3)
+                     '("09:01:00                 Bob ┃ Alice:" "┃ hi" "* Bob nods"))))))
+
+(ert-deftest neoment-room-emote-edited ()
+  (neoment-room-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$a" :ts 10 :sender "@alice:s"
+                              :content '((msgtype . "m.emote") (body . "waves"))))
+    (neoment-events-handle
+     room (neoment-room-test-edit-event "$e" "$a" "m.emote" "waves hello" 20 "@alice:s"))
+    (should (string-suffix-p " Alice * Alice waves hello (edited)"
+                             (car (last (neoment-room-test-displayed "!r:s")))))))
+
+(ert-deftest neoment-room-emote-edited-to-text ()
+  (neoment-room-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$a" :ts 10 :sender "@alice:s"
+                              :content '((msgtype . "m.emote") (body . "waves"))))
+    (should (string-search "* Alice waves" (neoment-room-test-plain "!r:s")))
+    (neoment-events-handle
+     room (neoment-room-test-edit-event "$e" "$a" "m.text" "hello" 20 "@alice:s"))
+    (should (string-suffix-p " Alice hello (edited)"
+                             (car (last (neoment-room-test-displayed "!r:s")))))
+    (should-not (string-search "* Alice" (neoment-room-test-plain "!r:s")))))
+
+(ert-deftest neoment-room-emote-redacted ()
+  (neoment-room-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$a" :ts 10 :sender "@alice:s"
+                              :content '((msgtype . "m.emote") (body . "waves"))))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.redaction" :id "$x" :ts 20 :sender "@alice:s"
+                              :content '((redacts . "$a"))))
+    (let ((text (neoment-room-test-plain "!r:s")))
+      (should (string-search "[Redacted]" text))
+      (should-not (string-search "* Alice" text)))))
+
+(ert-deftest neoment-room-emote-in-thread ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$root" "@bob:s" "root" (neoment-room-test-ts 9 0 0)
+                           :thread-replies-count 1)
+    (neoment-room-test-emote room "$t" "@alice:s" "waves" (neoment-room-test-ts 9 1 0)
+                             :thread-root-id "$root")
+    (should (member "09:01:00               Alice * Alice waves"
+                    (neoment-room-test-displayed "!r:s" "$root")))))
+
+(ert-deftest neoment-room-emote-copy-and-navigation ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@bob:s" "hi" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-emote room "$b" "@alice:s" "waves" (neoment-room-test-ts 9 1 0))
+    (let ((buffer (neoment-room-test-buffer)))
+      (with-current-buffer buffer
+        (goto-char (point-min))
+        (search-forward "waves")
+        (let ((kill-ring nil))
+          (copy-region-as-kill (line-beginning-position) (line-end-position))
+          (should (equal (car kill-ring) "waves")))
+        ;; `n' from the previous message lands on `*', and `C-f' moves.
+        (goto-char (point-min))
+        (search-forward "hi")
+        (neoment-room-next-message)
+        (should (eq (char-after) ?*))
+        (should (equal (get-text-property (point) 'neoment-message) "$b"))
+        (let ((pos (point)))
+          (forward-char 1)
+          (should (> (point) pos))))
+      (kill-buffer buffer))))
+
+(ert-deftest neoment-room-emote-reply-quote ()
+  (neoment-room-test
+    (let ((alice (neoment-room-test-emote room "$a" "@alice:s" "waves"
+                                          (neoment-room-test-ts 9 0 0))))
+      (neoment-room-test-msg room "$b" "@bob:s" "hi" (neoment-room-test-ts 9 1 0)
+                             :replying-to (copy-neoment-message alice))
+      (should (equal (last (neoment-room-test-displayed "!r:s") 3)
+                     '("09:01:00                 Bob ┃ Alice:" "┃ * Alice waves" "hi")))
+      (let* ((text (neoment-room-render "!r:s"))
+             (quote (string-search "┃ * Alice waves" text)))
+        (should (get-text-property (+ quote 2) 'neoment-decoration text))
+        (should-not (get-text-property (string-search "waves" text quote)
+                                       'neoment-decoration text))))))
+
+;; A quoted sender outside the timeline takes no face, so the faces
+;; of later senders do not shift.
+(ert-deftest neoment-room-emote-reply-quote-assigns-no-face ()
+  (neoment-room-test
+    (let ((zed (neoment-message--create :id "$z" :sender "@zed:s" :content "waves"
+                                        :timestamp (neoment-room-test-ts 8 0 0)
+                                        :msgtype "m.emote")))
+      (neoment-room-test-msg room "$b" "@bob:s" "hi" (neoment-room-test-ts 9 1 0)
+                             :replying-to zed)
+      (let* ((text (neoment-room-render "!r:s"))
+             (quote (string-search "┃ * " text)))
+        (should quote)
+        (should-not (gethash "@zed:s" (neoment-room-sender-faces room)))
+        (should (equal (hash-table-count (neoment-room-sender-faces room)) 1))
+        (should (equal (ensure-list (get-text-property (+ quote 4) 'face text))
+                       '(neoment-comment)))))))
+
+;; A quoted emote keeps the face its sender has in the timeline.
+(ert-deftest neoment-room-emote-reply-quote-keeps-face ()
+  (neoment-room-test
+    (let ((alice (neoment-room-test-emote room "$a" "@alice:s" "waves"
+                                          (neoment-room-test-ts 9 0 0))))
+      (neoment-room-test-msg room "$b" "@bob:s" "hi" (neoment-room-test-ts 9 1 0)
+                             :replying-to (copy-neoment-message alice))
+      (let* ((text (neoment-room-render "!r:s"))
+             (quote (string-search "┃ * Alice" text)))
+        (should (memq (neoment-room--sender-face room "@alice:s")
+                      (ensure-list (get-text-property (+ quote 4) 'face text))))))))
+
+(ert-deftest neoment-room-emote-with-attachment ()
+  (neoment-room-test
+    (neoment-room-test-emote room "$a" "@alice:s" "p.png" (neoment-room-test-ts 9 0 0)
+                             :attachment '(:type image :filename "p.png" :mimetype "image/png"))
+    (let ((text (neoment-room-test-plain "!r:s")))
+      (should (string-search "p.png" text))
+      (should-not (string-search "* Alice" text)))))
+
+(ert-deftest neoment-room-notice-with-attachment ()
+  (neoment-room-test
+    (neoment-room-test-notice-msg room "$n" "@bot:s" "p.png" (neoment-room-test-ts 9 0 0)
+                                  :attachment '(:type image :filename "p.png"
+                                                :mimetype "image/png"))
+    (let ((text (neoment-room-render "!r:s")))
+      (should (string-search "p.png" text))
+      (should-not (memq 'neoment-notice (neoment-room-test-face-at text "p.png"))))))
+
+(ert-deftest neoment-room-notice-muted ()
+  (neoment-room-test
+    (neoment-room-test-notice-msg room "$n" "@bot:s" "Build passed" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$a" "@alice:s" "hi" (neoment-room-test-ts 9 1 0)
+                           :msgtype "m.text")
+    (let ((text (neoment-room-render "!r:s")))
+      (should (string-suffix-p " Build passed" (cadr (neoment-room-test-displayed "!r:s"))))
+      (should (memq 'neoment-notice (neoment-room-test-face-at text "Build passed")))
+      (should-not (memq 'neoment-notice (neoment-room-test-face-at text "hi"))))
+    ;; The face differs from the comment face.
+    (should-not (equal (face-attribute 'neoment-notice :inherit)
+                       (face-attribute 'neoment-comment :inherit)))))
+
+(ert-deftest neoment-room-notice-keeps-styling ()
+  (neoment-room-test
+    (neoment-room-test-notice-msg room "$n" "@bot:s" "Build failed" (neoment-room-test-ts 9 0 0)
+                                  :formatted-content "Build <strong>failed</strong>")
+    (let* ((text (neoment-room-render "!r:s"))
+           (faces (neoment-room-test-face-at text "failed")))
+      (should (memq 'neoment-bold faces))
+      (should (memq 'neoment-notice faces))
+      ;; The notice face is beneath the bold face.
+      (should (< (cl-position 'neoment-bold faces) (cl-position 'neoment-notice faces))))))
+
+(ert-deftest neoment-room-notice-reply ()
+  (neoment-room-test
+    (let ((alice (neoment-room-test-msg room "$a" "@alice:s" "deploy"
+                                        (neoment-room-test-ts 9 0 0))))
+      (neoment-room-test-notice-msg room "$n" "@bot:s" "ok" (neoment-room-test-ts 9 1 0)
+                                    :replying-to (copy-neoment-message alice))
+      (let ((text (neoment-room-render "!r:s")))
+        (should (memq 'neoment-comment (neoment-room-test-face-at text "┃ deploy")))
+        (should-not (memq 'neoment-notice (neoment-room-test-face-at text "┃ deploy")))
+        (should (memq 'neoment-notice (neoment-room-test-face-at text "ok")))))))
+
+(ert-deftest neoment-room-notice-reply-quote ()
+  (neoment-room-test
+    (let ((bot (neoment-room-test-notice-msg room "$n" "@bot:s" "Build passed"
+                                             (neoment-room-test-ts 9 0 0))))
+      (neoment-room-test-msg room "$a" "@alice:s" "thanks" (neoment-room-test-ts 9 1 0)
+                             :replying-to (copy-neoment-message bot))
+      (let* ((text (neoment-room-render "!r:s"))
+             (faces (neoment-room-test-face-at text "┃ Build passed")))
+        (should (member "┃ Build passed" (neoment-room-test-displayed "!r:s")))
+        (should (memq 'neoment-comment faces))
+        (should-not (memq 'neoment-notice faces))))))
+
+(ert-deftest neoment-room-notice-edited-to-text ()
+  (neoment-room-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$n" :ts 10 :sender "@bot:s"
+                              :content '((msgtype . "m.notice") (body . "ok"))))
+    (should (memq 'neoment-notice
+                  (neoment-room-test-face-at (neoment-room-render "!r:s") "ok")))
+    (neoment-events-handle
+     room (neoment-room-test-edit-event "$e" "$n" "m.text" "fine" 20 "@bot:s"))
+    (should-not (memq 'neoment-notice
+                      (neoment-room-test-face-at (neoment-room-render "!r:s") "fine")))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

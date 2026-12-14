@@ -171,6 +171,45 @@
                       "!i:s" (list (funcall entry "!i:s" '(name . "Hier"))))
                      "inv")))))
 
+(defun neoment-space-test--topic (space-id rooms)
+  "Return the lines between `Topic:' and `Rooms:' rendering SPACE-ID with ROOMS."
+  (let* ((lines (split-string (substring-no-properties
+                               (neoment-space-render space-id rooms))
+                              "\n"))
+         (after (cdr (member "Topic:" lines))))
+    (seq-take-while (lambda (l) (not (string-empty-p l))) after)))
+
+(ert-deftest neoment-space-topic ()
+  (neoment-space-test
+    (let ((entry (lambda (id &rest props)
+                   (append (list (cons 'room_id id) '(room_type . "m.space")
+                                 '(num_joined_members . 1) '(children_state))
+                           props))))
+      (should-not (neoment-has-room "!abc:s"))
+      ;; An unjoined space takes the topic of its own hierarchy entry.
+      (should (equal (neoment-space-test--topic
+                      "!abc:s" (list (funcall entry "!abc:s"
+                                              '(topic . "Plugins for Neovim\n\nSecond line"))))
+                     '("Plugins for Neovim" "Second line")))
+      ;; No topic, an empty or blank one, or a non-string one.
+      (dolist (props '(nil ((topic . "")) ((topic . " \n ")) ((topic . 42))))
+        (should (equal (neoment-space-test--topic
+                        "!abc:s" (list (apply entry "!abc:s" props)))
+                       '("No topic"))))
+      ;; Another room's entry is never used, even the first one.
+      (should (equal (neoment-space-test--topic
+                      "!abc:s" (list (funcall entry "!other:s" '(topic . "Other"))))
+                     '("No topic")))
+      ;; A joined space keeps its local topic.
+      (should (equal (neoment-space-test--topic
+                      "!sp:s" (list (funcall entry "!sp:s" '(topic . "Other"))))
+                     '("Line one" "Line two")))
+      ;; A joined space with an empty local topic shows no topic.
+      (setf (neoment-room-topic (neoment-get-room "!sp:s")) "")
+      (should (equal (neoment-space-test--topic
+                      "!sp:s" (list (funcall entry "!sp:s" '(topic . "Other"))))
+                     '("No topic"))))))
+
 (defconst neoment-space-test-unjoined-hierarchy
   (neoment-json-decode
    "{\"rooms\":[
@@ -214,6 +253,15 @@ The avatar is not downloaded.  The buffer is killed afterwards."
     ;; A reload keeps the name.
     (revert-buffer)
     (should (equal (buffer-name) "*neoment-space: Plugins*"))))
+
+(ert-deftest neoment-space-unjoined-topic ()
+  (neoment-space-test-unjoined
+      (list :ok (neoment-json-decode
+                 "{\"rooms\":[{\"room_id\":\"!abc:s\",\"name\":\"Plugins\",
+                   \"topic\":\"Plugins for Neovim\",\"room_type\":\"m.space\",
+                   \"num_joined_members\":3,\"children_state\":[]}]}"))
+    (should (string-search "Topic:\nPlugins for Neovim\n"
+                           (buffer-substring-no-properties (point-min) (point-max))))))
 
 (ert-deftest neoment-space-unjoined-name-taken ()
   (let ((other (get-buffer-create "*neoment-space: Plugins*")))

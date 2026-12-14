@@ -10,6 +10,7 @@
 
 (require 'test-helper)
 (require 'neoment-sync)
+(require 'neoment-room)
 
 (defvar neoment-sync-test--scheduled nil
   "Delays of the syncs scheduled during a test.")
@@ -701,15 +702,16 @@ BEFORE is evaluated just before the throw."
       (should (equal (name '((m.heroes "@alice:s" "@bob:s" "@c:s") (m.joined_member_count . 1)))
                      "Empty room (was Alice and 2 others)")))))
 
-(defun neoment-sync-test-leave (sender)
-  "Return a rooms.leave entry for !r:s where SENDER removed @me:s."
+(defun neoment-sync-test-leave (sender &optional membership)
+  "Return a rooms.leave entry for !r:s where SENDER removed @me:s.
+MEMBERSHIP is the new membership of @me:s, \"leave\" by default."
   (neoment-json-decode
    (format "{\"rooms\":{\"leave\":{\"!r:s\":{\"timeline\":{\"events\":[
       {\"type\":\"m.room.member\",\"event_id\":\"$l\",\"sender\":%S,
        \"state_key\":\"@me:s\",\"origin_server_ts\":5,
-       \"content\":{\"membership\":\"leave\"},
+       \"content\":{\"membership\":%S},
        \"unsigned\":{\"prev_content\":{\"membership\":\"join\"}}}]}}}}}"
-           sender)))
+           sender (or membership "leave"))))
 
 (ert-deftest neoment-sync-left-rooms ()
   ;; Kicked by another user, not initial.
@@ -744,6 +746,117 @@ BEFORE is evaluated just before the throw."
     (neoment-sync-process (neoment-sync-test-leave "@mod:s"))
     (should-not (neoment-has-room "!r:s"))
     (should-not (neoment-has-invited-room "!r:s"))))
+
+;; A room removed by sync closes its room and thread buffers (#195).
+(defmacro neoment-sync-test-with-room-buffers (vars &rest body)
+  "Run BODY with VARS bound to buffers showing rooms.
+VARS is (ROOM THREAD OTHER): ROOM shows !r:s, THREAD shows thread
+$root of !r:s and OTHER shows !other:s.  Buffers still live are
+killed afterwards."
+  (declare (indent 1))
+  (let ((room (nth 0 vars)) (thread (nth 1 vars)) (other (nth 2 vars)))
+    `(let ((,room (generate-new-buffer "neoment-sync-test-room"))
+           (,thread (generate-new-buffer "neoment-sync-test-thread"))
+           (,other (generate-new-buffer "neoment-sync-test-other")))
+       (unwind-protect
+           (progn
+             (neoment-room--setup-buffer ,room "!r:s")
+             (neoment-room--setup-buffer ,thread "!r:s" "$root")
+             (neoment-room--setup-buffer ,other "!other:s")
+             ,@body)
+         (dolist (b (list ,room ,thread ,other))
+           (when (buffer-live-p b) (kill-buffer b)))))))
+
+(ert-deftest neoment-sync-left-room-kills-buffers ()
+  ;; Kicked by another user: buffers closed, dialog still shown.
+  (neoment-sync-test (lambda (_) 'pending)
+    (let ((dialogs nil))
+      (setf (neoment-client-sync-token neoment--client) "s1")
+      (setf (neoment-room-name (neoment-get-room "!r:s")) "dev")
+      (neoment-get-room "!other:s")
+      (neoment-test-set-member-name "!r:s" "@mod:s" "@mod:s")
+      (neoment-sync-test-with-room-buffers (room thread other)
+        (let ((neoment-sync-acknowledge-function (lambda (text) (push text dialogs))))
+          (neoment-sync-process (neoment-sync-test-leave "@mod:s")))
+        (should-not (neoment-has-room "!r:s"))
+        (should-not (buffer-live-p room))
+        (should-not (buffer-live-p thread))
+        (should (buffer-live-p other))
+        (should (equal dialogs
+                       '("Room: dev\n\nMembership: @me:s was removed from the room by @mod:s\n\nPress OK to acknowledge."))))))
+  ;; Banned by another user: buffers closed, dialog still shown.
+  (neoment-sync-test (lambda (_) 'pending)
+    (let ((dialogs nil))
+      (setf (neoment-client-sync-token neoment--client) "s1")
+      (setf (neoment-room-name (neoment-get-room "!r:s")) "dev")
+      (neoment-get-room "!other:s")
+      (neoment-test-set-member-name "!r:s" "@mod:s" "@mod:s")
+      (neoment-sync-test-with-room-buffers (room thread other)
+        (let ((neoment-sync-acknowledge-function (lambda (text) (push text dialogs))))
+          (neoment-sync-process (neoment-sync-test-leave "@mod:s" "ban")))
+        (should-not (neoment-has-room "!r:s"))
+        (should-not (buffer-live-p room))
+        (should-not (buffer-live-p thread))
+        (should (buffer-live-p other))
+        (should (equal dialogs
+                       '("Room: dev\n\nMembership: @me:s was kicked and banned from the room by @mod:s\n\nPress OK to acknowledge."))))))
+  ;; Self-leave from another client: buffers closed, no dialog.
+  (neoment-sync-test (lambda (_) 'pending)
+    (let ((dialogs nil))
+      (setf (neoment-client-sync-token neoment--client) "s1")
+      (neoment-get-room "!r:s")
+      (neoment-get-room "!other:s")
+      (neoment-sync-test-with-room-buffers (room thread other)
+        (let ((neoment-sync-acknowledge-function (lambda (text) (push text dialogs))))
+          (neoment-sync-process (neoment-sync-test-leave "@me:s")))
+        (should-not (buffer-live-p room))
+        (should-not (buffer-live-p thread))
+        (should (buffer-live-p other))
+        (should-not dialogs))))
+  ;; Initial sync: buffers closed, no dialog.
+  (neoment-sync-test (lambda (_) 'pending)
+    (let ((dialogs nil))
+      (neoment-get-room "!r:s")
+      (neoment-get-room "!other:s")
+      (neoment-sync-test-with-room-buffers (room thread other)
+        (let ((neoment-sync-acknowledge-function (lambda (text) (push text dialogs))))
+          (neoment-sync-process (neoment-sync-test-leave "@mod:s")))
+        (should-not (buffer-live-p room))
+        (should-not (buffer-live-p thread))
+        (should (buffer-live-p other))
+        (should-not dialogs)))))
+
+;; A failing room-removed function does not stop the removal: sync
+;; still records the room, shows the dialog and runs the other
+;; functions, and the error is reported with `message'.
+(ert-deftest neoment-sync-left-room-hook-error ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (let ((dialogs nil)
+          (messages nil)
+          (failing (lambda (_room-id) (error "Boom"))))
+      (setf (neoment-client-sync-token neoment--client) "s1")
+      (setf (neoment-room-name (neoment-get-room "!r:s")) "dev")
+      (neoment-get-room "!other:s")
+      (neoment-test-set-member-name "!r:s" "@mod:s" "@mod:s")
+      (neoment-sync-test-with-room-buffers (room thread other)
+        (let ((neoment-client-room-removed-functions
+               (list failing #'neoment-room-kill-buffers))
+              (neoment-sync-acknowledge-function (lambda (text) (push text dialogs)))
+              (updated nil))
+          (cl-letf (((symbol-function 'message)
+                     (lambda (fmt &rest args)
+                       (push (apply #'format fmt args) messages))))
+            (setq updated (neoment-sync-process (neoment-sync-test-leave "@mod:s"))))
+          (should (member "!r:s" updated)))
+        (should-not (neoment-has-room "!r:s"))
+        (should-not (buffer-live-p room))
+        (should-not (buffer-live-p thread))
+        (should (buffer-live-p other))
+        (should (equal dialogs
+                       '("Room: dev\n\nMembership: @me:s was removed from the room by @mod:s\n\nPress OK to acknowledge.")))
+        (should (seq-some (lambda (m) (and (string-search "!r:s" m)
+                                           (string-search "Boom" m)))
+                          messages))))))
 
 ;; The removal text uses the moderator's name in the left room (#35).
 (ert-deftest neoment-sync-left-room-message-room-name ()

@@ -134,6 +134,12 @@ insertion order, oldest first."
 (defvar neoment-client-room-changed-functions nil
   "Functions called with a room id when that room changed.")
 
+(defvar neoment-client-room-removed-functions nil
+  "Functions called with a room id after that room is removed.
+`neoment-remove-room' runs them once the room is forgotten.  An error
+in one function is reported with `message' and does not stop the
+other functions or the caller.")
+
 (defvar neoment-client-fetch-display-name-function nil
   "Function called with a user id to fetch its display name.")
 
@@ -217,7 +223,19 @@ Run `neoment-client-reset-hook' and return the new client."
   "Forget the joined or invited room ROOM-ID."
   (remhash room-id (neoment-client-rooms neoment--client))
   (remhash room-id (neoment-client-invited-rooms neoment--client))
-  (clrhash (neoment-client-space-cache neoment--client)))
+  (clrhash (neoment-client-space-cache neoment--client))
+  (run-hook-wrapped 'neoment-client-room-removed-functions
+                    #'neoment-client--run-room-removed room-id))
+
+(defun neoment-client--run-room-removed (function room-id)
+  "Call FUNCTION with ROOM-ID, reporting an error instead of signaling it.
+Return nil so `run-hook-wrapped' goes on with the next function."
+  (condition-case err
+      (funcall function room-id)
+    (error
+     (message "neoment: room removal hook %S failed for %s: %s"
+              function room-id (error-message-string err))))
+  nil)
 
 (defun neoment-rooms ()
   "Return the list of joined rooms."

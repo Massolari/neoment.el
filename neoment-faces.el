@@ -132,6 +132,10 @@ Its foreground is the background of `neoment-bubble-active-content'.")
 (defface neoment-comment '((t :inherit font-lock-comment-face))
   "Face for secondary text such as state messages.")
 
+(defface neoment-notice '((t :inherit shadow))
+  "Face for the body of notice (`m.notice') messages, usually sent by bots.
+It is layered under the faces of markdown styling, links and mentions.")
+
 (defface neoment-bold '((t :inherit bold))
   "Face for bold text in message bodies.")
 

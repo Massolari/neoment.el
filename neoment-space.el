@@ -163,10 +163,11 @@ property, so the result is the start of the avatar line."
 (defun neoment-space--avatar-image (file zoomed)
   "Return the image of FILE at the 16x8 size, or the zoomed size if ZOOMED.
 The zoomed size comes from `neoment-media-avatar-size': the window body
-width, and its height minus three lines.  It is used only when the
-buffer is shown in a window.
+width, and its height minus three lines, of the window chosen by
+`neoment-media--image-window'.  It is used only when the buffer is
+shown in a window.
 Return nil when FILE cannot be made into an image."
-  (let ((size (neoment-media-avatar-size (get-buffer-window (current-buffer))
+  (let ((size (neoment-media-avatar-size (neoment-media--image-window (current-buffer))
                                          zoomed)))
     (ignore-errors
       (create-image file nil nil :max-width (car size) :max-height (cdr size)))))
@@ -192,9 +193,9 @@ avatar is already shown, or when FILE cannot be made into an image."
 (defun neoment-space--fetch-avatar (buffer)
   "Download the avatar of the space in BUFFER and show it.
 Only `mxc://' avatars are downloaded, and only when BUFFER is shown in
-a window of a graphical frame."
+a window of a graphical frame, on any frame."
   (let ((mxc (buffer-local-value 'neoment-space--avatar buffer))
-        (window (get-buffer-window buffer)))
+        (window (neoment-media--image-window buffer)))
     (when (and window (display-graphic-p (window-frame window))
                (neoment-events-mxc-p mxc))
       (neoment-media-image-file
@@ -202,6 +203,17 @@ a window of a graphical frame."
              (when (and (plist-get result :ok) (buffer-live-p buffer))
                (with-current-buffer buffer
                  (neoment-space--show-avatar mxc (plist-get result :ok)))))))))
+
+(defun neoment-space--window-shown (window)
+  "Fetch the avatar of the space buffer that WINDOW now shows.
+The hierarchy may have been rendered while the buffer was not shown,
+so its avatar was not downloaded.  Do nothing when the buffer is not
+in `neoment-space-mode' or the avatar is already shown."
+  (let ((buffer (window-buffer window)))
+    (with-current-buffer buffer
+      (when (and (derived-mode-p 'neoment-space-mode)
+                 (not (neoment-space--avatar-pos)))
+        (neoment-space--fetch-avatar buffer)))))
 
 ;;;; Buffer
 
@@ -227,6 +239,7 @@ a window of a graphical frame."
 \\{neoment-space-mode-map}"
   (setq-local buffer-undo-list t
               revert-buffer-function (lambda (&rest _) (neoment-space-reload)))
+  (add-hook 'window-buffer-change-functions #'neoment-space--window-shown nil t)
   (hl-line-mode 1))
 
 (defun neoment-space--insert (text)

@@ -715,6 +715,20 @@ For the fully-read event of ROOM, the kept timestamp counts as known."
                 (setq anchor m))))
           anchor))))
 
+(defun neoment-room--emote-prefix (room message)
+  "Return the decoration `* <name> ' that starts the emote MESSAGE in ROOM."
+  (let ((sender (neoment-message-sender message)))
+    (propertize (concat "* "
+                        (propertize (neoment-display-name sender (neoment-room-id room))
+                                    'face (neoment-room--sender-face room sender))
+                        " ")
+                'neoment-decoration t)))
+
+(defun neoment-room--emote-p (message)
+  "Return non-nil when MESSAGE shows an emote without attachment."
+  (and (not (neoment-message-attachment message))
+       (equal (neoment-message-msgtype message) "m.emote")))
+
 (defun neoment-room--message-lines (room message thread-root-id)
   "Return the lines of MESSAGE in ROOM as (TEXT . PROPERTIES) pairs.
 THREAD-ROOT-ID is the thread of the buffer, if any."
@@ -722,31 +736,50 @@ THREAD-ROOT-ID is the thread of the buffer, if any."
          (props (list 'neoment-message key))
          (body (neoment-room--body-text message))
          (attachment (neoment-message-attachment message))
+         (quote-lines nil)
+         (body-lines nil)
          (content-lines nil))
     ;; Reply quote
     (let ((replied (neoment-room-replied-message room message))
           (bar (neoment-icon 'vertical_bar_thick)))
       (when replied
         (if (neoment-message-placeholder replied)
-            (push (concat bar " …") content-lines)
+            (push (concat bar " …") quote-lines)
           (push (concat bar " " (neoment-display-name (neoment-message-sender replied)
                                                        (neoment-room-id room))
                         ":")
-                content-lines)
-          (dolist (line (split-string (neoment-room--style-body
-                                       (neoment-room--body-text replied))
-                                      "\n" t))
-            (push (concat bar " " line) content-lines)))))
+                quote-lines)
+          (let ((prefix (and (neoment-room--emote-p replied)
+                             (neoment-room--emote-prefix room replied))))
+            (dolist (line (split-string (neoment-room--style-body
+                                         (neoment-room--body-text replied))
+                                        "\n" t))
+              (push (concat bar " " prefix line) quote-lines)
+              (setq prefix nil))))))
     ;; Attachment bubble and caption, or the body
     (if attachment
         (let ((bubble (neoment-room--attachment-bubble attachment body)))
-          (push (car bubble) content-lines)
+          (push (car bubble) body-lines)
           (when (cdr bubble)
             (dolist (line (split-string (neoment-room--style-body (cdr bubble)) "\n"))
-              (push line content-lines))))
+              (push line body-lines))))
       (dolist (line (split-string (neoment-room--style-body body) "\n"))
-        (push line content-lines)))
-    (setq content-lines (nreverse content-lines))
+        (push line body-lines)))
+    (setq body-lines (nreverse body-lines))
+    (unless attachment
+      (pcase (neoment-message-msgtype message)
+        ("m.emote"
+         ;; Style the line first, so a quote keeps its face after the prefix.
+         (setcar body-lines (concat (neoment-room--emote-prefix room message)
+                                    (neoment-room--style-line (car body-lines)))))
+        ("m.notice"
+         (setq body-lines
+               (mapcar (lambda (line)
+                         (let ((line (copy-sequence line)))
+                           (add-face-text-property 0 (length line) 'neoment-notice t line)
+                           line))
+                       body-lines)))))
+    (setq content-lines (append (nreverse quote-lines) body-lines))
     (let* ((first t)
            (lines
             (mapcar

@@ -1376,6 +1376,258 @@ existing directory."
               (should (= (file-attribute-size (file-attributes file)) 4)))))
       (delete-file file))))
 
+;;;; Open with
+
+(defvar neoment-media-test--prompts nil
+  "(PROMPT FILES) calls of the stubbed `dired-guess-shell-command'.")
+
+(defvar neoment-media-test--runs nil
+  "(COMMAND FILES DIRECTORY) calls of the stubbed async runner.")
+
+(defvar neoment-media-test--guess-dirs nil
+  "`default-directory' seen by each stubbed `dired-guess-shell-command'.")
+
+(defmacro neoment-media-test-open-with (answer &rest body)
+  "Run BODY with dired's prompt answering ANSWER and the runner stubbed.
+Prompts go to `neoment-media-test--prompts' and runs to
+`neoment-media-test--runs', newest first."
+  (declare (indent 1))
+  `(let ((neoment-media-test--prompts nil)
+         (neoment-media-test--runs nil)
+         (neoment-media-test--guess-dirs nil))
+     (require 'dired-aux)
+     (cl-letf (((symbol-function 'dired-guess-shell-command)
+                (lambda (prompt files)
+                  (push (list prompt files) neoment-media-test--prompts)
+                  (push default-directory neoment-media-test--guess-dirs)
+                  ,answer))
+               ((symbol-function 'dired-do-async-shell-command)
+                (lambda (command _arg files)
+                  (push (list command files default-directory)
+                        neoment-media-test--runs))))
+       ,@body)))
+
+(ert-deftest neoment-media-open-with-prompt-and-run ()
+  (neoment-media-test
+    (let ((path (expand-file-name "report-abc.pdf" (neoment-storage-media-dir))))
+      (neoment-media-test-open-with "zathura"
+        (neoment-media--open-with path '(:filename "report.pdf"))
+        (should (equal neoment-media-test--prompts
+                       (list (list "Open report.pdf with: " (list path)))))
+        (should (equal (car (car neoment-media-test--runs)) "zathura"))
+        (should (equal (cadr (car neoment-media-test--runs)) (list path)))
+        (should (equal (file-name-as-directory (caddr (car neoment-media-test--runs)))
+                       (file-name-as-directory (neoment-storage-media-dir))))
+        ;; The guess runs in the media directory too, not the buffer's.
+        (should (equal neoment-media-test--guess-dirs
+                       (list (neoment-storage-media-dir))))
+        (should (neoment-test-message-p "Opening attachment report.pdf...")))
+      ;; Without :filename, the base name of the path is shown.
+      (neoment-media-test-open-with ""
+        (neoment-media--open-with path nil)
+        (should (equal (car (car neoment-media-test--prompts))
+                       "Open report-abc.pdf with: "))
+        ;; An empty command runs nothing.
+        (should-not neoment-media-test--runs))
+      (neoment-media-test-open-with nil
+        (neoment-media--open-with path nil)
+        (should-not neoment-media-test--runs))
+      ;; A busy minibuffer cancels without asking.
+      (neoment-media-test-open-with "zathura"
+        (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () t)))
+          (neoment-media--open-with path nil))
+        (should-not neoment-media-test--prompts)
+        (should-not neoment-media-test--runs)
+        (should (neoment-test-message-p "Open with cancelled: minibuffer is busy"))))))
+
+(ert-deftest neoment-media-open-with-attachment ()
+  (neoment-media-test
+    (save-window-excursion
+      (let* ((got nil)
+             (neoment-on-open-attachment-function
+              (lambda (path att) (push (list path att) got))))
+        (neoment-media-test-open-with "zathura"
+          (let ((buffer (neoment-media-test-buffer
+                         (neoment-message--create
+                          :id "$f" :sender "@a:s" :content "report.pdf" :timestamp 1000
+                          :attachment '(:type file :filename "report.pdf"
+                                              :mxc-url "mxc://s/doc")))))
+            (unwind-protect
+                (progn
+                  (neoment-room-open-attachment-with)
+                  (should (neoment-test-message-p "Fetching attachment report.pdf..."))
+                  (should (equal (car (car neoment-media-test--prompts))
+                                 "Open report.pdf with: "))
+                  (let ((run (car neoment-media-test--runs)))
+                    (should (equal (car run) "zathura"))
+                    (should (neoment-media-test-hashed-p (car (cadr run)) "report" ".pdf"))
+                    (should (file-exists-p (car (cadr run)))))
+                  (should-not got))
+              (kill-buffer buffer))))))))
+
+(ert-deftest neoment-media-open-with-download-error ()
+  (neoment-media-test
+    (save-window-excursion
+      (setq neoment-media-test--http (lambda (_) '(:error (:error "boom"))))
+      (neoment-media-test-open-with "zathura"
+        (let ((buffer (neoment-media-test-buffer
+                       (neoment-message--create
+                        :id "$f" :sender "@a:s" :content "report.pdf" :timestamp 1000
+                        :attachment '(:type file :filename "report.pdf"
+                                            :mxc-url "mxc://s/doc")))))
+          (unwind-protect
+              (progn
+                (neoment-room-open-attachment-with)
+                (should (neoment-test-message-p "Error fetching attachment: boom"))
+                (should-not neoment-media-test--prompts)
+                (should-not neoment-media-test--runs))
+            (kill-buffer buffer)))))))
+
+(ert-deftest neoment-media-open-with-custom-reaction ()
+  (neoment-media-test-images '(("mxc://s/a" . webp))
+    (save-window-excursion
+      (neoment-media-test-open-with "gimp"
+        (let ((buffer (neoment-media-test-buffer
+                       (neoment-message--create
+                        :id "$c" :sender "@a:s" :content "hi" :timestamp 1000
+                        :reactions '(("mxc://s/a" ("$r" . "@b:s")))
+                        :reaction-shortcodes '(("mxc://s/a" . ":blob:"))))))
+          (unwind-protect
+              (progn
+                (goto-char (next-single-property-change (point-min) 'neoment-reaction-image))
+                (neoment-room-open-attachment-with)
+                (should (equal (car (car neoment-media-test--prompts))
+                               "Open blob.webp with: "))
+                (let ((run (car neoment-media-test--runs)))
+                  (should (equal (car run) "gimp"))
+                  (should (neoment-media-test-hashed-p (car (cadr run)) "blob" ".webp")))
+                (should-not got))
+            (kill-buffer buffer)))))))
+
+(ert-deftest neoment-media-open-with-no-file ()
+  (neoment-media-test
+    (save-window-excursion
+      (let* ((got nil)
+             (browsed nil)
+             (neoment-on-open-attachment-function
+              (lambda (path att) (push (list path att) got))))
+        (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (push url browsed))))
+          (neoment-media-test-open-with "zathura"
+            ;; A link
+            (let ((buffer (neoment-media-test-buffer
+                           (neoment-message--create
+                            :id "$k" :sender "@a:s" :content "see [docs](https://example.org)"
+                            :timestamp 1000
+                            :attachment '(:type file :filename "f.pdf" :mxc-url "mxc://s/f")))))
+              (search-forward "[do")
+              (neoment-room-open-attachment-with)
+              (should (neoment-test-message-p "No file to open here"))
+              (should-not (neoment-test-message-p "Fetching attachment f.pdf..."))
+              (kill-buffer buffer))
+            ;; A spoiler
+            (setq neoment-test--messages nil)
+            (let ((buffer (neoment-media-test-buffer
+                           (neoment-message--create :id "$s" :sender "@a:s"
+                                                    :content "[Spoiler](<the end>)"
+                                                    :timestamp 1000))))
+              (search-forward "Spoi")
+              (neoment-room-open-attachment-with)
+              (should (neoment-test-message-p "No file to open here"))
+              (should-not (neoment-test-message-p "the end"))
+              (kill-buffer buffer))
+            ;; A location
+            (setq neoment-test--messages nil)
+            (let ((buffer (neoment-media-test-buffer
+                           (neoment-message--create
+                            :id "$l" :sender "@a:s" :content "here" :timestamp 1000
+                            :attachment '(:type location :url "https://maps.google.com/?q=1,2")))))
+              (neoment-room-open-attachment-with)
+              (should (neoment-test-message-p "No file to open here"))
+              (kill-buffer buffer))
+            ;; A message without attachment
+            (let ((buffer (neoment-media-test-buffer
+                           (neoment-message--create :id "$t" :sender "@a:s" :content "plain"
+                                                    :timestamp 1000))))
+              (neoment-room-open-attachment-with)
+              (should (neoment-test-message-p "No attachment on this message"))
+              (kill-buffer buffer))
+            (should-not browsed)
+            (should-not got)
+            (should-not neoment-media-test--prompts)
+            (should-not neoment-media-test--runs)
+            (should-not (seq-some (lambda (r) (eq (plist-get r :as) 'file))
+                                  neoment-test--requests))))))))
+
+;; Only `shell-command' is stubbed here, so Dired's substitution and
+;; quoting really run.
+(ert-deftest neoment-media-open-with-shell-command-line ()
+  (neoment-media-test
+    (save-window-excursion
+      (let ((user-emacs-directory
+             (file-name-as-directory (expand-file-name "with space" user-emacs-directory))))
+        (should (string-search " " (neoment-storage-media-dir)))
+        (dolist (case '(("zathura" . "zathura %s")
+                        ("cp ? ~/Desktop/" . "cp %s ~/Desktop/")))
+          (let ((shell-commands nil)
+                (buffer (neoment-media-test-buffer
+                         (neoment-message--create
+                          :id "$f" :sender "@a:s" :content "report.pdf" :timestamp 1000
+                          :attachment '(:type file :filename "report.pdf"
+                                              :mxc-url "mxc://s/doc")))))
+            (require 'dired-aux)
+            (cl-letf (((symbol-function 'dired-guess-shell-command)
+                       (lambda (_prompt _files) (car case)))
+                      ((symbol-function 'shell-command)
+                       (lambda (command &rest _)
+                         (push (list command default-directory) shell-commands))))
+              (unwind-protect
+                  (progn
+                    (neoment-room-open-attachment-with)
+                    (let ((path (car (directory-files (neoment-storage-media-dir) t
+                                                      "\\`report.*\\.pdf\\'"))))
+                      (should path)
+                      (should (string-search " " path))
+                      (should (= (length shell-commands) 1))
+                      ;; Dired appends its async suffix, which differs
+                      ;; between Emacs versions ("&wait&" in 29.1,
+                      ;; "& wait& " later), so only the prefix is exact.
+                      (let ((command (car (car shell-commands)))
+                            (expected (format (cdr case) (shell-quote-argument path))))
+                        (should (string-prefix-p expected command))
+                        (should (string-match-p "\\` *& *wait& *\\'"
+                                                (substring command (length expected)))))
+                      (should (equal (cadr (car shell-commands))
+                                     (neoment-storage-media-dir)))))
+                (kill-buffer buffer)))))))))
+
+(ert-deftest neoment-media-open-with-emoticon ()
+  (neoment-media-test-images '(("mxc://s/party" . gif))
+    (save-window-excursion
+      (let ((origins nil)
+            (open-with (symbol-function 'neoment-media--open-with)))
+        (neoment-media-test-open-with "gimp"
+          (cl-letf (((symbol-function 'neoment-media--open-with)
+                     (lambda (path attachment)
+                       (push (plist-get attachment :origin) origins)
+                       (funcall open-with path attachment))))
+            (let ((buffer (neoment-media-test-buffer
+                           (neoment-message--create :id "$e" :sender "@a:s"
+                                                    :content "x [img: party](mxc://s/party)"
+                                                    :timestamp 1000))))
+              (unwind-protect
+                  (progn
+                    (search-forward "[img")
+                    (should (get-text-property (point) 'neoment-emoticon))
+                    (neoment-room-open-attachment-with)
+                    (should (equal origins '(emoticon)))
+                    (should (equal (car (car neoment-media-test--prompts))
+                                   "Open party.gif with: "))
+                    (let ((run (car neoment-media-test--runs)))
+                      (should (equal (car run) "gimp"))
+                      (should (neoment-media-test-hashed-p (car (cadr run)) "party" ".gif")))
+                    (should-not got))
+                (kill-buffer buffer)))))))))
+
 ;;;; Custom reaction images
 
 (defconst neoment-media-test-png

@@ -42,12 +42,12 @@
 (require 'neoment-notify)
 (require 'neoment-markdown)
 (require 'neoment-rooms)
-(require 'neoment-player)
 
 ;; The attachment commands live in neoment-media, which requires this
 ;; file.  Autoload them so their keys and `neoment-room-menu' work even
 ;; when neoment-media is not loaded yet.
 (autoload 'neoment-room-open-attachment "neoment-media" nil t)
+(autoload 'neoment-room-open-attachment-with "neoment-media" nil t)
 (autoload 'neoment-room-save-attachment "neoment-media" nil t)
 (autoload 'neoment-room-upload "neoment-media" nil t)
 (autoload 'neoment-room-upload-clipboard-image "neoment-media" nil t)
@@ -941,7 +941,7 @@ DELETE is passed on to `buffer-substring--filter'."
   "u" #'neoment-room-upload
   "U" #'neoment-room-upload-clipboard-image
   "z" #'neoment-room-toggle-image-zoom
-  "O" #'neoment-player-menu
+  "O" #'neoment-room-open-attachment-with
   "i" #'neoment-room-show-info
   "N" #'neoment-room-notification-settings
   "f" #'neoment-pick-room
@@ -973,11 +973,11 @@ DELETE is passed on to `buffer-substring--filter'."
     ("P" "Load previous messages" neoment-room-load-previous)]
    ["Attachments"
     ("o" "Open" neoment-room-open-attachment)
+    ("O" "Open with" neoment-room-open-attachment-with)
     ("s" "Save" neoment-room-save-attachment)
     ("u" "Upload file" neoment-room-upload)
     ("U" "Upload clipboard image" neoment-room-upload-clipboard-image)
-    ("z" "Toggle image zoom" neoment-room-toggle-image-zoom)
-    ("O" "Audio player menu" neoment-player-menu)]]
+    ("z" "Toggle image zoom" neoment-room-toggle-image-zoom)]]
   [["Room"
     ("i" "Info" neoment-room-show-info)
     ("N" "Notification settings" neoment-room-notification-settings)

@@ -103,7 +103,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content) / `neoment-room-save-attachment` |
 | `u` / `U` | `neoment-room-upload` / `neoment-room-upload-clipboard-image` |
 | `z` | `neoment-room-toggle-image-zoom` (on a message header line) |
-| `O` | `neoment-player-menu` |
+| `O` | `neoment-room-open-attachment-with` (open the attachment, emoticon or custom reaction at point with a program you choose, like dired's `&`: same suggestions and history, output in `*Async Shell Command*`) |
 | `i` | `neoment-room-show-info` |
 | `N` | `neoment-room-notification-settings` |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |

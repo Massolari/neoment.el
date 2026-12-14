@@ -1245,7 +1245,8 @@ shows !other:s.  Both are killed afterwards if still live."
                    ("V" . neoment-room-show-event) ("P" . neoment-room-load-previous)
                    ("L" . neoment-room-leave) ("o" . neoment-room-open-attachment)
                    ("s" . neoment-room-save-attachment) ("u" . neoment-room-upload)
-                   ("U" . neoment-room-upload-clipboard-image) ("z" . neoment-room-toggle-image-zoom) ("O" . neoment-player-menu)
+                   ("U" . neoment-room-upload-clipboard-image) ("z" . neoment-room-toggle-image-zoom)
+                   ("O" . neoment-room-open-attachment-with)
                    ("i" . neoment-room-show-info) ("N" . neoment-room-notification-settings)
                    ("f" . neoment-pick-room) ("F" . neoment-pick-open-room)
                    ("l" . neoment-toggle-rooms-list) ("q" . neoment-room-quit)
@@ -1256,9 +1257,7 @@ shows !other:s.  Both are killed afterwards if still live."
 ;; Read a suffix's command from `transient-get-suffix' by key.  The
 ;; suffix's shape depends on the transient version: newer ones give
 ;; (CLASS :key ... :command C), 0.4.x (Emacs 29.1) gives
-;; (LEVEL CLASS (:key ... :command C)); `flatten-tree' reads both.  A
-;; lookup by command would be ambiguous, since `O' and `M' both run
-;; `neoment-player-menu'.
+;; (LEVEL CLASS (:key ... :command C)); `flatten-tree' reads both.
 (defun neoment-actions-test-menu-command (key)
   "Return the command of the `neoment-room-menu' suffix on KEY."
   (cadr (memq :command

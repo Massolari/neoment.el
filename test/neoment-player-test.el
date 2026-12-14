@@ -411,7 +411,9 @@ With CREATE-SOCKET, create a plain file at the requested socket path."
 
 (ert-deftest neoment-player-room-key ()
   (require 'neoment-room)
-  (should (eq (lookup-key neoment-room-mode-map "O") 'neoment-player-menu)))
+  ;; `O' opens an attachment with a chosen program; the menu has no room key.
+  (should (eq (lookup-key neoment-room-mode-map "O") 'neoment-room-open-attachment-with))
+  (should-not (where-is-internal 'neoment-player-menu neoment-room-mode-map)))
 
 (provide 'neoment-player-test)
 ;;; neoment-player-test.el ends here

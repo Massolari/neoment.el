@@ -169,8 +169,7 @@ entry of ROOMS whose `room_id' is SPACE-ID."
 The first `mxc://' URL among the root entry's `avatar_url' and the
 avatar of the locally known space room is used, so a root URL that is
 not `mxc://' does not hide a valid local one."
-  (let* ((root (or (seq-find (lambda (r) (equal (alist-get 'room_id r) space-id)) rooms)
-                   (car rooms)))
+  (let* ((root (or (neoment-space--entry space-id rooms) (car rooms)))
          (space (neoment-has-room space-id)))
     (seq-find #'neoment-events-mxc-p
               (list (alist-get 'avatar_url root)
@@ -449,8 +448,7 @@ cycle) and its direct children, those listed in the `children_state'
 of its entry in the hierarchy ROOMS.  The local children of SPACE-ID
 are not excluded: the hierarchy is the server's view, and a cache may
 hold children removed since."
-  (let* ((root (or (seq-find (lambda (r) (equal (alist-get 'room_id r) space-id)) rooms)
-                   (car rooms)))
+  (let* ((root (or (neoment-space--entry space-id rooms) (car rooms)))
          (excluded (append (list space-id)
                            (neoment-space--ancestors space-id)
                            (mapcar (lambda (c) (alist-get 'state_key c))

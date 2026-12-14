@@ -1566,8 +1566,8 @@ Prompts go to `neoment-media-test--prompts' and runs to
       (let ((user-emacs-directory
              (file-name-as-directory (expand-file-name "with space" user-emacs-directory))))
         (should (string-search " " (neoment-storage-media-dir)))
-        (dolist (case '(("zathura" . "zathura %s & wait& ")
-                        ("cp ? ~/Desktop/" . "cp %s ~/Desktop/ & wait& ")))
+        (dolist (case '(("zathura" . "zathura %s")
+                        ("cp ? ~/Desktop/" . "cp %s ~/Desktop/")))
           (let ((shell-commands nil)
                 (buffer (neoment-media-test-buffer
                          (neoment-message--create
@@ -1587,10 +1587,17 @@ Prompts go to `neoment-media-test--prompts' and runs to
                                                       "\\`report.*\\.pdf\\'"))))
                       (should path)
                       (should (string-search " " path))
-                      (should (equal shell-commands
-                                     (list (list (format (cdr case)
-                                                         (shell-quote-argument path))
-                                                 (neoment-storage-media-dir)))))))
+                      (should (= (length shell-commands) 1))
+                      ;; Dired appends its async suffix, which differs
+                      ;; between Emacs versions ("&wait&" in 29.1,
+                      ;; "& wait& " later), so only the prefix is exact.
+                      (let ((command (car (car shell-commands)))
+                            (expected (format (cdr case) (shell-quote-argument path))))
+                        (should (string-prefix-p expected command))
+                        (should (string-match-p "\\` *& *wait& *\\'"
+                                                (substring command (length expected)))))
+                      (should (equal (cadr (car shell-commands))
+                                     (neoment-storage-media-dir)))))
                 (kill-buffer buffer)))))))))
 
 (ert-deftest neoment-media-open-with-emoticon ()

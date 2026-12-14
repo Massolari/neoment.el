@@ -1249,8 +1249,37 @@ shows !other:s.  Both are killed afterwards if still live."
                    ("i" . neoment-room-show-info) ("N" . neoment-room-notification-settings)
                    ("f" . neoment-pick-room) ("F" . neoment-pick-open-room)
                    ("l" . neoment-toggle-rooms-list) ("q" . neoment-room-quit)
-                   ("g" . revert-buffer) ("?" . describe-mode)))
+                   ("g" . revert-buffer) ("?" . describe-mode)
+                   ("M" . neoment-room-menu)))
     (should (eq (keymap-lookup neoment-room-mode-map key) command))))
+
+;; Read a suffix's command from `transient-get-suffix' by key.  The
+;; suffix's shape depends on the transient version: newer ones give
+;; (CLASS :key ... :command C), 0.4.x (Emacs 29.1) gives
+;; (LEVEL CLASS (:key ... :command C)); `flatten-tree' reads both.  A
+;; lookup by command would be ambiguous, since `O' and `M' both run
+;; `neoment-player-menu'.
+(defun neoment-actions-test-menu-command (key)
+  "Return the command of the `neoment-room-menu' suffix on KEY."
+  (cadr (memq :command
+              (flatten-tree (transient-get-suffix 'neoment-room-menu key)))))
+
+(ert-deftest neoment-room-menu-covers-room-keys ()
+  (let ((map (copy-keymap neoment-room-mode-map))
+        (bindings nil))
+    (set-keymap-parent map nil)
+    (map-keymap (lambda (event command)
+                  (push (cons (key-description (vector event)) command)
+                        bindings))
+                map)
+    (should bindings)
+    (pcase-dolist (`(,key . ,command) bindings)
+      (unless (or (equal key "M") (not (symbolp command)))
+        (ert-info ((format "%s runs %s" key command))
+          (should (eq (neoment-actions-test-menu-command key) command)))))))
+
+(ert-deftest neoment-room-menu-player-key ()
+  (should (eq (neoment-actions-test-menu-command "M") 'neoment-player-menu)))
 
 ;;;; Send permission
 

@@ -108,6 +108,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `N` | `neoment-room-notification-settings` |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them |
 
 Resting the cursor for half a second on a reaction or an emoticon shows a popup with its name
 (and who reacted). The popup uses `posframe` in GUI frames and the echo area otherwise. On a
@@ -143,7 +144,7 @@ bindings and your `input.conf` work: `SPC` pause, `<left>`/`<right>` seek, `[`/`
 stops the player and closes the window. Bindings that need a video window have no effect.
 With the option set to nil only `SPC`, `<left>`, `<right>`, `[`, `]`, `=` and `q` are bound.
 
-From a room buffer, `O` opens `neoment-player-menu` (pause, seek, speed, stop) without
+From a room buffer, `M M` opens `neoment-player-menu` (pause, seek, speed, stop) without
 leaving the room. Seek and speed steps are `neoment-player-seek-step` and
 `neoment-player-speed-step`.
 

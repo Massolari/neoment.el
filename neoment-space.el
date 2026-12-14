@@ -207,11 +207,12 @@ a window of a graphical frame, on any frame."
 (defun neoment-space--window-shown (window)
   "Fetch the avatar of the space buffer that WINDOW now shows.
 The hierarchy may have been rendered while the buffer was not shown,
-so its avatar was not downloaded.  Do nothing when the avatar is
-already shown."
+so its avatar was not downloaded.  Do nothing when the buffer is not
+in `neoment-space-mode' or the avatar is already shown."
   (let ((buffer (window-buffer window)))
     (with-current-buffer buffer
-      (unless (neoment-space--avatar-pos)
+      (when (and (derived-mode-p 'neoment-space-mode)
+                 (not (neoment-space--avatar-pos)))
         (neoment-space--fetch-avatar buffer)))))
 
 ;;;; Buffer

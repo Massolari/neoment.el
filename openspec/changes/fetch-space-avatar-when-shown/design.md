@@ -29,7 +29,7 @@ See proposal.md for the motivation. The current code works like this:
 
 2. **No in-flight flag.** `neoment-media-download` merges concurrent downloads and reuses cached files, and `neoment-space--show-avatar` will not insert a second avatar. If the buffer is shown again while a download is pending, the request is only merged into that download. A failed download is retried on the next show, which is the useful behavior.
 
-3. **Find the window with `neoment-media--image-window`.** It is used both in `neoment-space--fetch-avatar` (the graphical check) and in `neoment-space--avatar-image` (the zoom size). This way a space buffer shown only in another frame counts as shown, and a graphical window is preferred over a terminal one. It matches inline room images. `neoment-space--avatar-image` keeps the 16×8 fallback when no window exists.
+3. **Find the window with `neoment-media--image-window`.** It is used both in `neoment-space--fetch-avatar` (the graphical check) and in `neoment-space--avatar-image` (the zoom size). This way a space buffer shown only in another frame counts as shown, and a graphical window is preferred over a terminal one. It matches inline room images. `neoment-space--avatar-image` keeps the 16×8 fallback when no window exists. Because that window may be on a frame other than the selected one, `neoment-media-avatar-size` takes the character size for the 16×8 size from the frame of the window it is given (the selected frame only when it is given no window). Otherwise a selected terminal frame would give a 16×8-pixel avatar in a graphical frame.
 
 ## Risks / Trade-offs
 

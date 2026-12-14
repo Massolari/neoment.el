@@ -224,6 +224,24 @@ Downloads write \"data\" to the requested output file."
         (should (equal (neoment-media-avatar-size nil t) '(160 . 160)))
         (should (equal (neoment-media-avatar-size nil nil) '(160 . 160)))))))
 
+(ert-deftest neoment-media-avatar-size-uses-window-frame ()
+  ;; The 16x8 size comes from the frame of WINDOW, not the selected frame.
+  (let ((w (selected-window))
+        (frame-of-w 'gui-frame)
+        frames)
+    (cl-letf (((symbol-function 'window-frame) (lambda (&rest _) frame-of-w))
+              ((symbol-function 'selected-frame) (lambda () 'tty-frame))
+              ((symbol-function 'frame-char-width)
+               (lambda (&optional f) (push f frames) (if (eq f 'gui-frame) 10 1)))
+              ((symbol-function 'frame-char-height)
+               (lambda (&optional f) (push f frames) (if (eq f 'gui-frame) 20 1))))
+      (should (equal (neoment-media-avatar-size w nil) '(160 . 160)))
+      (should (equal (delete-dups frames) '(gui-frame)))
+      ;; Without a window, the selected frame is used.
+      (setq frames nil)
+      (should (equal (neoment-media-avatar-size nil nil) '(16 . 8)))
+      (should (equal (delete-dups frames) '(tty-frame))))))
+
 (ert-deftest neoment-media-video-thumbnail-without-size ()
   ;; A video whose thumbnail has no thumbnail_info is shown at the window limits.
   (neoment-media-test

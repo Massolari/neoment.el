@@ -216,13 +216,15 @@ They keep the title above the avatar and the line after it visible.")
 When WINDOW is non-nil and ZOOMED is non-nil, the size is the window
 body width and the body height minus
 `neoment-media--avatar-reserved-lines' lines, but at least one line.
-Otherwise it is 16x8 characters."
-  (if (and window zoomed)
-      (let ((line (frame-char-height (window-frame window))))
-        (cons (window-body-width window t)
-              (max line (- (window-body-height window t)
-                           (* neoment-media--avatar-reserved-lines line)))))
-    (cons (* 16 (frame-char-width)) (* 8 (frame-char-height)))))
+Otherwise it is 16x8 characters of the frame of WINDOW, or of the
+selected frame when WINDOW is nil."
+  (let ((frame (if window (window-frame window) (selected-frame))))
+    (if (and window zoomed)
+        (let ((line (frame-char-height frame)))
+          (cons (window-body-width window t)
+                (max line (- (window-body-height window t)
+                             (* neoment-media--avatar-reserved-lines line)))))
+      (cons (* 16 (frame-char-width frame)) (* 8 (frame-char-height frame))))))
 
 (defun neoment-media--image-window (buffer)
   "Return the window to size BUFFER's inline images for, or nil.

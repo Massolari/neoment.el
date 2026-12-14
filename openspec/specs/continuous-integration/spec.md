@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Runs the project's automated checks (ERT tests, byte-compilation and lint) on every push to `main` and every pull request, across the supported Emacs versions, and reports the result.
+Runs the project's automated checks (ERT tests, byte-compilation and lint across the supported Emacs versions, plus strict OpenSpec validation of the specs and active changes) on every push to `main` and every pull request, and reports the result.
 
 ## Requirements
 

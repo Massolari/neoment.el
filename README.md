@@ -322,8 +322,10 @@ make deps     # install plz (for its backend tests) and package-lint into .deps/
 make test     # run the ERT suite
 make compile  # byte-compile with warnings as errors
 make lint     # checkdoc and package-lint
+openspec validate --all --strict  # validate specs and active changes (needs the OpenSpec CLI; CI pins 2.4.1)
 ```
 
 CI runs `make test`, `make compile` and `make lint` on every push to `main` and on every pull
 request, on Emacs 29.1, 31.1 and snapshot (lint only on 31.1; snapshot failures do not fail the
-run).
+run). It also runs `openspec validate --all --strict --no-interactive` with the OpenSpec CLI
+pinned to 2.4.1, failing the run on any error or warning in the specs or active changes.

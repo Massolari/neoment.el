@@ -2189,6 +2189,52 @@ The paths requested are collected in `requests'; refreshed room ids in
         (should-not (get-text-property (string-search "waves" text quote)
                                        'neoment-decoration text))))))
 
+;; A quoted sender outside the timeline takes no face, so the faces
+;; of later senders do not shift.
+(ert-deftest neoment-room-emote-reply-quote-assigns-no-face ()
+  (neoment-room-test
+    (let ((zed (neoment-message--create :id "$z" :sender "@zed:s" :content "waves"
+                                        :timestamp (neoment-room-test-ts 8 0 0)
+                                        :msgtype "m.emote")))
+      (neoment-room-test-msg room "$b" "@bob:s" "hi" (neoment-room-test-ts 9 1 0)
+                             :replying-to zed)
+      (let* ((text (neoment-room-render "!r:s"))
+             (quote (string-search "┃ * " text)))
+        (should quote)
+        (should-not (gethash "@zed:s" (neoment-room-sender-faces room)))
+        (should (equal (hash-table-count (neoment-room-sender-faces room)) 1))
+        (should (equal (ensure-list (get-text-property (+ quote 4) 'face text))
+                       '(neoment-comment)))))))
+
+;; A quoted emote keeps the face its sender has in the timeline.
+(ert-deftest neoment-room-emote-reply-quote-keeps-face ()
+  (neoment-room-test
+    (let ((alice (neoment-room-test-emote room "$a" "@alice:s" "waves"
+                                          (neoment-room-test-ts 9 0 0))))
+      (neoment-room-test-msg room "$b" "@bob:s" "hi" (neoment-room-test-ts 9 1 0)
+                             :replying-to (copy-neoment-message alice))
+      (let* ((text (neoment-room-render "!r:s"))
+             (quote (string-search "┃ * Alice" text)))
+        (should (memq (neoment-room--sender-face room "@alice:s")
+                      (ensure-list (get-text-property (+ quote 4) 'face text))))))))
+
+(ert-deftest neoment-room-emote-with-attachment ()
+  (neoment-room-test
+    (neoment-room-test-emote room "$a" "@alice:s" "p.png" (neoment-room-test-ts 9 0 0)
+                             :attachment '(:type image :filename "p.png" :mimetype "image/png"))
+    (let ((text (neoment-room-test-plain "!r:s")))
+      (should (string-search "p.png" text))
+      (should-not (string-search "* Alice" text)))))
+
+(ert-deftest neoment-room-notice-with-attachment ()
+  (neoment-room-test
+    (neoment-room-test-notice-msg room "$n" "@bot:s" "p.png" (neoment-room-test-ts 9 0 0)
+                                  :attachment '(:type image :filename "p.png"
+                                                :mimetype "image/png"))
+    (let ((text (neoment-room-render "!r:s")))
+      (should (string-search "p.png" text))
+      (should-not (memq 'neoment-notice (neoment-room-test-face-at text "p.png"))))))
+
 (ert-deftest neoment-room-notice-muted ()
   (neoment-room-test
     (neoment-room-test-notice-msg room "$n" "@bot:s" "Build passed" (neoment-room-test-ts 9 0 0))

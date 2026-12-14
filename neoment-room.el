@@ -715,13 +715,17 @@ For the fully-read event of ROOM, the kept timestamp counts as known."
                 (setq anchor m))))
           anchor))))
 
-(defun neoment-room--emote-prefix (room message)
-  "Return the decoration `* <name> ' that starts the emote MESSAGE in ROOM."
-  (let ((sender (neoment-message-sender message)))
-    (propertize (concat "* "
-                        (propertize (neoment-display-name sender (neoment-room-id room))
-                                    'face (neoment-room--sender-face room sender))
-                        " ")
+(defun neoment-room--emote-prefix (room message &optional quote)
+  "Return the decoration `* <name> ' that starts the emote MESSAGE in ROOM.
+The name has the sender face of the margin.  When QUOTE is non-nil, the
+name keeps the face the sender already has, and has none otherwise, so a
+quote never assigns a face."
+  (let* ((sender (neoment-message-sender message))
+         (name (neoment-display-name sender (neoment-room-id room)))
+         (index (and quote (gethash sender (neoment-room-sender-faces room))))
+         (face (cond ((not quote) (neoment-room--sender-face room sender))
+                     (index (neoment-faces-user-face index)))))
+    (propertize (concat "* " (if face (propertize name 'face face) name) " ")
                 'neoment-decoration t)))
 
 (defun neoment-room--emote-p (message)
@@ -750,7 +754,7 @@ THREAD-ROOT-ID is the thread of the buffer, if any."
                         ":")
                 quote-lines)
           (let ((prefix (and (neoment-room--emote-p replied)
-                             (neoment-room--emote-prefix room replied))))
+                             (neoment-room--emote-prefix room replied t))))
             (dolist (line (split-string (neoment-room--style-body
                                          (neoment-room--body-text replied))
                                         "\n" t))

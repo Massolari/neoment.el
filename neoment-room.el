@@ -44,6 +44,7 @@
 (require 'neoment-player)
 
 (declare-function neoment-room-open-attachment "neoment-media")
+(declare-function neoment-room-open-attachment-with "neoment-media")
 
 (defconst neoment-room-name-width 19
   "Width of the sender name in the left margin.")
@@ -933,7 +934,7 @@ DELETE is passed on to `buffer-substring--filter'."
   "u" #'neoment-room-upload
   "U" #'neoment-room-upload-clipboard-image
   "z" #'neoment-room-toggle-image-zoom
-  "O" #'neoment-player-menu
+  "O" #'neoment-room-open-attachment-with
   "i" #'neoment-room-show-info
   "N" #'neoment-room-notification-settings
   "f" #'neoment-pick-room

@@ -603,13 +603,14 @@ type and the extension always agree."
         (cons mimetype ext)
       (cons "image/png" ".png"))))
 
-(defun neoment-media--open-image-file (cache mxc name origin)
+(defun neoment-media--open-image-file (cache mxc name origin &optional opener)
   "Open the downloaded image CACHE of MXC as NAME, with ORIGIN.
 CACHE is copied in the media directory to the name that
 `neoment-media--file-name' gives for MXC and NAME plus the extension of
-its detected type, and the copy is passed to the attachment handler
-with the readable :filename NAME plus that extension.  An empty NAME
-is replaced by \"image\"."
+its detected type, and the copy is passed to OPENER with the readable
+:filename NAME plus that extension.  An empty NAME is replaced by
+\"image\".  OPENER is called with the path and the attachment plist;
+it defaults to `neoment-media--call-handler'."
   (let* ((base (and name (neoment-media--cap-stem (neoment-media-sanitize name))))
          (base (if (or (null base) (string-empty-p base)) "image" base))
          mimetype filename target)
@@ -625,17 +626,20 @@ is replaced by \"image\"."
         (concat "Error fetching attachment: " (error-message-string err)))
        (setq target nil)))
     (when target
-      (neoment-media--call-handler
+      (funcall
+       (or opener #'neoment-media--call-handler)
        target
        (list :type 'image :mimetype mimetype
              :url (neoment-events-mxc-to-url mxc) :mxc-url mxc
              :filename filename :origin origin)))))
 
-(defun neoment-media-open-image (mxc name origin)
+(defun neoment-media-open-image (mxc name origin &optional opener)
   "Open the mxc:// image MXC (an avatar, emoticon or reaction) as NAME.
 The image is downloaded through the image cache, its type is detected
 from its content and a copy named NAME plus the matching extension is
-passed to `neoment-on-open-attachment-function' with ORIGIN."
+passed to OPENER with ORIGIN.  OPENER is called with the path and the
+attachment plist; it defaults to `neoment-media--call-handler', which
+calls `neoment-on-open-attachment-function'."
   (neoment-media-image-file
    mxc
    (lambda (result)
@@ -643,7 +647,8 @@ passed to `neoment-on-open-attachment-function' with ORIGIN."
          (neoment-notify--error
           (concat "Error fetching attachment: "
                   (neoment-http-error-message (plist-get result :error))))
-       (neoment-media--open-image-file (plist-get result :ok) mxc name origin)))))
+       (neoment-media--open-image-file
+        (plist-get result :ok) mxc name origin opener)))))
 
 (defconst neoment-media--max-body-file-name-length 100
   "Longest message body that is used as an attachment file name.")
@@ -674,6 +679,22 @@ The media file name adds a hash of the attachment's mxc:// URL."
   (neoment-media-attachment-file-name (neoment-message-attachment message)
                                       (neoment-message-content message)))
 
+(defun neoment-media--fetch-attachment (message attachment opener)
+  "Download ATTACHMENT of MESSAGE and pass it to OPENER.
+OPENER is called with the downloaded path and ATTACHMENT with :origin
+\='message added.  A download error is shown and OPENER is not called."
+  (let ((filename (or (plist-get attachment :filename) "attachment")))
+    (neoment-notify--message (format "Fetching attachment %s..." filename))
+    (neoment-media-download
+     (plist-get attachment :mxc-url) (neoment-media--attachment-file-name message)
+     (lambda (result)
+       (if (plist-get result :error)
+           (neoment-notify--error
+            (concat "Error fetching attachment: "
+                    (neoment-http-error-message (plist-get result :error))))
+         (funcall opener (plist-get result :ok)
+                  (append (list :origin 'message) attachment)))))))
+
 (defun neoment-room-open-attachment ()
   "Open the link, attachment, emoticon or reaction under the cursor.
 A spoiler link shows its content instead."
@@ -700,19 +721,63 @@ A spoiler link shows its content instead."
                                            (append (list :origin 'message) attachment))
             (neoment-notify--message "No URL for this location attachment")))
          (t
-          (let ((filename (or (plist-get attachment :filename) "attachment")))
-            (neoment-notify--message (format "Fetching attachment %s..." filename))
-            (neoment-media-download
-             (plist-get attachment :mxc-url) (neoment-media--attachment-file-name message)
-             (lambda (result)
-               (if (plist-get result :error)
-                   (neoment-notify--error
-                    (concat "Error fetching attachment: "
-                            (neoment-http-error-message (plist-get result :error))))
-                 (neoment-notify--message (format "Opening attachment %s..." filename))
-                 (neoment-media--call-handler
-                  (plist-get result :ok)
-                  (append (list :origin 'message) attachment)))))))))))))
+          (neoment-media--fetch-attachment
+           message attachment
+           (lambda (path attachment)
+             (neoment-notify--message
+              (format "Opening attachment %s..."
+                      (or (plist-get attachment :filename) "attachment")))
+             (neoment-media--call-handler path attachment))))))))))
+
+;;;; Open with a chosen program
+
+(declare-function dired-guess-shell-command "dired-aux" (prompt files))
+(declare-function dired-do-async-shell-command "dired-aux"
+                  (command &optional arg file-list))
+
+(defun neoment-media--open-with (path attachment)
+  "Ask for a shell command and run it on PATH, like Dired's `&'.
+ATTACHMENT names the file in the prompt with its :filename, else the
+base name of PATH.  The suggestions, history and command substitution
+are Dired's.  An empty command runs nothing.  When the minibuffer is
+already in use, nothing is asked."
+  (if (active-minibuffer-window)
+      (neoment-notify--message "Open with cancelled: minibuffer is busy")
+    (require 'dired-aux)
+    (let* ((filename (or (plist-get attachment :filename)
+                         (file-name-nondirectory path)))
+           (command (dired-guess-shell-command
+                     (format "Open %s with: " filename) (list path))))
+      (unless (or (null command) (string-blank-p command))
+        (neoment-notify--message (format "Opening attachment %s..." filename))
+        (let ((default-directory (file-name-as-directory (neoment-storage-media-dir))))
+          (dired-do-async-shell-command command nil (list path)))))))
+
+(defun neoment-room-open-attachment-with ()
+  "Open the attachment, emoticon or reaction under the cursor with a program.
+The file is fetched as `neoment-room-open-attachment' does, then a shell
+command is asked for as Dired's `&' does and run on the file."
+  (interactive)
+  (let ((link (get-text-property (point) 'neoment-link))
+        (mxc (neoment-media--mxc-at-point)))
+    (cond
+     ((and link (or (get-text-property (point) 'neoment-spoiler)
+                    (not (neoment-events-mxc-p link))))
+      (neoment-notify--message "No file to open here"))
+     (mxc
+      (pcase-let ((`(,url ,title ,origin) mxc))
+        (neoment-media-open-image url title origin #'neoment-media--open-with)))
+     (t
+      (let* ((message (neoment-room-message-at-point))
+             (attachment (and message (neoment-message-attachment message))))
+        (cond
+         ((null message))
+         ((null attachment) (neoment-notify--message "No attachment on this message"))
+         ((eq (plist-get attachment :type) 'location)
+          (neoment-notify--message "No file to open here"))
+         (t
+          (neoment-media--fetch-attachment
+           message attachment #'neoment-media--open-with))))))))
 
 (defvar-local neoment-media--image-buffer-path nil
   "File shown by a `neoment-media--show-image-buffer' buffer.")

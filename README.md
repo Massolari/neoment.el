@@ -103,7 +103,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content) / `neoment-room-save-attachment` |
 | `u` / `U` | `neoment-room-upload` / `neoment-room-upload-clipboard-image` |
 | `z` | `neoment-room-toggle-image-zoom` (on a message header line) |
-| `O` | `neoment-player-menu` |
+| `O` | `neoment-room-open-attachment-with` (open the attachment, emoticon or custom reaction at point with a program you choose, like dired's `&`: same suggestions and history, output in `*Async Shell Command*`) |
 | `i` | `neoment-room-show-info` |
 | `N` | `neoment-room-notification-settings` |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
@@ -143,8 +143,8 @@ bindings and your `input.conf` work: `SPC` pause, `<left>`/`<right>` seek, `[`/`
 stops the player and closes the window. Bindings that need a video window have no effect.
 With the option set to nil only `SPC`, `<left>`, `<right>`, `[`, `]`, `=` and `q` are bound.
 
-From a room buffer, `O` opens `neoment-player-menu` (pause, seek, speed, stop) without
-leaving the room. Seek and speed steps are `neoment-player-seek-step` and
+`M-x neoment-player-menu` opens a menu (pause, seek, speed, stop) without leaving the
+room. Seek and speed steps are `neoment-player-seek-step` and
 `neoment-player-speed-step`.
 
 ### Inline images (`neoment-media-image-map`)

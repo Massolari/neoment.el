@@ -36,3 +36,7 @@
 #### Scenario: Other rooms keep their buffers
 - **WHEN** a sync removes one room while a buffer of a different room is open
 - **THEN** the other room's buffer stays live
+
+#### Scenario: A failing removal hook does not stop the removal
+- **WHEN** a function on `neoment-client-room-removed-functions` signals an error while sync removes a room the user was kicked from
+- **THEN** the room is still removed, its buffers are still killed, the acknowledgement dialog is still shown and the error is reported with a message

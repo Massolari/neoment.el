@@ -1333,7 +1333,7 @@ Entries of a batch that are not JSON objects, or whose `origin_server_ts` is not
 - **THEN** the topic is updated and one `warn` message is shown for the skipped entry
 
 ### Requirement: Attachment info validation
-An image, sticker, file, audio or video attachment SHALL read `content.info` only when it is an object. Its `w` and `h` SHALL be used only when they are positive integers, `size` and `duration` only when they are non-negative integers, and `mimetype` only when it is a string. An image or sticker SHALL keep a valid `size` like file, audio and video do. Any other value, including an `info` that is not an object, SHALL leave that detail unknown. The attachment SHALL still be created from its mxc `url`, and none of these cases SHALL cause an error.
+An image, sticker, file, audio or video attachment SHALL read `content.info` only when it is an object. Its `w` and `h` SHALL be used only when they are positive integers, `size` and `duration` only when they are non-negative integers, and `mimetype` only when it is a string. Any other value, including an `info` that is not an object, SHALL leave that detail unknown. The attachment SHALL still be created from its mxc `url`, and none of these cases SHALL cause an error.
 
 #### Scenario: Well-formed info
 - **WHEN** an `m.image` with url `mxc://s/i` has `info` `{"mimetype": "image/png", "w": 10, "h": 20, "size": 300}`

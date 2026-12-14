@@ -175,7 +175,7 @@ When the replied message is not loaded, `R` SHALL ask `The replied message is ol
 - **THEN** the room buffer is killed, the room stays tracked, and the room list no longer shows the room under Buffers
 
 ### Requirement: Forwarding ignores stale attachment info
-When a message is forwarded, its saved attachment `mimetype` SHALL be sent only when a string and its `size` only when a non-negative integer; otherwise that key is left out of `info`, never sent as `null`. Its `filename` SHALL be sent only when a non-empty string; otherwise "Forwarded attachment filename" applies (a file-name body replaces it, else none is sent). A mimetype that is not a string SHALL give `m.file` when the type gives no msgtype. Forwarding SHALL never signal an error because of such values.
+When a message is forwarded, its saved attachment `mimetype` SHALL be sent only when a string and its `size` only when a non-negative integer, else left out of `info`, never `null`. Its `filename` SHALL be sent only when a non-empty string; otherwise "Forwarded attachment filename" applies (a file-name body replaces it, else none is sent). A mimetype that is not a string SHALL give `m.file` when the type gives no msgtype. Forwarding SHALL never signal an error because of such values.
 
 #### Scenario: Forwarding a message saved with malformed info
 - **WHEN** the user forwards a message whose saved attachment has type `file`, mimetype `3` and size `"5"`, with mxc url `mxc://s/pic`
@@ -224,7 +224,7 @@ When the edited attachment has no `filename` and the message body counts as its 
 - **THEN** `m.new_content` has `body` `attachment` and no `filename` key
 
 ### Requirement: Attachment info sent again
-When an attachment shown in the timeline is sent again, by an edit or a forward, its `info` SHALL keep `mimetype` only when it is a string and `size` only when it is a non-negative integer; otherwise each is left out, never sent as `null`. It SHALL also keep `w` and `h` when positive integers, `duration` when a non-negative integer, and `thumbnail_url` when the thumbnail has an mxc url, with `thumbnail_info` holding its valid `w`, `h` and `mimetype`. Other values SHALL be left out, never signal an error. When nothing is kept, the content SHALL have no `info` key.
+When an attachment shown in the timeline is sent again, by an edit or a forward, its `info` SHALL keep `mimetype` only when it is a string and `size` only when it is a non-negative integer, else each is left out, never `null`. It SHALL also keep `w` and `h` when positive integers, `duration` when a non-negative integer, and `thumbnail_url` when the thumbnail has an mxc url, with `thumbnail_info` holding its valid `w`, `h` and `mimetype`. Other values SHALL be left out without error.
 
 #### Scenario: Video keeps its size, duration and thumbnail
 - **WHEN** a video message with `info` `{mimetype:"video/mp4", size:100, duration:5000, w:1280, h:720, thumbnail_url:"mxc://s/t", thumbnail_info:{w:320, h:240, mimetype:"image/jpeg"}}` is edited or forwarded
@@ -241,6 +241,10 @@ When an attachment shown in the timeline is sent again, by an edit or a forward,
 #### Scenario: File without a size
 - **WHEN** a file message whose event had `info` `{mimetype:"application/pdf"}` is edited or forwarded
 - **THEN** the sent `info` is `{mimetype:"application/pdf"}`, with no `size` key
+
+#### Scenario: Nothing to keep
+- **WHEN** a file message whose event had no `info` is edited or forwarded
+- **THEN** the sent content has no `info` key
 
 ### Requirement: Stickers cannot be edited
 On the user's own sticker, `e` SHALL show `Stickers cannot be edited` and open no compose buffer, so no `m.room.message` replacement of an `m.sticker` event is ever sent. On another user's sticker, `e` SHALL show `You can only edit your own messages`, as for any other message. Editing the user's own `m.room.message` messages, including images, is unchanged.

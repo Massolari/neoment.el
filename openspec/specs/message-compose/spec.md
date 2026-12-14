@@ -247,7 +247,7 @@ When the replied-to message of the reply being edited is not loaded yet, the edi
 - **THEN** the second edit's top-level `m.mentions.user_ids` is `[]` and its `m.new_content.m.mentions.user_ids` is `["@bob:s"]`
 
 ### Requirement: Attachment message
-With an attachment, `msgtype` SHALL come from the attachment type when it is `image`, `video`, `audio` or `file`, else from the mimetype (`image/*`, `video/*`, `audio/*`, else `m.file`). The content has `filename` (see Attachment filename), the mxc `url` and `info`. `info` SHALL have `mimetype` only when it is a string and `size` only when it is a non-negative integer, never `null`, plus `w`, `h`, `duration`, `thumbnail_url` and `thumbnail_info` only when present. When `info` would have no keys, the content SHALL have no `info` key. The typed text is the caption; when blank, `body` SHALL be the filename (or `attachment`), with no `format` or `formatted_body`.
+With an attachment, `msgtype` SHALL come from the attachment type when it is `image`, `video`, `audio` or `file`, else from the mimetype (`image/*`, `video/*`, `audio/*`, else `m.file`). The content has `filename` (see Attachment filename), the mxc `url` and `info` (see Attachment info). The typed text is the caption; when blank, `body` SHALL be the filename (or `attachment`), with no `format` or `formatted_body`.
 
 #### Scenario: PDF upload
 - **WHEN** the attachment mimetype is `application/pdf`
@@ -281,6 +281,9 @@ With an attachment, `msgtype` SHALL come from the attachment type when it is `im
 - **WHEN** a message with an attachment that has no filename and a blank body is forwarded
 - **THEN** the content has `body` `attachment` and no `format` or `formatted_body`
 
+### Requirement: Attachment info
+The `info` of an attachment message SHALL have `mimetype` only when it is a string and `size` only when it is a non-negative integer, never `null`, plus `w`, `h`, `duration`, `thumbnail_url` and `thumbnail_info` only when present. When `info` would have no keys, the content SHALL have no `info` key.
+
 #### Scenario: Uploaded file has only mimetype and size
 - **WHEN** the user sends a freshly uploaded attachment
 - **THEN** `info` has exactly the keys `mimetype` and `size`
@@ -302,7 +305,7 @@ With an attachment, `msgtype` SHALL come from the attachment type when it is `im
 - **THEN** the content has no `info` key and the sent JSON does not contain `null`
 
 ### Requirement: Edit with an attachment
-An edit that carries an attachment SHALL put in `m.new_content` the caption content with the attachment's `msgtype` (as for an attachment message), `filename` (only when present), `url` and `info` built as in "Attachment message", so an unknown `mimetype` or `size` is left out rather than `null`. The outer content SHALL stay the text fallback of an edit: `msgtype` `m.text`, `body` `"* "`+caption, the top-level `m.mentions` and the `m.replace` relation, without `filename`, `url` or `info`.
+An edit that carries an attachment SHALL put in `m.new_content` the caption content with the attachment's `msgtype` (as for an attachment message), `filename` (only when present), `url` and `info` built as in "Attachment info", so an unknown `mimetype` or `size` is left out rather than `null`. The outer content SHALL stay the text fallback of an edit: `msgtype` `m.text`, `body` `"* "`+caption, the top-level `m.mentions` and the `m.replace` relation, without `filename`, `url` or `info`.
 
 #### Scenario: Edit replaces the attachment
 - **WHEN** a message is edited to the caption `new caption` with the attachment `r.pdf` (`mxc://s/f`, `application/pdf`, size 10)

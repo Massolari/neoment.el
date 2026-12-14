@@ -139,8 +139,11 @@ followed by a right-aligned line such as `Read by Bob, Carol +2`, naming, newest
 other members whose latest read receipt is on it (at most three names, then `+N`). A receipt
 on an event the buffer does not show (a reaction, an edit, a state event, or a thread reply in
 the room buffer) is shown under the nearest earlier message; one on an event not loaded yet
-shows once older history holding it is loaded. You are never named. The room buffer shows
-main-timeline receipts only, and a thread buffer only the receipts sent for that thread. The
+shows once older history holding it is loaded. A receipt on an edit is placed by the time of
+the edit, not on the edited message. You are never named. The room buffer shows
+main-timeline receipts only, and a thread buffer only the threaded receipts sent for that
+thread: a receipt without a thread (as sent by clients that do not support threads) is shown in
+the room buffer only, even when it is on a thread reply. The
 line is decoration: it is left out of copied text and belongs to its message, so the message
 keys work on it. `W` lists everyone who has read the message at point (their receipt is on it
 or on a later message) in `*neoment-read-receipts*` (`q` closes it); it works with the lines
@@ -153,7 +156,8 @@ buffer sends a threaded receipt (with the thread root as `thread_id`) for the ne
 other clients see that you read the thread; it never changes the room's read state or unread
 mark. In a thread buffer, `m` likewise sends a threaded receipt for the reply at point and
 leaves the room's read marker alone; on the thread root, which belongs to the room timeline,
-it sends nothing and says so. The room list's `r` always marks a room read with a private
+it sends nothing and says so. A receipt moved back with `m` stays where it is until a reply
+newer than it arrives. The room list's `r` always marks a room read with a private
 receipt.
 
 ### Audio player (`*neoment-player*`)

@@ -519,7 +519,8 @@ BODY sees `room', `a', `c' and `messages' (the list of A and C)."
   (declare (indent 0) (debug t))
   `(neoment-room-test
      (let* ((a (neoment-room-test-msg room "$a" "@alice:s" "a" (neoment-room-test-ts 9 0 0)
-                                      :edit-data '(:id "$a" :timestamp 1)))
+                                      :edit-data (list :id "$a"
+                                                       :timestamp (neoment-room-test-ts 9 7 0))))
             (c (neoment-room-test-msg room "$c" "@bob:s" "c" (neoment-room-test-ts 9 10 0)))
             (messages (list a c)))
        (ignore a c messages)
@@ -529,8 +530,8 @@ BODY sees `room', `a', `c' and `messages' (the list of A and C)."
 
 (ert-deftest neoment-room-unread-anchor-edit-without-raw-event ()
   ;; With no raw event for $e, `neoment-room-event-timestamp' falls back to
-  ;; `neoment-room-find-message', which matches `neoment-message-id' and
-  ;; yields A's own timestamp.
+  ;; `neoment-room-find-message', which matches `neoment-message-id', and
+  ;; yields the timestamp of the edit kept in A's edit data.
   (neoment-room-test-edited-anchor
     (should (eq (neoment-room--unread-anchor room messages "$e") a))))
 
@@ -2115,6 +2116,76 @@ The paths requested are collected in `requests'; refreshed room ids in
     (neoment-room-test-receipt room "@bob:s" "$hi" 5000)
     (should (equal (neoment-room-test-reader-of "!r:s" "@bob:s") "hi"))))
 
+;; hi (1000), bye (2000), then an edit of hi sent at 3000.
+(defun neoment-room-test-edited-hi (room)
+  "Add hi, bye and an edit $edit of hi sent at 3000 to ROOM."
+  (let ((hi (neoment-room-test-msg room "$edit" "@alice:s" "hi!" 1000
+                                   :edit-data '(:id "$hi" :timestamp 3000))))
+    (remhash "$edit" (neoment-room-messages room))
+    (puthash "$hi" hi (neoment-room-messages room)))
+  (neoment-room-test-msg room "$bye" "@alice:s" "bye" 2000))
+
+(ert-deftest neoment-room-receipt-on-edit-event ()
+  (neoment-room-test
+    (neoment-room-test-edited-hi room)
+    ;; Placed by the edit's own timestamp, not on the edited message.
+    (neoment-room-test-receipt room "@bob:s" "$edit" 5000)
+    (should (equal (neoment-room-test-reader-of "!r:s" "@bob:s") "bye"))
+    ;; The same through the raw events table.
+    (puthash "$edit" (neoment-test-event "m.room.message" :id "$edit" :ts 3000)
+             (neoment-room-events room))
+    (should (equal (neoment-room-test-reader-of "!r:s" "@bob:s") "bye"))
+    ;; A receipt on the original id still lands on it.
+    (neoment-room-test-receipt room "@carol:s" "$hi" 5000)
+    (should (equal (neoment-room-test-reader-of "!r:s" "@carol:s") "hi!"))))
+
+(ert-deftest neoment-room-event-timestamp-of-edit ()
+  (neoment-room-test
+    (neoment-room-test-edited-hi room)
+    ;; No raw events (a cached or untracked room): the edit's timestamp.
+    (should (= (neoment-room-event-timestamp room "$edit") 3000))
+    (should (= (neoment-room-event-timestamp room "$hi") 1000))
+    ;; Recorded with a receipt on the edit.
+    (neoment-events-handle room (neoment-test-event
+                                 "m.receipt" :content '(($edit . ((m.read . ((@bob:s . ((ts . 5000))))))))))
+    (should (= (plist-get (gethash "@bob:s" (neoment-room-thread-receipts room "main"))
+                          :event-ts)
+               3000))
+    (should (equal (neoment-room-test-reader-of "!r:s" "@bob:s") "bye"))))
+
+(ert-deftest neoment-room-receipt-placement-lookup-once ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$hi" "@alice:s" "hi" 1000)
+    (neoment-room-test-msg room "$bye" "@alice:s" "bye" 3000)
+    (puthash "$react" (neoment-test-event "m.reaction" :id "$react" :ts 2000)
+             (neoment-room-events room))
+    (dotimes (i 20)
+      (neoment-room-test-receipt room (format "@u%d:s" i) "$react" 5000))
+    (neoment-room-test-receipt room "@old:s" "$gone" 5000 nil 10)
+    (neoment-room-test-receipt room "@rec:s" "$gone2" 5000 nil 2500)
+    (let ((builds 0)
+          (single 0))
+      (advice-add 'neoment-room--event-timestamps :before
+                  (lambda (&rest _) (setq builds (1+ builds)))
+                  '((name . neoment-room-test-count)))
+      (advice-add 'neoment-room-event-timestamp :before
+                  (lambda (&rest _) (setq single (1+ single)))
+                  '((name . neoment-room-test-count)))
+      (unwind-protect
+          (let ((placement (neoment-room--receipt-placement
+                            room (neoment-room--visible-messages room nil) "main")))
+            (should (= builds 1))
+            (should (= single 0))
+            ;; The 20 on the reaction and @rec:s, but not @old:s.
+            (should (= (length (gethash (neoment-room-get-message room "$hi") placement))
+                       21))
+            (should-not (gethash (neoment-room-get-message room "$bye") placement)))
+        (advice-remove 'neoment-room--event-timestamps 'neoment-room-test-count)
+        (advice-remove 'neoment-room-event-timestamp 'neoment-room-test-count)))
+    ;; The recorded timestamps need no lookup.
+    (should (equal (neoment-room-test-reader-of "!r:s" "@rec:s") "hi"))
+    (should-not (neoment-room-test-reader-of "!r:s" "@old:s"))))
+
 (ert-deftest neoment-room-thread-receipt-not-in-room-buffer ()
   (neoment-room-test
     (neoment-room-test-msg room "$root" "@alice:s" "root" 1000 :thread-replies-count 1)
@@ -2311,7 +2382,7 @@ The paths requested are collected in `requests'; refreshed room ids in
       (neoment-room--on-window-change)
       (should (= (length (neoment-room-test-receipt-requests)) 1))
       ;; The private type.
-      (neoment-room-test-msg room "$r3" "@bob:s" "third" (neoment-room-test-ts 9 3 0)
+      (neoment-room-test-msg room "$r3" "@bob:s" "third" (+ (neoment--now-ms) 1000)
                              :thread-root-id "$root")
       (let ((neoment-read-receipt-type 'private))
         (neoment-room--on-window-change))
@@ -2361,6 +2432,54 @@ The paths requested are collected in `requests'; refreshed room ids in
       (should (equal (neoment-room-read-receipt room) '(:event-id "$x" :ts 1)))
       (should (equal (neoment-room-fully-read room) "$x"))
       (should (eq (neoment-room-unread room) t)))))
+
+(ert-deftest neoment-room-read-marker-in-thread-survives-rerender ()
+  (neoment-room-test
+    (neoment-room-test-thread-messages room)
+    (neoment-room-test-thread
+      ;; Opening the thread marks $r2.
+      (neoment-room-render-buffer)
+      (should (string-suffix-p "/%24r2" (plist-get (car (neoment-room-test-receipt-requests))
+                                                   :url)))
+      (setq neoment-test--requests nil)
+      (goto-char (point-min))
+      (search-forward "first reply")
+      (neoment-room-set-read-marker)
+      (should (= (length (neoment-room-test-receipt-requests)) 1))
+      (setq neoment-test--requests nil)
+      ;; The server echo of the receipt, then a member receipt.
+      (neoment-events-handle
+       room (neoment-test-event
+             "m.receipt" :content `(($r1 . ((m.read . ((@me:s . ((ts . ,(neoment--now-ms))
+                                                               (thread_id . "$root"))))))))))
+      (neoment-room-render-buffer)
+      (neoment-room--on-window-change)
+      (neoment-events-handle
+       room (neoment-test-event
+             "m.receipt" :content `(($r2 . ((m.read . ((@bob:s . ((ts . ,(neoment--now-ms))
+                                                                (thread_id . "$root"))))))))))
+      (neoment-room-render-buffer)
+      (should-not (neoment-room-test-receipt-requests))
+      (should (equal (plist-get (gethash "@me:s" (neoment-room-thread-receipts room "$root"))
+                                :event-id)
+                     "$r1"))
+      ;; A reply sent after the receipt is marked.
+      (neoment-room-test-msg room "$r3" "@bob:s" "third" (+ (neoment--now-ms) 1000)
+                             :thread-root-id "$root")
+      (neoment-room-render-buffer)
+      (let ((reqs (neoment-room-test-receipt-requests)))
+        (should (= (length reqs) 1))
+        (should (string-suffix-p "/receipt/m.read/%24r3" (plist-get (car reqs) :url)))))))
+
+(ert-deftest neoment-room-read-thread-root-not-loaded ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$r1" "@bob:s" "only reply" (neoment-room-test-ts 9 1 0)
+                           :thread-root-id "$root")
+    (neoment-room-test-thread
+      (neoment-room-render-buffer)
+      (let ((reqs (neoment-room-test-receipt-requests)))
+        (should (= (length reqs) 1))
+        (should (string-suffix-p "/receipt/m.read/%24r1" (plist-get (car reqs) :url)))))))
 
 (ert-deftest neoment-room-read-marker-on-thread-root ()
   (neoment-room-test

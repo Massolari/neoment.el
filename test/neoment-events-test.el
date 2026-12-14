@@ -4790,6 +4790,24 @@ The room also saw the older message `$old' while it was tracked."
           (neoment-test-set-member-name "!r:s" "@bob:s" "Bob")
           (should (string-search "Read by Bob" (neoment-room-render "!r:s"))))))))
 
+(ert-deftest neoment-storage-cache-receipts-skip-local ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-test-with-http (lambda (_) 'pending)
+      (let ((room (neoment-get-room "!r:s")))
+        (neoment-events-handle
+         room (neoment-events-test-member-receipt "$r0" "@bob:s" 1000 "$root"))
+        ;; The own thread receipt stored locally when sent.
+        (neoment-api-send-receipt "!r:s" "m.read" "$r1" "$root")
+        (should (plist-get (neoment-events-test-kept-receipt room "$root" "@me:s") :is-local))
+        (let* ((data (neoment-events-test-cache-round-trip))
+               (saved (cdr (assq '!r:s (alist-get 'rooms data))))
+               (back (neoment-has-room "!r:s")))
+          (should (equal (alist-get 'receipts saved)
+                         '(($root . ((@bob:s . ((event_id . "$r0") (ts . 1000) (event_ts))))))))
+          (should-not (neoment-events-test-kept-receipt back "$root" "@me:s"))
+          (should (neoment-events-test-kept-receipt back "$root" "@bob:s")))))))
+
 (ert-deftest neoment-storage-cache-receipts-older-version ()
   (let ((neoment--client nil))
     (neoment-test-new-client)

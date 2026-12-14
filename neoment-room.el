@@ -734,23 +734,58 @@ That is the root id in a thread buffer, else \"main\"."
           (setq hi mid))))
     (and (> lo 0) (1- lo))))
 
+(defun neoment-room--event-timestamps (room)
+  "Return a table from the id of every event ROOM knows to its timestamp.
+It holds each message under its effective id, each edited message's
+edit event id with the timestamp of that edit, the pending events and
+the raw events, which win over the others like in
+`neoment-room-event-timestamp'."
+  (let ((table (make-hash-table :test 'equal)))
+    (maphash (lambda (_key m)
+               (let ((ts (neoment-message-timestamp m))
+                     (effective (neoment-message-effective-id m))
+                     (edit-ts (plist-get (neoment-message-edit-data m) :timestamp)))
+                 (when (numberp ts)
+                   (puthash effective ts table))
+                 (when (and (numberp edit-ts)
+                            (not (equal (neoment-message-id m) effective)))
+                   (puthash (neoment-message-id m) edit-ts table))))
+             (neoment-room-messages room))
+    (maphash (lambda (_target events)
+               (dolist (event events)
+                 (let ((id (alist-get 'event_id event))
+                       (ts (alist-get 'origin_server_ts event)))
+                   (when (and id (numberp ts))
+                     (puthash id ts table)))))
+             (neoment-room-pending-events room))
+    (maphash (lambda (id event)
+               (let ((ts (alist-get 'origin_server_ts event)))
+                 (when (numberp ts)
+                   (puthash id ts table))))
+             (neoment-room-events room))
+    table))
+
 (defun neoment-room--receipt-placement (room messages thread-key)
   "Return where the receipts of THREAD-KEY in ROOM land among MESSAGES.
 MESSAGES are the shown messages, in timeline order.  The result is a
 hash table from message to a list of (USER . RECEIPT), newest receipt
-first.  A receipt lands on the message whose id or effective id is its
-event, else on the last message at or before its event's timestamp,
-when known.  The current user's receipt is left out."
+first.  A receipt lands on the message whose effective id is its event,
+else on the last message at or before its event's timestamp, when
+known.  An edit event is placed by its own timestamp, not on the
+message it edits.  The event timestamp recorded with the receipt is
+used first; the others are looked up once per call, only when needed.
+The current user's receipt is left out."
   (let ((placement (make-hash-table :test 'eq))
         (users (neoment-room-thread-receipts room thread-key))
         (me (neoment-user-id)))
     (when (and users messages)
-      (let ((by-id (make-hash-table :test 'equal))
-            (vec (vconcat messages))
-            (timestamps (vconcat (mapcar (lambda (m) (or (neoment-message-timestamp m) 0))
-                                         messages))))
+      (let* ((by-id (make-hash-table :test 'equal))
+             (vec (vconcat messages))
+             (timestamps (vconcat (mapcar (lambda (m) (or (neoment-message-timestamp m) 0))
+                                          messages)))
+             (first-ts (aref timestamps 0))
+             (lookup nil))
         (dolist (m messages)
-          (puthash (neoment-message-id m) m by-id)
           (puthash (neoment-message-effective-id m) m by-id))
         (maphash
          (lambda (user receipt)
@@ -758,9 +793,12 @@ when known.  The current user's receipt is left out."
              (let* ((id (plist-get receipt :event-id))
                     (target
                      (or (gethash id by-id)
-                         (let ((ts (or (neoment-room-event-timestamp room id)
-                                       (plist-get receipt :event-ts))))
-                           (when (numberp ts)
+                         (let ((ts (or (plist-get receipt :event-ts)
+                                       (gethash id (or lookup
+                                                       (setq lookup (neoment-room--event-timestamps
+                                                                     room))))
+                                       (neoment-room-remembered-event-timestamp room id))))
+                           (when (and (numberp ts) (>= ts first-ts))
                              (let ((i (neoment-room--last-at-or-before timestamps ts)))
                                (and i (aref vec i))))))))
                (when target
@@ -1345,17 +1383,30 @@ That is `:read-private' for `private', else `:read'."
 
 (defun neoment-room-mark-thread-read (room-id root-id)
   "Send a threaded read receipt for the newest reply of ROOM-ID's ROOT-ID.
-Nothing is sent when the thread has no reply or the user's receipt for
-the thread is already on the newest one.  The room's read receipt,
-fully read marker and unread state do not change."
+Nothing is sent when the thread has no reply, when the user's receipt
+for the thread is already on the newest one, or when that receipt was
+set after the newest reply was sent, so a receipt moved back with
+`neoment-room-set-read-marker' stays until a newer reply arrives.
+The room's read receipt, fully read marker and unread state do not
+change."
   (let ((room (neoment-has-room room-id)))
     (when room
-      (let* ((replies (cdr (neoment-room--visible-messages room root-id)))
+      (let* ((replies (seq-remove (lambda (m)
+                                    (equal (neoment-message-effective-id m) root-id))
+                                  (neoment-room--visible-messages room root-id)))
              (newest (car (last replies)))
              (id (and newest (neoment-message-effective-id newest)))
              (users (neoment-room-thread-receipts room root-id))
-             (own (and users (gethash (neoment-user-id) users))))
-        (when (and id (not (equal id (plist-get own :event-id))))
+             (own (and users (gethash (neoment-user-id) users)))
+             (own-ts (plist-get own :ts))
+             (newest-ts (and newest (neoment-message-timestamp newest))))
+        (when (and id
+                   (not (equal id (plist-get own :event-id)))
+                   ;; A receipt set after the newest reply was sent, such
+                   ;; as one moved back with `m', is left alone.
+                   (or (not (numberp own-ts))
+                       (not (numberp newest-ts))
+                       (> newest-ts own-ts)))
           (neoment-api-send-receipt
            room-id (neoment-room--read-receipt-type) id root-id
            (lambda (result)

@@ -35,18 +35,22 @@ When `neoment-show-read-receipts` is non-nil, a message SHALL be followed, after
 - **THEN** no receipt line is shown, and receipts are still tracked
 
 ### Requirement: Read receipt placement
-A receipt SHALL be placed on the shown message whose id or effective id is its event. Otherwise, when the timestamp of its event is known (loaded, pending or recorded with the receipt), it SHALL be placed on the last shown message at or before that timestamp. Otherwise, or when no shown message is that old, it SHALL not be shown, and SHALL be shown once its event is loaded.
+A receipt SHALL be placed on the shown message whose effective (original) id is its event. Otherwise, when the timestamp of its event is known (recorded with the receipt, loaded or pending), it SHALL be placed on the last shown message at or before that timestamp; for an edit event that is the edit's own timestamp, not that of the edited message. Otherwise, or when no shown message is that old, it SHALL not be shown, and SHALL be shown once its event is loaded.
 
 #### Scenario: Receipt on a reaction
 - **WHEN** Bob's receipt is on a loaded reaction sent after `hi` and before `bye`
 - **THEN** Bob is named under `hi`
+
+#### Scenario: Receipt on an edit
+- **WHEN** `hi` (ts 1000) and `bye` (ts 2000) are shown, `hi` was edited by `$edit` sent at ts 3000, and Bob's receipt is on `$edit`
+- **THEN** Bob is named under `bye`, not under `hi`
 
 #### Scenario: Receipt on an event loaded later
 - **WHEN** Bob's receipt is on an event not loaded yet, and older history holding that event is then loaded
 - **THEN** Bob is named under that message, or under the nearest earlier shown message
 
 ### Requirement: Thread receipts in buffers
-The room buffer SHALL only show main receipts. A thread buffer SHALL only show receipts whose thread is its root.
+The room buffer SHALL only show main receipts. A thread buffer SHALL only show receipts whose thread is its root; an unthreaded receipt (no `thread_id`) SHALL be shown in the room buffer only, even when its event is a thread reply.
 
 #### Scenario: Thread receipt not in the room buffer
 - **WHEN** Bob's only receipt has `thread_id` `$root` on a thread reply
@@ -66,3 +70,14 @@ When a thread buffer is entered, and after each update while it is visible and s
 #### Scenario: Thread without replies
 - **WHEN** the thread buffer shows only the root
 - **THEN** no receipt is sent
+
+### Requirement: Automatic thread receipts respect the user's marker
+The automatic thread receipt SHALL NOT be sent when the current user's receipt for the thread was set after the newest reply was sent, so a receipt moved back with `m` stays until a newer reply arrives. The newest reply SHALL be found with the thread root excluded by its id, whether or not the root is loaded.
+
+#### Scenario: Receipt moved back with m
+- **WHEN** the user pressed `m` on `$r1` in the `$root` thread buffer whose newest reply is `$r2`, and the server's echo of that receipt or another member's receipt re-renders the buffer
+- **THEN** no receipt is sent, and once a reply `$r3` sent after that arrives, a receipt for `$r3` is sent
+
+#### Scenario: Thread root not loaded
+- **WHEN** the `$root` thread buffer shows only the reply `$r1`, its root not being loaded
+- **THEN** a receipt for `$r1` is sent

@@ -33,10 +33,18 @@
 
 - [x] 6.1 Save `receipts` in `neoment-storage--room-to-json` as `{thread: {user: {event_id, ts, event_ts}}}` and load it in `neoment-storage--room-from-json`, skipping malformed entries and accepting a missing key. Verify with ERT tests for "Receipts survive a restart", "Cache from an older version" and the updated "Saved room fields" key list.
 
-## 7. Integration
+## 7. Review fixes
 
-- [x] 7.1 Run `make compile lint test` and `openspec validate show-read-receipts --strict`; verify all pass.
-- [ ] 7.2 Manually open a room with other active members, check the `Read by` line moves after a sync, `W` lists readers from point, a thread buffer shows only thread receipts and sends a threaded receipt (visible in another client).
+- [x] 7.1 Place receipts by effective id only, so a receipt on an edit event is placed by the edit's own timestamp; make `neoment-room-event-timestamp` return the edit-data timestamp for an edit id. Verify with ERT tests "Receipt on an edit" (with and without the raw edit event) in `test/neoment-room-test.el`.
+- [x] 7.2 Build one id → timestamp table per placement (lazily), use the recorded `:event-ts` first and skip receipts older than the first shown message; `W` shares it through `neoment-room--receipt-placement`. Verify with an ERT test that the table is built once and `neoment-room-event-timestamp` is not called per receipt.
+- [x] 7.3 Make automatic thread marking skip when the own thread receipt was set after the newest reply was sent, and remove the root from the replies by id. Verify with ERT tests that `m` survives the server echo and a member receipt re-render, that a newer reply is then marked, and that a thread whose root is not loaded marks its only reply.
+- [x] 7.4 Do not save own receipts stored locally (`:is-local`) in `cache.json`. Verify with an ERT test "Local receipt not saved".
+- [x] 7.5 Document in the README and design that thread buffers show only threaded receipts for their thread and unthreaded receipts show in the room buffer only.
+
+## 8. Integration
+
+- [x] 8.1 Run `make compile lint test` and `openspec validate show-read-receipts --strict`; verify all pass.
+- [ ] 8.2 Manually open a room with other active members, check the `Read by` line moves after a sync, `W` lists readers from point, a thread buffer shows only thread receipts and sends a threaded receipt (visible in another client).
 
 ## Workflow follow-up
 

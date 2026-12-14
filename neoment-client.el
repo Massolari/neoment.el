@@ -652,7 +652,10 @@ recent event ids remembered while ROOM is untracked."
     (or (alist-get 'origin_server_ts (gethash id (neoment-room-events room)))
         (neoment-room--pending-event-timestamp room id)
         (when-let* ((message (neoment-room-find-message room id)))
-          (neoment-message-timestamp message))
+          ;; Found by its edit id: the edit's own timestamp.
+          (if (equal (neoment-message-effective-id message) id)
+              (neoment-message-timestamp message)
+            (plist-get (neoment-message-edit-data message) :timestamp)))
         (neoment-room-remembered-event-timestamp room id))))
 
 (defun neoment-room--kept-timestamp-for (room id)

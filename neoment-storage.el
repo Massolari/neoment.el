@@ -312,16 +312,21 @@ Each alist maps a name (string) to non-nil when folded."
 (defun neoment-storage--receipts-to-json (room)
   "Return the member receipts of ROOM as JSON.
 The result maps each thread to a map from user id to the receipt's
-event_id, ts and event_ts, the numbers being null when unknown."
+event_id, ts and event_ts, the numbers being null when unknown.  The
+receipts stored locally when sent, not yet echoed by the server, are
+left out."
   (let ((threads nil))
     (maphash
      (lambda (thread users)
        (let ((entries nil))
          (maphash (lambda (user r)
-                    (push `(,user (event_id . ,(plist-get r :event-id))
-                                  (ts . ,(or (plist-get r :ts) :null))
-                                  (event_ts . ,(or (plist-get r :event-ts) :null)))
-                          entries))
+                    ;; The own receipt stored when it was sent is left out:
+                    ;; the server's echo of it is the one to keep.
+                    (unless (plist-get r :is-local)
+                      (push `(,user (event_id . ,(plist-get r :event-id))
+                                    (ts . ,(or (plist-get r :ts) :null))
+                                    (event_ts . ,(or (plist-get r :event-ts) :null)))
+                            entries)))
                   users)
          (when entries
            (push (cons thread (nreverse entries)) threads))))

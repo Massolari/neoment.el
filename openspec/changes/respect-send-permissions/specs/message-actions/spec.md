@@ -58,11 +58,35 @@ Picking, with `a` or `A`, a key the user already reacted with, or pressing `RET`
 ## MODIFIED Requirements
 
 ### Requirement: Forward
-`w` SHALL prompt `Forward to room: ` and send the message's content (markdown, derived from HTML when present) and its attachment (same `mxc_url`, no re-upload) to the chosen room. It then shows `Message forwarded to <room>` and opens that room. The prompt SHALL only offer rooms where the user can send `m.room.message`.
+`w` SHALL prompt `Forward to room: `, offering only rooms where the user can send `m.room.message`, and send the message's content (markdown, from HTML when present) and its attachment (same `mxc_url`, no re-upload) there, then show `Message forwarded to <room>` and open that room. The attachment keeps its type, so `msgtype` matches the original kind. `filename` follows "Forwarded attachment filename"; `info` follows "Attachment info sent again". The caption follows "Forward without a caption".
 
 #### Scenario: Forward image
 - **WHEN** an image message is forwarded
 - **THEN** the new event reuses the original `mxc://` URL
+
+#### Scenario: Forward image without mimetype
+- **WHEN** the user forwards an image message, or a sticker, whose event had no `info.mimetype`
+- **THEN** the forwarded message has msgtype `m.image`
+
+#### Scenario: Forward attachment without filename
+- **WHEN** the user forwards an attachment message whose event had no `filename` and whose body does not look like a file name
+- **THEN** the forwarded content has no `filename` key, and the sent JSON does not contain `"filename":{}`
+
+#### Scenario: Forward image keeps its dimensions
+- **WHEN** the user forwards an image message whose event had `info` `{mimetype:"image/png", size:10, w:640, h:480}`
+- **THEN** the forwarded content's `info` has `w` 640 and `h` 480
+
+#### Scenario: Forward image keeps its size
+- **WHEN** the user forwards an image message whose event had `info` `{mimetype:"image/png", size:2048}`
+- **THEN** the forwarded content's `info` has `size` 2048, and the sent JSON does not contain `"size":null`
+
+#### Scenario: Forward image without a size
+- **WHEN** the user forwards an image message whose event had `info` `{mimetype:"image/png"}` with no `size`
+- **THEN** the forwarded content's `info` is `{mimetype:"image/png"}`, with no `size` key
+
+#### Scenario: Forward image keeps its thumbnail
+- **WHEN** the user forwards an image message whose event had `info.thumbnail_url` `mxc://s/t` and `thumbnail_info` `{w:64, h:48, mimetype:"image/png"}`
+- **THEN** the forwarded content's `info` has that `thumbnail_url` and `thumbnail_info`
 
 #### Scenario: Read-only rooms not offered
 - **WHEN** the user presses `w` and is a member of rooms `dev` and `announcements`, and cannot send `m.room.message` in `announcements`

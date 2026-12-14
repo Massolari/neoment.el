@@ -19,4 +19,4 @@ Each of these keys SHALL call a named interactive command.
 
 #### Scenario: Player menu key
 - **WHEN** the user presses `O` in a room buffer
-- **THEN** the audio player menu does not open; it is reached with `M-x neoment-player-menu`
+- **THEN** the audio player menu does not open; it is reached with `M M` or `M-x neoment-player-menu`

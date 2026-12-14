@@ -108,6 +108,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `N` | `neoment-room-notification-settings` |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them |
 
 Resting the cursor for half a second on a reaction or an emoticon shows a popup with its name
 (and who reacted). The popup uses `posframe` in GUI frames and the echo area otherwise. On a
@@ -143,8 +144,8 @@ bindings and your `input.conf` work: `SPC` pause, `<left>`/`<right>` seek, `[`/`
 stops the player and closes the window. Bindings that need a video window have no effect.
 With the option set to nil only `SPC`, `<left>`, `<right>`, `[`, `]`, `=` and `q` are bound.
 
-`M-x neoment-player-menu` opens a menu (pause, seek, speed, stop) without leaving the
-room. Seek and speed steps are `neoment-player-seek-step` and
+From a room buffer, `M M` opens `neoment-player-menu` (pause, seek, speed, stop) without
+leaving the room. Seek and speed steps are `neoment-player-seek-step` and
 `neoment-player-speed-step`.
 
 ### Inline images (`neoment-media-image-map`)
@@ -322,8 +323,10 @@ make deps     # install plz (for its backend tests) and package-lint into .deps/
 make test     # run the ERT suite
 make compile  # byte-compile with warnings as errors
 make lint     # checkdoc and package-lint
+openspec validate --all --strict  # validate specs and active changes (needs the OpenSpec CLI; CI pins 2.4.1)
 ```
 
 CI runs `make test`, `make compile` and `make lint` on every push to `main` and on every pull
 request, on Emacs 29.1, 31.1 and snapshot (lint only on 31.1; snapshot failures do not fail the
-run).
+run). It also runs `openspec validate --all --strict --no-interactive` with the OpenSpec CLI
+pinned to 2.4.1, failing the run on any error or warning in the specs or active changes.

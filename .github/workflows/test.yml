@@ -99,3 +99,17 @@ jobs:
         run: make deps
       - name: Lint
         run: make lint
+
+  openspec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Install OpenSpec CLI
+        run: npm install -g @fission-ai/openspec@2.4.1
+      - name: Validate specs and changes (strict)
+        run: openspec validate --all --strict --no-interactive

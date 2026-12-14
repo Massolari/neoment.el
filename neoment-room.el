@@ -33,6 +33,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'hl-line)
+(require 'transient)
 (require 'neoment-config)
 (require 'neoment-faces)
 (require 'neoment-client)
@@ -42,8 +43,15 @@
 (require 'neoment-markdown)
 (require 'neoment-rooms)
 
-(declare-function neoment-room-open-attachment "neoment-media")
-(declare-function neoment-room-open-attachment-with "neoment-media")
+;; The attachment commands live in neoment-media, which requires this
+;; file.  Autoload them so their keys and `neoment-room-menu' work even
+;; when neoment-media is not loaded yet.
+(autoload 'neoment-room-open-attachment "neoment-media" nil t)
+(autoload 'neoment-room-open-attachment-with "neoment-media" nil t)
+(autoload 'neoment-room-save-attachment "neoment-media" nil t)
+(autoload 'neoment-room-upload "neoment-media" nil t)
+(autoload 'neoment-room-upload-clipboard-image "neoment-media" nil t)
+(autoload 'neoment-room-toggle-image-zoom "neoment-media" nil t)
 
 (defconst neoment-room-name-width 19
   "Width of the sender name in the left margin.")
@@ -941,7 +949,48 @@ DELETE is passed on to `buffer-substring--filter'."
   "l" #'neoment-toggle-rooms-list
   "q" #'neoment-room-quit
   "g" #'revert-buffer
-  "?" #'describe-mode)
+  "?" #'describe-mode
+  "M" #'neoment-room-menu)
+
+;;;###autoload (autoload 'neoment-room-menu "neoment-room" nil t)
+(transient-define-prefix neoment-room-menu ()
+  "Menu of the room buffer commands, under their usual keys."
+  [["Message"
+    ("RET" "Compose" neoment-room-compose)
+    ("r" "Reply" neoment-room-reply)
+    ("e" "Edit" neoment-room-edit)
+    ("t" "Thread" neoment-room-open-thread)
+    ("a" "React with emoji" neoment-room-react-emoji)
+    ("A" "React with text" neoment-room-react-text)
+    ("d" "Redact" neoment-room-redact)
+    ("w" "Forward" neoment-room-forward)
+    ("R" "Go to replied message" neoment-room-goto-replied)
+    ("m" "Set read marker" neoment-room-set-read-marker)
+    ("V" "Show event" neoment-room-show-event)]
+   ["Navigate"
+    ("n" "Next message" neoment-room-next-message)
+    ("p" "Previous message" neoment-room-previous-message)
+    ("P" "Load previous messages" neoment-room-load-previous)]
+   ["Attachments"
+    ("o" "Open" neoment-room-open-attachment)
+    ("O" "Open with" neoment-room-open-attachment-with)
+    ("s" "Save" neoment-room-save-attachment)
+    ("u" "Upload file" neoment-room-upload)
+    ("U" "Upload clipboard image" neoment-room-upload-clipboard-image)
+    ("z" "Toggle image zoom" neoment-room-toggle-image-zoom)]]
+  [["Room"
+    ("i" "Info" neoment-room-show-info)
+    ("N" "Notification settings" neoment-room-notification-settings)
+    ("L" "Leave" neoment-room-leave)
+    ("g" "Refresh" revert-buffer)
+    ("q" "Quit" neoment-room-quit)
+    ("?" "Describe mode" describe-mode)]
+   ["Rooms"
+    ("f" "Pick a room" neoment-pick-room)
+    ("F" "Pick an open room" neoment-pick-open-room)
+    ("l" "Toggle room list" neoment-toggle-rooms-list)]
+   ["Player"
+    ("M" "Audio player menu" neoment-player-menu)]])
 
 (defun neoment-room--sync-invisibility ()
   "Hide or show markdown markup as `neoment-room-hide-markup' says."
@@ -1467,11 +1516,6 @@ unless SILENT."
   (neoment-room--move-message -1))
 
 (declare-function neoment-compose-open "neoment-compose")
-(declare-function neoment-room-open-attachment "neoment-media")
-(declare-function neoment-room-save-attachment "neoment-media")
-(declare-function neoment-room-upload "neoment-media")
-(declare-function neoment-room-upload-clipboard-image "neoment-media")
-(declare-function neoment-room-toggle-image-zoom "neoment-media")
 
 (defun neoment-room--ensure-can-post (room-id)
   "Return non-nil when the user may send messages in ROOM-ID.

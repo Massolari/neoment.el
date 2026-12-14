@@ -1249,8 +1249,45 @@ shows !other:s.  Both are killed afterwards if still live."
                    ("i" . neoment-room-show-info) ("N" . neoment-room-notification-settings)
                    ("f" . neoment-pick-room) ("F" . neoment-pick-open-room)
                    ("l" . neoment-toggle-rooms-list) ("q" . neoment-room-quit)
-                   ("g" . revert-buffer) ("?" . describe-mode)))
+                   ("g" . revert-buffer) ("?" . describe-mode)
+                   ("M" . neoment-room-menu)))
     (should (eq (keymap-lookup neoment-room-mode-map key) command))))
+
+;; Suffixes are looked up with `transient-get-suffix' by key and by
+;; command, not by reading the layout, whose format depends on the
+;; transient version (see `neoment-player-menu-suffixes').
+(ert-deftest neoment-room-menu-covers-room-keys ()
+  (let ((map (copy-keymap neoment-room-mode-map))
+        (bindings nil))
+    (set-keymap-parent map nil)
+    (map-keymap (lambda (event command)
+                  (push (cons (key-description (vector event)) command)
+                        bindings))
+                map)
+    (should bindings)
+    (pcase-dolist (`(,key . ,command) bindings)
+      (unless (or (equal key "M") (not (symbolp command)))
+        (ert-info ((format "%s runs %s" key command))
+          (let ((by-key (transient-get-suffix 'neoment-room-menu key))
+                (by-command (transient-get-suffix 'neoment-room-menu command)))
+            (should by-key)
+            (should (eq by-key by-command))))))))
+
+(ert-deftest neoment-room-menu-player-key ()
+  ;; While `O' also runs `neoment-player-menu', a lookup by command
+  ;; finds the `O' suffix first.  Drop it from a copy of the layout so
+  ;; the lookup by command can only find `M'.
+  (let ((layout (get 'neoment-room-menu 'transient--layout)))
+    (unwind-protect
+        (progn
+          (put 'neoment-room-menu 'transient--layout (copy-tree layout t))
+          (when (eq (transient-get-suffix 'neoment-room-menu "O")
+                    (transient-get-suffix 'neoment-room-menu 'neoment-player-menu))
+            (transient-remove-suffix 'neoment-room-menu "O"))
+          (should (eq (transient-get-suffix 'neoment-room-menu "M")
+                      (transient-get-suffix 'neoment-room-menu
+                                            'neoment-player-menu))))
+      (put 'neoment-room-menu 'transient--layout layout))))
 
 ;;;; Send permission
 

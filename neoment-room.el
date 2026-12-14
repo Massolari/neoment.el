@@ -33,6 +33,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'hl-line)
+(require 'transient)
 (require 'neoment-config)
 (require 'neoment-faces)
 (require 'neoment-client)
@@ -941,7 +942,48 @@ DELETE is passed on to `buffer-substring--filter'."
   "l" #'neoment-toggle-rooms-list
   "q" #'neoment-room-quit
   "g" #'revert-buffer
-  "?" #'describe-mode)
+  "?" #'describe-mode
+  "M" #'neoment-room-menu)
+
+;;;###autoload (autoload 'neoment-room-menu "neoment-room" nil t)
+(transient-define-prefix neoment-room-menu ()
+  "Menu of the room buffer commands, under their usual keys."
+  [["Message"
+    ("RET" "Compose" neoment-room-compose)
+    ("r" "Reply" neoment-room-reply)
+    ("e" "Edit" neoment-room-edit)
+    ("t" "Thread" neoment-room-open-thread)
+    ("a" "React with emoji" neoment-room-react-emoji)
+    ("A" "React with text" neoment-room-react-text)
+    ("d" "Redact" neoment-room-redact)
+    ("w" "Forward" neoment-room-forward)
+    ("R" "Go to replied message" neoment-room-goto-replied)
+    ("m" "Set read marker" neoment-room-set-read-marker)
+    ("V" "Show event" neoment-room-show-event)]
+   ["Navigate"
+    ("n" "Next message" neoment-room-next-message)
+    ("p" "Previous message" neoment-room-previous-message)
+    ("P" "Load previous messages" neoment-room-load-previous)]
+   ["Attachments"
+    ("o" "Open" neoment-room-open-attachment)
+    ("s" "Save" neoment-room-save-attachment)
+    ("u" "Upload file" neoment-room-upload)
+    ("U" "Upload clipboard image" neoment-room-upload-clipboard-image)
+    ("z" "Toggle image zoom" neoment-room-toggle-image-zoom)
+    ("O" "Audio player" neoment-player-menu)]]
+  [["Room"
+    ("i" "Info" neoment-room-show-info)
+    ("N" "Notification settings" neoment-room-notification-settings)
+    ("L" "Leave" neoment-room-leave)
+    ("g" "Refresh" revert-buffer)
+    ("q" "Quit" neoment-room-quit)
+    ("?" "Describe mode" describe-mode)]
+   ["Rooms"
+    ("f" "Pick a room" neoment-pick-room)
+    ("F" "Pick an open room" neoment-pick-open-room)
+    ("l" "Toggle room list" neoment-toggle-rooms-list)]
+   ["Player"
+    ("M" "Audio player menu" neoment-player-menu)]])
 
 (defun neoment-room--sync-invisibility ()
   "Hide or show markdown markup as `neoment-room-hide-markup' says."

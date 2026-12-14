@@ -12,7 +12,7 @@
 
 ## 3. Integration check
 
-- [ ] 3.1 On the pull request for this change, verify the `openspec` job runs and passes alongside the existing jobs, and its log lists the validated items
+- [x] 3.1 On the pull request for this change, verify the `openspec` job runs and passes alongside the existing jobs, and its log lists the validated items
 - [x] 3.2 Prove the gate fails on a strict-only problem: on a throwaway commit (or a local copy run with the pinned CLI), pad one requirement description past 500 characters and verify `openspec validate --all --strict --no-interactive` exits non-zero and names that spec; then revert
 
 ## Workflow follow-up

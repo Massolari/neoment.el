@@ -1384,17 +1384,22 @@ existing directory."
 (defvar neoment-media-test--runs nil
   "(COMMAND FILES DIRECTORY) calls of the stubbed async runner.")
 
+(defvar neoment-media-test--guess-dirs nil
+  "`default-directory' seen by each stubbed `dired-guess-shell-command'.")
+
 (defmacro neoment-media-test-open-with (answer &rest body)
   "Run BODY with dired's prompt answering ANSWER and the runner stubbed.
 Prompts go to `neoment-media-test--prompts' and runs to
 `neoment-media-test--runs', newest first."
   (declare (indent 1))
   `(let ((neoment-media-test--prompts nil)
-         (neoment-media-test--runs nil))
+         (neoment-media-test--runs nil)
+         (neoment-media-test--guess-dirs nil))
      (require 'dired-aux)
      (cl-letf (((symbol-function 'dired-guess-shell-command)
                 (lambda (prompt files)
                   (push (list prompt files) neoment-media-test--prompts)
+                  (push default-directory neoment-media-test--guess-dirs)
                   ,answer))
                ((symbol-function 'dired-do-async-shell-command)
                 (lambda (command _arg files)
@@ -1413,6 +1418,9 @@ Prompts go to `neoment-media-test--prompts' and runs to
         (should (equal (cadr (car neoment-media-test--runs)) (list path)))
         (should (equal (file-name-as-directory (caddr (car neoment-media-test--runs)))
                        (file-name-as-directory (neoment-storage-media-dir))))
+        ;; The guess runs in the media directory too, not the buffer's.
+        (should (equal neoment-media-test--guess-dirs
+                       (list (neoment-storage-media-dir))))
         (should (neoment-test-message-p "Opening attachment report.pdf...")))
       ;; Without :filename, the base name of the path is shown.
       (neoment-media-test-open-with ""
@@ -1549,6 +1557,69 @@ Prompts go to `neoment-media-test--prompts' and runs to
             (should-not neoment-media-test--runs)
             (should-not (seq-some (lambda (r) (eq (plist-get r :as) 'file))
                                   neoment-test--requests))))))))
+
+;; Only `shell-command' is stubbed here, so Dired's substitution and
+;; quoting really run.
+(ert-deftest neoment-media-open-with-shell-command-line ()
+  (neoment-media-test
+    (save-window-excursion
+      (let ((user-emacs-directory
+             (file-name-as-directory (expand-file-name "with space" user-emacs-directory))))
+        (should (string-search " " (neoment-storage-media-dir)))
+        (dolist (case '(("zathura" . "zathura %s & wait& ")
+                        ("cp ? ~/Desktop/" . "cp %s ~/Desktop/ & wait& ")))
+          (let ((shell-commands nil)
+                (buffer (neoment-media-test-buffer
+                         (neoment-message--create
+                          :id "$f" :sender "@a:s" :content "report.pdf" :timestamp 1000
+                          :attachment '(:type file :filename "report.pdf"
+                                              :mxc-url "mxc://s/doc")))))
+            (require 'dired-aux)
+            (cl-letf (((symbol-function 'dired-guess-shell-command)
+                       (lambda (_prompt _files) (car case)))
+                      ((symbol-function 'shell-command)
+                       (lambda (command &rest _)
+                         (push (list command default-directory) shell-commands))))
+              (unwind-protect
+                  (progn
+                    (neoment-room-open-attachment-with)
+                    (let ((path (car (directory-files (neoment-storage-media-dir) t
+                                                      "\\`report.*\\.pdf\\'"))))
+                      (should path)
+                      (should (string-search " " path))
+                      (should (equal shell-commands
+                                     (list (list (format (cdr case)
+                                                         (shell-quote-argument path))
+                                                 (neoment-storage-media-dir)))))))
+                (kill-buffer buffer)))))))))
+
+(ert-deftest neoment-media-open-with-emoticon ()
+  (neoment-media-test-images '(("mxc://s/party" . gif))
+    (save-window-excursion
+      (let ((origins nil)
+            (open-with (symbol-function 'neoment-media--open-with)))
+        (neoment-media-test-open-with "gimp"
+          (cl-letf (((symbol-function 'neoment-media--open-with)
+                     (lambda (path attachment)
+                       (push (plist-get attachment :origin) origins)
+                       (funcall open-with path attachment))))
+            (let ((buffer (neoment-media-test-buffer
+                           (neoment-message--create :id "$e" :sender "@a:s"
+                                                    :content "x [img: party](mxc://s/party)"
+                                                    :timestamp 1000))))
+              (unwind-protect
+                  (progn
+                    (search-forward "[img")
+                    (should (get-text-property (point) 'neoment-emoticon))
+                    (neoment-room-open-attachment-with)
+                    (should (equal origins '(emoticon)))
+                    (should (equal (car (car neoment-media-test--prompts))
+                                   "Open party.gif with: "))
+                    (let ((run (car neoment-media-test--runs)))
+                      (should (equal (car run) "gimp"))
+                      (should (neoment-media-test-hashed-p (car (cadr run)) "party" ".gif")))
+                    (should-not got))
+                (kill-buffer buffer)))))))))
 
 ;;;; Custom reaction images
 

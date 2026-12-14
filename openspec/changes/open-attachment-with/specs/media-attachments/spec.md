@@ -35,8 +35,8 @@ The prompt SHALL read `Open <file name> with: ` and SHALL suggest commands for t
 ### Requirement: Open with runs asynchronously
 The chosen command SHALL run asynchronously, without blocking Emacs, the same way dired's `&` runs it. Dired's substitution rules SHALL apply: a standalone `*` or `?` is replaced by the file name, and otherwise the file name is added at the end. The file name SHALL be quoted for the shell.
 
-#### Scenario: File name with spaces
-- **WHEN** the downloaded file's name contains a space and the user enters `open -a Preview`
+#### Scenario: File path with spaces
+- **WHEN** the downloaded file's path contains a space (for example, in the media directory) and the user enters `open -a Preview`
 - **THEN** the command receives the whole path as one argument
 
 #### Scenario: Placeholder in the command

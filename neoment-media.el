@@ -38,6 +38,7 @@
 
 (declare-function neoment-compose-open "neoment-compose")
 (declare-function neoment-emoji-label "neoment-emoji")
+(declare-function neoment-player-play "neoment-player" (file))
 (declare-function posframe-show "posframe")
 (declare-function posframe-hide "posframe")
 ;; image.el is not preloaded in Emacs builds without window-system support.
@@ -744,14 +745,16 @@ already in use, nothing is asked."
   (if (active-minibuffer-window)
       (neoment-notify--message "Open with cancelled: minibuffer is busy")
     (require 'dired-aux)
-    (let* ((filename (or (plist-get attachment :filename)
+    ;; Both the guess (which may run `xdg-mime') and the command run in
+    ;; the media directory, never in the current buffer's directory.
+    (let* ((default-directory (neoment-storage-media-dir))
+           (filename (or (plist-get attachment :filename)
                          (file-name-nondirectory path)))
            (command (dired-guess-shell-command
                      (format "Open %s with: " filename) (list path))))
       (unless (or (null command) (string-blank-p command))
         (neoment-notify--message (format "Opening attachment %s..." filename))
-        (let ((default-directory (file-name-as-directory (neoment-storage-media-dir))))
-          (dired-do-async-shell-command command nil (list path)))))))
+        (dired-do-async-shell-command command nil (list path))))))
 
 (defun neoment-room-open-attachment-with ()
   "Open the attachment, emoticon or reaction under the cursor with a program.

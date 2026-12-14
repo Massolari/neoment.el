@@ -41,7 +41,6 @@
 (require 'neoment-notify)
 (require 'neoment-markdown)
 (require 'neoment-rooms)
-(require 'neoment-player)
 
 (declare-function neoment-room-open-attachment "neoment-media")
 (declare-function neoment-room-open-attachment-with "neoment-media")

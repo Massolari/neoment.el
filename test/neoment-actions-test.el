@@ -374,6 +374,78 @@ content character and the next `forward-char' moves it."
       (should marker)
       (should (< (string-search "hello" (buffer-string)) marker (string-search "line1" (buffer-string)))))))
 
+;;;; Who read
+
+(defun neoment-actions-test-receipt (user event-id ts &optional thread)
+  "Keep USER's receipt on EVENT-ID at TS in THREAD (default main) of !r:s."
+  (let* ((all (neoment-room-receipts (neoment-get-room "!r:s")))
+         (key (or thread "main"))
+         (users (or (gethash key all) (puthash key (make-hash-table :test 'equal) all))))
+    (puthash user (list :event-id event-id :ts ts) users)))
+
+(defun neoment-actions-test-who-read ()
+  "Add hi and bye, Bob's receipt on hi at 10:32 and Carol's on bye."
+  (neoment-test-set-member-name "!r:s" "@carol:s" "Carol")
+  (neoment-actions-test-msg "$hi" "@alice:s" "hi" 0)
+  (neoment-actions-test-msg "$bye" "@alice:s" "bye" 1)
+  (neoment-actions-test-receipt "@bob:s" "$hi" (* 1000 (+ 1795424400 (* 60 92))))
+  (neoment-actions-test-receipt "@carol:s" "$bye" (* 1000 (+ 1795424400 (* 60 95))))
+  (neoment-actions-test-receipt "@me:s" "$bye" (* 1000 (+ 1795424400 (* 60 99))))
+  (neoment-actions-test-render))
+
+(defun neoment-actions-test-receipts-buffer ()
+  "Return the text of the read receipts buffer, then kill it."
+  (let ((buffer (get-buffer "*neoment-read-receipts*")))
+    (prog1 (and buffer (with-current-buffer buffer
+                         (should (derived-mode-p 'special-mode))
+                         (should (eq (keymap-lookup (current-local-map) "q") 'quit-window))
+                         (buffer-string)))
+      (when buffer (kill-buffer buffer)))))
+
+(ert-deftest neoment-actions-who-read ()
+  (neoment-actions-test
+    (neoment-actions-test-who-read)
+    (neoment-actions-test-goto "hi")
+    (neoment-room-show-read-receipts)
+    (should (equal (neoment-actions-test-receipts-buffer)
+                   (concat "Carol (@carol:s)  2026-11-23 10:35\n"
+                           "Bob (@bob:s)  2026-11-23 10:32\n")))
+    ;; Works with the receipt lines turned off.
+    (let ((neoment-show-read-receipts nil))
+      (neoment-actions-test-render)
+      (neoment-actions-test-goto "hi")
+      (neoment-room-show-read-receipts)
+      (should (string-search "Bob (@bob:s)" (neoment-actions-test-receipts-buffer))))))
+
+(ert-deftest neoment-actions-who-read-nobody ()
+  (neoment-actions-test
+    (neoment-actions-test-who-read)
+    (neoment-actions-test-msg "$new" "@alice:s" "newest" 2)
+    (neoment-actions-test-render)
+    (neoment-actions-test-goto "newest")
+    (neoment-room-show-read-receipts)
+    (should (neoment-test-message-p "Nobody else has read this message yet"))
+    (should-not (neoment-actions-test-receipts-buffer))))
+
+(ert-deftest neoment-actions-who-read-no-message ()
+  (neoment-actions-test
+    (neoment-actions-test-who-read)
+    (goto-char (point-min))
+    (should (string-search "November" (neoment-test-display-current-line)))
+    (neoment-room-show-read-receipts)
+    (should (neoment-test-message-p "No message under the cursor"))
+    (should-not (neoment-actions-test-receipts-buffer))))
+
+(ert-deftest neoment-actions-who-read-from-menu ()
+  (neoment-actions-test
+    (neoment-actions-test-who-read)
+    (neoment-actions-test-goto "bye")
+    (let ((command (neoment-actions-test-menu-command "W")))
+      (should (eq command 'neoment-room-show-read-receipts))
+      (call-interactively command))
+    (should (equal (neoment-actions-test-receipts-buffer)
+                   "Carol (@carol:s)  2026-11-23 10:35\n"))))
+
 (ert-deftest neoment-actions-forward ()
   (neoment-actions-test
     (let ((target (neoment-get-room "!t:s")))
@@ -1242,7 +1314,8 @@ shows !other:s.  Both are killed afterwards if still live."
                    ("a" . neoment-room-react-emoji) ("A" . neoment-room-react-text)
                    ("d" . neoment-room-redact) ("w" . neoment-room-forward)
                    ("R" . neoment-room-goto-replied) ("m" . neoment-room-set-read-marker)
-                   ("V" . neoment-room-show-event) ("P" . neoment-room-load-previous)
+                   ("V" . neoment-room-show-event) ("W" . neoment-room-show-read-receipts)
+                   ("P" . neoment-room-load-previous)
                    ("L" . neoment-room-leave) ("o" . neoment-room-open-attachment)
                    ("s" . neoment-room-save-attachment) ("u" . neoment-room-upload)
                    ("U" . neoment-room-upload-clipboard-image) ("z" . neoment-room-toggle-image-zoom)

@@ -671,6 +671,27 @@ ids.  CALLBACK, if non-nil, receives the result."
                                       (plist-get markers :read-private)))))
      :callback (or callback #'ignore))))
 
+(defun neoment-api-send-receipt (room-id type event-id thread-id &optional callback)
+  "Send the receipt of TYPE on EVENT-ID in the thread THREAD-ID of ROOM-ID.
+TYPE is \"m.read\" or \"m.read.private\".  The current user's receipt
+for THREAD-ID is stored locally first, so it is not sent again.  It
+never changes the room's read receipt, fully read marker or unread
+state.  CALLBACK, if non-nil, receives the result."
+  (let ((room (neoment-has-room room-id)))
+    (when room
+      (let* ((all (neoment-room-receipts room))
+             (users (or (gethash thread-id all)
+                        (puthash thread-id (make-hash-table :test 'equal) all)))
+             (event-ts (neoment-room-event-timestamp room event-id)))
+        (puthash (neoment-user-id)
+                 (append (list :event-id event-id :ts (neoment--now-ms) :is-local t)
+                         (and event-ts (list :event-ts event-ts)))
+                 users))))
+  (neoment-api-request
+   'post (neoment-api-room-path room-id "receipt" type event-id)
+   :json `((thread_id . ,thread-id))
+   :callback (or callback #'ignore)))
+
 (defun neoment-api-server-name ()
   "Return the server name of the current user."
   (let ((user (neoment-user-id)))

@@ -715,9 +715,82 @@ For the fully-read event of ROOM, the kept timestamp counts as known."
                 (setq anchor m))))
           anchor))))
 
-(defun neoment-room--message-lines (room message thread-root-id)
+(defconst neoment-room--receipt-names-max 3
+  "Most names shown on a read receipt line.")
+
+(defun neoment-room--receipt-thread (thread-root-id)
+  "Return the receipt thread key of a buffer showing THREAD-ROOT-ID.
+That is the root id in a thread buffer, else \"main\"."
+  (or thread-root-id "main"))
+
+(defun neoment-room--last-at-or-before (timestamps ts)
+  "Return the index of the last of the sorted vector TIMESTAMPS <= TS, or nil."
+  (let ((lo 0) (hi (length timestamps)))
+    ;; Find the first index whose timestamp is greater than TS.
+    (while (< lo hi)
+      (let ((mid (/ (+ lo hi) 2)))
+        (if (<= (aref timestamps mid) ts)
+            (setq lo (1+ mid))
+          (setq hi mid))))
+    (and (> lo 0) (1- lo))))
+
+(defun neoment-room--receipt-placement (room messages thread-key)
+  "Return where the receipts of THREAD-KEY in ROOM land among MESSAGES.
+MESSAGES are the shown messages, in timeline order.  The result is a
+hash table from message to a list of (USER . RECEIPT), newest receipt
+first.  A receipt lands on the message whose id or effective id is its
+event, else on the last message at or before its event's timestamp,
+when known.  The current user's receipt is left out."
+  (let ((placement (make-hash-table :test 'eq))
+        (users (neoment-room-thread-receipts room thread-key))
+        (me (neoment-user-id)))
+    (when (and users messages)
+      (let ((by-id (make-hash-table :test 'equal))
+            (vec (vconcat messages))
+            (timestamps (vconcat (mapcar (lambda (m) (or (neoment-message-timestamp m) 0))
+                                         messages))))
+        (dolist (m messages)
+          (puthash (neoment-message-id m) m by-id)
+          (puthash (neoment-message-effective-id m) m by-id))
+        (maphash
+         (lambda (user receipt)
+           (unless (equal user me)
+             (let* ((id (plist-get receipt :event-id))
+                    (target
+                     (or (gethash id by-id)
+                         (let ((ts (or (neoment-room-event-timestamp room id)
+                                       (plist-get receipt :event-ts))))
+                           (when (numberp ts)
+                             (let ((i (neoment-room--last-at-or-before timestamps ts)))
+                               (and i (aref vec i))))))))
+               (when target
+                 (push (cons user receipt) (gethash target placement))))))
+         users)
+        (maphash (lambda (m readers)
+                   (puthash m (sort readers
+                                    (lambda (a b)
+                                      (> (or (plist-get (cdr a) :ts) 0)
+                                         (or (plist-get (cdr b) :ts) 0))))
+                            placement))
+                 placement)))
+    placement))
+
+(defun neoment-room--receipt-line (room readers)
+  "Return the right-aligned `Read by' line of READERS in ROOM.
+READERS is a list of (USER . RECEIPT), newest first."
+  (let* ((names (mapcar (lambda (r) (neoment-display-name (car r) (neoment-room-id room)))
+                        (seq-take readers neoment-room--receipt-names-max)))
+         (more (- (length readers) neoment-room--receipt-names-max))
+         (text (concat "Read by " (string-join names ", ")
+                       (if (> more 0) (format " +%d" more) ""))))
+    (concat (propertize " " 'display `(space :align-to (- right ,(1+ (string-width text)))))
+            (propertize text 'face 'neoment-comment))))
+
+(defun neoment-room--message-lines (room message thread-root-id &optional readers)
   "Return the lines of MESSAGE in ROOM as (TEXT . PROPERTIES) pairs.
-THREAD-ROOT-ID is the thread of the buffer, if any."
+THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
+\(USER . RECEIPT) newest first, are named on a receipt line when
+`neoment-show-read-receipts' is non-nil."
   (let* ((key (neoment-message-effective-id message))
          (props (list 'neoment-message key))
          (body (neoment-room--body-text message))
@@ -779,6 +852,11 @@ THREAD-ROOT-ID is the thread of the buffer, if any."
         (when (and (not thread-root-id) count (> count 0))
           (setq lines (append lines
                               (list (cons (neoment-room--thread-bubble count) props))))))
+      ;; Read receipts
+      (when (and neoment-show-read-receipts readers)
+        (setq lines (append lines
+                            (list (cons (neoment-room--receipt-line room readers)
+                                        (append (list 'neoment-decoration t) props))))))
       lines)))
 
 (defun neoment-room--join-lines (lines)
@@ -797,6 +875,9 @@ With THREAD-ROOT-ID, render that thread instead."
          (messages (neoment-room--visible-messages room thread-root-id))
          (anchor (neoment-room--unread-anchor room messages
                                               (neoment-room-fully-read room)))
+         (placement (and neoment-show-read-receipts
+                         (neoment-room--receipt-placement
+                          room messages (neoment-room--receipt-thread thread-root-id))))
          (last-date nil)
          (lines nil))
     (when messages
@@ -812,7 +893,9 @@ With THREAD-ROOT-ID, render that thread instead."
                     (setcar (car lines) separator)
                   (push (cons separator '(neoment-decoration t)) lines))))
             (setq last-date date)
-            (dolist (line (neoment-room--message-lines room message thread-root-id))
+            (dolist (line (neoment-room--message-lines
+                           room message thread-root-id
+                           (and placement (gethash message placement))))
               (push line lines))
             (when (and (eq message anchor)
                        (neoment-room--more-after-p rest))
@@ -934,6 +1017,7 @@ DELETE is passed on to `buffer-substring--filter'."
   "R" #'neoment-room-goto-replied
   "m" #'neoment-room-set-read-marker
   "V" #'neoment-room-show-event
+  "W" #'neoment-room-show-read-receipts
   "P" #'neoment-room-load-previous
   "L" #'neoment-room-leave
   "o" #'neoment-room-open-attachment
@@ -966,7 +1050,8 @@ DELETE is passed on to `buffer-substring--filter'."
     ("w" "Forward" neoment-room-forward)
     ("R" "Go to replied message" neoment-room-goto-replied)
     ("m" "Set read marker" neoment-room-set-read-marker)
-    ("V" "Show event" neoment-room-show-event)]
+    ("V" "Show event" neoment-room-show-event)
+    ("W" "Who read" neoment-room-show-read-receipts)]
    ["Navigate"
     ("n" "Next message" neoment-room-next-message)
     ("p" "Previous message" neoment-room-previous-message)
@@ -1194,9 +1279,10 @@ still shown or not."
            (neoment--bubble-edges (neoment-faces-bubble-edges
                                    (and windows (window-frame (car windows))))))
       (when (and (eq (current-buffer) (window-buffer (selected-window)))
-                 (not neoment--thread-root-id)
                  (not neoment-room--skip-mark-read))
-        (neoment-room-mark-read neoment--room-id))
+        (if neoment--thread-root-id
+            (neoment-room-mark-thread-read neoment--room-id neoment--thread-root-id)
+          (neoment-room-mark-read neoment--room-id)))
       (neoment-room--sync-invisibility)
       (erase-buffer)
       (insert (neoment-room-render neoment--room-id neoment--thread-root-id))
@@ -1223,6 +1309,15 @@ still shown or not."
 
 ;;;; Read marking
 
+(defun neoment-room--read-receipt-key ()
+  "Return the read marker key of the receipt `neoment-read-receipt-type' sends.
+That is `:read-private' for `private', else `:read'."
+  (if (eq neoment-read-receipt-type 'private) :read-private :read))
+
+(defun neoment-room--read-receipt-type ()
+  "Return the receipt type string `neoment-read-receipt-type' sends."
+  (if (eq neoment-read-receipt-type 'private) "m.read.private" "m.read"))
+
 (defun neoment-room-mark-read (room-id)
   "Mark ROOM-ID as read, updating the local state before the server."
   (let ((room (neoment-has-room room-id)))
@@ -1243,17 +1338,41 @@ still shown or not."
       (let ((event-id (plist-get (neoment-room-last-activity room) :event-id)))
         (when (and event-id (neoment-room-unread-p room))
           (neoment-api-set-read-markers
-           room-id (list :read event-id :fully-read event-id)
+           room-id (list (neoment-room--read-receipt-key) event-id
+                         :fully-read event-id)
            (lambda (_) (neoment-room-refresh room-id)))
           (neoment-rooms-schedule-refresh))))))
 
+(defun neoment-room-mark-thread-read (room-id root-id)
+  "Send a threaded read receipt for the newest reply of ROOM-ID's ROOT-ID.
+Nothing is sent when the thread has no reply or the user's receipt for
+the thread is already on the newest one.  The room's read receipt,
+fully read marker and unread state do not change."
+  (let ((room (neoment-has-room room-id)))
+    (when room
+      (let* ((replies (cdr (neoment-room--visible-messages room root-id)))
+             (newest (car (last replies)))
+             (id (and newest (neoment-message-effective-id newest)))
+             (users (neoment-room-thread-receipts room root-id))
+             (own (and users (gethash (neoment-user-id) users))))
+        (when (and id (not (equal id (plist-get own :event-id))))
+          (neoment-api-send-receipt
+           room-id (neoment-room--read-receipt-type) id root-id
+           (lambda (result)
+             (when (plist-get result :error)
+               (neoment-notify--error
+                (format "Failed to mark the thread in '%s' as read: %s"
+                        (neoment-room-display-name room-id)
+                        (neoment-http-error-message (plist-get result :error))))))))))))
+
 (defun neoment-room--on-window-change (&optional _frame)
-  "Mark the room of the selected window as read."
+  "Mark the room or thread of the selected window as read."
   (let ((buffer (window-buffer (selected-window))))
     (when (and (eq (buffer-local-value 'major-mode buffer) 'neoment-room-mode)
                (buffer-local-value 'neoment--room-id buffer))
       (with-current-buffer buffer
-        (unless neoment--thread-root-id
+        (if neoment--thread-root-id
+            (neoment-room-mark-thread-read neoment--room-id neoment--thread-root-id)
           (neoment-room-mark-read neoment--room-id))))))
 
 (add-hook 'window-selection-change-functions #'neoment-room--on-window-change)
@@ -1710,15 +1829,82 @@ With a mouse EVENT, act on the bubble that was clicked."
                                 (neoment-room-refresh room-id))))))))
 
 (defun neoment-room-set-read-marker ()
-  "Move the read marker to the message under the cursor."
+  "Move the read marker to the message under the cursor.
+In a thread buffer, send a threaded read receipt for the reply under
+the cursor instead, leaving the room's read state alone."
   (interactive)
   (let ((message (neoment-room-message-at-point))
-        (room-id neoment--room-id))
+        (room-id neoment--room-id)
+        (root-id neoment--thread-root-id))
     (when message
       (let ((id (neoment-message-effective-id message)))
-        (neoment-api-set-read-markers room-id (list :read id :fully-read id))
-        (let ((neoment-room--skip-mark-read t))
-          (neoment-room-render-buffer))))))
+        (cond
+         ((and root-id (or (equal id root-id)
+                           (equal (neoment-message-id message) root-id)))
+          (neoment-notify--message "The thread root belongs to the room timeline"))
+         (root-id
+          (neoment-api-send-receipt
+           room-id (neoment-room--read-receipt-type) id root-id
+           (lambda (result)
+             (when (plist-get result :error)
+               (neoment-notify--error
+                (format "Failed to set the read marker: %s"
+                        (neoment-http-error-message (plist-get result :error)))))))
+          (let ((neoment-room--skip-mark-read t))
+            (neoment-room-render-buffer)))
+         (t
+          (neoment-api-set-read-markers
+           room-id (list (neoment-room--read-receipt-key) id :fully-read id))
+          (let ((neoment-room--skip-mark-read t))
+            (neoment-room-render-buffer))))))))
+
+(defconst neoment-room--read-receipts-buffer "*neoment-read-receipts*"
+  "Name of the buffer listing who read a message.")
+
+(defun neoment-room--readers-from (room message thread-root-id)
+  "Return the readers of MESSAGE in ROOM shown with THREAD-ROOT-ID.
+They are the other members whose receipt in the buffer's thread is
+placed on MESSAGE or on a later shown message, as (USER . RECEIPT),
+newest receipt first."
+  (let* ((messages (neoment-room--visible-messages room thread-root-id))
+         (placement (neoment-room--receipt-placement
+                     room messages (neoment-room--receipt-thread thread-root-id)))
+         (readers nil))
+    (dolist (m (memq message messages))
+      (setq readers (append (gethash m placement) readers)))
+    (sort readers (lambda (a b)
+                    (> (or (plist-get (cdr a) :ts) 0)
+                       (or (plist-get (cdr b) :ts) 0))))))
+
+(defun neoment-room-show-read-receipts ()
+  "Show who has read the message under the cursor, and when.
+List the other members whose latest receipt is on that message or a
+later one, newest first, with the time of that receipt."
+  (interactive)
+  (let ((message (neoment-room-message-at-point)))
+    (when message
+      (let* ((room (neoment-get-room neoment--room-id))
+             (readers (neoment-room--readers-from room message neoment--thread-root-id)))
+        (if (not readers)
+            (neoment-notify--message "Nobody else has read this message yet")
+          (let ((buffer (get-buffer-create neoment-room--read-receipts-buffer))
+                (room-id (neoment-room-id room)))
+            (with-current-buffer buffer
+              (special-mode)
+              (let ((inhibit-read-only t))
+                (erase-buffer)
+                (dolist (reader readers)
+                  (let ((ts (plist-get (cdr reader) :ts)))
+                    (insert (neoment-display-name (car reader) room-id)
+                            " (" (car reader) ")"
+                            (if (numberp ts)
+                                (concat "  " (format-time-string
+                                              "%Y-%m-%d %H:%M" (/ ts 1000)
+                                              neoment-room-time-zone))
+                              "")
+                            "\n")))
+                (goto-char (point-min))))
+            (pop-to-buffer buffer '((display-buffer-at-bottom)))))))))
 
 (declare-function neoment-compose-send "neoment-compose")
 

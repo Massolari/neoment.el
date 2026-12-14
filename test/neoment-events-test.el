@@ -3173,6 +3173,125 @@ PREV-NAME, when non-nil, is the previous join's display name."
     (neoment-events-handle room (neoment-events-test-receipt "$srv" "@me:s" 1000))
     (should (equal (neoment-room-read-receipt room) '(:ts 1000 :event-id "$srv")))))
 
+;; Member read receipts
+
+(defun neoment-events-test-member-receipt (event-id user ts &optional thread type)
+  "Return an m.receipt event of TYPE (default m.read) for USER on EVENT-ID."
+  (neoment-test-event
+   "m.receipt"
+   :content `((,(intern event-id)
+               . ((,(or type 'm.read)
+                   . ((,(intern user)
+                       . ,(append (and ts `((ts . ,ts)))
+                                  (and thread `((thread_id . ,thread))))))))))))
+
+(defun neoment-events-test-kept-receipt (room thread user)
+  "Return USER's kept receipt of THREAD in ROOM."
+  (let ((users (neoment-room-thread-receipts room thread)))
+    (and users (gethash user users))))
+
+(ert-deftest neoment-events-member-receipts-merge ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-member-receipt "$b" "@bob:s" 100))
+    (neoment-events-handle room (neoment-events-test-member-receipt "$c" "@carol:s" 100))
+    ;; A sync with only Bob's receipt keeps Carol's.
+    (should (neoment-events-handle
+             room (neoment-events-test-member-receipt "$b2" "@bob:s" 200)))
+    (should (equal (neoment-events-test-kept-receipt room "main" "@bob:s")
+                   '(:ts 200 :event-id "$b2")))
+    (should (equal (neoment-events-test-kept-receipt room "main" "@carol:s")
+                   '(:ts 100 :event-id "$c")))))
+
+(ert-deftest neoment-events-member-receipts-threads ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-member-receipt "$a" "@bob:s" 100))
+    (neoment-events-handle
+     room (neoment-events-test-member-receipt "$r1" "@bob:s" 200 "$root"))
+    (should (equal (plist-get (neoment-events-test-kept-receipt room "main" "@bob:s")
+                              :event-id)
+                   "$a"))
+    (should (equal (plist-get (neoment-events-test-kept-receipt room "$root" "@bob:s")
+                              :event-id)
+                   "$r1"))
+    ;; "main" is the main thread.
+    (neoment-events-handle
+     room (neoment-events-test-member-receipt "$m" "@bob:s" 300 "main"))
+    (should (equal (plist-get (neoment-events-test-kept-receipt room "main" "@bob:s")
+                              :event-id)
+                   "$m"))))
+
+(ert-deftest neoment-events-member-receipts-types ()
+  (neoment-events-test
+    ;; The current user's private thread receipt is kept.
+    (neoment-events-handle
+     room (neoment-events-test-member-receipt "$r1" "@me:s" 100 "$root" 'm.read.private))
+    (should (equal (plist-get (neoment-events-test-kept-receipt room "$root" "@me:s")
+                              :event-id)
+                   "$r1"))
+    ;; Other receipt types are ignored.
+    (neoment-events-handle
+     room (neoment-events-test-member-receipt "$x" "@bob:s" 100 nil 'm.other))
+    (should-not (neoment-events-test-kept-receipt room "main" "@bob:s"))))
+
+(ert-deftest neoment-events-member-receipts-event-ts ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-text "hi" :id "$a" :ts 40))
+    (neoment-events-handle room (neoment-events-test-member-receipt "$a" "@bob:s" 500))
+    (should (equal (neoment-events-test-kept-receipt room "main" "@bob:s")
+                   '(:ts 500 :event-id "$a" :event-ts 40)))
+    ;; Not loaded: kept with no event timestamp.
+    (neoment-events-handle room (neoment-events-test-member-receipt "$x" "@bob:s" 600))
+    (should (equal (neoment-events-test-kept-receipt room "main" "@bob:s")
+                   '(:ts 600 :event-id "$x")))))
+
+(ert-deftest neoment-events-member-receipts-forward-only ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-member-receipt "$a" "@bob:s" 1000))
+    (neoment-events-handle room (neoment-events-test-member-receipt "$b" "@bob:s" 2000))
+    (should (equal (plist-get (neoment-events-test-kept-receipt room "main" "@bob:s")
+                              :event-id)
+                   "$b"))
+    ;; Older and equal receipts are ignored and change nothing.
+    (should-not (neoment-events-handle
+                 room (neoment-events-test-member-receipt "$old" "@bob:s" 1000)))
+    (should-not (neoment-events-handle
+                 room (neoment-events-test-member-receipt "$eq" "@bob:s" 2000)))
+    (should (equal (plist-get (neoment-events-test-kept-receipt room "main" "@bob:s")
+                              :event-id)
+                   "$b"))
+    ;; A receipt without ts moves.
+    (neoment-events-handle room (neoment-events-test-member-receipt "$nots" "@bob:s" nil))
+    (should (equal (plist-get (neoment-events-test-kept-receipt room "main" "@bob:s")
+                              :event-id)
+                   "$nots"))))
+
+(ert-deftest neoment-events-member-receipts-greatest-in-event ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event
+           "m.receipt"
+           :content '(($late . ((m.read . ((@bob:s . ((ts . 300)))))))
+                      ($early . ((m.read . ((@bob:s . ((ts . 100))))))))))
+    (should (equal (plist-get (neoment-events-test-kept-receipt room "main" "@bob:s")
+                              :event-id)
+                   "$late"))))
+
+(ert-deftest neoment-events-another-member-receipt ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-text "hi" :id "$a" :ts 100))
+    (let ((unread (neoment-room-unread-p room)))
+      (neoment-events-handle room (neoment-events-test-member-receipt "$a" "@bob:s" 200))
+      (should-not (neoment-room-read-receipt room))
+      (should (eq (neoment-room-unread-p room) unread)))))
+
+(ert-deftest neoment-events-member-receipts-untracked-no-change ()
+  (neoment-events-test
+    (neoment-room-set-tracked room nil)
+    ;; Kept, but an untracked room does not report a change for it.
+    (should-not (neoment-events-handle
+                 room (neoment-events-test-member-receipt "$a" "@bob:s" 200)))
+    (should (neoment-events-test-kept-receipt room "main" "@bob:s"))))
+
 ;;;; 3.7 Async replies and display names
 
 (ert-deftest neoment-events-async-reply ()
@@ -4609,7 +4728,7 @@ The room also saw the older message `$old' while it was tracked."
                                      "is_lowpriority" "space_rooms" "members"
                                      "unread_notifications" "unread_highlights"
                                      "joined_member_count" "unread" "read_receipt"
-                                     "fully_read" "fully_read_ts" "summary"
+                                     "receipts" "fully_read" "fully_read_ts" "summary"
                                      "power_levels" "creators" "creators_known"
                                      "room_type" "events" "pending_events" "typing"
                                      "is_tracked")
@@ -4640,6 +4759,61 @@ The room also saw the older message `$old' while it was tracked."
     (neoment-test-new-client)
     (neoment-storage-load-cache-json data)
     data))
+
+(ert-deftest neoment-storage-cache-receipts-survive-restart ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-test-with-http (lambda (_) 'pending)
+      (let ((room (neoment-get-room "!r:s")))
+        (neoment-room-set-tracked room t)
+        (neoment-events-handle room (neoment-events-test-text "hi" :id "$a" :ts 10))
+        (neoment-events-handle room (neoment-events-test-member-receipt "$a" "@bob:s" 1000))
+        (neoment-events-handle
+         room (neoment-events-test-member-receipt "$x" "@carol:s" nil "$root"))
+        (let* ((data (neoment-events-test-cache-round-trip))
+               (saved (cdr (assq '!r:s (alist-get 'rooms data))))
+               (back (neoment-has-room "!r:s")))
+          ;; Thread order follows the hash table; accept either.
+          (should (or (equal (alist-get 'receipts saved)
+                         '((main . ((@bob:s . ((event_id . "$a") (ts . 1000) (event_ts . 10)))))
+                           ($root . ((@carol:s . ((event_id . "$x") (ts) (event_ts)))))))
+                  (equal (alist-get 'receipts saved)
+                         '(($root . ((@carol:s . ((event_id . "$x") (ts) (event_ts)))))
+                           (main . ((@bob:s . ((event_id . "$a") (ts . 1000) (event_ts . 10)))))))))
+          (should (equal (gethash "@bob:s" (neoment-room-thread-receipts back "main"))
+                         '(:event-id "$a" :ts 1000 :event-ts 10)))
+          (should (equal (gethash "@carol:s" (neoment-room-thread-receipts back "$root"))
+                         '(:event-id "$x" :ts nil)))
+          ;; Shown under $a once the room is opened and $a is loaded.
+          (neoment-room-set-tracked back t)
+          (neoment-events-handle back (neoment-events-test-text "hi" :id "$a" :ts 10))
+          (neoment-test-set-member-name "!r:s" "@bob:s" "Bob")
+          (should (string-search "Read by Bob" (neoment-room-render "!r:s"))))))))
+
+(ert-deftest neoment-storage-cache-receipts-older-version ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-storage-load-cache-json
+     '((sync_token . "s1")
+       (rooms . ((!r:s . ((id . "!r:s") (name . "dev")))))))
+    (should (= (hash-table-count (neoment-room-receipts (neoment-has-room "!r:s"))) 0))
+    ;; Malformed entries are skipped.
+    (neoment-test-new-client)
+    (neoment-storage-load-cache-json
+     '((sync_token . "s1")
+       (rooms . ((!r:s . ((id . "!r:s") (name . "dev")
+                          (receipts . ((main . ((@bob:s . ((ts . 5)))
+                                                (@ok:s . ((event_id . "$a") (ts . "x")))
+                                                (@bad:s . "oops")))
+                                       ($t . "nope")))))))))
+    (let ((users (neoment-room-thread-receipts (neoment-has-room "!r:s") "main")))
+      (should (equal (hash-table-keys users) '("@ok:s")))
+      (should (equal (gethash "@ok:s" users) '(:event-id "$a" :ts nil))))
+    (neoment-test-new-client)
+    (neoment-storage-load-cache-json
+     '((sync_token . "s1")
+       (rooms . ((!r:s . ((id . "!r:s") (name . "dev") (receipts . 42)))))))
+    (should (neoment-has-room "!r:s"))))
 
 (ert-deftest neoment-storage-cache-unnamed-room-follows-alias ()
   (let ((neoment--client nil))

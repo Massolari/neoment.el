@@ -117,6 +117,22 @@ When nil, or in a terminal frame, they show their shortcode or the
 image icon.  A change takes effect on the next render."
   :type 'boolean)
 
+(defcustom neoment-show-read-receipts t
+  "Whether room and thread buffers show who read each message.
+When non-nil, a message is followed by a `Read by' line naming the
+other members whose latest read receipt is on it.  Receipts are still
+tracked when nil, and `neoment-room-show-read-receipts' works either
+way.  A change takes effect on the next render."
+  :type 'boolean)
+
+(defcustom neoment-read-receipt-type 'public
+  "Which read receipt is sent when you read a room or a thread.
+`public' sends `m.read', which other members see; `private' sends
+`m.read.private', which only your own clients see.  The room list's
+read toggle always sends a private receipt."
+  :type '(choice (const :tag "Public (m.read)" public)
+                 (const :tag "Private (m.read.private)" private)))
+
 (defcustom neoment-rooms-display-last-message 'message
   "How the room list shows the last message of each room."
   :type '(choice (const :tag "Do not show" no)

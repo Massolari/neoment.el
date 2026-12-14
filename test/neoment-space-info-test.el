@@ -228,6 +228,17 @@ The avatar is not downloaded.  The buffer is killed afterwards."
     (should (equal (buffer-name) "*neoment-space: !abc:s*"))
     (should (equal (buffer-string) "Loading space..."))))
 
+(ert-deftest neoment-space-unjoined-name-superseded ()
+  (neoment-space-test-unjoined 'pending
+    (let ((old (plist-get (car neoment-test--requests) :callback)))
+      (should (string-search "/hierarchy" (plist-get (car neoment-test--requests) :url)))
+      ;; A newer load supersedes the pending one.
+      (revert-buffer)
+      (should (= (length neoment-test--requests) 2))
+      (funcall old (list :ok neoment-space-test-unjoined-hierarchy))
+      (should (equal (buffer-name) "*neoment-space: !abc:s*"))
+      (should (equal (buffer-string) "Loading space...")))))
+
 ;;;; Space avatar
 
 (defun neoment-space-test--rooms-with-avatar (url)

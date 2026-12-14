@@ -271,6 +271,62 @@ stubbed `neoment-media-image-file' passes to its callback.  In BODY,
     (should (equal neoment-space--avatar "mxc://s/av"))
     (should (equal (split-string (buffer-string) "\n") (neoment-space-test-layout rooms)))))
 
+;;;; Space avatar fetched when shown
+
+(defun neoment-space-test--render-hidden ()
+  "Render the current space buffer while another buffer is in its window.
+Return the window, which still shows the other buffer."
+  (let ((buffer (current-buffer))
+        (window (get-buffer-window (current-buffer))))
+    (set-window-buffer window (get-buffer-create "*neoment-space-test-other*"))
+    (with-current-buffer buffer
+      (neoment-space-reload))
+    window))
+
+(ert-deftest neoment-space-mode-window-shown-hook ()
+  (with-temp-buffer
+    (neoment-space-mode)
+    (should (local-variable-p 'window-buffer-change-functions))
+    (should (memq #'neoment-space--window-shown window-buffer-change-functions))))
+
+(ert-deftest neoment-space-avatar-fetched-when-shown ()
+  (neoment-space-test-with-avatar "mxc://s/av" t '(:ok "/tmp/av.png")
+    (setq downloads nil)
+    (let ((window (neoment-space-test--render-hidden)))
+      ;; Nothing is downloaded while the buffer is hidden.
+      (should-not downloads)
+      (should (= (neoment-space-test--avatar-count) 0))
+      (should (equal (split-string (buffer-string) "\n") (neoment-space-test-layout rooms)))
+      ;; Shown again: the avatar is fetched and shown once.
+      (set-window-buffer window (current-buffer))
+      (neoment-space--window-shown window)
+      (should (equal downloads '("mxc://s/av")))
+      (should (= (neoment-space-test--avatar-count) 1))
+      (goto-char (point-min))
+      (forward-line 1)
+      (should (get-text-property (point) 'neoment-space-avatar))
+      (should (equal (neoment-space-test--lines) (neoment-space-test-layout rooms))))))
+
+(ert-deftest neoment-space-avatar-shown-again-with-avatar ()
+  (neoment-space-test-with-avatar "mxc://s/av" t '(:ok "/tmp/av.png")
+    (should (= (neoment-space-test--avatar-count) 1))
+    (let ((window (get-buffer-window (current-buffer))))
+      (set-window-buffer window (get-buffer-create "*neoment-space-test-other*"))
+      (set-window-buffer window (current-buffer))
+      (neoment-space--window-shown window)
+      (should (= (neoment-space-test--avatar-count) 1))
+      (should (equal (neoment-space-test--lines) (neoment-space-test-layout rooms))))))
+
+(ert-deftest neoment-space-avatar-shown-again-terminal ()
+  (neoment-space-test-with-avatar "mxc://s/av" nil '(:ok "/tmp/av.png")
+    (setq downloads nil)
+    (let ((window (neoment-space-test--render-hidden)))
+      (set-window-buffer window (current-buffer))
+      (neoment-space--window-shown window)
+      (should-not downloads)
+      (should (= (neoment-space-test--avatar-count) 0))
+      (should (equal (split-string (buffer-string) "\n") (neoment-space-test-layout rooms))))))
+
 (ert-deftest neoment-space-reload-avatar-error ()
   (neoment-space-test-with-avatar "mxc://s/av" t '(:error (:status 404 :error "Not found"))
     (should (equal downloads '("mxc://s/av")))

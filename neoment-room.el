@@ -44,7 +44,14 @@
 (require 'neoment-rooms)
 (require 'neoment-player)
 
-(declare-function neoment-room-open-attachment "neoment-media")
+;; The attachment commands live in neoment-media, which requires this
+;; file.  Autoload them so their keys and `neoment-room-menu' work even
+;; when neoment-media is not loaded yet.
+(autoload 'neoment-room-open-attachment "neoment-media" nil t)
+(autoload 'neoment-room-save-attachment "neoment-media" nil t)
+(autoload 'neoment-room-upload "neoment-media" nil t)
+(autoload 'neoment-room-upload-clipboard-image "neoment-media" nil t)
+(autoload 'neoment-room-toggle-image-zoom "neoment-media" nil t)
 
 (defconst neoment-room-name-width 19
   "Width of the sender name in the left margin.")
@@ -970,7 +977,7 @@ DELETE is passed on to `buffer-substring--filter'."
     ("u" "Upload file" neoment-room-upload)
     ("U" "Upload clipboard image" neoment-room-upload-clipboard-image)
     ("z" "Toggle image zoom" neoment-room-toggle-image-zoom)
-    ("O" "Audio player" neoment-player-menu)]]
+    ("O" "Audio player menu" neoment-player-menu)]]
   [["Room"
     ("i" "Info" neoment-room-show-info)
     ("N" "Notification settings" neoment-room-notification-settings)
@@ -1509,11 +1516,6 @@ unless SILENT."
   (neoment-room--move-message -1))
 
 (declare-function neoment-compose-open "neoment-compose")
-(declare-function neoment-room-open-attachment "neoment-media")
-(declare-function neoment-room-save-attachment "neoment-media")
-(declare-function neoment-room-upload "neoment-media")
-(declare-function neoment-room-upload-clipboard-image "neoment-media")
-(declare-function neoment-room-toggle-image-zoom "neoment-media")
 
 (defun neoment-room--ensure-can-post (room-id)
   "Return non-nil when the user may send messages in ROOM-ID.

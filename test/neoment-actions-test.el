@@ -1253,9 +1253,17 @@ shows !other:s.  Both are killed afterwards if still live."
                    ("M" . neoment-room-menu)))
     (should (eq (keymap-lookup neoment-room-mode-map key) command))))
 
-;; Suffixes are looked up with `transient-get-suffix' by key and by
-;; command, not by reading the layout, whose format depends on the
-;; transient version (see `neoment-player-menu-suffixes').
+;; Read a suffix's command from `transient-get-suffix' by key.  The
+;; suffix's shape depends on the transient version: newer ones give
+;; (CLASS :key ... :command C), 0.4.x (Emacs 29.1) gives
+;; (LEVEL CLASS (:key ... :command C)); `flatten-tree' reads both.  A
+;; lookup by command would be ambiguous, since `O' and `M' both run
+;; `neoment-player-menu'.
+(defun neoment-actions-test-menu-command (key)
+  "Return the command of the `neoment-room-menu' suffix on KEY."
+  (cadr (memq :command
+              (flatten-tree (transient-get-suffix 'neoment-room-menu key)))))
+
 (ert-deftest neoment-room-menu-covers-room-keys ()
   (let ((map (copy-keymap neoment-room-mode-map))
         (bindings nil))
@@ -1268,26 +1276,10 @@ shows !other:s.  Both are killed afterwards if still live."
     (pcase-dolist (`(,key . ,command) bindings)
       (unless (or (equal key "M") (not (symbolp command)))
         (ert-info ((format "%s runs %s" key command))
-          (let ((by-key (transient-get-suffix 'neoment-room-menu key))
-                (by-command (transient-get-suffix 'neoment-room-menu command)))
-            (should by-key)
-            (should (eq by-key by-command))))))))
+          (should (eq (neoment-actions-test-menu-command key) command)))))))
 
 (ert-deftest neoment-room-menu-player-key ()
-  ;; While `O' also runs `neoment-player-menu', a lookup by command
-  ;; finds the `O' suffix first.  Drop it from a copy of the layout so
-  ;; the lookup by command can only find `M'.
-  (let ((layout (get 'neoment-room-menu 'transient--layout)))
-    (unwind-protect
-        (progn
-          (put 'neoment-room-menu 'transient--layout (copy-tree layout t))
-          (when (eq (transient-get-suffix 'neoment-room-menu "O")
-                    (transient-get-suffix 'neoment-room-menu 'neoment-player-menu))
-            (transient-remove-suffix 'neoment-room-menu "O"))
-          (should (eq (transient-get-suffix 'neoment-room-menu "M")
-                      (transient-get-suffix 'neoment-room-menu
-                                            'neoment-player-menu))))
-      (put 'neoment-room-menu 'transient--layout layout))))
+  (should (eq (neoment-actions-test-menu-command "M") 'neoment-player-menu)))
 
 ;;;; Send permission
 

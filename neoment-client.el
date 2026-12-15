@@ -85,6 +85,11 @@ insertion order, oldest first."
   ;; Latest receipt of every user per thread: thread key ("main" or the
   ;; root id) -> hash of user id -> plist (:event-id :ts :event-ts).
   (receipts (make-hash-table :test 'equal))
+  ;; Read marker holds set with `neoment-room-set-read-marker': thread
+  ;; key ("main" or the root id) -> timestamp of the newest activity
+  ;; when it was set, see `neoment-room--read-held-p'.  In memory only,
+  ;; never written by `neoment-storage'.
+  (read-holds (make-hash-table :test 'equal))
   avatar-url is-tracked
   summary                               ; plist (:heroes :joined :invited)
   (sender-faces (make-hash-table :test 'equal))
@@ -751,6 +756,11 @@ When ROOM has no fully read marker, use the receipt's event."
   (unless (neoment-room-fully-read room)
     (neoment-room-set-fully-read room (plist-get receipt :event-id)
                                  (plist-get receipt :event-ts))))
+
+(defun neoment-room-clear-read-hold (room)
+  "Remove ROOM's read marker hold on the room timeline, if any.
+Holds are set by `neoment-room-set-read-marker'."
+  (remhash "main" (neoment-room-read-holds room)))
 
 (defun neoment-room-thread-receipts (room thread)
   "Return the receipts of THREAD in ROOM, or nil when it has none.

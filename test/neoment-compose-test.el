@@ -221,6 +221,15 @@ ATTACHMENT, when non-nil, is the message's and the edit's attachment."
           (should (null neoment-test--requests)))
         (kill-buffer buffer)))))
 
+(ert-deftest neoment-compose-send-clears-read-hold ()
+  (neoment-compose-test
+    (puthash "main" 1000 (neoment-room-read-holds room))
+    (neoment-test-with-http (lambda (_) '(:error (:status 500 :error "nope")))
+      (neoment-compose-send "!r:s" "x"))
+    (should (equal (gethash "main" (neoment-room-read-holds room)) 1000))
+    (neoment-compose-send "!r:s" "x")
+    (should-not (gethash "main" (neoment-room-read-holds room)))))
+
 (ert-deftest neoment-compose-send-closes-and-marks-read ()
   (neoment-compose-test
     (save-window-excursion

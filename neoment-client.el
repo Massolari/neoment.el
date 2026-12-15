@@ -82,6 +82,9 @@ insertion order, oldest first."
   (unread-notifications 0) (unread-highlights 0)
   joined-member-count unread
   read-receipt                          ; plist (:event-id :ts :event-ts :is-local)
+  ;; Latest receipt of every user per thread: thread key ("main" or the
+  ;; root id) -> hash of user id -> plist (:event-id :ts :event-ts).
+  (receipts (make-hash-table :test 'equal))
   avatar-url is-tracked
   summary                               ; plist (:heroes :joined :invited)
   (sender-faces (make-hash-table :test 'equal))
@@ -667,7 +670,10 @@ recent event ids remembered while ROOM is untracked."
     (or (alist-get 'origin_server_ts (gethash id (neoment-room-events room)))
         (neoment-room--pending-event-timestamp room id)
         (when-let* ((message (neoment-room-find-message room id)))
-          (neoment-message-timestamp message))
+          ;; Found by its edit id: the edit's own timestamp.
+          (if (equal (neoment-message-effective-id message) id)
+              (neoment-message-timestamp message)
+            (plist-get (neoment-message-edit-data message) :timestamp)))
         (neoment-room-remembered-event-timestamp room id))))
 
 (defun neoment-room--kept-timestamp-for (room id)
@@ -745,6 +751,12 @@ When ROOM has no fully read marker, use the receipt's event."
   (unless (neoment-room-fully-read room)
     (neoment-room-set-fully-read room (plist-get receipt :event-id)
                                  (plist-get receipt :event-ts))))
+
+(defun neoment-room-thread-receipts (room thread)
+  "Return the receipts of THREAD in ROOM, or nil when it has none.
+THREAD is \"main\" or a thread root id.  The result is a hash table of
+user id -> plist (:event-id :ts :event-ts)."
+  (gethash thread (neoment-room-receipts room)))
 
 (defun neoment-room-other-members (room)
   "Return an alist (ID . NAME) of the members of ROOM except the user."

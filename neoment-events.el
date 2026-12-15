@@ -1254,13 +1254,39 @@ no longer loaded."
     (append (list :ts ts :event-id event-id)
             (and event-ts (list :event-ts event-ts)))))
 
+(defun neoment-events--merge-member-receipt (room user thread event-id ts)
+  "Merge USER's receipt on EVENT-ID at TS in THREAD into ROOM's receipts.
+THREAD is \"main\" or a root id.  The kept receipt is replaced only when
+TS is greater than its ts, or when either ts is missing.  A receipt
+stored locally when it was sent is always replaced.  Return non-nil when
+the kept receipt changed."
+  (let* ((all (neoment-room-receipts room))
+         (users (or (gethash thread all)
+                    (puthash thread (make-hash-table :test 'equal) all)))
+         (stored (gethash user users))
+         (stored-ts (plist-get stored :ts)))
+    (when (or (null stored)
+              (not (numberp ts))
+              (not (numberp stored-ts))
+              (plist-get stored :is-local)
+              (> ts stored-ts))
+      (let ((receipt (neoment-events--receipt room stored ts event-id)))
+        (unless (equal receipt stored)
+          (puthash user receipt users)
+          t)))))
+
 (defun neoment-events--handle-receipt (room event)
-  "Handle the `m.receipt' EVENT of ROOM."
+  "Handle the `m.receipt' EVENT of ROOM.
+The current user's main receipt sets the room's read receipt.  Every
+user's `m.read' and `m.read.private' receipt is also kept per thread in
+the room's receipts.  Return non-nil when the read receipt changed, or
+when a kept receipt changed in a tracked room."
   (let* ((user (neoment-user-id))
          (stored (neoment-room-read-receipt room))
          (last (or stored (list :ts 0 :event-id nil)))
          (newest (if (plist-get last :is-local) -1 (or (plist-get last :ts) 0)))
-         (changed nil))
+         (changed nil)
+         (members-changed nil))
     (dolist (by-event (alist-get 'content event))
       (let ((event-id (symbol-name (car by-event))))
         (dolist (by-type (cdr by-event))
@@ -1268,6 +1294,12 @@ no longer loaded."
             (let* ((data (cdr by-user))
                    (thread (alist-get 'thread_id data))
                    (ts (alist-get 'ts data)))
+              (when (and (memq (car by-type) '(m.read m.read.private))
+                         (or (null thread) (stringp thread))
+                         (neoment-events--merge-member-receipt
+                          room (symbol-name (car by-user)) (or thread "main")
+                          event-id ts))
+                (setq members-changed t))
               (when (and (equal (symbol-name (car by-user)) user)
                          (or (null thread) (equal thread "main")))
                 (cond
@@ -1282,7 +1314,8 @@ no longer loaded."
                         changed t)))))))))
     (when changed
       (neoment-room-set-read-receipt room last))
-    changed))
+    (or changed
+        (and members-changed (neoment-room-is-tracked room) t))))
 
 (defun neoment-events--aliases (content)
   "Return the non-empty aliases of the `m.room.canonical_alias' CONTENT.

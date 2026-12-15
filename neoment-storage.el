@@ -294,6 +294,7 @@ Each alist maps a name (string) to non-nil when folded."
                                          (neoment-storage--bool
                                           (plist-get r :is-local)))))
                          :null))
+      (receipts . ,(neoment-storage--receipts-to-json room))
       (fully_read . ,(or (neoment-room-fully-read room) :null))
       (fully_read_ts . ,(or (neoment-room-fully-read-timestamp room) :null))
       (summary . ,(let ((summary (neoment-room-summary room)))
@@ -307,6 +308,52 @@ Each alist maps a name (string) to non-nil when folded."
       (creators . ,(vconcat (neoment-room-creators room)))
       (creators_known . ,(neoment-storage--bool (neoment-room-creators-known room)))
       (room_type . ,(or (neoment-room-room-type room) :null)))))
+
+(defun neoment-storage--receipts-to-json (room)
+  "Return the member receipts of ROOM as JSON.
+The result maps each thread to a map from user id to the receipt's
+event_id, ts and event_ts, the numbers being null when unknown.  The
+receipts stored locally when sent, not yet echoed by the server, are
+left out."
+  (let ((threads nil))
+    (maphash
+     (lambda (thread users)
+       (let ((entries nil))
+         (maphash (lambda (user r)
+                    ;; The own receipt stored when it was sent is left out:
+                    ;; the server's echo of it is the one to keep.
+                    (unless (plist-get r :is-local)
+                      (push `(,user (event_id . ,(plist-get r :event-id))
+                                    (ts . ,(or (plist-get r :ts) :null))
+                                    (event_ts . ,(or (plist-get r :event-ts) :null)))
+                            entries)))
+                  users)
+         (when entries
+           (push (cons thread (nreverse entries)) threads))))
+     (neoment-room-receipts room))
+    (nreverse threads)))
+
+(defun neoment-storage--receipts-from-json (room data)
+  "Load into ROOM the member receipts of the parsed JSON DATA.
+Entries that are not well formed are skipped."
+  (when (listp data)
+    (dolist (thread data)
+      (when (and (consp thread) (symbolp (car thread)) (listp (cdr thread)))
+        (dolist (entry (cdr thread))
+          (when (and (consp entry) (symbolp (car entry)) (listp (cdr entry)))
+            (let ((event-id (alist-get 'event_id (cdr entry)))
+                  (ts (alist-get 'ts (cdr entry)))
+                  (event-ts (alist-get 'event_ts (cdr entry))))
+              (when (stringp event-id)
+                (let* ((all (neoment-room-receipts room))
+                       (key (symbol-name (car thread)))
+                       (users (or (gethash key all)
+                                  (puthash key (make-hash-table :test 'equal) all))))
+                  (puthash (symbol-name (car entry))
+                           (append (list :event-id event-id
+                                         :ts (and (numberp ts) ts))
+                                   (and (numberp event-ts) (list :event-ts event-ts)))
+                           users))))))))))
 
 (defun neoment-storage--power-levels-to-json (levels)
   "Return the power LEVELS of a room as JSON, or `:null' when unknown.
@@ -401,6 +448,8 @@ aliases is then treated as no explicit name."
         (setf (neoment-room-read-receipt room)
               (plist-put receipt :is-local
                          (neoment-storage--parse-bool (plist-get receipt :is-local))))))
+    ;; A cache from an older version has no receipts key.
+    (neoment-storage--receipts-from-json room (alist-get 'receipts data))
     (dolist (pair (alist-get 'members data))
       (puthash (symbol-name (car pair)) t (neoment-room-members room)))
     ;; Key by the loaded message's effective id, not the stored key, so

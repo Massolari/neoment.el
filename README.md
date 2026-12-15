@@ -73,7 +73,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `a` | `neoment-rooms-toggle-favorite` |
 | `l` | `neoment-rooms-toggle-low-priority` |
 | `d` | `neoment-rooms-toggle-direct` (local only) |
-| `r` | `neoment-rooms-toggle-read` |
+| `r` | `neoment-rooms-toggle-read` (marking read sends a private receipt, whatever `neoment-read-receipt-type` says) |
 | `s` | `neoment-rooms-change-status` |
 | `u` | `neoment-rooms-refresh-room-state` |
 | `i` | `neoment-rooms-show-room-info` |
@@ -96,8 +96,9 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `d` | `neoment-room-redact` |
 | `w` | `neoment-room-forward` |
 | `R` | `neoment-room-goto-replied` |
-| `m` | `neoment-room-set-read-marker` |
+| `m` | `neoment-room-set-read-marker` (in a thread buffer, a threaded receipt for the reply at point; see below) |
 | `V` | `neoment-room-show-event` |
+| `W` | `neoment-room-show-read-receipts` (who has read the message at point, and when; the time shown is that of each member's latest receipt, which may be on a later message) |
 | `P` | `neoment-room-load-previous` |
 | `L` | `neoment-room-leave` |
 | `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content) / `neoment-room-save-attachment` |
@@ -132,6 +133,32 @@ image cannot be downloaded or displayed. `neoment-reaction-images` set to `nil` 
 labels. Its popup is titled with the shortcode (or `Custom emoji`) and plays animated images,
 and `o` opens the image from a file named after the shortcode. `RET` on a bubble joins someone else's custom
 reaction, sending the same shortcode.
+
+Read receipts: while `neoment-show-read-receipts` is non-nil (the default), a message is
+followed by a right-aligned line such as `Read by Bob, Carol +2`, naming, newest first, the
+other members whose latest read receipt is on it (at most three names, then `+N`). A receipt
+on an event the buffer does not show (a reaction, an edit, a state event, or a thread reply in
+the room buffer) is shown under the nearest earlier message; one on an event not loaded yet
+shows once older history holding it is loaded. A receipt on an edit is placed by the time of
+the edit, not on the edited message. You are never named. The room buffer shows
+main-timeline receipts only, and a thread buffer only the threaded receipts sent for that
+thread: a receipt without a thread (as sent by clients that do not support threads) is shown in
+the room buffer only, even when it is on a thread reply. The
+line is decoration: it is left out of copied text and belongs to its message, so the message
+keys work on it. `W` lists everyone who has read the message at point (their receipt is on it
+or on a later message) in `*neoment-read-receipts*` (`q` closes it); it works with the lines
+turned off too. Receipts are kept in the room cache, so they survive a restart.
+
+Reading a room sends the receipt chosen by `neoment-read-receipt-type`: `public` (`m.read`,
+the default, seen by other members) or `private` (`m.read.private`, seen only by your own
+clients), together with the fully read marker. `m` sends the same type. A selected thread
+buffer sends a threaded receipt (with the thread root as `thread_id`) for the newest reply, so
+other clients see that you read the thread; it never changes the room's read state or unread
+mark. In a thread buffer, `m` likewise sends a threaded receipt for the reply at point and
+leaves the room's read marker alone; on the thread root, which belongs to the room timeline,
+it sends nothing and says so. A receipt moved back with `m` stays where it is until a reply
+newer than it arrives. The room list's `r` always marks a room read with a private
+receipt.
 
 ### Audio player (`*neoment-player*`)
 
@@ -265,6 +292,8 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-player-forward-keys` | `t` | Forward keys typed in the player buffer to `mpv` |
 | `neoment-reaction-images` | `t` | Show custom emoji reaction images in GUI frames (`nil` shows their shortcodes) |
 | `neoment-room-hide-markup` | `t` | Hide markdown markers and link URLs in room buffers (`nil` shows them dimmed) |
+| `neoment-show-read-receipts` | `t` | Show a `Read by` line under the messages other members have read up to |
+| `neoment-read-receipt-type` | `public` | Receipt sent when you read a room or thread: `public` (`m.read`) or `private` (`m.read.private`) |
 | `neoment-rooms-display-last-message` | `message` | `no`, `message`, `sender_message`, `sender_message_inline` |
 | `neoment-rooms-room-title-format` | `room_space` | `space_room`, `room` or `room_space` |
 | `neoment-icons` | Nerd Font glyphs | Alist of icons, see below |

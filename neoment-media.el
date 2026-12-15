@@ -149,13 +149,14 @@ reused and concurrent downloads of the same file are merged."
   "Counter bumped by each render, so late images are dropped.")
 
 (defconst neoment-media-image-default-height 0.2
-  "Default max height of an inline image, as a fraction of the window.")
+  "Default max height of an inline image, as a fraction of the usable height.
+See `neoment-media--usable-height'.")
 
 (defconst neoment-media--min-height 0.05
-  "Smallest max height of an inline image, as a fraction of the window.")
+  "Smallest max height of an inline image, as a fraction of the usable height.")
 
 (defconst neoment-media--max-height 1.0
-  "Largest max height of an inline image, as a fraction of the window.")
+  "Largest max height of an inline image, as a fraction of the usable height.")
 
 (defconst neoment-media--resize-step 1.25
   "Factor applied by each image resize.")
@@ -172,12 +173,12 @@ Other keys fall through to `neoment-room-mode-map'."
   "o" #'neoment-room-image-open)
 
 (defun neoment-media--image-fraction (key)
-  "Return the max height of KEY's inline image, as a fraction of the window."
+  "Return the max height of KEY's inline image, as a fraction of the usable height."
   (or (alist-get key neoment-room--image-heights nil nil #'equal)
       neoment-media-image-default-height))
 
 (defun neoment-media--set-image-fraction (key fraction)
-  "Set the max height of KEY's inline image to FRACTION of the window.
+  "Set the max height of KEY's inline image to FRACTION of the usable height.
 FRACTION is clamped to the allowed range; nil (or the default) removes
 the entry.  Return the fraction now in effect."
   (let ((value (and fraction
@@ -200,23 +201,56 @@ the entry.  Return the fraction now in effect."
 IMAGE-WIDTH and IMAGE-HEIGHT are the real size, when known; each caps
 the limit only when it is a number of at least 1, and any other value
 is ignored so the window limit applies.  FRACTION is the max height as a
-fraction of the window height."
+fraction of the usable height of WINDOW (see `neoment-media--usable-height'),
+so at 1.0 the image fits in the window with its header line."
   (let* ((char (frame-char-width (window-frame window)))
          (max-w (* char (max 1 (- (window-width window) 4))))
-         (max-h (* fraction (window-pixel-height window))))
+         (max-h (* fraction (neoment-media--usable-height window))))
     (cl-flet ((usable (x) (and (numberp x) (>= x 1))))
       (cons (truncate (if (usable image-width) (min image-width max-w) max-w))
             (truncate (if (usable image-height) (min image-height max-h) max-h))))))
 
-(defconst neoment-media--avatar-reserved-lines 3
-  "Lines of window height a zoomed avatar leaves free.
-They keep the title above the avatar and the line after it visible.")
+(defconst neoment-media--reserved-lines 3
+  "Lines of window height a full-size image or zoomed avatar leaves free.
+They keep the line above it (a message header or title), the line after
+it and a spare line visible.  Used by `neoment-media-avatar-size' and
+`neoment-media--usable-height'.")
+
+(defun neoment-media--line-height (window)
+  "Return the default line height of WINDOW in pixels.
+It includes any `line-spacing' of the buffer of WINDOW or its frame."
+  (window-default-line-height window))
+
+(defun neoment-media--scroll-margin (window)
+  "Return the effective `scroll-margin' of WINDOW in lines.
+Like redisplay: `scroll-margin' limited by the body lines of WINDOW
+times `maximum-scroll-margin' (0.25 when it is not a float, clamped to
+0.0-0.5) and by half the body lines less one; 0 when `scroll-margin' is
+not a positive integer."
+  (let ((lines (/ (window-body-height window t) (neoment-media--line-height window)))
+        (ratio (if (floatp maximum-scroll-margin)
+                   (min 0.5 (max 0.0 maximum-scroll-margin))
+                 0.25)))
+    (if (and (integerp scroll-margin) (> scroll-margin 0))
+        (max 0 (min scroll-margin (/ (1- lines) 2) (truncate (* lines ratio))))
+      0)))
+
+(defun neoment-media--usable-height (window)
+  "Return the usable height of WINDOW for inline images, in pixels.
+It is the body height minus `neoment-media--reserved-lines' lines and
+twice the effective scroll margin, but at least one line.  A line is
+`neoment-media--line-height'."
+  (let ((line (neoment-media--line-height window)))
+    (max line (- (window-body-height window t)
+                 (* (+ neoment-media--reserved-lines
+                       (* 2 (neoment-media--scroll-margin window)))
+                    line)))))
 
 (defun neoment-media-avatar-size (window zoomed)
   "Return (MAX-WIDTH . MAX-HEIGHT) in pixels for an avatar in WINDOW.
 When WINDOW is non-nil and ZOOMED is non-nil, the size is the window
 body width and the body height minus
-`neoment-media--avatar-reserved-lines' lines, but at least one line.
+`neoment-media--reserved-lines' lines, but at least one line.
 Otherwise it is 16x8 characters of the frame of WINDOW, or of the
 selected frame when WINDOW is nil."
   (let ((frame (if window (window-frame window) (selected-frame))))
@@ -224,7 +258,7 @@ selected frame when WINDOW is nil."
         (let ((line (frame-char-height frame)))
           (cons (window-body-width window t)
                 (max line (- (window-body-height window t)
-                             (* neoment-media--avatar-reserved-lines line)))))
+                             (* neoment-media--reserved-lines line)))))
       (cons (* 16 (frame-char-width frame)) (* 8 (frame-char-height frame))))))
 
 (defun neoment-media--image-window (buffer)
@@ -439,6 +473,54 @@ is non-nil."
           (with-silent-modifications
             (put-text-property pos (1+ pos) 'display image)))))))
 
+(defun neoment-media--start-above (window header image-end)
+  "Return (START . VSCROLL) placing HEADER below the scroll margin of WINDOW.
+HEADER is the start of an image's header line and IMAGE-END the end of
+its image line.  Moving back from HEADER one screen line at a time,
+START is the first one at least the effective scroll margin (in pixels)
+above HEADER, so wrapped lines and images above count by their height,
+and VSCROLL is 0.  When a screen line is taller than the room left by
+the header, the image and the bottom margin (another image), START is
+that line and VSCROLL the pixels of it to hide, so HEADER is exactly
+the margin below the top of WINDOW."
+  (let* ((margin (* (neoment-media--scroll-margin window)
+                    (neoment-media--line-height window)))
+         (room (- (window-body-height window t) margin
+                  (cdr (window-text-pixel-size window header image-end))))
+         (start header)
+         (vscroll 0)
+         (above 0))
+    (save-excursion
+      (while (and (< above margin) (> start (point-min)))
+        (goto-char start)
+        (vertical-motion -1 window)
+        (if (>= (point) start)
+            (setq above margin)
+          (let ((height (cdr (window-text-pixel-size window (point) (1- header)))))
+            (when (> height room)
+              (setq vscroll (max 0 (- height margin))))
+            (setq start (point) above height)))))
+    (cons start vscroll)))
+
+(defun neoment-media--show-image (key)
+  "Scroll the selected window so KEY's inline image is fully visible.
+Only when the window shows the current buffer and the image is clipped:
+its message header line then becomes the first line below the effective
+scroll margin (see `neoment-media--start-above').  Point does not move."
+  (let ((window (selected-window))
+        (pos (neoment-room--image-position key)))
+    (when (and pos (eq (window-buffer window) (current-buffer)))
+      (let ((visible (pos-visible-in-window-p pos window t)))
+        (unless (and visible
+                     (or (null (cddr visible))
+                         (and (eql (nth 2 visible) 0) (eql (nth 3 visible) 0))))
+          (let ((start (save-excursion
+                         (goto-char pos)
+                         (neoment-media--start-above window (line-beginning-position 0)
+                                                     (line-end-position)))))
+            (set-window-start window (car start))
+            (set-window-vscroll window (cdr start) t t)))))))
+
 (defun neoment-media--image-key-at-point (&optional header)
   "Return the message key of the inline image on the current line, or nil.
 With HEADER, a message header line also gives its image."
@@ -460,7 +542,8 @@ image returns to the default size."
       (neoment-media--set-image-fraction
        key (and (= (neoment-media--image-fraction key) neoment-media-image-default-height)
                 neoment-media--max-height))
-      (neoment-media--refresh-image key))))
+      (neoment-media--refresh-image key)
+      (neoment-media--show-image key))))
 
 (defun neoment-media--resize (factor limit-message)
   "Multiply the max height of the image on this line by FACTOR.
@@ -472,7 +555,8 @@ Show LIMIT-MESSAGE when the size cannot change."
              (new (neoment-media--set-image-fraction key (* old factor))))
         (if (= old new)
             (neoment-notify--message limit-message)
-          (neoment-media--refresh-image key))))))
+          (neoment-media--refresh-image key)
+          (neoment-media--show-image key))))))
 
 (defun neoment-room-image-enlarge ()
   "Enlarge the inline image under the cursor one step."

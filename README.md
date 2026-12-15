@@ -187,9 +187,15 @@ through to the room keys):
 
 | Key | Command |
 | --- | --- |
-| `z` | `neoment-room-toggle-image-zoom` (20% ↔ 100% of the window height; a resized image goes back to 20%) |
-| `+` / `-` | `neoment-room-image-enlarge` / `neoment-room-image-shrink` (×1.25 / ÷1.25, between 5% and 100% of the window height) |
+| `z` | `neoment-room-toggle-image-zoom` (20% ↔ 100% of the usable window height; a resized image goes back to 20%) |
+| `+` / `-` | `neoment-room-image-enlarge` / `neoment-room-image-shrink` (×1.25 / ÷1.25, between 5% and 100% of the usable window height) |
 | `o` | `neoment-room-image-open` (full image in `*neoment-image: <file>*` in `image-mode`; video and location thumbnails open as attachments) |
+
+The usable height is the window body minus three lines and the `scroll-margin` at the top and
+bottom, so a zoomed image fits in the window with its message header line. When `z`, `+` or
+`-` leaves the image partly off screen, the window scrolls so the header line is at the top (just
+below the `scroll-margin`) and the whole image shows; the cursor does not move. Lines use the
+window's line height, including `line-spacing`.
 
 ### Compose buffer (`neoment-compose-mode-map`)
 

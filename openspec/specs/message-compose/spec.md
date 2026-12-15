@@ -96,11 +96,15 @@ Mention completion SHALL start only when the `@` is at the start of a line or fo
 - **THEN** `@jane:s` is completed
 
 ### Requirement: Send and cancel keys
-`C-c C-c` SHALL send and `C-c C-k` SHALL cancel. Sending joins lines with `\n`, does nothing if the text is empty and there is no attachment, and otherwise sends and closes. Errors show `Error sending message: <e>`.
+`C-c C-c` SHALL send and `C-c C-k` SHALL cancel. Sending joins lines with `\n`, does nothing if the text is empty and there is no attachment, and otherwise sends and closes. Errors show `Error sending message: <e>`. When the user cannot send `m.room.message` in the compose buffer's room, `C-c C-c` SHALL show `You do not have permission to post to this room`, send nothing, and keep the buffer open with its text.
 
 #### Scenario: Empty send
 - **WHEN** the buffer is empty and there is no attachment
 - **THEN** nothing is sent and the buffer stays open
+
+#### Scenario: Permission lost while composing
+- **WHEN** the user wrote `hello` in a compose buffer, the room's power levels then changed so they cannot send `m.room.message`, and they press `C-c C-c`
+- **THEN** `You do not have permission to post to this room` is shown, nothing is sent, and the compose buffer stays open containing `hello`
 
 ### Requirement: Text message request
 A message SHALL be sent as `PUT /rooms/<r>/send/m.room.message/<txn>` with a unique per-client txn prefix. The content SHALL be `{msgtype:"m.text", body:<raw markdown>, format:"org.matrix.custom.html", formatted_body:<html>, "m.mentions":{user_ids}}`.
@@ -470,3 +474,33 @@ An edit without an attachment SHALL use the edited message's msgtype when it is 
 #### Scenario: Attachment msgtype wins
 - **WHEN** an edit carries an `image/png` attachment and the edited message's recorded msgtype is `m.notice`
 - **THEN** `m.new_content` has `msgtype` `m.image` and the outer content has `msgtype` `m.text`, as in "Edit with an attachment"
+
+### Requirement: Emoji completion
+After `:` and a name prefix, `completion-at-point` SHALL offer entries of the emoji table whose name contains the typed text, case-insensitively. Each candidate SHALL be shown as `:<name>:` annotated with the emoji. Choosing one SHALL replace the typed `:` and text with the emoji key itself, not the shortcode.
+
+#### Scenario: Complete by a word inside the name
+- **WHEN** the user types `lol :joy` and asks for completion
+- **THEN** `:face_with_tears_of_joy:` and `:cat_with_tears_of_joy:` are offered, annotated with 😂 and 😹
+
+#### Scenario: Insert the emoji
+- **WHEN** the user types `nice :thumbs` and chooses `:thumbs_up:`
+- **THEN** the buffer text is `nice 👍`
+
+#### Scenario: Insert the standard heart
+- **WHEN** the user types `:red_he` and chooses `:red_heart:`
+- **THEN** the inserted text is ❤️ (U+2764 U+FE0F)
+
+### Requirement: Emoji completion trigger
+Emoji completion SHALL start only when the `:` is at the start of a line or follows whitespace, and is followed by at least two characters from `a-z`, `A-Z`, `0-9`, `_`, `+` and `-`. Otherwise it SHALL offer nothing, so other completions such as mentions still apply.
+
+#### Scenario: Times and URLs
+- **WHEN** point is after `10:30` or after `https://ex`
+- **THEN** no emoji are offered
+
+#### Scenario: Emoticon
+- **WHEN** point is after `:D` or `:)`
+- **THEN** no emoji are offered
+
+#### Scenario: Start of a line
+- **WHEN** the buffer starts with `:smi` and point is after it
+- **THEN** emoji whose name contains `smi` are offered

@@ -723,7 +723,8 @@ CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
 (defun neoment-api-knock (id-or-alias reason via callback)
   "Knock on the room ID-OR-ALIAS through the servers VIA.
 REASON is sent when it is a non-empty string.  On success the room
-is recorded as knocked, named ID-OR-ALIAS until sync names it.
+is recorded as knocked, named ID-OR-ALIAS until sync names it; a
+room already recorded (for example by sync) keeps its name.
 CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
   (neoment-api-request
    'post (concat "/_matrix/client/v3/knock/" (neoment-api-encode id-or-alias))
@@ -735,7 +736,8 @@ CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
                (if (plist-get result :error)
                    (funcall callback result)
                  (let ((room-id (alist-get 'room_id (plist-get result :ok))))
-                   (when (stringp room-id)
+                   (when (and (stringp room-id)
+                              (not (neoment-room-knocked-p room-id)))
                      (neoment-client-set-knocked room-id id-or-alias))
                    (funcall callback (list :ok room-id)))))))
 

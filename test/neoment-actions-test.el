@@ -1347,7 +1347,8 @@ in the request URL gives the result."
       (should (equal result '(:ok "!club:s")))
       (should (neoment-room-knocked-p "!club:s"))
       (should (equal (neoment-knocked-room-name "!club:s") "#club:s")))
-    ;; Without a reason: no JSON, so the POST body is the empty object.
+    ;; Without a reason: no `:json' is passed (`neoment-http-request'
+    ;; then sends `{}', see `neoment-actions-knock-empty-body').
     (dolist (reason '("" nil))
       (neoment-api-knock "!r2:s" reason '("other.org") #'ignore)
       (let ((req (car (last neoment-test--requests))))
@@ -1362,6 +1363,30 @@ in the request URL gives the result."
       (neoment-api-knock "#bad:s" nil nil (lambda (r) (setq result r)))
       (should (plist-get result :error)))
     (should (equal (neoment-knocked-room-ids) '("!club:s")))))
+
+(ert-deftest neoment-actions-knock-empty-body ()
+  ;; The bytes sent: `{}' without a reason, the reason object with one.
+  (let ((real (symbol-function 'neoment-http-request)))
+    (neoment-actions-test
+      (let (bodies)
+        (cl-letf (((symbol-function 'neoment-http-request) real)
+                  ((symbol-function 'neoment-http-backend) (lambda () 'url))
+                  ((symbol-function 'neoment-http--url)
+                   (lambda (_method _url _headers body &rest _) (push body bodies) nil))
+                  ((symbol-function 'neoment-http--register) #'ignore))
+          (neoment-api-knock "!r2:s" "" nil #'ignore)
+          (neoment-api-knock "!r2:s" "Hi" nil #'ignore))
+        (setq bodies (nreverse bodies))
+        (should (equal (car bodies) "{}"))
+        (should (equal (alist-get 'reason (neoment-json-decode (cadr bodies))) "Hi"))))))
+
+(ert-deftest neoment-actions-knock-keeps-synced-name ()
+  ;; Sync recorded the knock with the real name before the response.
+  (neoment-actions-test
+    (neoment-client-set-knocked "!club:s" "Club")
+    (setq neoment-actions-test--http (lambda (_) '(:ok ((room_id . "!club:s")))))
+    (neoment-api-knock "#club:s" nil nil #'ignore)
+    (should (equal (neoment-knocked-room-name "!club:s") "Club"))))
 
 (ert-deftest neoment-actions-room-summary-request ()
   (neoment-actions-test
@@ -1414,6 +1439,28 @@ in the request URL gives the result."
                      "[Neoment] Failed to knock on room #ban:s: You are banned from the room")
                     'error))
         (should (equal (neoment-knocked-room-ids) '("!club:s")))))))
+
+(ert-deftest neoment-actions-knock-command-rejects-targets ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) (error "No request expected")))
+    ;; Empty target.
+    (dolist (target '("" "  "))
+      (neoment-knock target "")
+      (should (eq (neoment-test-message-level
+                   "[Neoment] Enter a room id or alias to knock on")
+                  'error)))
+    ;; A user id.
+    (neoment-knock "@bob:s" "")
+    (should (eq (neoment-test-message-level
+                 "[Neoment] Cannot knock on the user @bob:s; enter a room id or alias")
+                'error))
+    ;; Already invited: accept the invite instead.
+    (neoment-get-invited-room "!inv:s")
+    (neoment-knock "!inv:s" "")
+    (should (neoment-test-message-p
+             "You are already invited to !inv:s; accept the invite instead of knocking"))
+    (should-not neoment-test--requests)
+    (should-not (neoment-knocked-room-ids))))
 
 (defconst neoment-actions-test-forbidden
   '(:error (:status 403 :errcode "M_FORBIDDEN" :error "You are not invited"))
@@ -1513,6 +1560,88 @@ list of questions asked, newest first, and `opened' the rooms opened."
         ("/room_summary/" . ,(neoment-actions-test-summary "knock_restricted")))
       nil
     (should (equal asked '("This room requires knocking. Knock? ")))))
+
+(ert-deftest neoment-actions-join-banned-asks-nothing ()
+  (neoment-actions-test-join-knock
+      `(("/join/" . ,neoment-actions-test-forbidden)
+        ("/room_summary/" . (:ok ((room_id . "!club:s") (join_rule . "knock")
+                                  (membership . "ban")))))
+      t
+    (should-not asked)
+    (should-not (neoment-actions-test-requests-to "/knock/"))
+    (should (neoment-test-message-p "Failed to join room #club:s: You are not invited"))))
+
+(ert-deftest neoment-actions-join-already-knocked ()
+  ;; Known from the summary's membership.
+  (neoment-actions-test-join-knock
+      `(("/join/" . ,neoment-actions-test-forbidden)
+        ("/room_summary/" . (:ok ((room_id . "!club:s") (join_rule . "knock")
+                                  (membership . "knock")))))
+      t
+    (should-not asked)
+    (should-not (neoment-actions-test-requests-to "/knock/"))
+    (should (neoment-test-message-p
+             "You already knocked on #club:s; waiting for a member to accept"))
+    (should-not (seq-some (lambda (m) (string-search "Failed to join" m))
+                          neoment-test--messages)))
+  ;; Known from the local knocked rooms.
+  (neoment-actions-test
+    (neoment-client-set-knocked "!club:s" "Club")
+    (setq neoment-actions-test--http
+          (neoment-actions-test-route
+           `(("/join/" . ,neoment-actions-test-forbidden)
+             ("/room_summary/" . ,(neoment-actions-test-summary "knock")))))
+    (cl-letf (((symbol-function 'neoment--defer)
+               (lambda (&rest _) (error "No question expected"))))
+      (neoment-join "#club:s"))
+    (should (neoment-test-message-p
+             "You already knocked on #club:s; waiting for a member to accept"))))
+
+(ert-deftest neoment-actions-join-knock-prompt-deferred ()
+  (neoment-actions-test
+    (let ((deferred nil) (asked nil))
+      (setq neoment-actions-test--http
+            (neoment-actions-test-route
+             `(("/join/" . ,neoment-actions-test-forbidden)
+               ("/room_summary/" . ,(neoment-actions-test-summary "knock"))
+               ("/knock/" . (:ok ((room_id . "!club:s")))))))
+      (cl-letf (((symbol-function 'neoment--defer)
+                 (lambda (fn &rest args) (push (cons fn args) deferred)))
+                ((symbol-function 'y-or-n-p)
+                 (lambda (prompt) (push prompt asked) t))
+                ((symbol-function 'read-string)
+                 (lambda (prompt &rest _) (push prompt asked) "")))
+        (neoment-join "#club:s")
+        ;; Nothing was asked from the HTTP callback.
+        (should (= (length deferred) 1))
+        (should-not asked)
+        (should-not (neoment-actions-test-requests-to "/knock/"))
+        ;; The command loop runs the deferred question.
+        (apply (caar deferred) (cdar deferred))
+        (should (equal (reverse asked)
+                       '("This room requires knocking. Knock? " "Reason (optional): ")))
+        (should (neoment-actions-test-requests-to "/knock/"))))))
+
+(ert-deftest neoment-actions-join-knock-prompt-fails ()
+  ;; The question cannot be asked (e.g. a minibuffer is active) or the
+  ;; user quits: the join error is shown with a hint.
+  (dolist (answer '((error "Command attempted to use minibuffer while in minibuffer")
+                    (quit)))
+    (neoment-actions-test
+      (setq neoment-actions-test--http
+            (neoment-actions-test-route
+             `(("/join/" . ,neoment-actions-test-forbidden)
+               ("/room_summary/" . ,(neoment-actions-test-summary "knock")))))
+      (cl-letf (((symbol-function 'neoment--defer)
+                 (lambda (fn &rest args) (apply fn args)))
+                ((symbol-function 'y-or-n-p)
+                 (lambda (_) (signal (car answer) (cdr answer)))))
+        (neoment-join "#club:s"))
+      (should-not (neoment-actions-test-requests-to "/knock/"))
+      (should (eq (neoment-test-message-level
+                   (concat "[Neoment] Failed to join room #club:s: You are not invited"
+                           " (run M-x neoment-knock to knock)"))
+                  'error)))))
 
 ;;;; 7.7 Keys
 

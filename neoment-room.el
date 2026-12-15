@@ -2307,27 +2307,50 @@ a non-empty string and BODY looks like a file name for the mimetype
                      (neoment-room-id room)))
               (neoment-rooms))))
 
-(defun neoment-room--join-failed (target err)
-  "Show that joining TARGET failed with the error ERR."
+(defun neoment-room--join-failed (target err &optional hint)
+  "Show that joining TARGET failed with the error ERR.
+With HINT non-nil, add that the user can knock with `neoment-knock'."
   (neoment-notify--error
-   (format "Failed to join room %s: %s" target (neoment-http-error-message err))))
+   (format "Failed to join room %s: %s%s" target (neoment-http-error-message err)
+           (if hint " (run M-x neoment-knock to knock)" ""))))
 
 (defun neoment-room--offer-knock (target err)
   "Offer to knock on TARGET after its join failed with M_FORBIDDEN ERR.
-The room summary tells whether the room accepts knocks.  When it
-does not, or the summary is unavailable, show the join error ERR."
+The room summary tells whether the room accepts knocks and the
+user's membership in it.  A banned user gets the join error ERR; a
+user who already knocked is told so.  When the room does not accept
+knocks, or the summary is unavailable, show the join error ERR."
   (neoment-api-room-summary
    target nil
    (lambda (result)
-     (if (member (alist-get 'join_rule (plist-get result :ok))
-                 '("knock" "knock_restricted"))
+     (let* ((summary (plist-get result :ok))
+            (membership (alist-get 'membership summary))
+            (room-id (alist-get 'room_id summary)))
+       (cond
+        ((equal membership "ban")
+         (neoment-room--join-failed target err))
+        ((or (equal membership "knock")
+             (and (stringp room-id) (neoment-room-knocked-p room-id)))
+         (neoment-notify--message
+          (format "You already knocked on %s; waiting for a member to accept"
+                  target)))
+        ((member (alist-get 'join_rule summary) '("knock" "knock_restricted"))
          ;; Ask from the command loop, not from the HTTP callback.
-         (neoment--defer
-          (lambda ()
-            (if (y-or-n-p (concat "This room requires knocking." " Knock? "))
-                (neoment-room--knock target (read-string "Reason (optional): "))
-              (neoment-room--join-failed target err))))
-       (neoment-room--join-failed target err)))))
+         (neoment--defer (neoment-room--knock-prompt target err)))
+        (t (neoment-room--join-failed target err)))))))
+
+(defun neoment-room--knock-prompt (target err)
+  "Return a function asking whether to knock on TARGET.
+ERR is the join error, shown when the user answers no.  When the
+question cannot be asked (for example, another minibuffer is
+active) or the user quits, the join error is shown with a hint to
+run `neoment-knock'."
+  (lambda ()
+    (condition-case nil
+        (if (y-or-n-p (concat "This room requires knocking." " Knock? "))
+            (neoment-room--knock target (read-string "Reason (optional): "))
+          (neoment-room--join-failed target err))
+      ((error quit) (neoment-room--join-failed target err t)))))
 
 (defun neoment-room--knock (target reason)
   "Knock on TARGET with REASON and report the result."
@@ -2347,13 +2370,26 @@ does not, or the summary is unavailable, show the join error ERR."
 A member of the room accepts the knock by inviting the user."
   (interactive (list (read-string "Room id or alias: ")
                      (read-string "Reason (optional): ")))
-  (cond
-   ((not (neoment-logged-in-p))
-    (neoment-notify--error "Not logged in"))
-   ((neoment-room--joined-id target)
-    (neoment-notify--message (format "Room %s already joined. Opening..." target))
-    (neoment-rooms-open-room (neoment-room--joined-id target)))
-   (t (neoment-room--knock target reason))))
+  (let ((target (string-trim target)))
+    (cond
+     ((not (neoment-logged-in-p))
+      (neoment-notify--error "Not logged in"))
+     ((string-empty-p target)
+      (neoment-notify--error "Enter a room id or alias to knock on"))
+     ((string-prefix-p "@" target)
+      (neoment-notify--error
+       (format "Cannot knock on the user %s; enter a room id or alias" target)))
+     (t
+      (let ((joined (neoment-room--joined-id target)))
+        (cond
+         (joined
+          (neoment-notify--message (format "Room %s already joined. Opening..." target))
+          (neoment-rooms-open-room joined))
+         ((neoment-has-invited-room target)
+          (neoment-notify--message
+           (format "You are already invited to %s; accept the invite instead of knocking"
+                   target)))
+         (t (neoment-room--knock target reason))))))))
 
 ;;;; Other windows
 

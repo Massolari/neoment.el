@@ -1028,15 +1028,16 @@ EVENTS is the JSON text of its `knock_state' events."
     (should-not (neoment-room-knocked-p "!club:s"))
     (should (neoment-has-room "!club:s"))))
 
-(defun neoment-sync-test-knock-leave (sender)
-  "Return a rooms.leave entry for !club:s where SENDER removed @me:s."
+(defun neoment-sync-test-knock-leave (sender &optional membership)
+  "Return a rooms.leave entry for !club:s where SENDER removed @me:s.
+MEMBERSHIP is the new membership, \"leave\" by default."
   (neoment-json-decode
    (format "{\"rooms\":{\"leave\":{\"!club:s\":{\"timeline\":{\"events\":[
       {\"type\":\"m.room.member\",\"event_id\":\"$l\",\"sender\":%S,
        \"state_key\":\"@me:s\",\"origin_server_ts\":5,
-       \"content\":{\"membership\":\"leave\"},
+       \"content\":{\"membership\":%S},
        \"unsigned\":{\"prev_content\":{\"membership\":\"knock\"}}}]}}}}}"
-           sender)))
+           sender (or membership "leave"))))
 
 (defmacro neoment-sync-test-knock-left (sender initial &rest body)
   "Process a leave of knocked !club:s by SENDER, then run BODY.
@@ -1064,6 +1065,19 @@ and UPDATED to the ids `neoment-sync-process' returned."
 (ert-deftest neoment-sync-knock-declined ()
   (neoment-sync-test-knock-left "@mod:s" nil
     (should (neoment-test-message-p "Your knock on Club was declined"))))
+
+(ert-deftest neoment-sync-knock-declined-with-ban ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    (neoment-client-set-knocked "!club:s" "Club")
+    (let ((neoment-sync-acknowledge-function
+           (lambda (_) (error "No dialog expected"))))
+      (neoment-sync-process (neoment-sync-test-knock-leave "@mod:s" "ban")))
+    (should-not (neoment-room-knocked-p "!club:s"))
+    (should-not (neoment-has-room "!club:s"))
+    (should (neoment-test-message-p
+             "Your knock on Club was declined and you were banned"))
+    (should-not (neoment-test-message-p "Your knock on Club was declined"))))
 
 (ert-deftest neoment-sync-knock-withdrawn ()
   (neoment-sync-test-knock-left "@me:s" nil

@@ -26,6 +26,14 @@
 
 - [x] 5.1 Run `make compile`, `make lint` and `make test` and verify all are clean; run `openspec validate knock-on-rooms --strict` and verify it passes.
 
+## 6. Review fixes
+
+- [x] 6.1 `neoment-join`: use the summary's `membership`: `ban` shows the join error without asking; `knock` (or a locally knocked `room_id`) shows `You already knocked on <x>; waiting for a member to accept`. Verify with tests for both, and for the local knocked set.
+- [x] 6.2 Wrap the deferred knock question so an error or quit shows the join error with ` (run M-x neoment-knock to knock)`; verify with a test for an error and a quit, and a test that the question is deferred (not asked from the HTTP callback).
+- [x] 6.3 `neoment-api-knock` keeps an existing knocked entry's name; verify with a test.
+- [x] 6.4 A knock removed by a `ban` shows `Your knock on <name> was declined and you were banned`; verify with a sync test.
+- [x] 6.5 `neoment-knock` rejects an empty target and `@` targets, and points an invited room to its invite, sending nothing; verify with tests. Assert the bytes sent without a reason are `{}`.
+
 ## Workflow follow-up
 
 - Archive the change after review, syncing the `room-membership`, `matrix-sync`, `session-management` and `client-configuration` deltas into the main specs.

@@ -42,11 +42,15 @@ A knocked room SHALL stop being knocked when it arrives in `rooms.invite` (the k
 - **THEN** `!club:s` is no longer knocked, no room `!club:s` is created and no acknowledgement dialog is shown
 
 ### Requirement: Refused knock message
-Outside the initial sync, when a knocked room arrives in `rooms.leave` and the user's last `leave` or `ban` membership event in it was sent by another user, the client SHALL show the message `Your knock on <name> was declined`, where `<name>` is the knocked room's name. A leave sent by the user (a withdrawn knock) SHALL show nothing.
+Outside the initial sync, when a knocked room arrives in `rooms.leave` and the user's last `leave` or `ban` membership event in it was sent by another user, the client SHALL show the message `Your knock on <name> was declined`, or `Your knock on <name> was declined and you were banned` when that event's membership is `ban`, where `<name>` is the knocked room's name. A leave sent by the user (a withdrawn knock) SHALL show nothing.
 
 #### Scenario: Knock declined by a moderator
 - **WHEN** a non-initial sync has knocked room `Club` in `rooms.leave` with a `leave` for the user sent by `@mod:s`
 - **THEN** `Your knock on Club was declined` is shown
+
+#### Scenario: Knock declined with a ban
+- **WHEN** a non-initial sync has knocked room `Club` in `rooms.leave` with a `ban` for the user sent by `@mod:s`
+- **THEN** `Your knock on Club was declined and you were banned` is shown
 
 #### Scenario: Knock withdrawn from another client
 - **WHEN** a non-initial sync has a knocked room in `rooms.leave` with a `leave` for the user sent by the user

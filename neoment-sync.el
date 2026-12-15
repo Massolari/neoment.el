@@ -262,7 +262,7 @@ INITIAL is non-nil for the first sync.  Return the removed room ids."
                      (not (neoment-has-invited-room room-id)))
             ;; A knock that never got a room: no room to remove, no
             ;; removal hooks and no dialog, only a message when
-            ;; someone else declined it.
+            ;; someone else declined it (or banned the user).
             (let ((event (or (neoment-sync--removal-event
                               (neoment-json-get data 'timeline 'events) user)
                              (neoment-sync--removal-event
@@ -273,7 +273,9 @@ INITIAL is non-nil for the first sync.  Return the removed room ids."
               (when (and (not initial) event
                          (not (equal (alist-get 'sender event) user)))
                 (neoment-notify--message
-                 (format "Your knock on %s was declined" name)))))
+                 (if (equal (neoment-json-get event 'content 'membership) "ban")
+                     (format "Your knock on %s was declined and you were banned" name)
+                   (format "Your knock on %s was declined" name))))))
           (when (or (neoment-has-room room-id) (neoment-has-invited-room room-id))
             (let ((event (or (neoment-sync--removal-event
                               (neoment-json-get data 'timeline 'events) user)

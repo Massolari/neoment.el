@@ -70,7 +70,7 @@ The package SHALL define the `neoment-*` faces defined in `neoment-faces.el`, in
 ### Requirement: Top-level commands
 The package SHALL provide autoloaded interactive commands:
 - `neoment`
-- `neoment-join`, `neoment-logout`
+- `neoment-join`, `neoment-knock`, `neoment-logout`
 - `neoment-pick-room`, `neoment-pick-open-room`
 - `neoment-sync-start`, `neoment-sync-stop`
 - `neoment-reload-config`, `neoment-clear-cache`
@@ -81,6 +81,10 @@ The package SHALL provide autoloaded interactive commands:
 #### Scenario: Dispatcher
 - **WHEN** the user runs `neoment-command` and picks `logout`
 - **THEN** the logout flow starts
+
+#### Scenario: Knock is autoloaded
+- **WHEN** Neoment is installed but not loaded and the user runs `M-x neoment-knock`
+- **THEN** the knock command runs
 
 ### Requirement: Keymap conventions
 The read-only buffers (rooms list, room, space, info) SHALL use single-letter bindings in keymaps derived from `special-mode`. Every binding SHALL call a named interactive command. `?` SHALL show the mode's key help.

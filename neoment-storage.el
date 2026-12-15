@@ -486,16 +486,19 @@ aliases is then treated as no explicit name."
 (defun neoment-storage-cache-json (&optional client)
   "Return the JSON form of the room cache of CLIENT."
   (let ((client (or client neoment--client))
-        rooms invited)
+        rooms invited knocked)
     (maphash (lambda (id room)
                (push (cons id (neoment-storage--room-to-json room)) rooms))
              (neoment-client-rooms client))
     (maphash (lambda (id room)
                (push (cons id (neoment-storage--invited-room-to-json room)) invited))
              (neoment-client-invited-rooms client))
+    (maphash (lambda (id name) (push (cons id name) knocked))
+             (neoment-client-knocked-rooms client))
     `((sync_token . ,(or (neoment-client-sync-token client) :null))
       (rooms . ,(nreverse rooms))
-      (invited_rooms . ,(nreverse invited)))))
+      (invited_rooms . ,(nreverse invited))
+      (knocked_rooms . ,(nreverse knocked)))))
 
 (defun neoment-storage-load-cache-json (data &optional client)
   "Load the parsed room cache DATA into CLIENT."
@@ -508,7 +511,12 @@ aliases is then treated as no explicit name."
     (dolist (pair (alist-get 'invited_rooms data))
       (puthash (symbol-name (car pair))
                (neoment-storage--invited-room-from-json (cdr pair))
-               (neoment-client-invited-rooms client)))))
+               (neoment-client-invited-rooms client)))
+    ;; Caches written before knocking existed have no `knocked_rooms'.
+    (dolist (pair (alist-get 'knocked_rooms data))
+      (let ((id (symbol-name (car pair))))
+        (puthash id (if (stringp (cdr pair)) (cdr pair) id)
+                 (neoment-client-knocked-rooms client))))))
 
 ;;;; Session
 

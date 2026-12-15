@@ -90,6 +90,14 @@ When neither `content.filename` nor `body` gives a name, the attachment file nam
 - **WHEN** the cursor is on `Spoiler` of `[Spoiler](<the end>)` and the user presses `o`
 - **THEN** the echo area shows `the end`
 
+#### Scenario: Open a bare URL
+- **WHEN** the cursor is on any character of `https://example.com` in the body `see https://example.com.`, in a room or a thread buffer, and the user presses `o`
+- **THEN** `https://example.com` is opened with `browse-url` and no attachment is fetched
+
+#### Scenario: Open with on a bare URL
+- **WHEN** the cursor is on `https://example.com` in the body `see https://example.com` and the user presses `O`
+- **THEN** the echo area shows `No file to open here` and nothing is fetched, as for a markdown link
+
 ### Requirement: Open emoticon or reaction at point
 When not on a link (see Open link at point), `o` on an `mxc://` emoticon or reaction SHALL open it as described in Open mxc image, with origin `emoticon`/`reaction`.
 

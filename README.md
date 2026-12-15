@@ -114,7 +114,8 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 Resting the cursor for half a second on a reaction or an emoticon shows a popup with its name
 (and who reacted). The popup uses `posframe` in GUI frames and the echo area otherwise. On a
 link, the echo area shows the link's URL, in GUI and terminal frames. Spoilers show nothing
-until you press `o`. Mouse hover still shows the URL as a tooltip.
+until you press `o`. Mouse hover still shows the URL as a tooltip. Bare `http://` and
+`https://` URLs in messages are links too, so `o` opens them and the echo area shows them.
 
 In a room where your power level is too low to post (an announcement room, for example), the
 buffer ends with `You do not have permission to post to this room`. `RET`, `r`, `e`, `u`, `U`

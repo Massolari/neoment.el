@@ -1261,6 +1261,25 @@ existing directory."
           (should (eq (plist-get (cadr (car got)) :origin) 'emoticon))
           (kill-buffer buffer))))))
 
+(ert-deftest neoment-media-open-bare-url ()
+  (neoment-media-test
+    (save-window-excursion
+      (let* ((got nil)
+             (browsed nil)
+             (neoment-on-open-attachment-function (lambda (path att) (push (list path att) got))))
+        (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (push url browsed))))
+          (let ((buffer (neoment-media-test-buffer
+                         (neoment-message--create :id "$u" :sender "@a:s"
+                                                  :content "see https://example.com."
+                                                  :timestamp 1000))))
+            (search-forward "https://exam")
+            (neoment-room-open-attachment)
+            (should (equal browsed '("https://example.com")))
+            (should-not got)
+            (should-not (seq-some (lambda (r) (eq (plist-get r :as) 'file))
+                                  neoment-test--requests))
+            (kill-buffer buffer)))))))
+
 (ert-deftest neoment-media-default-handler ()
   (let (opened played)
     (cl-letf (((symbol-function 'neoment-media--system-open) (lambda (p) (setq opened p)))
@@ -1568,6 +1587,30 @@ Prompts go to `neoment-media-test--prompts' and runs to
                                                     :timestamp 1000))))
               (neoment-room-open-attachment-with)
               (should (neoment-test-message-p "No attachment on this message"))
+              (kill-buffer buffer))
+            (should-not browsed)
+            (should-not got)
+            (should-not neoment-media-test--prompts)
+            (should-not neoment-media-test--runs)
+            (should-not (seq-some (lambda (r) (eq (plist-get r :as) 'file))
+                                  neoment-test--requests))))))))
+
+(ert-deftest neoment-media-open-with-bare-url ()
+  (neoment-media-test
+    (save-window-excursion
+      (let* ((got nil)
+             (browsed nil)
+             (neoment-on-open-attachment-function
+              (lambda (path att) (push (list path att) got))))
+        (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (push url browsed))))
+          (neoment-media-test-open-with "zathura"
+            (let ((buffer (neoment-media-test-buffer
+                           (neoment-message--create :id "$u" :sender "@a:s"
+                                                    :content "see https://example.com."
+                                                    :timestamp 1000))))
+              (search-forward "https://exam")
+              (neoment-room-open-attachment-with)
+              (should (neoment-test-message-p "No file to open here"))
               (kill-buffer buffer))
             (should-not browsed)
             (should-not got)
@@ -2095,6 +2138,10 @@ The result is remembered, so later renders do not load it again."
     (should (equal (neoment-media-link-echo-text
                     (neoment-media-test-rendered-props "see [docs](https://example.org)" "docs"))
                    "https://example.org"))
+    (should (equal (neoment-media-link-echo-text
+                    (neoment-media-test-rendered-props "see https://example.com now"
+                                                       "example.com"))
+                   "https://example.com"))
     (should-not (neoment-media-link-echo-text
                  (neoment-media-test-rendered-props "[Spoiler](<the end>)" "Spoiler")))))
 

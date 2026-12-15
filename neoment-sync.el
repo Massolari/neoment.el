@@ -108,12 +108,51 @@ The status starts over when the client changes."
   "Return KEY (a parsed JSON key) as a string."
   (if (symbolp key) (symbol-name key) key))
 
+(defun neoment-sync--knock-name (room-id events)
+  "Return the display name of the knocked room ROOM-ID from EVENTS.
+EVENTS is the room's `knock_state'.  The name is the non-empty
+`m.room.name', else the canonical alias or its first alternative
+alias, else ROOM-ID."
+  (let (name alias)
+    (dolist (event events)
+      (pcase (alist-get 'type event)
+        ("m.room.name"
+         (let ((value (neoment-json-get event 'content 'name)))
+           (when (and (stringp value) (not (string-empty-p value)))
+             (setq name value))))
+        ("m.room.canonical_alias"
+         (let* ((content (alist-get 'content event))
+                (value (alist-get 'alias content))
+                (alt (alist-get 'alt_aliases content))
+                (first (and (sequencep alt) (> (length alt) 0) (elt alt 0))))
+           (setq alias (cond ((and (stringp value) (not (string-empty-p value)))
+                              value)
+                             ((and (stringp first) (not (string-empty-p first)))
+                              first)))))))
+    (or name alias room-id)))
+
+(defun neoment-sync--process-knocked (knocks)
+  "Process the KNOCKS of a sync response.  Return the knocked room ids.
+Knocked rooms are recorded in the client's knocked set only; they
+do not become joined or invited rooms."
+  (let (updated)
+    (dolist (pair knocks)
+      (let ((room-id (neoment-sync--room-key (car pair))))
+        (neoment-events--guard room-id nil
+          (neoment-client-set-knocked
+           room-id
+           (neoment-sync--knock-name
+            room-id (neoment-json-get (cdr pair) 'knock_state 'events)))
+          (push room-id updated))))
+    updated))
+
 (defun neoment-sync--process-invited (invites)
   "Process the INVITES of a sync response.  Return changed room ids."
   (let (updated)
     (dolist (pair invites)
       (let ((room-id (neoment-sync--room-key (car pair))))
         (neoment-events--guard room-id nil
+          (neoment-client-clear-knocked room-id)
           (let ((room (neoment-get-invited-room room-id))
                 (changed nil))
             (dolist (event (neoment-json-get (cdr pair) 'invite_state 'events))
@@ -146,6 +185,7 @@ Return non-nil when the room changed."
          (summary (alist-get 'summary data))
          (counts (alist-get 'unread_notifications data)))
     (remhash room-id (neoment-client-invited-rooms neoment--client))
+    (neoment-client-clear-knocked room-id)
     ;; The stable marked unread type wins over the unstable one
     ;; when one batch holds both.
     (let* ((events (neoment-json-get data 'account_data 'events))
@@ -217,6 +257,25 @@ INITIAL is non-nil for the first sync.  Return the removed room ids."
       (let ((room-id (neoment-sync--room-key (car pair)))
             (data (cdr pair)))
         (neoment-events--guard room-id nil
+          (when (and (neoment-room-knocked-p room-id)
+                     (not (neoment-has-room room-id))
+                     (not (neoment-has-invited-room room-id)))
+            ;; A knock that never got a room: no room to remove, no
+            ;; removal hooks and no dialog, only a message when
+            ;; someone else declined it (or banned the user).
+            (let ((event (or (neoment-sync--removal-event
+                              (neoment-json-get data 'timeline 'events) user)
+                             (neoment-sync--removal-event
+                              (neoment-json-get data 'state 'events) user)))
+                  (name (neoment-knocked-room-name room-id)))
+              (neoment-client-clear-knocked room-id)
+              (push room-id removed)
+              (when (and (not initial) event
+                         (not (equal (alist-get 'sender event) user)))
+                (neoment-notify--message
+                 (if (equal (neoment-json-get event 'content 'membership) "ban")
+                     (format "Your knock on %s was declined and you were banned" name)
+                   (format "Your knock on %s was declined" name))))))
           (when (or (neoment-has-room room-id) (neoment-has-invited-room room-id))
             (let ((event (or (neoment-sync--removal-event
                               (neoment-json-get data 'timeline 'events) user)
@@ -296,7 +355,8 @@ in one warning.  Return the ids of the rooms that changed."
         (progn
           (neoment-notify-clear-candidates)
           (setq updated
-                (append (neoment-sync--process-invited (alist-get 'invite rooms))
+                (append (neoment-sync--process-knocked (alist-get 'knock rooms))
+                        (neoment-sync--process-invited (alist-get 'invite rooms))
                         (neoment-sync--process-joined (alist-get 'join rooms))
                         (neoment-sync--process-left (alist-get 'leave rooms) initial)
                         (neoment-sync--process-account-data

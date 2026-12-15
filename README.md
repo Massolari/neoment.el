@@ -46,7 +46,8 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment` | Log in, or toggle the room list when logged in |
 | `neoment-command` | Run a subcommand chosen with completion |
 | `neoment-menu` | Transient menu of the commands below |
-| `neoment-join` | Join a room id or alias, or open/create a DM with a user id |
+| `neoment-join` | Join a room id or alias, or open/create a DM with a user id; offers a knock when the room requires one |
+| `neoment-knock` | Knock on a room id or alias with an optional reason; a member accepts by inviting you |
 | `neoment-logout` | Log out and delete the saved session |
 | `neoment-pick-room` | Pick a room and open it |
 | `neoment-pick-open-room` | Pick one of the rooms open in buffers |
@@ -114,7 +115,8 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 Resting the cursor for half a second on a reaction or an emoticon shows a popup with its name
 (and who reacted). The popup uses `posframe` in GUI frames and the echo area otherwise. On a
 link, the echo area shows the link's URL, in GUI and terminal frames. Spoilers show nothing
-until you press `o`. Mouse hover still shows the URL as a tooltip.
+until you press `o`. Mouse hover still shows the URL as a tooltip. Bare `http://` and
+`https://` URLs in messages are links too, so `o` opens them and the echo area shows them.
 
 In a room where your power level is too low to post (an announcement room, for example), the
 buffer ends with `You do not have permission to post to this room`. `RET`, `r`, `e`, `u`, `U`
@@ -186,9 +188,15 @@ through to the room keys):
 
 | Key | Command |
 | --- | --- |
-| `z` | `neoment-room-toggle-image-zoom` (20% ↔ 100% of the window height; a resized image goes back to 20%) |
-| `+` / `-` | `neoment-room-image-enlarge` / `neoment-room-image-shrink` (×1.25 / ÷1.25, between 5% and 100% of the window height) |
+| `z` | `neoment-room-toggle-image-zoom` (20% ↔ 100% of the usable window height; a resized image goes back to 20%) |
+| `+` / `-` | `neoment-room-image-enlarge` / `neoment-room-image-shrink` (×1.25 / ÷1.25, between 5% and 100% of the usable window height) |
 | `o` | `neoment-room-image-open` (full image in `*neoment-image: <file>*` in `image-mode`; video and location thumbnails open as attachments) |
+
+The usable height is the window body minus three lines and the `scroll-margin` at the top and
+bottom, so a zoomed image fits in the window with its message header line. When `z`, `+` or
+`-` leaves the image partly off screen, the window scrolls so the header line is at the top (just
+below the `scroll-margin`) and the whole image shows; the cursor does not move. Lines use the
+window's line height, including `line-spacing`.
 
 ### Compose buffer (`neoment-compose-mode-map`)
 

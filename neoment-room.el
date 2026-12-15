@@ -508,6 +508,104 @@ backticks in a spoiler can't expose it."
             (neoment-room--markup te me string)
             (setq pos me)))))))
 
+(defconst neoment-room--bare-url-whitespace
+  " \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+  "The whitespace characters that end a bare URL, as a regexp class body.
+They are explicit so the match does not depend on the syntax table.")
+
+(defconst neoment-room--bare-url-scheme-regexp "https?://"
+  "Regexp of the scheme that starts a bare URL in a message body.")
+
+(defconst neoment-room--bare-url-rest-regexp
+  (concat "[^" neoment-room--bare-url-whitespace "<>\"`]*")
+  "Regexp of the rest of a bare URL, after its scheme.")
+
+(defconst neoment-room--bare-url-trailing-chars
+  (string-to-list ".,;:!?'*_~”’»›…。、，．！？：；")
+  "Characters dropped from the end of a bare URL.")
+
+(defun neoment-room--trim-bare-url (url)
+  "Return URL without its trailing punctuation.
+A trailing character of `neoment-room--bare-url-trailing-chars' is
+dropped, and so is a trailing `)', `]' or `}' when URL has more of it
+than of its opening character."
+  (let ((end (length url))
+        ;; (CLOSE CLOSE-COUNT . OPEN-COUNT); openers are never dropped.
+        (counts (mapcar (lambda (pair)
+                          (cons (car pair)
+                                (cons (cl-count (car pair) url)
+                                      (cl-count (cdr pair) url))))
+                        '((?\) . ?\() (?\] . ?\[) (?\} . ?\{)))))
+    (while (and (> end 0)
+                (let* ((last (aref url (1- end)))
+                       (count (cdr (assq last counts))))
+                  (cond
+                   ((memq last neoment-room--bare-url-trailing-chars) t)
+                   ((and count (> (car count) (cdr count)))
+                    (setcar count (1- (car count)))
+                    t))))
+      (setq end (1- end)))
+    (substring url 0 end)))
+
+(defun neoment-room--claimed-p (pos string)
+  "Return non-nil when POS of STRING is protected or already a link."
+  (or (get-text-property pos 'neoment--protected string)
+      (get-text-property pos 'neoment-link string)))
+
+(defun neoment-room--unclaimed-from (pos string limit)
+  "Return the first position from POS to LIMIT of STRING that is not claimed.
+Return LIMIT when there is none."
+  (while (and (< pos limit) (neoment-room--claimed-p pos string))
+    (setq pos (min (next-single-property-change pos 'neoment--protected string limit)
+                   (next-single-property-change pos 'neoment-link string limit))))
+  pos)
+
+(defun neoment-room--claimed-from (pos string limit)
+  "Return the first position from POS to LIMIT of STRING that is claimed.
+Return LIMIT when there is none."
+  (if (neoment-room--claimed-p pos string)
+      pos
+    (min (next-single-property-change pos 'neoment--protected string limit)
+         (next-single-property-change pos 'neoment-link string limit))))
+
+(defun neoment-room--style-bare-urls (string)
+  "Make the bare http and https URLs of STRING links to themselves.
+URLs in code or in a markdown link, which are already claimed, are left
+alone.  The URLs are protected, so emphasis markers inside them are
+ignored."
+  (let ((pos 0)
+        (len (length string))
+        (case-fold-search nil))
+    ;; Only the scheme is searched, and the rest of the URL is matched
+    ;; once from there, so a long run without whitespace is not rescanned
+    ;; for every scheme it holds.
+    (while (and (< pos len)
+                (string-match neoment-room--bare-url-scheme-regexp string pos))
+      (let ((mb (match-beginning 0))
+            (se (match-end 0)))
+        (cond
+         ((neoment-room--claimed-p mb string)
+          (setq pos (neoment-room--unclaimed-from mb string len)))
+         ((and (> mb 0)
+               (string-match-p "[[:alnum:]]" (string (aref string (1- mb)))))
+          (setq pos (1+ mb)))
+         (t
+          (setq pos (1+ mb))
+          (string-match neoment-room--bare-url-rest-regexp string se)
+          (let* ((end (neoment-room--claimed-from mb string (match-end 0)))
+                 (url (neoment-room--trim-bare-url
+                       (substring-no-properties string mb end)))
+                 (e (+ mb (length url))))
+            (when (string-match-p "://." url)
+              (add-face-text-property mb e 'neoment-link nil string)
+              (add-text-properties mb e (list 'neoment-link url
+                                              'keymap neoment-room-link-map
+                                              'help-echo url
+                                              'mouse-face 'highlight
+                                              'neoment--protected t)
+                                   string)
+              (setq pos e)))))))))
+
 (defun neoment-room--style-headings (string)
   "Style the heading lines of STRING."
   (let ((pos 0))
@@ -592,6 +690,7 @@ since every render restyles every message."
       (neoment-room--style-links cached t)
       (neoment-room--style-inline-code cached)
       (neoment-room--style-links cached)
+      (neoment-room--style-bare-urls cached)
       (neoment-room--style-headings cached)
       (neoment-room--style-emphasis cached)
       (remove-text-properties 0 (length cached) '(neoment--protected nil) cached)
@@ -1014,8 +1113,9 @@ With THREAD-ROOT-ID, render that thread instead."
 
 (defvar-local neoment-room--image-heights nil
   "Alist from message key to the max height of its inline image.
-The height is a fraction of the window height; a missing entry means
-the default size.")
+The height is a fraction of the usable height of the window (see
+`neoment-media--usable-height'); a missing entry means the default
+size.")
 
 (defun neoment-room--image-position (key)
   "Return the position of the image character of KEY's inline image, or nil."
@@ -2281,25 +2381,115 @@ a non-empty string and BODY looks like a file name for the mimetype
              (neoment-notify--message (concat "Created DM with " target))
              (neoment-rooms-open-room (plist-get result :ok))))))))
    (t
-    (let ((existing (if (string-prefix-p "!" target)
-                        (and (neoment-room-is-member-p target) target)
-                      (seq-some (lambda (room)
-                                  (and (member target (neoment-room-aliases room))
-                                       (neoment-room-is-member-p (neoment-room-id room))
-                                       (neoment-room-id room)))
-                                (neoment-rooms)))))
+    (let ((existing (neoment-room--joined-id target)))
       (if existing
           (progn (neoment-notify--message (format "Room %s already joined. Opening..." target))
                  (neoment-rooms-open-room existing))
         (neoment-api-join
          target nil
          (lambda (result)
-           (if (plist-get result :error)
-               (neoment-notify--error
-                (format "Failed to join room %s: %s" target
-                        (neoment-http-error-message (plist-get result :error))))
-             (neoment-notify--message (concat "Successfully joined room " target))
-             (neoment-rooms-open-room (plist-get result :ok))))))))))
+           (let ((err (plist-get result :error)))
+             (cond
+              ((null err)
+               (neoment-notify--message (concat "Successfully joined room " target))
+               (neoment-rooms-open-room (plist-get result :ok)))
+              ((equal (plist-get err :errcode) "M_FORBIDDEN")
+               (neoment-room--offer-knock target err))
+              (t (neoment-room--join-failed target err)))))))))))
+
+(defun neoment-room--joined-id (target)
+  "Return the id of the joined room TARGET, an id or an alias, or nil."
+  (if (string-prefix-p "!" target)
+      (and (neoment-room-is-member-p target) target)
+    (seq-some (lambda (room)
+                (and (member target (neoment-room-aliases room))
+                     (neoment-room-is-member-p (neoment-room-id room))
+                     (neoment-room-id room)))
+              (neoment-rooms))))
+
+(defun neoment-room--join-failed (target err &optional hint)
+  "Show that joining TARGET failed with the error ERR.
+With HINT non-nil, add that the user can knock with `neoment-knock'."
+  (neoment-notify--error
+   (format "Failed to join room %s: %s%s" target (neoment-http-error-message err)
+           (if hint " (run M-x neoment-knock to knock)" ""))))
+
+(defun neoment-room--offer-knock (target err)
+  "Offer to knock on TARGET after its join failed with M_FORBIDDEN ERR.
+The room summary tells whether the room accepts knocks and the
+user's membership in it.  A banned user gets the join error ERR; a
+user who already knocked is told so.  When the room does not accept
+knocks, or the summary is unavailable, show the join error ERR."
+  (neoment-api-room-summary
+   target nil
+   (lambda (result)
+     (let* ((summary (plist-get result :ok))
+            (membership (alist-get 'membership summary))
+            (room-id (alist-get 'room_id summary)))
+       (cond
+        ((equal membership "ban")
+         (neoment-room--join-failed target err))
+        ((or (equal membership "knock")
+             (and (stringp room-id) (neoment-room-knocked-p room-id)))
+         (neoment-notify--message
+          (format "You already knocked on %s; waiting for a member to accept"
+                  target)))
+        ((member (alist-get 'join_rule summary) '("knock" "knock_restricted"))
+         ;; Ask from the command loop, not from the HTTP callback.
+         (neoment--defer (neoment-room--knock-prompt target err)))
+        (t (neoment-room--join-failed target err)))))))
+
+(defun neoment-room--knock-prompt (target err)
+  "Return a function asking whether to knock on TARGET.
+ERR is the join error, shown when the user answers no.  When the
+question cannot be asked (for example, another minibuffer is
+active) or the user quits, the join error is shown with a hint to
+run `neoment-knock'."
+  (lambda ()
+    (condition-case nil
+        (if (y-or-n-p (concat "This room requires knocking." " Knock? "))
+            (neoment-room--knock target (read-string "Reason (optional): "))
+          (neoment-room--join-failed target err))
+      ((error quit) (neoment-room--join-failed target err t)))))
+
+(defun neoment-room--knock (target reason)
+  "Knock on TARGET with REASON and report the result."
+  (neoment-api-knock
+   target reason nil
+   (lambda (result)
+     (if (plist-get result :error)
+         (neoment-notify--error
+          (format "Failed to knock on room %s: %s" target
+                  (neoment-http-error-message (plist-get result :error))))
+       (neoment-notify--message
+        (format "Knocked on %s; you'll be invited once a member accepts" target))))))
+
+;;;###autoload
+(defun neoment-knock (target reason)
+  "Knock on TARGET, a room id or alias, with the optional REASON.
+A member of the room accepts the knock by inviting the user."
+  (interactive (list (read-string "Room id or alias: ")
+                     (read-string "Reason (optional): ")))
+  (let ((target (string-trim target)))
+    (cond
+     ((not (neoment-logged-in-p))
+      (neoment-notify--error "Not logged in"))
+     ((string-empty-p target)
+      (neoment-notify--error "Enter a room id or alias to knock on"))
+     ((string-prefix-p "@" target)
+      (neoment-notify--error
+       (format "Cannot knock on the user %s; enter a room id or alias" target)))
+     (t
+      (let ((joined (neoment-room--joined-id target)))
+        (cond
+         (joined
+          (neoment-notify--message (format "Room %s already joined. Opening..." target))
+          (neoment-rooms-open-room joined))
+         ((neoment-has-invited-room target)
+          (neoment-notify--message
+           (format "You are already invited to %s; accept the invite instead of knocking"
+                   target)))
+         (t (neoment-room--knock target reason))))))))
 
 ;;;; Other windows
 

@@ -31,16 +31,20 @@ Each of these keys SHALL call a named interactive command.
 `neoment-room-mode` SHALL bind:
 - `P` load previous, `L` leave
 - `o`/`s` open/save attachment, `u`/`U` upload/upload clipboard, `z` zoom
-- `O` audio player menu
+- `O` open the attachment at point with a chosen program
 - `i` info, `N` notification settings
 - `f`/`F` pickers, `l` toggle the room list
 - `q` quit, `g` revert
 
 Each of these keys SHALL call a named interactive command.
 
+#### Scenario: Open with key
+- **WHEN** the user presses `O` on an attachment in a room buffer
+- **THEN** they are asked which program to open it with
+
 #### Scenario: Player menu key
 - **WHEN** the user presses `O` in a room buffer
-- **THEN** the audio player menu opens
+- **THEN** the audio player menu does not open; it is reached with `M M` or `M-x neoment-player-menu`
 
 ### Requirement: Message navigation
 `n`/`p` SHALL move to the header line of the next/previous message, skipping the current message's other lines and state messages. With no more messages: `No more messages in this direction`.
@@ -50,11 +54,19 @@ Each of these keys SHALL call a named interactive command.
 - **THEN** the cursor lands on the second message's header
 
 ### Requirement: Reactions toggle
-`a` SHALL prompt `Select reaction: ` over the emoji table (label → character), and `A` SHALL prompt `Enter reaction: ` for free text. If the user already reacted with that key, the client SHALL redact that reaction. Otherwise it SHALL send `m.reaction` with `m.annotation` on the message's effective id.
+`a` SHALL prompt `Select reaction: ` over the emoji table (label → character), and `A` SHALL prompt `Enter reaction: ` for free text. If the user already reacted with that key, the client SHALL redact that reaction. Otherwise it SHALL send `m.reaction` with `m.annotation` on the message's effective id. When the key counts as an mxc URI and the message records a shortcode for it, the sent content SHALL also carry that shortcode as `shortcode` and as `com.beeper.reaction.shortcode`.
 
 #### Scenario: Remove own reaction
 - **WHEN** the user picks 👍 on a message they already reacted 👍 to
 - **THEN** their reaction event is redacted and no new reaction is sent
+
+#### Scenario: Custom reaction sent with its shortcode
+- **WHEN** the user reacts with the key `mxc://s/a` on a message that records the shortcode `:party:` for it
+- **THEN** the sent content has `key` `mxc://s/a`, `shortcode` `:party:` and `com.beeper.reaction.shortcode` `:party:`
+
+#### Scenario: Emoji reaction carries no shortcode
+- **WHEN** the user reacts with 👍
+- **THEN** the sent content has neither `shortcode` nor `com.beeper.reaction.shortcode`
 
 ### Requirement: Redact
 `d` SHALL prompt `Redact message reason: `. Cancelling aborts, and an empty reason is allowed. It then sends `PUT /rooms/<r>/redact/<id>/<txn>` with `{reason}`. Errors show `Error redacting message: <e>`.
@@ -127,7 +139,7 @@ In a room buffer, `m` SHALL send `fully_read` and the receipt chosen by `neoment
 - **THEN** no request is sent and `The thread root belongs to the room timeline` is shown
 
 ### Requirement: Forward
-`w` SHALL prompt `Forward to room: ` and send the message's content (markdown, from HTML when present) and its attachment (same `mxc_url`, no re-upload) to the chosen room, then show `Message forwarded to <room>` and open that room. The attachment keeps its type, so `msgtype` matches the original kind (a sticker becomes `m.image`). `filename` follows "Forwarded attachment filename"; `info` follows "Attachment info sent again". The caption follows "Forward without a caption".
+`w` SHALL prompt `Forward to room: `, offering only rooms where the user can send `m.room.message`, and send the message's content (markdown, from HTML when present) and its attachment (same `mxc_url`, no re-upload) there, then show `Message forwarded to <room>` and open that room. The attachment keeps its type, so `msgtype` matches the original kind. `filename` follows "Forwarded attachment filename"; `info` follows "Attachment info sent again". The caption follows "Forward without a caption".
 
 #### Scenario: Forward image
 - **WHEN** an image message is forwarded
@@ -157,6 +169,10 @@ In a room buffer, `m` SHALL send `fully_read` and the receipt chosen by `neoment
 - **WHEN** the user forwards an image message whose event had `info.thumbnail_url` `mxc://s/t` and `thumbnail_info` `{w:64, h:48, mimetype:"image/png"}`
 - **THEN** the forwarded content's `info` has that `thumbnail_url` and `thumbnail_info`
 
+#### Scenario: Read-only rooms not offered
+- **WHEN** the user presses `w` and is a member of rooms `dev` and `announcements`, and cannot send `m.room.message` in `announcements`
+- **THEN** the prompt offers `dev` and not `announcements`
+
 ### Requirement: Show raw event
 `V` SHALL show the message's raw event as indented JSON in a pop-up buffer titled `Event: <id>`, closed with `q`. Without an event it shows `Event not found for this message`. Any stored event MUST be shown without error, whatever its shape. This includes JSON arrays of objects, arrays of strings, numbers or booleans, and nested arrays and objects. Each array is shown as a JSON array with its elements in order, and each object as a JSON object.
 
@@ -177,7 +193,7 @@ In a room buffer, `m` SHALL send `fully_read` and the receipt chosen by `neoment
 - **THEN** the buffer shows every level with its original array and object structure
 
 ### Requirement: Room info and quit
-`i` SHALL open or focus room info in a window to the right, 50 columns wide. `q` SHALL kill the room buffer. `P` SHALL load more history.
+`i` SHALL open or focus room info in a window to the right, 50 columns wide. `q` SHALL kill the room buffer; in a room (not thread) buffer its window SHALL then show the most recently used other open room buffer, preferring one no other window of the selected frame shows. With no other room buffer open, Emacs chooses the buffer shown. `P` SHALL load more history.
 
 #### Scenario: Quit
 - **WHEN** the user presses `q` in a room buffer and no thread buffer of that room is open
@@ -186,6 +202,34 @@ In a room buffer, `m` SHALL send `fully_read` and the receipt chosen by `neoment
 #### Scenario: Quit with a thread buffer open
 - **WHEN** the user presses `q` in a room buffer while a thread buffer of that room is open
 - **THEN** the room buffer is killed, the room stays tracked, and the room list no longer shows the room under Buffers
+
+#### Scenario: Quit shows another open room
+- **WHEN** room buffers for rooms A, B and C are open, C was used more recently than B, only A is shown, and the user presses `q` in A
+- **THEN** A is killed and the same window shows the room buffer of C, rendered, so `f`, `F` and the other room keys work there
+
+#### Scenario: Quit skips rooms shown in other windows
+- **WHEN** room buffers for rooms A, B and C are open, C was used more recently than B, A and C are each shown in a window of the frame, and the user presses `q` in A
+- **THEN** A's window shows the room buffer of B
+
+#### Scenario: Quit when every other room is shown elsewhere
+- **WHEN** room buffers for rooms A, B and C are open, C was used more recently than B, A, B and C are each shown in a window of the frame, and the user presses `q` in A
+- **THEN** A is killed and A's window shows the room buffer of C, which is then shown in two windows
+
+#### Scenario: Quit skips thread buffers
+- **WHEN** a room buffer for room A and a thread buffer of room B are the only Neoment room or thread buffers, and the user presses `q` in A
+- **THEN** A is killed, no room is opened in its place, and Emacs chooses the buffer shown, which may be the thread buffer
+
+#### Scenario: Quit the last room buffer
+- **WHEN** the only open room buffer is shown and the user presses `q` in it
+- **THEN** the room buffer is killed and Emacs chooses the buffer shown in the window, as before
+
+#### Scenario: Quit in a thread buffer
+- **WHEN** a thread buffer is shown in a window, another room buffer is open, and the user presses `q` in the thread buffer
+- **THEN** the thread buffer is killed and Emacs chooses the buffer shown in that window, as before
+
+#### Scenario: Other ways of killing a room buffer
+- **WHEN** another room buffer is open and the user kills a shown room buffer with `C-x k`
+- **THEN** Emacs chooses the buffer shown in the window, as before
 
 ### Requirement: Forwarding ignores stale attachment info
 When a message is forwarded, its saved attachment `mimetype` SHALL be sent only when a string and its `size` only when a non-negative integer, else left out of `info`, never `null`. Its `filename` SHALL be sent only when a non-empty string; otherwise "Forwarded attachment filename" applies (a file-name body replaces it, else none is sent). A mimetype that is not a string SHALL give `m.file` when the type gives no msgtype. Forwarding SHALL never signal an error because of such values.
@@ -393,3 +437,71 @@ When the request sent by `m` fails, in a room or a thread buffer, the client SHA
 #### Scenario: Setting a thread read marker fails
 - **WHEN** the user presses `m` on `$r1` in the `$root` thread buffer and the receipt request fails with `M_FORBIDDEN`
 - **THEN** `Failed to set the read marker: M_FORBIDDEN` is shown and no hold is kept for `$root`
+
+### Requirement: Toggle reaction at point
+RET or mouse-1 on a reaction bubble SHALL toggle the user's own reaction with that bubble's key on its message, as the Reactions toggle does. RET anywhere else keeps its usual binding.
+
+#### Scenario: Join a custom reaction
+- **WHEN** the cursor is on the bubble of `mxc://s/a` (shortcode `:party:`) that the user has not reacted with, and the user presses RET
+- **THEN** an `m.reaction` with key `mxc://s/a` and shortcode `:party:` is sent for that message, and no compose buffer opens
+
+#### Scenario: Leave a reaction
+- **WHEN** the cursor is on the 👍 bubble that includes the user's own reaction, and the user presses RET
+- **THEN** the user's 👍 reaction is redacted
+
+#### Scenario: RET off a bubble
+- **WHEN** the cursor is on message text, not on a reaction bubble, and the user presses RET
+- **THEN** the compose buffer opens as before
+
+### Requirement: Composing refused without send permission
+When the user cannot send `m.room.message` in the room, `RET`, `r`, `e`, `u`, `U`, and `t` on a message outside a thread SHALL show the error `You do not have permission to post to this room` and SHALL NOT open a compose buffer. `u` and `U` SHALL refuse before prompting or uploading. `t` on a thread message still opens the thread buffer.
+
+#### Scenario: New message in a read-only room
+- **WHEN** the user presses `RET` in a room where they cannot send `m.room.message`
+- **THEN** `You do not have permission to post to this room` is shown and no compose buffer opens
+
+#### Scenario: Upload in a read-only room
+- **WHEN** the user presses `u` in a room where they cannot send `m.room.message`
+- **THEN** the error is shown, no file name is asked for and nothing is uploaded
+
+#### Scenario: New message in a thread buffer of a read-only room
+- **WHEN** the user presses `RET` in a thread buffer of a room where they cannot send `m.room.message`
+- **THEN** the error is shown and no compose buffer opens
+
+#### Scenario: Reading a thread in a read-only room
+- **WHEN** the user presses `t` on a thread root in a room where they cannot send `m.room.message`
+- **THEN** the thread buffer opens
+
+#### Scenario: Starting a thread in a read-only room
+- **WHEN** the user presses `t` on a message with no thread in a room where they cannot send `m.room.message`
+- **THEN** the error is shown and no compose buffer opens
+
+#### Scenario: Room that allows posting
+- **WHEN** the user presses `RET` in a room where they can send `m.room.message`
+- **THEN** the compose buffer opens as before
+
+### Requirement: Reacting refused without permission
+When the user cannot send `m.reaction` in the room and the message at point has no reaction of the user, `a` and `A` SHALL show the error `You do not have permission to react in this room` without asking for a reaction. When the message has a reaction of the user, they SHALL still ask; picking a key they have not already reacted with SHALL show that error and send nothing. Picking a key they already reacted with SHALL remove that reaction as described in "Removing own reaction".
+
+#### Scenario: React in a room that forbids reactions
+- **WHEN** the user presses `a` on a message they have not reacted to, in a room where they cannot send `m.reaction`
+- **THEN** `You do not have permission to react in this room` is shown, no reaction is asked for and no event is sent
+
+#### Scenario: Remove own reaction in a room that forbids reactions
+- **WHEN** the user picks 👍 with `a` on a message they already reacted 👍 to, in a room where they cannot send `m.reaction` but can send `m.room.redaction`
+- **THEN** their reaction event is redacted
+
+#### Scenario: Join a reaction from its bubble in a room that forbids reactions
+- **WHEN** the user presses `RET` on the bubble of a reaction they have not added, in a room where they cannot send `m.reaction`
+- **THEN** `You do not have permission to react in this room` is shown and no event is sent
+
+### Requirement: Removing own reaction
+Picking, with `a` or `A`, a key the user already reacted with, or pressing `RET` on a bubble of their own reaction, SHALL redact that reaction when the user can send `m.room.redaction` in the room. Otherwise the client SHALL show `You do not have permission to remove reactions in this room` and send nothing.
+
+#### Scenario: Remove own reaction without redaction permission
+- **WHEN** the user picks 👍 with `a` on a message they already reacted 👍 to, in a room where they cannot send `m.room.redaction`
+- **THEN** `You do not have permission to remove reactions in this room` is shown and nothing is sent
+
+#### Scenario: Remove own reaction from its bubble without redaction permission
+- **WHEN** the user presses `RET` on the bubble of their own reaction, in a room where they cannot send `m.room.redaction`
+- **THEN** `You do not have permission to remove reactions in this room` is shown and nothing is sent

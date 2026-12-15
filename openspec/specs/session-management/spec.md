@@ -166,11 +166,19 @@ The access token MUST never appear in a URL. The `Authorization` header MUST be 
 - **THEN** no error occurs and `Neoment closed` is shown
 
 ### Requirement: Quit stops helper processes and timers
-`neoment-quit` SHALL delete a running audio playback process and a running desktop notification process, and cancel the pending UI render timer and media popup timer. No Neoment timer or process SHALL remain after it returns.
+`neoment-quit` SHALL delete a running audio playback process and a running desktop notification process, cancel the pending UI render timer and media popup timer, and cancel a pending login (the SSO listener and its timer, or OAuth device polling). No Neoment timer or process SHALL remain after it returns.
 
 #### Scenario: Audio playing
 - **WHEN** an attachment is playing in `mpv` and the user runs `neoment-quit`
 - **THEN** the `mpv` process and its `*neoment-mpv*` buffer are gone
+
+#### Scenario: Audio player open
+- **WHEN** the audio player is playing a voice message and the user runs `neoment-quit`
+- **THEN** the `mpv` process, its control connection and the `*neoment-player*` buffer are gone, and its control socket directory is deleted
+
+#### Scenario: Login pending
+- **WHEN** an SSO login waits for the browser, or an OAuth device login is polling, and the user runs `neoment-quit`
+- **THEN** the SSO listener and its timer, or the polling timer, are gone
 
 #### Scenario: Render pending
 - **WHEN** a UI render is scheduled and the user runs `neoment-quit`
@@ -270,3 +278,75 @@ The cached room SHALL hold `receipts`, an object from thread (`main` or a root i
 #### Scenario: Local receipt not saved
 - **WHEN** the user's threaded receipt was just sent and is only stored locally, and the room is saved and loaded again
 - **THEN** the loaded room has no receipt of the current user for that thread, and other members' receipts are kept
+
+### Requirement: Cached reaction shortcodes
+The cached message SHALL keep the reaction shortcodes it records, and loading it SHALL restore them. A cache written without reaction shortcodes SHALL load with none recorded and SHALL NOT signal an error.
+
+#### Scenario: Shortcode survives a restart
+- **WHEN** a room whose last message has a reaction keyed `mxc://s/a` with shortcode `:party:` is saved and loaded again
+- **THEN** the loaded message records the shortcode `:party:` for `mxc://s/a`
+
+#### Scenario: Older cache without shortcodes
+- **WHEN** a `cache.json` written before this change, with a reaction keyed `mxc://s/a` and no shortcodes, is loaded
+- **THEN** the message loads with its reaction and no shortcode recorded
+
+### Requirement: Quit ends network requests and connections
+`neoment-quit` SHALL end every HTTP request Neoment has in flight, including requests url.el sends to follow a redirect, and close every connection Neoment opened to the homeserver, including connections kept open for reuse between requests, with either HTTP backend. A request waiting for a token refresh SHALL NOT be sent afterwards. A pooled connection that another package's request is using at that moment, and that package's buffer, SHALL be left alone.
+
+#### Scenario: Requests in flight
+- **WHEN** a sync request and other requests, such as a room history request and a media download, are in flight and the user runs `neoment-quit`
+- **THEN** none of their processes is live once `neoment-quit` returns
+
+#### Scenario: Idle keep-alive connection
+- **WHEN** the `url.el` backend is used, a request to the homeserver has finished and its connection is kept open for reuse, and the user runs `neoment-quit`
+- **THEN** that connection is closed once `neoment-quit` returns
+
+#### Scenario: Redirected request
+- **WHEN** the `url.el` backend follows a redirect for a request and the user runs `neoment-quit` before the redirected request ends
+- **THEN** the redirected request's connection and buffer are gone, and a redirected download writes no file
+
+#### Scenario: Connection used by another package
+- **WHEN** another package's `url-retrieve` reuses a pooled connection that Neoment opened, and the user runs `neoment-quit` while that request is in flight
+- **THEN** the connection and the other package's buffer stay live
+
+#### Scenario: Request waiting for a token refresh
+- **WHEN** the access token is stale, a request waits for its refresh, and the user runs `neoment-quit`
+- **THEN** the refresh request is ended and the waiting request is never sent
+
+### Requirement: Requests ended by quit have no effect
+Results of requests ended by `neoment-quit` SHALL be discarded: no message SHALL be shown for them, no buffer SHALL be created or redrawn, and no state SHALL change. Requests sent after quit, such as by running `neoment` again, SHALL behave normally.
+
+#### Scenario: Aborted callbacks are silent
+- **WHEN** `neoment-quit` ends requests that were in flight
+- **THEN** no error message is shown for them, no Neoment buffer is created or redrawn, and the sync loop is not restarted
+
+#### Scenario: Restart after quit
+- **WHEN** the user runs `neoment-quit` and then `neoment` in the same Emacs session
+- **THEN** new requests are sent and their callbacks run normally
+
+#### Scenario: Restart after quit during pending work
+- **WHEN** the user runs `neoment-quit` while a token refresh, a media download, a display name fetch or a reply fetch is in flight, and then runs `neoment` in the same Emacs session
+- **THEN** a request needing a fresh token starts a new refresh and is sent, and the media, display name and replied event are fetched again when needed
+
+### Requirement: Cached power levels
+Each cached room in `cache.json` SHALL also hold `power_levels`, `creators` and `creators_known`, and restoring the session SHALL bring them back. Unknown power levels SHALL be saved as `null`. Empty but known power levels SHALL stay known after a restore. A cached room without a `power_levels` key SHALL load with unknown power levels, and one without a `creators_known` key SHALL load with unknown creators.
+
+#### Scenario: Power levels survive a restart
+- **WHEN** a room with power levels `{events_default: 50}` is saved and the session is restored
+- **THEN** the restored room has power levels `{events_default: 50}` and the user at level 0 cannot send `m.room.message`
+
+#### Scenario: Empty power levels survive a restart
+- **WHEN** a room with empty but known power levels is saved and the session is restored
+- **THEN** the restored room's power levels are known and empty, and opening it sends no power-levels request
+
+#### Scenario: Cache from an older version
+- **WHEN** a cached room has no `power_levels` key
+- **THEN** the restored room's power levels are unknown
+
+#### Scenario: Cache without known creators
+- **WHEN** a cached room has `power_levels` but no `creators_known` key
+- **THEN** the restored room's power levels are known and its creators are unknown, so opening it fetches `m.room.create`
+
+#### Scenario: Creators survive a restart
+- **WHEN** a version 12 room with creators `@a:s` is saved and the session is restored
+- **THEN** the restored room's creators are `@a:s` and are known

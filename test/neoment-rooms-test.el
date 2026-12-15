@@ -612,20 +612,20 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
   (neoment-rooms-test
     (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
       ;; Marking unread keeps the hold set with `m' in the room buffer.
-      (puthash "main" 1000 (neoment-room-read-holds room))
-      (puthash "$root" 1000 (neoment-room-read-holds room))
+      (puthash "main" '(1000 . "$2") (neoment-room-read-holds room))
+      (puthash "$root" '(1000 . "$r2") (neoment-room-read-holds room))
       (neoment-test-with-http (lambda (_) '(:ok nil))
         (neoment-rooms-test-at "dev 1m"
           (neoment-rooms-toggle-read)))
       (should (neoment-room-unread room))
-      (should (equal (gethash "main" (neoment-room-read-holds room)) 1000))
+      (should (equal (gethash "main" (neoment-room-read-holds room)) '(1000 . "$2")))
       ;; Marking read clears it; thread holds are left alone.
       (neoment-test-with-http (lambda (_) '(:ok nil))
         (neoment-rooms-test-at "dev 1m"
           (neoment-rooms-toggle-read)))
       (should-not (neoment-room-unread room))
       (should-not (gethash "main" (neoment-room-read-holds room)))
-      (should (equal (gethash "$root" (neoment-room-read-holds room)) 1000)))))
+      (should (equal (gethash "$root" (neoment-room-read-holds room)) '(1000 . "$r2"))))))
 
 (ert-deftest neoment-rooms-mark-read-clear-flag-fails ()
   (neoment-rooms-test

@@ -2507,22 +2507,104 @@ The paths requested are collected in `requests'; refreshed room ids in
 
 (ert-deftest neoment-room-read-held-p ()
   (neoment-room-test
-    (should-not (neoment-room--read-held-p room "main" 1000))
-    (neoment-room--set-read-hold room "main" 2000)
-    (should (neoment-room--read-held-p room "main" 1000))
-    (should (neoment-room--read-held-p room "main" 2000))
+    (should-not (neoment-room--read-held-p room "main" 1000 "$1"))
+    (neoment-room--set-read-hold room "main" 2000 "$2")
+    (should (neoment-room--read-held-p room "main" 1000 "$1"))
+    (should (neoment-room--read-held-p room "main" 2000 "$2"))
     ;; Not a number: not held, hold kept.
-    (should-not (neoment-room--read-held-p room "main" nil))
-    (should (equal (gethash "main" (neoment-room-read-holds room)) 2000))
+    (should-not (neoment-room--read-held-p room "main" nil "$2"))
+    (should (equal (gethash "main" (neoment-room-read-holds room)) '(2000 . "$2")))
     ;; Threads are held separately.
-    (should-not (neoment-room--read-held-p room "$root" 1000))
+    (should-not (neoment-room--read-held-p room "$root" 1000 "$r1"))
     ;; A later timestamp ends the hold.
-    (should-not (neoment-room--read-held-p room "main" 2001))
+    (should-not (neoment-room--read-held-p room "main" 2001 "$3"))
     (should-not (gethash "main" (neoment-room-read-holds room)))
+    ;; So does another message with the same timestamp, in a thread too.
+    (neoment-room--set-read-hold room "$root" 2000 "$r2")
+    (should (neoment-room--read-held-p room "$root" 2000 "$r2"))
+    (should-not (neoment-room--read-held-p room "$root" 2000 "$r3"))
+    (should-not (gethash "$root" (neoment-room-read-holds room)))
     ;; A timestamp that is not a number removes the hold.
-    (neoment-room--set-read-hold room "main" 2000)
-    (neoment-room--set-read-hold room "main" nil)
+    (neoment-room--set-read-hold room "main" 2000 "$2")
+    (neoment-room--set-read-hold room "main" nil nil)
     (should-not (gethash "main" (neoment-room-read-holds room)))))
+
+(ert-deftest neoment-room-read-marker-hold-same-timestamp ()
+  (neoment-room-test
+    (neoment-room-test-handle-msg room "$1" "first msg" (neoment-room-test-ts 9 0 0))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$2" :sender "@bob:s"
+                              :ts (neoment-room-test-ts 9 1 0) :unsigned '((age . 5000))
+                              :content '((msgtype . "m.text") (body . "second msg"))))
+    (neoment-room-test-selected
+      (neoment-room-render-buffer)
+      (goto-char (point-min))
+      (search-forward "first msg")
+      (neoment-room-set-read-marker)
+      (should (equal (gethash "main" (neoment-room-read-holds room))
+                     (cons (neoment-room-test-ts 9 1 0) "$2")))
+      (setq neoment-test--requests nil)
+      (neoment-room-render-buffer)
+      (should-not (neoment-room-test-read-markers-requests))
+      ;; A newer message sent in the same millisecond as $2.
+      (neoment-events-handle
+       room (neoment-test-event "m.room.message" :id "$3" :sender "@bob:s"
+                                :ts (neoment-room-test-ts 9 1 0) :unsigned '((age . 1000))
+                                :content '((msgtype . "m.text") (body . "third msg"))))
+      (should (equal (plist-get (neoment-room-unread-activity room) :event-id) "$3"))
+      (neoment-room-render-buffer)
+      (should (equal (mapcar (lambda (r) (plist-get r :json))
+                             (neoment-room-test-read-markers-requests))
+                     '(((m.fully_read . "$3") (m.read . "$3")))))
+      (should-not (gethash "main" (neoment-room-read-holds room))))))
+
+(ert-deftest neoment-room-read-marker-hold-ignores-thread-replies ()
+  (neoment-room-test
+    (neoment-room-test-handle-msg room "$1" "first msg" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-handle-msg room "$2" "second msg" (neoment-room-test-ts 9 1 0))
+    (neoment-room-test-selected
+      (neoment-room-render-buffer)
+      (goto-char (point-min))
+      (search-forward "first msg")
+      (neoment-room-set-read-marker)
+      (setq neoment-test--requests nil)
+      ;; A newer thread reply from another member, outside a limited timeline.
+      (neoment-events-handle
+       room (neoment-test-event "m.room.message" :id "$r1" :sender "@bob:s"
+                                :ts (neoment-room-test-ts 9 2 0)
+                                :content '((msgtype . "m.text") (body . "a reply")
+                                           (m.relates_to . ((rel_type . "m.thread")
+                                                            (event_id . "$1"))))))
+      (should (equal (plist-get (neoment-room-last-activity room) :event-id) "$r1"))
+      (neoment-room-render-buffer)
+      (should-not (neoment-room-test-read-markers-requests))
+      (should (equal (gethash "main" (neoment-room-read-holds room))
+                     (cons (neoment-room-test-ts 9 1 0) "$2"))))))
+
+(ert-deftest neoment-room-read-marker-error-removes-hold ()
+  (neoment-room-test
+    (neoment-room-test-handle-msg room "$1" "first msg" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-handle-msg room "$2" "second msg" (neoment-room-test-ts 9 1 0))
+    (neoment-room-test-selected
+      (neoment-room-render-buffer)
+      (goto-char (point-min))
+      (search-forward "first msg")
+      (neoment-test-with-http (lambda (_) '(:error (:status 403 :errcode "M_FORBIDDEN")))
+        (neoment-room-set-read-marker))
+      (should (neoment-test-message-p "Failed to set the read marker: M_FORBIDDEN"))
+      (should-not (gethash "main" (neoment-room-read-holds room))))))
+
+(ert-deftest neoment-room-read-marker-in-thread-error-removes-hold ()
+  (neoment-room-test
+    (neoment-room-test-thread-messages room)
+    (neoment-room-test-thread
+      (neoment-room-render-buffer)
+      (goto-char (point-min))
+      (search-forward "first reply")
+      (neoment-test-with-http (lambda (_) '(:error (:status 403 :errcode "M_FORBIDDEN")))
+        (neoment-room-set-read-marker))
+      (should (neoment-test-message-p "Failed to set the read marker: M_FORBIDDEN"))
+      (should-not (gethash "$root" (neoment-room-read-holds room))))))
 
 (ert-deftest neoment-room-read-marker-survives-rerender ()
   (neoment-room-test
@@ -2542,7 +2624,7 @@ The paths requested are collected in `requests'; refreshed room ids in
                              (neoment-room-test-read-markers-requests))
                      '(((m.fully_read . "$1") (m.read . "$1")))))
       (should (equal (gethash "main" (neoment-room-read-holds room))
-                     (neoment-room-test-ts 9 1 0)))
+                     (cons (neoment-room-test-ts 9 1 0) "$2")))
       (setq neoment-test--requests nil)
       ;; The server echo of the receipt, then another member's receipt.
       (neoment-room-test-handle-receipt room "@me:s" "$1" (neoment--now-ms))

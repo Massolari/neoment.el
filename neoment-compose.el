@@ -241,8 +241,9 @@ MSGTYPE, and any MSGTYPE with ATTACHMENT, is ignored."
 REPLY-TO, REPLY-SENDER, THREAD-ROOT-ID, REPLACE, REPLACED-MENTIONS,
 KEPT-MENTIONS, ATTACHMENT and MSGTYPE are passed to it unchanged.
 On success the room's fully read marker moves to the new event, so
-the user's own message never shows as new.  CALLBACK, if non-nil,
-receives the result and the sent content."
+the user's own message never shows as new, and, unless THREAD-ROOT-ID
+or REPLACE is given, the room's read marker hold is cleared.
+CALLBACK, if non-nil, receives the result and the sent content."
   (let ((content (neoment-compose-message-content
                   body :room-id room-id
                   :reply-to reply-to :reply-sender reply-sender
@@ -259,7 +260,10 @@ receives the result and the sent content."
                     (neoment-http-error-message (plist-get result :error))))
          (let ((room (neoment-has-room room-id)))
            (when (and room (plist-get result :ok))
-             (neoment-room-clear-read-hold room)
+             ;; Only a plain main timeline message ends a marker
+             ;; moved back with `m'; thread replies and edits do not.
+             (unless (or thread-root-id replace)
+               (neoment-room-clear-read-hold room))
              (neoment-room-set-fully-read room (plist-get result :ok)))))
        (when callback (funcall callback result content))))))
 

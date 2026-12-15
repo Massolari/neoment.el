@@ -1400,26 +1400,36 @@ That is `:read-private' for `private', else `:read'."
   "Return the receipt type string `neoment-read-receipt-type' sends."
   (if (eq neoment-read-receipt-type 'private) "m.read.private" "m.read"))
 
-(defun neoment-room--read-held-p (room key newest-ts)
-  "Return non-nil when ROOM's read marker hold for KEY covers NEWEST-TS.
-KEY is \"main\" for the room timeline or a thread root id.  A hold,
-set by `neoment-room-set-read-marker', covers NEWEST-TS when that is a
-number at or before the hold's timestamp.  When NEWEST-TS is a later
-number the hold is removed and nil returned.  When it is not a number,
-nil is returned and the hold kept."
+(defun neoment-room--read-held-p (room key newest-ts newest-id)
+  "Return non-nil when ROOM's read marker hold for KEY covers the newest message.
+KEY is \"main\" for the room timeline or a thread root id.  NEWEST-TS
+and NEWEST-ID are the timestamp and event id of the newest message.
+A hold, set by `neoment-room-set-read-marker', covers it when
+NEWEST-TS is a number lower than the hold's timestamp, or equal to it
+with NEWEST-ID being the hold's event id.  When NEWEST-TS is any other
+number the hold is removed and nil returned, so a newer message with
+the same timestamp ends the hold.  When NEWEST-TS is not a number, nil
+is returned and the hold kept."
   (let* ((holds (neoment-room-read-holds room))
          (held (gethash key holds)))
     (when (and held (numberp newest-ts))
-      (if (<= newest-ts held)
+      (if (or (< newest-ts (car held))
+              (and (= newest-ts (car held))
+                   (equal newest-id (cdr held))))
           t
         (remhash key holds)
         nil))))
 
-(defun neoment-room--set-read-hold (room key timestamp)
-  "Record ROOM's read marker hold for KEY at TIMESTAMP.
+(defun neoment-room--set-read-hold (room key timestamp event-id)
+  "Record ROOM's read marker hold for KEY at TIMESTAMP and EVENT-ID.
 When TIMESTAMP is not a number, remove the hold for KEY instead."
   (if (numberp timestamp)
-      (puthash key timestamp (neoment-room-read-holds room))
+      (puthash key (cons timestamp event-id) (neoment-room-read-holds room))
+    (remhash key (neoment-room-read-holds room))))
+
+(defun neoment-room--remove-read-hold (room-id key)
+  "Remove the read marker hold for KEY of ROOM-ID, if the room is known."
+  (when-let* ((room (neoment-has-room room-id)))
     (remhash key (neoment-room-read-holds room))))
 
 (defun neoment-room--newest-thread-reply (room root-id)
@@ -1453,10 +1463,10 @@ flag is cleared regardless."
       (let ((event-id (plist-get (neoment-room-last-activity room) :event-id)))
         (when (and event-id
                    (neoment-room-unread-p room)
-                   (not (neoment-room--read-held-p
-                         room "main"
-                         (plist-get (neoment-room-unread-activity room)
-                                    :timestamp))))
+                   (not (let ((activity (neoment-room-unread-activity room)))
+                          (neoment-room--read-held-p
+                           room "main" (plist-get activity :timestamp)
+                           (plist-get activity :event-id)))))
           (neoment-api-set-read-markers
            room-id (list (neoment-room--read-receipt-key) event-id
                          :fully-read event-id)
@@ -1481,7 +1491,7 @@ change."
              (newest-ts (and newest (neoment-message-timestamp newest))))
         (when (and id
                    (not (equal id (plist-get own :event-id)))
-                   (not (neoment-room--read-held-p room root-id newest-ts)))
+                   (not (neoment-room--read-held-p room root-id newest-ts id)))
           (neoment-api-send-receipt
            room-id (neoment-room--read-receipt-type) id root-id
            (lambda (result)
@@ -1958,10 +1968,11 @@ With a mouse EVENT, act on the bubble that was clicked."
   "Move the read marker to the message under the cursor.
 In a thread buffer, send a threaded read receipt for the reply under
 the cursor instead, leaving the room's read state alone.
-A hold is then recorded at the timestamp of the room's unread
+A hold is recorded at the timestamp and event id of the room's unread
 activity, or of the thread's newest reply, so automatic read marking
 leaves the marker alone until a newer message arrives, see
-`neoment-room--read-held-p'."
+`neoment-room--read-held-p'.  The hold is removed when the request
+fails."
   (interactive)
   (let ((message (neoment-room-message-at-point))
         (room-id neoment--room-id)
@@ -1973,26 +1984,37 @@ leaves the marker alone until a newer message arrives, see
                            (equal (neoment-message-id message) root-id)))
           (neoment-notify--message "The thread root belongs to the room timeline"))
          (root-id
+          ;; The hold is recorded first, so a failure removes it even
+          ;; when the callback runs at once.
+          (when-let* ((room (neoment-has-room room-id)))
+            (let ((newest (neoment-room--newest-thread-reply room root-id)))
+              (neoment-room--set-read-hold
+               room root-id (and newest (neoment-message-timestamp newest))
+               (and newest (neoment-message-effective-id newest)))))
           (neoment-api-send-receipt
            room-id (neoment-room--read-receipt-type) id root-id
            (lambda (result)
              (when (plist-get result :error)
+               (neoment-room--remove-read-hold room-id root-id)
                (neoment-notify--error
                 (format "Failed to set the read marker: %s"
                         (neoment-http-error-message (plist-get result :error)))))))
-          (when-let* ((room (neoment-has-room room-id)))
-            (let ((newest (neoment-room--newest-thread-reply room root-id)))
-              (neoment-room--set-read-hold
-               room root-id (and newest (neoment-message-timestamp newest)))))
           (let ((neoment-room--skip-mark-read t))
             (neoment-room-render-buffer)))
          (t
-          (neoment-api-set-read-markers
-           room-id (list (neoment-room--read-receipt-key) id :fully-read id))
           (when-let* ((room (neoment-has-room room-id)))
-            (neoment-room--set-read-hold
-             room "main"
-             (plist-get (neoment-room-unread-activity room) :timestamp)))
+            (let ((activity (neoment-room-unread-activity room)))
+              (neoment-room--set-read-hold
+               room "main" (plist-get activity :timestamp)
+               (plist-get activity :event-id))))
+          (neoment-api-set-read-markers
+           room-id (list (neoment-room--read-receipt-key) id :fully-read id)
+           (lambda (result)
+             (when (plist-get result :error)
+               (neoment-room--remove-read-hold room-id "main")
+               (neoment-notify--error
+                (format "Failed to set the read marker: %s"
+                        (neoment-http-error-message (plist-get result :error)))))))
           (let ((neoment-room--skip-mark-read t))
             (neoment-room-render-buffer))))))))
 

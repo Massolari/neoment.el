@@ -85,10 +85,11 @@ insertion order, oldest first."
   ;; Latest receipt of every user per thread: thread key ("main" or the
   ;; root id) -> hash of user id -> plist (:event-id :ts :event-ts).
   (receipts (make-hash-table :test 'equal))
-  ;; Read marker holds set with `neoment-room-set-read-marker': thread
-  ;; key ("main" or the root id) -> timestamp of the newest activity
-  ;; when it was set, see `neoment-room--read-held-p'.  In memory only,
-  ;; never written by `neoment-storage'.
+  ;; Read marker holds: thread key -> (timestamp . event-id).  For
+  ;; "main", the unread-activity timestamp (and event id); for a root
+  ;; id, the newest reply's; recorded when `m' is pressed, see
+  ;; `neoment-room--read-held-p'.  In memory only, never written by
+  ;; `neoment-storage'.
   (read-holds (make-hash-table :test 'equal))
   avatar-url is-tracked
   summary                               ; plist (:heroes :joined :invited)

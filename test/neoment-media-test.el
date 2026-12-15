@@ -215,6 +215,8 @@ at the bottom); otherwise they are fully visible."
               (should (neoment-test-message-p "No image on this line")))
           (kill-buffer buffer))))))
 
+;; A line is the window's default line height, so tests stub it.
+
 (ert-deftest neoment-media-usable-height ()
   (save-window-excursion
     (let ((w (selected-window))
@@ -222,7 +224,7 @@ at the bottom); otherwise they are fully visible."
           (scroll-margin 0)
           (maximum-scroll-margin 0.25))
       (cl-letf (((symbol-function 'window-body-height) (lambda (&rest _) body))
-                ((symbol-function 'frame-char-height) (lambda (&rest _) 20)))
+                ((symbol-function 'neoment-media--line-height) (lambda (&rest _) 20)))
         ;; Body minus three lines.
         (should (= (neoment-media--usable-height w) 540))
         ;; The effective scroll margin is reserved at the top and bottom.
@@ -233,18 +235,44 @@ at the bottom); otherwise they are fully visible."
         (setq scroll-margin 0 body 50)
         (should (= (neoment-media--usable-height w) 20))))))
 
+(ert-deftest neoment-media-line-height-includes-line-spacing ()
+  (save-window-excursion
+    (neoment-media-test-gui
+      (with-temp-buffer
+        (switch-to-buffer (current-buffer))
+        (should (= (neoment-media--line-height (selected-window)) 16))
+        (setq-local line-spacing 4)
+        (should (= (neoment-media--line-height (selected-window)) 20))))))
+
 (ert-deftest neoment-media-scroll-margin ()
+  ;; Mirrors `window_scroll_margin' of redisplay, for a 20-line body.
   (save-window-excursion
     (let ((w (selected-window))
           (scroll-margin 10)
           (maximum-scroll-margin 0.25))
-      (cl-letf (((symbol-function 'window-body-height) (lambda (&rest _) 20)))
+      (cl-letf (((symbol-function 'window-body-height) (lambda (&rest _) 400))
+                ((symbol-function 'neoment-media--line-height) (lambda (&rest _) 20)))
         ;; Limited by `maximum-scroll-margin' times the body lines.
         (should (= (neoment-media--scroll-margin w) 5))
         (setq scroll-margin 3)
         (should (= (neoment-media--scroll-margin w) 3))
-        (setq scroll-margin 3 maximum-scroll-margin nil)
-        (should (= (neoment-media--scroll-margin w) 0))))))
+        ;; A `maximum-scroll-margin' that is not a float means 0.25.
+        (setq maximum-scroll-margin nil)
+        (should (= (neoment-media--scroll-margin w) 3))
+        (setq scroll-margin 10)
+        (should (= (neoment-media--scroll-margin w) 5))
+        (setq maximum-scroll-margin 1)
+        (should (= (neoment-media--scroll-margin w) 5))
+        ;; The ratio is clamped to 0.0-0.5, and the margin to (lines - 1) / 2.
+        (setq maximum-scroll-margin 0.9 scroll-margin 50)
+        (should (= (neoment-media--scroll-margin w) 9))
+        (setq maximum-scroll-margin -1.0)
+        (should (= (neoment-media--scroll-margin w) 0))
+        ;; A `scroll-margin' that is not positive gives 0.
+        (setq maximum-scroll-margin 0.25)
+        (dolist (margin '(0 -3))
+          (setq scroll-margin margin)
+          (should (= (neoment-media--scroll-margin w) 0)))))))
 
 (ert-deftest neoment-media-image-size ()
   (save-window-excursion
@@ -664,12 +692,14 @@ at the bottom); otherwise they are fully visible."
                 (set-window-start w (point-min))
                 (neoment-media-test-clipped nil (neoment-media--show-image "$i"))
                 (should (= (window-start w) (point-min)))
-                ;; The scroll margin is kept above the header line.
+                ;; The scroll margin is kept above the header line, in screen
+                ;; lines of the window's line height.
                 (let ((scroll-margin 2))
-                  (neoment-media-test-clipped t (neoment-media--show-image "$i"))
+                  (cl-letf (((symbol-function 'neoment-media--line-height)
+                             (lambda (&rest _) 1)))
+                    (neoment-media-test-clipped t (neoment-media--show-image "$i")))
                   (should (= (window-start w)
-                             (save-excursion (goto-char header) (forward-line -2) (point))))
-                  (should (= (count-lines (window-start w) header) 2))
+                             (save-excursion (goto-char header) (vertical-motion -2 w) (point))))
                   (should (= (point) image-line)))
                 ;; Not before the start of the buffer.
                 (let ((scroll-margin 50)
@@ -678,6 +708,89 @@ at the bottom); otherwise they are fully visible."
                     (neoment-media-test-clipped t (neoment-media--show-image "$i")))
                   (should (= (window-start w) (point-min)))))
             (kill-buffer buffer)))))))
+
+;; In batch every screen line is one "pixel" tall, so the line height is 1.
+
+(defmacro neoment-media-test-start-above (&rest body)
+  "Run BODY in a buffer of 30 lines, a previous line, a header and an image.
+The previous line is bound to `prev', the header start to `header' and
+the image line end to `image-end'.  Text with the `test-tall' property
+measures 40 pixels more, like an image."
+  (declare (indent 0))
+  `(save-window-excursion
+     (with-temp-buffer
+       (switch-to-buffer (current-buffer))
+       (visual-line-mode 1)
+       (dotimes (i 30) (insert (format "line %d\n" i)))
+       (let* ((orig (symbol-function 'window-text-pixel-size))
+              (prev (point))
+              header image-end)
+         (cl-letf (((symbol-function 'neoment-media--line-height) (lambda (&rest _) 1))
+                   ((symbol-function 'window-text-pixel-size)
+                    (lambda (window from to)
+                      (let ((size (funcall orig window from to)))
+                        (cons (car size)
+                              (+ (cdr size)
+                                 (if (text-property-any from (min (1+ to) (point-max))
+                                                        'test-tall t)
+                                     40 0)))))))
+           ,@body)))))
+
+(defun neoment-media-test-insert-image (prev-text)
+  "Insert PREV-TEXT, a header and an image line; return (HEADER . IMAGE-END)."
+  (insert prev-text "\n")
+  (let ((header (point)))
+    (insert "header\nimage\n")
+    (dotimes (i 30) (insert (format "after %d\n" i)))
+    (cons header (+ header (length "header\nimage")))))
+
+(ert-deftest neoment-media-start-above-wrapped-line ()
+  ;; A previous line wrapped over 4 screen lines counts by its screen lines.
+  (neoment-media-test-start-above
+    (pcase-let ((`(,header . ,image-end)
+                 (neoment-media-test-insert-image (make-string 300 ?x)))
+                (w (selected-window))
+                (scroll-margin 2)
+                (maximum-scroll-margin 0.25))
+      (let ((start (neoment-media--start-above w header image-end)))
+        (should (= (cdr start) 0))
+        ;; Inside the wrapped line, two screen lines above the header.
+        (should (< prev (car start) header))
+        (should (= (car start) (save-excursion (goto-char header)
+                                               (vertical-motion -2 w) (point))))
+        (should (= (cdr (window-text-pixel-size w (car start) (1- header))) 2))))))
+
+(ert-deftest neoment-media-start-above-tall-line ()
+  ;; A previous line taller than the room left is partly hidden by vscroll.
+  (neoment-media-test-start-above
+    (pcase-let ((`(,header . ,image-end)
+                 (neoment-media-test-insert-image (propertize "tall" 'test-tall t)))
+                (w (selected-window))
+                (scroll-margin 2)
+                (maximum-scroll-margin 0.25))
+      (should (> (+ 41 2 2 2) (window-body-height w t)))
+      (let ((start (neoment-media--start-above w header image-end)))
+        ;; The tall line starts the window; all but the margin is hidden.
+        (should (= (car start) prev))
+        (should (= (cdr start) (- 41 2)))))))
+
+(ert-deftest neoment-media-start-above-short-lines ()
+  (neoment-media-test-start-above
+    (pcase-let ((`(,header . ,image-end) (neoment-media-test-insert-image "short"))
+                (w (selected-window))
+                (maximum-scroll-margin 0.25))
+      ;; Two short lines above the header.
+      (let ((scroll-margin 2))
+        (should (equal (neoment-media--start-above w header image-end)
+                       (cons (save-excursion (goto-char header) (forward-line -2) (point))
+                             0))))
+      ;; No margin: the header starts the window.
+      (let ((scroll-margin 0))
+        (should (equal (neoment-media--start-above w header image-end) (cons header 0))))
+      ;; Not before the start of the buffer.
+      (let ((scroll-margin 2))
+        (should (equal (neoment-media--start-above w (point-min) image-end)
+                       (cons (point-min) 0)))))))
 
 (ert-deftest neoment-media-show-image-after-render ()
   ;; A render after a zoom keeps the header line at the window start.

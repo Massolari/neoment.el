@@ -216,20 +216,31 @@ They keep the line above it (a message header or title), the line after
 it and a spare line visible.  Used by `neoment-media-avatar-size' and
 `neoment-media--usable-height'.")
 
+(defun neoment-media--line-height (window)
+  "Return the default line height of WINDOW in pixels.
+It includes any `line-spacing' of the buffer of WINDOW or its frame."
+  (window-default-line-height window))
+
 (defun neoment-media--scroll-margin (window)
   "Return the effective `scroll-margin' of WINDOW in lines.
-It is `scroll-margin' limited by `maximum-scroll-margin' times the body
-lines of WINDOW, and 0 when either is not a number."
-  (if (and (numberp scroll-margin) (numberp maximum-scroll-margin))
-      (max 0 (min scroll-margin
-                  (truncate (* maximum-scroll-margin (window-body-height window)))))
-    0))
+Like redisplay: `scroll-margin' limited by the body lines of WINDOW
+times `maximum-scroll-margin' (0.25 when it is not a float, clamped to
+0.0-0.5) and by half the body lines less one; 0 when `scroll-margin' is
+not a positive integer."
+  (let ((lines (/ (window-body-height window t) (neoment-media--line-height window)))
+        (ratio (if (floatp maximum-scroll-margin)
+                   (min 0.5 (max 0.0 maximum-scroll-margin))
+                 0.25)))
+    (if (and (integerp scroll-margin) (> scroll-margin 0))
+        (max 0 (min scroll-margin (/ (1- lines) 2) (truncate (* lines ratio))))
+      0)))
 
 (defun neoment-media--usable-height (window)
   "Return the usable height of WINDOW for inline images, in pixels.
 It is the body height minus `neoment-media--reserved-lines' lines and
-twice the effective scroll margin, but at least one line."
-  (let ((line (frame-char-height (window-frame window))))
+twice the effective scroll margin, but at least one line.  A line is
+`neoment-media--line-height'."
+  (let ((line (neoment-media--line-height window)))
     (max line (- (window-body-height window t)
                  (* (+ neoment-media--reserved-lines
                        (* 2 (neoment-media--scroll-margin window)))
@@ -462,11 +473,40 @@ is non-nil."
           (with-silent-modifications
             (put-text-property pos (1+ pos) 'display image)))))))
 
+(defun neoment-media--start-above (window header image-end)
+  "Return (START . VSCROLL) placing HEADER below the scroll margin of WINDOW.
+HEADER is the start of an image's header line and IMAGE-END the end of
+its image line.  Moving back from HEADER one screen line at a time,
+START is the first one at least the effective scroll margin (in pixels)
+above HEADER, so wrapped lines and images above count by their height,
+and VSCROLL is 0.  When a screen line is taller than the room left by
+the header, the image and the bottom margin (another image), START is
+that line and VSCROLL the pixels of it to hide, so HEADER is exactly
+the margin below the top of WINDOW."
+  (let* ((margin (* (neoment-media--scroll-margin window)
+                    (neoment-media--line-height window)))
+         (room (- (window-body-height window t) margin
+                  (cdr (window-text-pixel-size window header image-end))))
+         (start header)
+         (vscroll 0)
+         (above 0))
+    (save-excursion
+      (while (and (< above margin) (> start (point-min)))
+        (goto-char start)
+        (vertical-motion -1 window)
+        (if (>= (point) start)
+            (setq above margin)
+          (let ((height (cdr (window-text-pixel-size window (point) (1- header)))))
+            (when (> height room)
+              (setq vscroll (max 0 (- height margin))))
+            (setq start (point) above height)))))
+    (cons start vscroll)))
+
 (defun neoment-media--show-image (key)
   "Scroll the selected window so KEY's inline image is fully visible.
 Only when the window shows the current buffer and the image is clipped:
 its message header line then becomes the first line below the effective
-scroll margin.  Point does not move."
+scroll margin (see `neoment-media--start-above').  Point does not move."
   (let ((window (selected-window))
         (pos (neoment-room--image-position key)))
     (when (and pos (eq (window-buffer window) (current-buffer)))
@@ -474,12 +514,12 @@ scroll margin.  Point does not move."
         (unless (and visible
                      (or (null (cddr visible))
                          (and (eql (nth 2 visible) 0) (eql (nth 3 visible) 0))))
-          (set-window-start
-           window
-           (save-excursion
-             (goto-char pos)
-             (forward-line (- -1 (neoment-media--scroll-margin window)))
-             (line-beginning-position))))))))
+          (let ((start (save-excursion
+                         (goto-char pos)
+                         (neoment-media--start-above window (line-beginning-position 0)
+                                                     (line-end-position)))))
+            (set-window-start window (car start))
+            (set-window-vscroll window (cdr start) t t)))))))
 
 (defun neoment-media--image-key-at-point (&optional header)
   "Return the message key of the inline image on the current line, or nil.

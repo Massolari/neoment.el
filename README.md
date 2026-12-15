@@ -192,8 +192,9 @@ through to the room keys):
 
 The usable height is the window body minus three lines and the `scroll-margin` at the top and
 bottom, so a zoomed image fits in the window with its message header line. When `z`, `+` or
-`-` leaves the image partly off screen, the window scrolls so the header line is at the top and
-the whole image shows; the cursor does not move.
+`-` leaves the image partly off screen, the window scrolls so the header line is at the top (just
+below the `scroll-margin`) and the whole image shows; the cursor does not move. Lines use the
+window's line height, including `line-spacing`.
 
 ### Compose buffer (`neoment-compose-mode-map`)
 

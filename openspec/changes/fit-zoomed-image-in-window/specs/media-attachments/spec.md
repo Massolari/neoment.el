@@ -39,7 +39,7 @@ In GUI frames, image attachments (or thumbnails) SHALL render on their own line 
 ## ADDED Requirements
 
 ### Requirement: Inline image usable height
-The usable height of a window SHALL be its body height (without mode line, header line or tab line) minus three lines and minus twice the effective scroll margin in lines, and at least one line. A line is the frame's character height.
+The usable height of a window SHALL be its body height (without mode line, header line or tab line) minus three lines and minus twice the effective scroll margin in lines, and at least one line. A line is the window's default line height, including any `line-spacing`. The effective scroll margin is computed as redisplay does: `scroll-margin` limited by the body lines times `maximum-scroll-margin` (0.25 when it is not a float, clamped to 0.0–0.5) and by half the body lines less one.
 
 #### Scenario: Usable height
 - **WHEN** a window body is 600 pixels tall, a line is 20 pixels and `scroll-margin` is 0
@@ -69,5 +69,16 @@ After `z`, `+` or `-` changes an image's size, when that image is not fully visi
 - **THEN** the window start does not change
 
 #### Scenario: Keyboard motion after zoom
-- **WHEN** the user zooms an image and then moves the cursor between its header line and its image line with `next-line`/`previous-line`
+- **WHEN** the user zooms an image and then moves the cursor between its header line and its image line with `next-line`/`previous-line`, and either `scroll-margin` is 0 or the line right above the header is not an image partly hidden by the zoom
 - **THEN** the whole image stays visible
+
+### Requirement: Scroll margin above a resized image
+When the window scrolls to show a resized image whole, the scroll margin above its header line SHALL be measured in pixels of screen lines, so wrapped lines and images above the header count by their displayed height. When a line above is taller than the room left by the header, the image and the bottom margin, the window SHALL hide its top part (vertical scroll) so the header line is still just below the margin.
+
+#### Scenario: Wrapped line above the header
+- **WHEN** `scroll-margin` is 2, the message before is one long line wrapped over several screen lines, and the user presses `z` on a clipped image
+- **THEN** the window starts two screen lines above the header line, inside the wrapped line, and the whole image is visible
+
+#### Scenario: Image above the header
+- **WHEN** `scroll-margin` is positive, the message before ends with an image taller than the room above the zoomed image, and the user presses `z` on a clipped image
+- **THEN** the top of the earlier image is scrolled out of view, the header line is just below the scroll margin, and the whole zoomed image is visible

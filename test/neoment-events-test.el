@@ -4720,7 +4720,7 @@ The room also saw the older message `$old' while it was tracked."
                       (neoment-json-encode (neoment-storage-cache-json))))
                (saved (cdr (assq '!r:s (alist-get 'rooms data)))))
           (should (equal (neoment-events-test-sorted-keys data)
-                         '("invited_rooms" "rooms" "sync_token")))
+                         '("invited_rooms" "knocked_rooms" "rooms" "sync_token")))
           (should (equal (neoment-events-test-sorted-keys saved)
                          (sort (list "id" "name" "explicit_name" "aliases" "tombstone"
                                      "avatar_url" "topic" "messages" "last_activity"
@@ -4752,6 +4752,33 @@ The room also saw the older message `$old' while it was tracked."
       (should (equal (neoment-events-test-sorted-keys saved)
                      (sort (list "id" "name" "alias" "topic" "members" "avatar_url")
                            #'string<))))))
+
+(ert-deftest neoment-storage-cache-knocked-rooms-survive-restart ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-client-set-knocked "!club:s" "Club")
+    (let ((data (neoment-json-decode
+                 (neoment-json-encode (neoment-storage-cache-json)))))
+      (should (equal (alist-get 'knocked_rooms data) '((!club:s . "Club"))))
+      (neoment-test-new-client)
+      (should-not (neoment-room-knocked-p "!club:s"))
+      (neoment-storage-load-cache-json data)
+      (should (neoment-room-knocked-p "!club:s"))
+      (should (equal (neoment-knocked-room-name "!club:s") "Club"))
+      (should (equal (neoment-knocked-room-ids) '("!club:s")))
+      ;; Knocked rooms are neither joined nor invited.
+      (should-not (neoment-has-room "!club:s"))
+      (should-not (neoment-has-invited-room "!club:s")))))
+
+(ert-deftest neoment-storage-cache-without-knocked-rooms ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-storage-load-cache-json
+     '((sync_token . "s1")
+       (rooms . ((!r:s . ((id . "!r:s") (name . "dev")))))
+       (invited_rooms)))
+    (should (neoment-has-room "!r:s"))
+    (should-not (neoment-knocked-room-ids))))
 
 (defun neoment-events-test-cache-round-trip ()
   "Save the cache to JSON and load it into a fresh client.  Return the data."

@@ -831,6 +831,155 @@ BODY sees `room', `a', `c' and `messages' (the list of A and C)."
         (should-not (string-search "\n" (neoment-room-test-visible s)))
         (should (equal (get-text-property 1 'neoment-link s) (cdr case)))))))
 
+(ert-deftest neoment-room-trim-bare-url ()
+  (dolist (case '(("https://example.com." . "https://example.com")
+                  ("https://example.com)" . "https://example.com")
+                  ("https://en.wikipedia.org/wiki/Foo_(bar)"
+                   . "https://en.wikipedia.org/wiki/Foo_(bar)")
+                  ("https://example.com/a_" . "https://example.com/a")
+                  ("https://example.com)." . "https://example.com")
+                  ("https://example.com”" . "https://example.com")
+                  ("https://example.com»" . "https://example.com")
+                  ("https://example.com…" . "https://example.com")
+                  ("https://example.com。" . "https://example.com")
+                  ("https://x.com/a’" . "https://x.com/a")
+                  ("https://example.com！？" . "https://example.com")
+                  ("https://a.example/(b))))" . "https://a.example/(b)")))
+    (should (equal (neoment-room--trim-bare-url (car case)) (cdr case)))))
+
+(ert-deftest neoment-room-style-bare-urls-unicode-boundaries ()
+  (neoment-room-test
+    (dolist (body '("“https://example.com”" "«https://example.com»"
+                    "see https://example.com…" "see https://example.com。"
+                    "https://example.com、 次"
+                    "a\N{U+00A0}https://example.com\N{U+00A0}b"
+                    "a\N{U+3000}https://example.com\N{U+3000}b"
+                    "a\N{U+2009}https://example.com\N{U+2009}b"))
+      (should (neoment-room-test-bare-link body "https://example.com")))
+    (should (neoment-room-test-bare-link "‘https://x.com/a’" "https://x.com/a"))
+    ;; A newline ends the URL whatever the current syntax table says.
+    (with-temp-buffer
+      (emacs-lisp-mode)
+      (dolist (body '("see https://x.com\nnext line" "see https://x.com\fnext"
+                      "see https://x.com\rnext" "see https://x.com\tnext"))
+        (should (neoment-room-test-bare-link body "https://x.com"))))))
+
+(ert-deftest neoment-room-style-bare-urls-long-runs ()
+  "Long runs without whitespace are styled in about linear time."
+  (neoment-room-test
+    (dolist (body (list (apply #'concat (make-list 8000 "xhttp://"))
+                        (concat "`" (apply #'concat (make-list 8000 "http://")) "`")
+                        (concat "https://a" (make-string 64000 ?.))
+                        (concat "https://a" (make-string 32000 ?\)))))
+      (let ((start (float-time)))
+        (neoment-room--style-body body)
+        (should (< (- (float-time) start) 2.0))))
+    ;; The same shapes, small, keep their behavior.
+    (should (neoment-room-test-bare-link "xhttp://a,http://b" "http://b"))
+    (should (neoment-room-test-bare-link "xhttp://http://a" "http://a"))
+    (should-not (neoment-room-test-links (neoment-room--style-body "`http://http://a`")))
+    (should (equal (mapcar #'caddr (neoment-room-test-links (neoment-room--style-body "`a`http://b")))
+                   '("http://b")))
+    (should (neoment-room-test-bare-link "https://a...." "https://a"))
+    (should (neoment-room-test-bare-link "https://a))))" "https://a"))))
+
+(defun neoment-room-test-links (string)
+  "Return the (START END URL) runs of `neoment-link' in STRING."
+  (let ((pos 0) (runs nil))
+    (while (< pos (length string))
+      (let ((next (next-single-property-change pos 'neoment-link string (length string)))
+            (url (get-text-property pos 'neoment-link string)))
+        (when url (push (list pos next url) runs))
+        (setq pos next)))
+    (nreverse runs)))
+
+(defun neoment-room-test-bare-link (body url)
+  "Return non-nil when styled BODY links exactly URL to itself, once."
+  (let* ((s (neoment-room--style-body body))
+         (start (string-search url s)))
+    (and start
+         (equal (neoment-room-test-visible s) body)
+         (equal (neoment-room-test-links s)
+                (list (list start (+ start (length url)) url))))))
+
+(ert-deftest neoment-room-style-bare-urls ()
+  (neoment-room-test
+    ;; Plain URL
+    (let ((s (neoment-room--style-body "see https://example.com now")))
+      (should (equal (neoment-room-test-visible s) "see https://example.com now"))
+      (should (equal (neoment-room-test-links s) '((4 23 "https://example.com"))))
+      (dotimes (i (length "https://example.com"))
+        (let ((p (+ 4 i)))
+          (should (memq 'neoment-link (ensure-list (get-text-property p 'face s))))
+          (should (equal (get-text-property p 'help-echo s) "https://example.com"))
+          (should (eq (get-text-property p 'mouse-face s) 'highlight))
+          (should (eq (get-text-property p 'keymap s) neoment-room-link-map))))
+      (should-not (get-text-property 23 'neoment-link s))
+      (should-not (get-text-property 3 'neoment-link s))
+      (should-not (text-property-any 0 (length s) 'neoment--protected t s))
+      (should-not (text-properties-at 0 (get-text-property 4 'neoment-link s))))
+    ;; Query and fragment, alone in the body
+    (should (neoment-room-test-bare-link "https://example.com/a?b=1&c=2#d"
+                                         "https://example.com/a?b=1&c=2#d"))
+    (should (neoment-room-test-bare-link "go http://example.com/x" "http://example.com/x"))
+    ;; Scheme inside a word, other schemes, nothing after the scheme
+    (dolist (body '("xhttps://example.com" "mail mailto:a@b.c or www.example.com"
+                    "see https:// now" "HTTPS://EXAMPLE.COM"))
+      (should-not (neoment-room-test-links (neoment-room--style-body body))))
+    ;; Boundaries
+    (should (neoment-room-test-bare-link "see https://example.com." "https://example.com"))
+    (should (neoment-room-test-bare-link "(https://example.com)" "https://example.com"))
+    (should (neoment-room-test-bare-link "see https://en.wikipedia.org/wiki/Foo_(bar)."
+                                         "https://en.wikipedia.org/wiki/Foo_(bar)"))
+    (should (neoment-room-test-bare-link "<https://example.com>" "https://example.com"))
+    (should (neoment-room-test-bare-link "[see https://example.com]" "https://example.com"))
+    ;; Inline code and code blocks
+    (let ((s (neoment-room--style-body "run `curl https://example.com` now")))
+      (should-not (neoment-room-test-links s))
+      (should (memq 'neoment-code (neoment-room-test-faces s "curl https://example.com"))))
+    (let ((s (neoment-room--style-body "```\nhttps://example.com\n```")))
+      (should-not (neoment-room-test-links s)))
+    ;; Markdown links
+    (let ((s (neoment-room--style-body "[https://a.example](https://b.example)")))
+      (should (equal (neoment-room-test-visible s) "https://a.example"))
+      (should (equal (mapcar #'caddr (neoment-room-test-links s)) '("https://b.example"))))
+    (let ((s (neoment-room--style-body
+              (neoment-markdown-from-html
+               "<a href=\"https://example.com\">https://example.com</a>"))))
+      (should (equal (neoment-room-test-visible s) "https://example.com"))
+      (should (equal (mapcar #'caddr (neoment-room-test-links s)) '("https://example.com"))))
+    ;; Emphasis
+    (let ((s (neoment-room--style-body "https://example.com/_a_/b")))
+      (should (neoment-room-test-no-face-p s 'neoment-italic))
+      (should (neoment-room-test-bare-link "https://example.com/_a_/b"
+                                           "https://example.com/_a_/b")))
+    (let ((s (neoment-room--style-body "**https://example.com**")))
+      (should (equal (neoment-room-test-visible s) "https://example.com"))
+      (should (memq 'neoment-bold (neoment-room-test-faces s "https")))
+      (should (memq 'neoment-link (neoment-room-test-faces s "https")))
+      (should (equal (mapcar #'caddr (neoment-room-test-links s)) '("https://example.com")))
+      (should-not (get-text-property 0 'neoment-link s)))))
+
+(ert-deftest neoment-room-render-bare-urls ()
+  (neoment-room-test
+    (let ((orig (neoment-room-test-msg room "$a" "@alice:s" "see https://example.com/q"
+                                       (neoment-room-test-ts 9 0 0)
+                                       :thread-replies-count 1)))
+      (neoment-room-test-msg room "$t" "@bob:s" "https://example.com/a?b=1&c=2#d"
+                             (neoment-room-test-ts 9 1 0) :thread-root-id "$a")
+      (neoment-room-test-msg room "$b" "@bob:s" "ok" (neoment-room-test-ts 9 2 0)
+                             :replying-to (copy-neoment-message orig))
+      ;; Thread buffer
+      (let* ((text (neoment-room-render "!r:s" "$a"))
+             (pos (string-search "https://example.com/a?b" text)))
+        (should (equal (get-text-property pos 'neoment-link text)
+                       "https://example.com/a?b=1&c=2#d")))
+      ;; Reply quote in the room buffer
+      (let* ((text (neoment-room-render "!r:s"))
+             (pos (string-search "https://example.com/q" text (string-search "┃ see" text))))
+        (should (equal (get-text-property pos 'neoment-link text)
+                       "https://example.com/q"))))))
+
 (ert-deftest neoment-room-style-fence-info-string ()
   (neoment-room-test
     ;; Only the code is styled when the info string has a space.

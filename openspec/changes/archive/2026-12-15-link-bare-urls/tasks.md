@@ -1,0 +1,19 @@
+# Tasks
+
+## 1. Bare URL styling
+
+- [x] 1.1 In `neoment-room.el` (Markdown styling section), add `neoment-room--bare-url-regexp` (`https?://[^[:space:]<>\"`]+`) and a helper `neoment-room--trim-bare-url (url)` that repeatedly drops a trailing `.,;:!?'*_~` and a trailing `)`, `]` or `}` that has more closers than openers in the URL. Verify with ERT tests in `test/neoment-room-test.el` for `https://example.com.` → `https://example.com`, `https://example.com)` → `https://example.com`, `https://en.wikipedia.org/wiki/Foo_(bar)` unchanged, `https://example.com/a_` → `https://example.com/a`, and `https://example.com).` → `https://example.com`.
+- [x] 1.2 Add `neoment-room--style-bare-urls (string)` as in design.md: case-sensitive match; skip a match not at 0 and not after a non-alphanumeric character; cut the candidate at the first character that is `neoment--protected` or has `neoment-link` (skip it if its start is claimed); trim; skip if nothing follows `://`; then put `neoment-link` (the URL, no properties), `keymap` `neoment-room-link-map`, `help-echo` the URL, `mouse-face` `highlight`, face `neoment-link` with `add-face-text-property`, and `neoment--protected` t. Call it in `neoment-room--style-body` right after `(neoment-room--style-links cached)`. Verify with the tests of 1.3.
+- [x] 1.3 Add `ert-deftest neoment-room-style-bare-urls` in `test/neoment-room-test.el` covering each scenario of the room-timeline requirements "Bare URLs in message bodies", "Bare URL boundaries", "Bare URLs left in code and links" and "No emphasis inside bare URLs": plain URL (visible text unchanged, face, `help-echo`, `mouse-face`, `keymap`, `neoment-link` on every URL character and not on `see `/` now`), URL with query and fragment, scheme inside a word, `mailto:`/`www.` not linked, trailing `.`, parentheses, balanced Wikipedia parentheses, angle brackets, inline code (no `neoment-link` anywhere, `neoment-code` kept), fenced block, `[https://a.example](https://b.example)` (every `neoment-link` value is `https://b.example`), `neoment-markdown-from-html` of `<a href="https://example.com">https://example.com</a>` (visible once, one link value), `https://example.com/_a_/b` (no `neoment-italic`) and `**https://example.com**` (bold and link). Verify with `make test`.
+- [x] 1.4 Add a render test in `test/neoment-room-test.el` that a bare URL in a thread reply (render with a thread root id, using the existing thread render tests as the pattern) and in a reply quote line carries `neoment-link`. Verify with `make test`.
+
+## 2. Opening from point
+
+- [x] 2.1 In `test/neoment-media-test.el`, next to the existing `browse-url` link test (about line 1209) and the `No file to open here` link test (about line 1542), add: point on the middle of `https://example.com` in a rendered `see https://example.com.` message, `neoment-room-open-attachment` calls `browse-url` with `https://example.com` and fetches nothing; and `neoment-room-open-attachment-with` shows `No file to open here`. Verify with `make test`; no change to `neoment-media.el` is expected.
+- [x] 2.2 Add a test that `neoment-media-link-echo-text` on the text properties of a bare URL returns the URL (the echo-at-point path). Verify with `make test`.
+
+## 3. Documentation and checks
+
+- [x] 3.1 In `README.md`, near the `o` key row (about line 104) or the link echo paragraph (about line 116), state that bare `http://` and `https://` URLs in messages are links too. Verify with `grep -n "bare" README.md`.
+- [x] 3.2 Run `make` (compile, lint, test) and verify it finishes without warnings or failures, then `openspec validate link-bare-urls --strict` passes.
+- [ ] 3.3 Verify by hand in a running Emacs: a message with a bare URL shows it as a link in a room and a thread buffer, the echo area shows the URL after idling on it, and `o` opens it.

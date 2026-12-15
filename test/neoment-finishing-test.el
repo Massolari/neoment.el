@@ -19,6 +19,23 @@
   (dolist (pair neoment-subcommands)
     (should (commandp (cdr pair)))))
 
+(ert-deftest neoment-command-dispatches-knock ()
+  (let ((called nil))
+    (cl-letf (((symbol-function 'neoment-knock)
+               (lambda (&rest _) (interactive) (setq called 'knock)))
+              ((symbol-function 'neoment--init) #'ignore))
+      (neoment-command "knock"))
+    (should (eq called 'knock))))
+
+(ert-deftest neoment-menu-knock-key ()
+  (let ((suffix (transient-get-suffix 'neoment-menu "k")))
+    (should suffix)
+    ;; The stored layout shape differs across transient versions
+    ;; (`(LEVEL CLASS PLIST)' on Emacs 29, `(CLASS . PLIST)' later), so
+    ;; look the command up without depending on it.
+    (should (eq (cadr (memq :command (flatten-tree suffix)))
+                'neoment-knock))))
+
 (ert-deftest neoment-help-key-in-every-mode ()
   (dolist (map (list neoment-rooms-mode-map neoment-room-mode-map neoment-space-mode-map
                      neoment-room-info-mode-map neoment-notification-settings-mode-map))
@@ -54,7 +71,8 @@
                            (string-prefix-p "neoment-" (symbol-name symbol)))
                   (should (member (symbol-name symbol) symbols)))))
     ;; Every autoloaded command is documented.
-    (dolist (command '(neoment neoment-command neoment-menu neoment-join neoment-logout
+    (dolist (command '(neoment neoment-command neoment-menu neoment-join neoment-knock
+                               neoment-logout
                                neoment-pick-room neoment-pick-open-room neoment-sync-start
                                neoment-sync-stop neoment-reload-config neoment-clear-cache
                                neoment-toggle-rooms-list neoment-notification-settings

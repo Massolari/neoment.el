@@ -92,6 +92,33 @@ Downloads write \"data\" to the requested output file."
   "Return non-nil when point is on the image line of KEY."
   (equal (get-text-property (line-beginning-position) 'neoment-image) key))
 
+;;;; Showing a resized image
+
+(defmacro neoment-media-test-clipped (clipped &rest body)
+  "Run BODY with `pos-visible-in-window-p' reporting CLIPPED.
+When the form CLIPPED is non-nil, positions are partly visible (clipped
+at the bottom); otherwise they are fully visible."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'pos-visible-in-window-p)
+              (lambda (&rest _) (if ,clipped '(0 300 0 120 400 9) '(0 300)))))
+     ,@body))
+
+(defun neoment-media-test-header-start (key)
+  "Return the start of the header line of KEY's inline image."
+  (save-excursion
+    (goto-char (neoment-room--image-position key))
+    (forward-line -1)
+    (point)))
+
+(defun neoment-media-test-earlier-messages ()
+  "Add a few text messages before the test image message."
+  (dotimes (i 4)
+    (let ((id (format "$e%d" i)))
+      (puthash id (neoment-message--create :id id :sender "@b:s"
+                                           :content (format "earlier %d" i)
+                                           :timestamp (+ 100 i))
+               (neoment-room-messages (neoment-get-room "!r:s"))))))
+
 ;;;; 8.1 Download
 
 (ert-deftest neoment-media-download-cache-and-guard ()
@@ -188,11 +215,72 @@ Downloads write \"data\" to the requested output file."
               (should (neoment-test-message-p "No image on this line")))
           (kill-buffer buffer))))))
 
+;; A line is the window's default line height, so tests stub it.
+
+(ert-deftest neoment-media-usable-height ()
+  (save-window-excursion
+    (let ((w (selected-window))
+          (body 600)
+          (scroll-margin 0)
+          (maximum-scroll-margin 0.25))
+      (cl-letf (((symbol-function 'window-body-height) (lambda (&rest _) body))
+                ((symbol-function 'neoment-media--line-height) (lambda (&rest _) 20)))
+        ;; Body minus three lines.
+        (should (= (neoment-media--usable-height w) 540))
+        ;; The effective scroll margin is reserved at the top and bottom.
+        (setq scroll-margin 2)
+        (should (= (neoment-media--scroll-margin w) 2))
+        (should (= (neoment-media--usable-height w) 460))
+        ;; A very small window gives one line.
+        (setq scroll-margin 0 body 50)
+        (should (= (neoment-media--usable-height w) 20))))))
+
+(ert-deftest neoment-media-line-height-includes-line-spacing ()
+  (save-window-excursion
+    (neoment-media-test-gui
+      (with-temp-buffer
+        (switch-to-buffer (current-buffer))
+        (should (= (neoment-media--line-height (selected-window)) 16))
+        (setq-local line-spacing 4)
+        (should (= (neoment-media--line-height (selected-window)) 20))))))
+
+(ert-deftest neoment-media-scroll-margin ()
+  ;; Mirrors `window_scroll_margin' of redisplay, for a 20-line body.
+  (save-window-excursion
+    (let ((w (selected-window))
+          (scroll-margin 10)
+          (maximum-scroll-margin 0.25))
+      (cl-letf (((symbol-function 'window-body-height) (lambda (&rest _) 400))
+                ((symbol-function 'neoment-media--line-height) (lambda (&rest _) 20)))
+        ;; Limited by `maximum-scroll-margin' times the body lines.
+        (should (= (neoment-media--scroll-margin w) 5))
+        (setq scroll-margin 3)
+        (should (= (neoment-media--scroll-margin w) 3))
+        ;; A `maximum-scroll-margin' that is not a float means 0.25.
+        (setq maximum-scroll-margin nil)
+        (should (= (neoment-media--scroll-margin w) 3))
+        (setq scroll-margin 10)
+        (should (= (neoment-media--scroll-margin w) 5))
+        (setq maximum-scroll-margin 1)
+        (should (= (neoment-media--scroll-margin w) 5))
+        ;; The ratio is clamped to 0.0-0.5, and the margin to (lines - 1) / 2.
+        (setq maximum-scroll-margin 0.9 scroll-margin 50)
+        (should (= (neoment-media--scroll-margin w) 9))
+        (setq maximum-scroll-margin -1.0)
+        (should (= (neoment-media--scroll-margin w) 0))
+        ;; A `scroll-margin' that is not positive gives 0.
+        (setq maximum-scroll-margin 0.25)
+        (dolist (margin '(0 -3))
+          (setq scroll-margin margin)
+          (should (= (neoment-media--scroll-margin w) 0)))))))
+
 (ert-deftest neoment-media-image-size ()
   (save-window-excursion
-    (let ((w (selected-window)))
+    (let ((w (selected-window))
+          (scroll-margin 0))
       (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 100))
-                ((symbol-function 'window-pixel-height) (lambda (&rest _) 1000))
+                ((symbol-function 'window-body-height) (lambda (&rest _) 1060))
+                ((symbol-function 'frame-char-height) (lambda (&rest _) 20))
                 ((symbol-function 'frame-char-width) (lambda (&rest _) 10)))
         (should (equal (neoment-media-image-size w nil nil 0.2) '(960 . 200)))
         (should (equal (neoment-media-image-size w 300 100 0.2) '(300 . 100)))
@@ -202,7 +290,9 @@ Downloads write \"data\" to the requested output file."
         (should (equal (neoment-media-image-size w :false :false 0.2) '(960 . 200)))
         (should (equal (neoment-media-image-size w 0.5 0.5 0.2) '(960 . 200)))
         (should (equal (neoment-media-image-size w nil 5000 1.0) '(960 . 1000)))
-        (should (equal (neoment-media-image-size w 300 700 1.0) '(300 . 700)))))))
+        (should (equal (neoment-media-image-size w 300 700 1.0) '(300 . 700)))
+        ;; A zoomed image is shorter than the window body.
+        (should (< (cdr (neoment-media-image-size w nil 5000 1.0)) 1060))))))
 
 (ert-deftest neoment-media-avatar-size ()
   (save-window-excursion
@@ -255,8 +345,10 @@ Downloads write \"data\" to the requested output file."
       (should (equal (plist-get thumb :mxc-url) "mxc://s/t"))
       (save-window-excursion
         (cl-letf (((symbol-function 'window-width) (lambda (&rest _) 100))
-                  ((symbol-function 'window-pixel-height) (lambda (&rest _) 1000))
-                  ((symbol-function 'frame-char-width) (lambda (&rest _) 10)))
+                  ((symbol-function 'window-body-height) (lambda (&rest _) 1060))
+                  ((symbol-function 'frame-char-height) (lambda (&rest _) 20))
+                  ((symbol-function 'frame-char-width) (lambda (&rest _) 10))
+                  (scroll-margin 0))
           (should (equal (neoment-media-image-size
                           (selected-window) (plist-get thumb :width)
                           (plist-get thumb :height) 0.2)
@@ -486,6 +578,17 @@ Downloads write \"data\" to the requested output file."
                 (neoment-room-toggle-image-zoom)
                 (should (= (neoment-media--image-fraction "$i") 1.0))
                 (neoment-room-toggle-image-zoom)
+                ;; A clipped image scrolls its header line to the window start,
+                ;; in both directions, and point stays.
+                (let ((w (selected-window))
+                      (pos (point))
+                      (scroll-margin 0))
+                  (dolist (fraction '(1.0 0.2))
+                    (set-window-start w (point-max))
+                    (neoment-media-test-clipped t (neoment-room-toggle-image-zoom))
+                    (should (= (neoment-media--image-fraction "$i") fraction))
+                    (should (= (window-start w) (neoment-media-test-header-start "$i")))
+                    (should (= (point) pos))))
                 ;; Reset after `+'.
                 (forward-line 1)
                 (neoment-room-image-enlarge)
@@ -521,9 +624,21 @@ Downloads write \"data\" to the requested output file."
                 (should (= (neoment-media--image-fraction "$i") 0.05))
                 (should (neoment-test-message-p "Image is at its minimum size"))
                 (neoment-media--set-image-fraction "$i" 1.0)
-                (neoment-room-image-enlarge)
-                (should (= (neoment-media--image-fraction "$i") 1.0))
-                (should (neoment-test-message-p "Image is at its maximum size")))
+                (let ((w (selected-window))
+                      (scroll-margin 0))
+                  ;; No scroll when the size cannot change.
+                  (set-window-start w (point-max))
+                  (neoment-media-test-clipped t (neoment-room-image-enlarge))
+                  (should (= (neoment-media--image-fraction "$i") 1.0))
+                  (should (neoment-test-message-p "Image is at its maximum size"))
+                  (should (= (window-start w) (point-max)))
+                  ;; `+' on a clipped image scrolls to its header line; point stays.
+                  (neoment-media--set-image-fraction "$i" 0.2)
+                  (let ((pos (point)))
+                    (neoment-media-test-clipped t (neoment-room-image-enlarge))
+                    (should (< (abs (- (neoment-media--image-fraction "$i") 0.25)) 1e-9))
+                    (should (= (window-start w) (neoment-media-test-header-start "$i")))
+                    (should (= (point) pos)))))
             (kill-buffer buffer)))))))
 
 (ert-deftest neoment-media-image-keys-outside-image ()
@@ -543,6 +658,158 @@ Downloads write \"data\" to the requested output file."
                 (neoment-room-image-enlarge)
                 (should (neoment-test-message-p "No image on this line"))
                 (should-not neoment-room--image-heights))
+            (kill-buffer buffer)))))))
+
+;;;; Show the whole image after a resize
+
+(ert-deftest neoment-media-show-image ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (neoment-media-test-earlier-messages)
+        (let ((buffer (neoment-media-test-buffer (neoment-media-test-image-message "$i")))
+              (scroll-margin 0))
+          (unwind-protect
+              (let* ((w (selected-window))
+                     (header (neoment-media-test-header-start "$i"))
+                     (image-line (save-excursion
+                                   (goto-char (neoment-room--image-position "$i"))
+                                   (line-beginning-position))))
+                (should (> (count-lines (point-min) header) 2))
+                ;; Clipped image, point on the header line.
+                (goto-char header)
+                (set-window-start w (point-min))
+                (neoment-media-test-clipped t (neoment-media--show-image "$i"))
+                (should (= (window-start w) header))
+                (should (= (point) header))
+                ;; Clipped image, point on the image line.
+                (goto-char image-line)
+                (set-window-start w (point-min))
+                (neoment-media-test-clipped t (neoment-media--show-image "$i"))
+                (should (= (window-start w) header))
+                (should (= (point) image-line))
+                ;; A fully visible image does not scroll.
+                (set-window-start w (point-min))
+                (neoment-media-test-clipped nil (neoment-media--show-image "$i"))
+                (should (= (window-start w) (point-min)))
+                ;; The scroll margin is kept above the header line, in screen
+                ;; lines of the window's line height.
+                (let ((scroll-margin 2))
+                  (cl-letf (((symbol-function 'neoment-media--line-height)
+                             (lambda (&rest _) 1)))
+                    (neoment-media-test-clipped t (neoment-media--show-image "$i")))
+                  (should (= (window-start w)
+                             (save-excursion (goto-char header) (vertical-motion -2 w) (point))))
+                  (should (= (point) image-line)))
+                ;; Not before the start of the buffer.
+                (let ((scroll-margin 50)
+                      (maximum-scroll-margin 0.5))
+                  (cl-letf (((symbol-function 'window-body-height) (lambda (&rest _) 200)))
+                    (neoment-media-test-clipped t (neoment-media--show-image "$i")))
+                  (should (= (window-start w) (point-min)))))
+            (kill-buffer buffer)))))))
+
+;; In batch every screen line is one "pixel" tall, so the line height is 1.
+
+(defmacro neoment-media-test-start-above (&rest body)
+  "Run BODY in a buffer of 30 lines, a previous line, a header and an image.
+The previous line is bound to `prev', the header start to `header' and
+the image line end to `image-end'.  Text with the `test-tall' property
+measures 40 pixels more, like an image."
+  (declare (indent 0))
+  `(save-window-excursion
+     (with-temp-buffer
+       (switch-to-buffer (current-buffer))
+       (visual-line-mode 1)
+       (dotimes (i 30) (insert (format "line %d\n" i)))
+       (let* ((orig (symbol-function 'window-text-pixel-size))
+              (prev (point))
+              header image-end)
+         (cl-letf (((symbol-function 'neoment-media--line-height) (lambda (&rest _) 1))
+                   ((symbol-function 'window-text-pixel-size)
+                    (lambda (window from to)
+                      (let ((size (funcall orig window from to)))
+                        (cons (car size)
+                              (+ (cdr size)
+                                 (if (text-property-any from (min (1+ to) (point-max))
+                                                        'test-tall t)
+                                     40 0)))))))
+           ,@body)))))
+
+(defun neoment-media-test-insert-image (prev-text)
+  "Insert PREV-TEXT, a header and an image line; return (HEADER . IMAGE-END)."
+  (insert prev-text "\n")
+  (let ((header (point)))
+    (insert "header\nimage\n")
+    (dotimes (i 30) (insert (format "after %d\n" i)))
+    (cons header (+ header (length "header\nimage")))))
+
+(ert-deftest neoment-media-start-above-wrapped-line ()
+  ;; A previous line wrapped over 4 screen lines counts by its screen lines.
+  (neoment-media-test-start-above
+    (pcase-let ((`(,header . ,image-end)
+                 (neoment-media-test-insert-image (make-string 300 ?x)))
+                (w (selected-window))
+                (scroll-margin 2)
+                (maximum-scroll-margin 0.25))
+      (let ((start (neoment-media--start-above w header image-end)))
+        (should (= (cdr start) 0))
+        ;; Inside the wrapped line, two screen lines above the header.
+        (should (< prev (car start) header))
+        (should (= (car start) (save-excursion (goto-char header)
+                                               (vertical-motion -2 w) (point))))
+        (should (= (cdr (window-text-pixel-size w (car start) (1- header))) 2))))))
+
+(ert-deftest neoment-media-start-above-tall-line ()
+  ;; A previous line taller than the room left is partly hidden by vscroll.
+  (neoment-media-test-start-above
+    (pcase-let ((`(,header . ,image-end)
+                 (neoment-media-test-insert-image (propertize "tall" 'test-tall t)))
+                (w (selected-window))
+                (scroll-margin 2)
+                (maximum-scroll-margin 0.25))
+      (should (> (+ 41 2 2 2) (window-body-height w t)))
+      (let ((start (neoment-media--start-above w header image-end)))
+        ;; The tall line starts the window; all but the margin is hidden.
+        (should (= (car start) prev))
+        (should (= (cdr start) (- 41 2)))))))
+
+(ert-deftest neoment-media-start-above-short-lines ()
+  (neoment-media-test-start-above
+    (pcase-let ((`(,header . ,image-end) (neoment-media-test-insert-image "short"))
+                (w (selected-window))
+                (maximum-scroll-margin 0.25))
+      ;; Two short lines above the header.
+      (let ((scroll-margin 2))
+        (should (equal (neoment-media--start-above w header image-end)
+                       (cons (save-excursion (goto-char header) (forward-line -2) (point))
+                             0))))
+      ;; No margin: the header starts the window.
+      (let ((scroll-margin 0))
+        (should (equal (neoment-media--start-above w header image-end) (cons header 0))))
+      ;; Not before the start of the buffer.
+      (let ((scroll-margin 2))
+        (should (equal (neoment-media--start-above w (point-min) image-end)
+                       (cons (point-min) 0)))))))
+
+(ert-deftest neoment-media-show-image-after-render ()
+  ;; A render after a zoom keeps the header line at the window start.
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (neoment-media-test-earlier-messages)
+        (let ((buffer (neoment-media-test-buffer (neoment-media-test-image-message "$i")))
+              (scroll-margin 0))
+          (unwind-protect
+              (let ((w (selected-window)))
+                (goto-char (neoment-media-test-header-start "$i"))
+                (set-window-start w (point-min))
+                (neoment-media-test-clipped t (neoment-room-toggle-image-zoom))
+                (should (= (window-start w) (neoment-media-test-header-start "$i")))
+                (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
+                  (neoment-room-render-buffer))
+                (should (neoment-room--image-position "$i"))
+                (should (= (window-start w) (neoment-media-test-header-start "$i"))))
             (kill-buffer buffer)))))))
 
 ;;;; Open image in image-mode
@@ -1261,6 +1528,25 @@ existing directory."
           (should (eq (plist-get (cadr (car got)) :origin) 'emoticon))
           (kill-buffer buffer))))))
 
+(ert-deftest neoment-media-open-bare-url ()
+  (neoment-media-test
+    (save-window-excursion
+      (let* ((got nil)
+             (browsed nil)
+             (neoment-on-open-attachment-function (lambda (path att) (push (list path att) got))))
+        (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (push url browsed))))
+          (let ((buffer (neoment-media-test-buffer
+                         (neoment-message--create :id "$u" :sender "@a:s"
+                                                  :content "see https://example.com."
+                                                  :timestamp 1000))))
+            (search-forward "https://exam")
+            (neoment-room-open-attachment)
+            (should (equal browsed '("https://example.com")))
+            (should-not got)
+            (should-not (seq-some (lambda (r) (eq (plist-get r :as) 'file))
+                                  neoment-test--requests))
+            (kill-buffer buffer)))))))
+
 (ert-deftest neoment-media-default-handler ()
   (let (opened played)
     (cl-letf (((symbol-function 'neoment-media--system-open) (lambda (p) (setq opened p)))
@@ -1561,6 +1847,33 @@ Prompts go to `neoment-media-test--prompts' and runs to
             (should-not got)
             (should-not neoment-media-test--prompts)
             (should-not neoment-media-test--runs)
+            (should-not (seq-some (lambda (r) (eq (plist-get r :as) 'file))
+                                  neoment-test--requests))))))))
+
+(ert-deftest neoment-media-open-with-bare-url ()
+  (neoment-media-test
+    (save-window-excursion
+      (let* ((got nil)
+             (browsed nil)
+             (neoment-on-open-attachment-function
+              (lambda (path att) (push (list path att) got))))
+        (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (push url browsed))))
+          (neoment-media-test-open-with "zathura"
+            (let ((buffer (neoment-media-test-buffer
+                           (neoment-message--create :id "$u" :sender "@a:s"
+                                                    :content "see https://example.com."
+                                                    :timestamp 1000))))
+              (search-forward "https://exam")
+              (neoment-room-open-attachment-with)
+              (should-not (neoment-test-message-p "No file to open here"))
+              (kill-buffer buffer))
+            ;; The bare URL, without the trailing period, is run with the program.
+            (should (equal neoment-media-test--prompts
+                           '(("Open https://example.com with: " ("https://example.com")))))
+            (should (equal (car (car neoment-media-test--runs)) "zathura"))
+            (should (equal (cadr (car neoment-media-test--runs)) '("https://example.com")))
+            (should-not browsed)
+            (should-not got)
             (should-not (seq-some (lambda (r) (eq (plist-get r :as) 'file))
                                   neoment-test--requests))))))))
 
@@ -2083,6 +2396,10 @@ The result is remembered, so later renders do not load it again."
     (should (equal (neoment-media-link-echo-text
                     (neoment-media-test-rendered-props "see [docs](https://example.org)" "docs"))
                    "https://example.org"))
+    (should (equal (neoment-media-link-echo-text
+                    (neoment-media-test-rendered-props "see https://example.com now"
+                                                       "example.com"))
+                   "https://example.com"))
     (should-not (neoment-media-link-echo-text
                  (neoment-media-test-rendered-props "[Spoiler](<the end>)" "Spoiler")))))
 
@@ -2208,6 +2525,11 @@ PROPS are added to the message."
       (should (equal (neoment-media-test-links
                       "[a](https://a.example) [b](https://b.example) [again](https://a.example)")
                      '(("https://a.example" . "a") ("https://b.example" . "b"))))
+      ;; Bare URLs are links too, in order with markdown links.
+      (should (equal (neoment-media-test-links
+                      "see https://bare.example/x, then [docs](https://example.org)" "see")
+                     '(("https://bare.example/x" . "https://bare.example/x")
+                       ("https://example.org" . "docs"))))
       ;; Mentions, emoticons and spoilers are left out.
       (let ((links (neoment-media-test-links
                     (concat "[Alice](https://matrix.to/#/@alice:s) look "

@@ -31,16 +31,20 @@ Each of these keys SHALL call a named interactive command.
 `neoment-room-mode` SHALL bind:
 - `P` load previous, `L` leave
 - `o`/`s` open/save attachment, `u`/`U` upload/upload clipboard, `z` zoom
-- `O` audio player menu
+- `O` open the attachment at point with a chosen program
 - `i` info, `N` notification settings
 - `f`/`F` pickers, `l` toggle the room list
 - `q` quit, `g` revert
 
 Each of these keys SHALL call a named interactive command.
 
+#### Scenario: Open with key
+- **WHEN** the user presses `O` on an attachment in a room buffer
+- **THEN** they are asked which program to open it with
+
 #### Scenario: Player menu key
 - **WHEN** the user presses `O` in a room buffer
-- **THEN** the audio player menu opens
+- **THEN** the audio player menu does not open; it is reached with `M M` or `M-x neoment-player-menu`
 
 ### Requirement: Message navigation
 `n`/`p` SHALL move to the header line of the next/previous message, skipping the current message's other lines and state messages. With no more messages: `No more messages in this direction`.

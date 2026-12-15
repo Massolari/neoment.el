@@ -98,11 +98,15 @@ When not on a link (see Open link at point), `o` on an `mxc://` emoticon or reac
 - **THEN** the handler gets a file ending in `.gif`, with `:filename` `party.gif`, `:mimetype` `image/gif` and origin `emoticon`
 
 ### Requirement: Open message attachment
-When not on a link or an `mxc://` emoticon or reaction, `o` SHALL use the message attachment, download it to the media directory under the attachment file name (see Media file names; showing `Fetching attachment <f>...` and `Opening attachment <f>...`), and call `neoment-on-open-attachment-function` with the path and the attachment, origin `message`. Locations SHALL pass the map URL.
+When not on a link or an `mxc://` emoticon or reaction, `o` SHALL use the message attachment, download it to the media directory under the attachment file name (see Media file names; showing `Fetching attachment <f>...` and `Opening attachment <f>...`), and call `neoment-on-open-attachment-function` with the path and the attachment, origin `message`. Locations SHALL pass the map URL. A message without an attachment SHALL use its links instead (see Open a link of the message).
 
 #### Scenario: No attachment
-- **WHEN** the message has no attachment
-- **THEN** `No attachment on this message` is shown
+- **WHEN** the message has no attachment and no link
+- **THEN** `No link or attachment on this message` is shown
+
+#### Scenario: Attachment comes before the links
+- **WHEN** the cursor is on the caption of a `report.pdf` attachment whose caption has the link `[docs](https://example.org)`, but not on the link text, and the user presses `o`
+- **THEN** `report.pdf` is downloaded and opened and `browse-url` is not called
 
 #### Scenario: Location without URL
 - **WHEN** a location attachment has no URL
@@ -315,3 +319,127 @@ A file stored in the media directory SHALL be named `<stem>-<hash><ext>`, where 
 #### Scenario: Empty name
 - **WHEN** the name is empty
 - **THEN** the stem is `media`
+
+### Requirement: Open with a chosen program
+`O` SHALL fetch the file at point just as `o` does: a message attachment (see Open message attachment) or an `mxc://` emoticon or reaction (see Open mxc image). It SHALL then ask for a shell command and run it on that file instead of calling `neoment-on-open-attachment-function`. Download errors SHALL be shown as they are for `o`.
+
+#### Scenario: Open a PDF with a chosen program
+- **WHEN** the user presses `O` on a message whose attachment is `report.pdf` and enters `zathura`
+- **THEN** the attachment is downloaded to the media directory, `zathura` runs with that file and `neoment-on-open-attachment-function` is not called
+
+#### Scenario: Open a custom reaction with a chosen program
+- **WHEN** the user presses `O` on a custom reaction `:blob:` whose media is a WebP image and enters `gimp`
+- **THEN** `gimp` runs with the downloaded file ending in `.webp`
+
+#### Scenario: Download fails
+- **WHEN** the user presses `O` on an attachment and the download returns an error `boom`
+- **THEN** `Error fetching attachment: boom` is shown and no command is asked for or run
+
+### Requirement: Open with prompt and suggestions
+The prompt SHALL read `Open <file name> with: ` and SHALL suggest commands for the downloaded file just as dired's `&` does, including the user's dired settings. The first suggestion SHALL be shown in the prompt and taken when the input is empty, and the others SHALL be available with `M-n`. The prompt SHALL share its history with dired's shell commands.
+
+#### Scenario: Accept the suggested program
+- **WHEN** dired would suggest `xdg-open` for `photo.png` and the user presses `O` on that attachment and then `RET` with empty input
+- **THEN** `xdg-open` runs with the downloaded file
+
+#### Scenario: Earlier dired command in history
+- **WHEN** the user ran `mpv --loop` with `&` in dired, then presses `O` on an attachment and `M-p` at the prompt
+- **THEN** the input becomes `mpv --loop`
+
+#### Scenario: No suggestion and empty input
+- **WHEN** nothing is suggested for the file and the user enters an empty command
+- **THEN** no command runs
+
+### Requirement: Open with runs asynchronously
+The chosen command SHALL run asynchronously, without blocking Emacs, the same way dired's `&` runs it. Dired's substitution rules SHALL apply: a standalone `*` or `?` is replaced by the file name, and otherwise the file name is added at the end. The file name SHALL be quoted for the shell.
+
+#### Scenario: File path with spaces
+- **WHEN** the downloaded file's path contains a space (for example, in the media directory) and the user enters `open -a Preview`
+- **THEN** the command receives the whole path as one argument
+
+#### Scenario: Placeholder in the command
+- **WHEN** the user enters `cp ? ~/Desktop/`
+- **THEN** the file name replaces `?` and nothing is added at the end
+
+### Requirement: Open with on targets without a file
+`O` on a spoiler or on a location attachment SHALL show `No file to open here` and do nothing else. On a message without an attachment and without a link it SHALL show `No link or attachment on this message`.
+
+#### Scenario: Spoiler
+- **WHEN** the cursor is on `Spoiler` of `[Spoiler](<the end>)` and the user presses `O`
+- **THEN** `No file to open here` is shown, `the end` is not shown and no prompt appears
+
+#### Scenario: Location attachment
+- **WHEN** the user presses `O` on a message with a location attachment
+- **THEN** `No file to open here` is shown
+
+#### Scenario: Message without attachment or link
+- **WHEN** the user presses `O` on the text message `plain`
+- **THEN** `No link or attachment on this message` is shown
+
+### Requirement: Open a link of the message
+When the cursor is on a message but not on a link, emoticon or reaction, and the message has no attachment, `o` SHALL take the links of that message. With one link it SHALL open it with `browse-url`. With several it SHALL ask which one (see Choose a link of the message) and open the chosen URL with `browse-url`. This SHALL work the same in room and thread buffers and on any line of the message.
+
+#### Scenario: One link, cursor elsewhere
+- **WHEN** the message is `see [docs](https://example.org) today`, the cursor is on `today` and the user presses `o`
+- **THEN** `https://example.org` is opened with `browse-url` and nothing is asked
+
+#### Scenario: Cursor on another line of the message
+- **WHEN** a two-line message has the link `[docs](https://example.org)` on its second line, the cursor is on its first line and the user presses `o`
+- **THEN** `https://example.org` is opened with `browse-url`
+
+#### Scenario: Thread buffer
+- **WHEN** the cursor is off the link of a reply `see [docs](https://example.org)` in a thread buffer and the user presses `o`
+- **THEN** `https://example.org` is opened with `browse-url`
+
+#### Scenario: Link at point still wins
+- **WHEN** the message has the links `[a](https://a.example)` and `[b](https://b.example)`, the cursor is on `b` and the user presses `o`
+- **THEN** `https://b.example` is opened and nothing is asked
+
+### Requirement: Choose a link of the message
+When a message has several links, the choice SHALL be made with `completing-read`, prompt `Open link: `, requiring a match. Each candidate SHALL be the URL, or `TEXT — URL` when the visible link text differs from the URL. Candidates SHALL keep the order of the links in the message, the completion UI SHALL NOT re-sort them, and a URL that appears more than once SHALL be offered once, with the text of its first link. Quitting the prompt SHALL open nothing.
+
+#### Scenario: Two links
+- **WHEN** the message is `[docs](https://example.org) and [https://b.example](https://b.example)` with the cursor off both links and the user presses `o`
+- **THEN** the candidates are `docs — https://example.org` and `https://b.example`, in that order, and choosing the first opens `https://example.org`
+
+#### Scenario: Duplicate URL
+- **WHEN** the message is `[a](https://a.example) [b](https://b.example) [again](https://a.example)` and the user presses `o` off the links
+- **THEN** the candidates are `a — https://a.example` and `b — https://b.example`
+
+#### Scenario: Duplicates leave one link
+- **WHEN** the message is `[a](https://a.example) and [same](https://a.example)` and the user presses `o` off the links
+- **THEN** `https://a.example` is opened and nothing is asked
+
+### Requirement: Links that are not candidates
+The links of a message SHALL NOT include mention pills (`https://matrix.to/#/@…`), `mxc://` emoticons, spoilers or the links of the reply quote. The hidden content of a spoiler SHALL NOT appear in any candidate or message. When only such links remain, the message counts as having no link.
+
+#### Scenario: Mention and emoticon left out
+- **WHEN** the message is `[Alice](https://matrix.to/#/@alice:s) look [img:party](mxc://s/p) [docs](https://example.org)` and the user presses `o` off the links
+- **THEN** `https://example.org` is opened and nothing is asked
+
+#### Scenario: Spoiler left out
+- **WHEN** the message is `[Spoiler](<https://secret.example>) and [docs](https://example.org)` and the user presses `o` off the links
+- **THEN** `https://example.org` is opened, nothing is asked and `https://secret.example` is not shown
+
+#### Scenario: Only a mention
+- **WHEN** the message is `hi [Alice](https://matrix.to/#/@alice:s)` and the user presses `o` off the mention
+- **THEN** `No link or attachment on this message` is shown
+
+#### Scenario: Link in the reply quote
+- **WHEN** a reply without links quotes a message with `[docs](https://example.org)` and the user presses `o` on the reply's own text
+- **THEN** `No link or attachment on this message` is shown
+
+### Requirement: Open with a link
+`O` on a non-`mxc://` link, or on a message without an attachment that has links (chosen as `o` chooses them), SHALL ask for a program with the prompt `Open <URL> with: ` and the same suggestions, history and asynchronous run as for a file, and run it on the URL. Nothing SHALL be downloaded and `neoment-on-open-attachment-function` SHALL NOT be called.
+
+#### Scenario: Link at point
+- **WHEN** the cursor is on `docs` of `[docs](https://example.org)` and the user presses `O` and enters `firefox`
+- **THEN** `firefox` runs with `https://example.org` and nothing is downloaded
+
+#### Scenario: Link chosen from the message
+- **WHEN** the message has the links `[a](https://a.example)` and `[b](https://b.example)`, the cursor is off both, the user presses `O`, chooses `b — https://b.example` and enters `mpv`
+- **THEN** `mpv` runs with `https://b.example`
+
+#### Scenario: Attachment comes before the links
+- **WHEN** the user presses `O` off the links of a message with a `report.pdf` attachment and a caption link
+- **THEN** the prompt is `Open report.pdf with: ` and the downloaded file is used

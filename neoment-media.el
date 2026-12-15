@@ -871,7 +871,7 @@ Nothing is downloaded.  See `neoment-media--run-with'."
   (neoment-media--run-with url url "Opening URL..."))
 
 (defun neoment-room-open-attachment-with ()
-  "Open the link, attachment, emoticon or reaction under the cursor with a program.
+  "Open the link, attachment, emoticon or reaction at point with a program.
 The file is fetched as `neoment-room-open-attachment' does, then a shell
 command is asked for as Dired's `&' does and run on the file.  A link
 is passed as a URL; elsewhere on a message without an attachment, one

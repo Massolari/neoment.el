@@ -1531,23 +1531,7 @@ Prompts go to `neoment-media-test--prompts' and runs to
               (lambda (path att) (push (list path att) got))))
         (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (push url browsed))))
           (neoment-media-test-open-with "zathura"
-            ;; A link
-            (let ((buffer (neoment-media-test-buffer
-                           (neoment-message--create
-                            :id "$k" :sender "@a:s" :content "see [docs](https://example.org)"
-                            :timestamp 1000
-                            :attachment '(:type file :filename "f.pdf" :mxc-url "mxc://s/f")))))
-              (search-forward "[do")
-              (neoment-room-open-attachment-with)
-              (should-not (neoment-test-message-p "No file to open here"))
-              (should-not (neoment-test-message-p "Fetching attachment f.pdf..."))
-              (should (equal neoment-media-test--prompts
-                             '(("Open https://example.org with: " ("https://example.org")))))
-              (setq neoment-media-test--prompts nil
-                    neoment-media-test--runs nil)
-              (kill-buffer buffer))
             ;; A spoiler
-            (setq neoment-test--messages nil)
             (let ((buffer (neoment-media-test-buffer
                            (neoment-message--create :id "$s" :sender "@a:s"
                                                     :content "[Spoiler](<the end>)"
@@ -2373,18 +2357,75 @@ attachments are recorded into `got'."
             (kill-buffer buffer)))
         (should (equal browsed '("https://example.org")))))))
 
+;; Grouped messages of one sender keep their own links.
+(ert-deftest neoment-media-open-message-link-same-sender ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-browse nil
+        (puthash "$p" (neoment-media-test-text-message "$p" "plain words")
+                 (neoment-room-messages (neoment-get-room "!r:s")))
+        (neoment-media-test-on
+            (neoment-media-test-text-message
+             "$k" "see [docs](https://example.org) today" :timestamp 2000)
+            nil
+          (goto-char (point-min))
+          (search-forward "plain")
+          (neoment-room-open-attachment)
+          (should (neoment-test-message-p "No link or attachment on this message"))
+          (should-not browsed)
+          (goto-char (point-min))
+          (search-forward "today")
+          (neoment-room-open-attachment)
+          (should (equal browsed '("https://example.org"))))
+        (should-not asked)))))
+
+(ert-deftest neoment-media-open-message-link-same-url ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-browse 'quit
+        (neoment-media-test-on
+            (neoment-media-test-text-message
+             "$m" "[a](https://a.example) and [same](https://a.example)")
+            "and"
+          (neoment-room-open-attachment))
+        (should-not asked)
+        (should (equal browsed '("https://a.example")))))))
+
+(ert-deftest neoment-media-open-message-link-spoiler ()
+  (neoment-media-test
+    (save-window-excursion
+      (let ((shown nil))
+        (neoment-media-test-browse 'quit
+          (cl-letf (((symbol-function 'message)
+                     (lambda (format-string &rest args)
+                       (when format-string
+                         (push (apply #'format-message format-string args) shown)))))
+            (neoment-media-test-on
+                (neoment-media-test-text-message
+                 "$m" "[Spoiler](<https://secret.example>) and [docs](https://example.org)")
+                "and"
+              (neoment-room-open-attachment)))
+          (should-not asked)
+          (should (equal browsed '("https://example.org")))
+          (should-not (seq-some (lambda (m) (string-search "secret.example" m))
+                                (append shown neoment-test--messages))))))))
+
 (ert-deftest neoment-media-open-with-message-link ()
   (neoment-media-test
     (save-window-excursion
       (neoment-media-test-browse "b — https://b.example"
         (neoment-media-test-open-with "mpv"
-          ;; A link at point.
+          ;; A link at point, even on a message with an attachment.
           (neoment-media-test-on
-              (neoment-media-test-text-message "$m" "see [docs](https://example.org)")
+              (neoment-media-test-text-message
+               "$m" "see [docs](https://example.org)"
+               :attachment '(:type file :filename "f.pdf" :mxc-url "mxc://s/f"))
               "docs"
             (neoment-room-open-attachment-with))
-          (should (equal (car neoment-media-test--prompts)
-                         '("Open https://example.org with: " ("https://example.org"))))
+          (should-not (neoment-test-message-p "No file to open here"))
+          (should-not (neoment-test-message-p "Fetching attachment f.pdf..."))
+          (should (equal neoment-media-test--prompts
+                         '(("Open https://example.org with: " ("https://example.org")))))
           (should (equal (car (car neoment-media-test--runs)) "mpv"))
           (should (equal (cadr (car neoment-media-test--runs)) '("https://example.org")))
           (should (equal (file-name-as-directory (caddr (car neoment-media-test--runs)))

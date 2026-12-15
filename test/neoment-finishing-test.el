@@ -30,8 +30,10 @@
 (ert-deftest neoment-menu-knock-key ()
   (let ((suffix (transient-get-suffix 'neoment-menu "k")))
     (should suffix)
-    (should (eq (plist-get (cdr (transient-parse-suffix 'neoment-menu suffix))
-                           :command)
+    ;; The stored layout shape differs across transient versions
+    ;; (`(LEVEL CLASS PLIST)' on Emacs 29, `(CLASS . PLIST)' later), so
+    ;; look the command up without depending on it.
+    (should (eq (cadr (memq :command (flatten-tree suffix)))
                 'neoment-knock))))
 
 (ert-deftest neoment-help-key-in-every-mode ()

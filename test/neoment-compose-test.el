@@ -221,6 +221,21 @@ ATTACHMENT, when non-nil, is the message's and the edit's attachment."
           (should (null neoment-test--requests)))
         (kill-buffer buffer)))))
 
+(ert-deftest neoment-compose-send-clears-read-hold ()
+  (neoment-compose-test
+    (puthash "main" '(1000 . "$2") (neoment-room-read-holds room))
+    (neoment-test-with-http (lambda (_) '(:error (:status 500 :error "nope")))
+      (neoment-compose-send "!r:s" "x"))
+    (should (equal (gethash "main" (neoment-room-read-holds room)) '(1000 . "$2")))
+    ;; Thread replies and edits keep the room's hold.
+    (neoment-compose-send "!r:s" "x" :thread-root-id "$root")
+    (should (equal (gethash "main" (neoment-room-read-holds room)) '(1000 . "$2")))
+    (neoment-compose-send "!r:s" "x" :replace "$old")
+    (should (equal (gethash "main" (neoment-room-read-holds room)) '(1000 . "$2")))
+    ;; A plain main timeline message clears it.
+    (neoment-compose-send "!r:s" "x")
+    (should-not (gethash "main" (neoment-room-read-holds room)))))
+
 (ert-deftest neoment-compose-send-closes-and-marks-read ()
   (neoment-compose-test
     (save-window-excursion

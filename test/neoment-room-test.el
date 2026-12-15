@@ -1007,6 +1007,23 @@ BODY sees `room', `a', `c' and `messages' (the list of A and C)."
         (should (memq 'neoment-code (neoment-room-test-faces text "y`")))
         (should (memq 'neoment-italic (neoment-room-test-faces text "cap")))))))
 
+(ert-deftest neoment-room-render-reply-quote-property ()
+  (neoment-room-test
+    (let ((orig (neoment-room-test-msg room "$a" "@alice:s" "see [docs](https://example.org)"
+                                       (neoment-room-test-ts 9 0 0))))
+      (neoment-room-test-msg room "$b" "@bob:s" "my answer" (neoment-room-test-ts 9 1 0)
+                             :replying-to (copy-neoment-message orig))
+      (let* ((text (neoment-room-render "!r:s"))
+             (name (string-search "┃ Alice" text))
+             (quote (string-search "┃ see" text))
+             (answer (string-search "my answer" text)))
+        (should name)
+        (should (get-text-property name 'neoment-reply-quote text))
+        (should (get-text-property quote 'neoment-reply-quote text))
+        (should (get-text-property (string-search "docs" text quote)
+                                   'neoment-reply-quote text))
+        (should-not (get-text-property answer 'neoment-reply-quote text))))))
+
 ;; The quote shows the room's message while it is loaded, not the
 ;; reply's cached copy.
 (ert-deftest neoment-room-render-reply-quote-from-loaded-message ()

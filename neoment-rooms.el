@@ -725,6 +725,8 @@ Show a message and return nil when there is none, unless SILENT."
                (event-id (plist-get (neoment-room-last-activity room) :event-id)))
           (if (or (neoment-rooms--has-counts room) (neoment-room-unread-p room))
               (let ((flagged (eq (neoment-room-unread room) t)))
+                ;; An explicit read ends a marker moved back with `m'.
+                (neoment-room-clear-read-hold room)
                 ;; Clear the marked unread flag on the server too; the
                 ;; read markers below clear it locally, or this request
                 ;; does when there are none to send.

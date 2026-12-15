@@ -508,28 +508,65 @@ backticks in a spoiler can't expose it."
             (neoment-room--markup te me string)
             (setq pos me)))))))
 
-(defconst neoment-room--bare-url-regexp "https?://[^[:space:]<>\"`]+"
-  "Regexp of a candidate bare URL in a message body.")
+(defconst neoment-room--bare-url-whitespace
+  " \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+  "The whitespace characters that end a bare URL, as a regexp class body.
+They are explicit so the match does not depend on the syntax table.")
+
+(defconst neoment-room--bare-url-scheme-regexp "https?://"
+  "Regexp of the scheme that starts a bare URL in a message body.")
+
+(defconst neoment-room--bare-url-rest-regexp
+  (concat "[^" neoment-room--bare-url-whitespace "<>\"`]*")
+  "Regexp of the rest of a bare URL, after its scheme.")
+
+(defconst neoment-room--bare-url-trailing-chars
+  (string-to-list ".,;:!?'*_~”’»›…。、，．！？：；")
+  "Characters dropped from the end of a bare URL.")
 
 (defun neoment-room--trim-bare-url (url)
   "Return URL without its trailing punctuation.
-A trailing `.,;:!?'*_~' is dropped, and so is a trailing `)', `]' or `}'
-when URL has more of it than of its opening character."
-  (let ((done nil))
-    (while (and (not done) (> (length url) 0))
-      (let* ((last (aref url (1- (length url))))
-             (open (alist-get last '((?\) . ?\() (?\] . ?\[) (?\} . ?\{)))))
-        (if (or (memq last '(?. ?, ?\; ?: ?! ?? ?' ?* ?_ ?~))
-                (and open
-                     (> (cl-count last url) (cl-count open url))))
-            (setq url (substring url 0 -1))
-          (setq done t))))
-    url))
+A trailing character of `neoment-room--bare-url-trailing-chars' is
+dropped, and so is a trailing `)', `]' or `}' when URL has more of it
+than of its opening character."
+  (let ((end (length url))
+        ;; (CLOSE CLOSE-COUNT . OPEN-COUNT); openers are never dropped.
+        (counts (mapcar (lambda (pair)
+                          (cons (car pair)
+                                (cons (cl-count (car pair) url)
+                                      (cl-count (cdr pair) url))))
+                        '((?\) . ?\() (?\] . ?\[) (?\} . ?\{)))))
+    (while (and (> end 0)
+                (let* ((last (aref url (1- end)))
+                       (count (cdr (assq last counts))))
+                  (cond
+                   ((memq last neoment-room--bare-url-trailing-chars) t)
+                   ((and count (> (car count) (cdr count)))
+                    (setcar count (1- (car count)))
+                    t))))
+      (setq end (1- end)))
+    (substring url 0 end)))
 
 (defun neoment-room--claimed-p (pos string)
   "Return non-nil when POS of STRING is protected or already a link."
   (or (get-text-property pos 'neoment--protected string)
       (get-text-property pos 'neoment-link string)))
+
+(defun neoment-room--unclaimed-from (pos string limit)
+  "Return the first position from POS to LIMIT of STRING that is not claimed.
+Return LIMIT when there is none."
+  (while (and (< pos limit) (neoment-room--claimed-p pos string))
+    (setq pos (min (next-single-property-change pos 'neoment--protected string limit)
+                   (next-single-property-change pos 'neoment-link string limit))))
+  pos)
+
+(defun neoment-room--claimed-from (pos string limit)
+  "Return the first position from POS to LIMIT of STRING that is claimed.
+Return LIMIT when there is none."
+  (if (neoment-room--claimed-p pos string)
+      pos
+    (min (next-single-property-change pos 'neoment--protected string limit)
+         (next-single-property-change pos 'neoment-link string limit))))
 
 (defun neoment-room--style-bare-urls (string)
   "Make the bare http and https URLs of STRING links to themselves.
@@ -537,29 +574,37 @@ URLs in code or in a markdown link, which are already claimed, are left
 alone.  The URLs are protected, so emphasis markers inside them are
 ignored."
   (let ((pos 0)
+        (len (length string))
         (case-fold-search nil))
-    (while (string-match neoment-room--bare-url-regexp string pos)
+    ;; Only the scheme is searched, and the rest of the URL is matched
+    ;; once from there, so a long run without whitespace is not rescanned
+    ;; for every scheme it holds.
+    (while (and (< pos len)
+                (string-match neoment-room--bare-url-scheme-regexp string pos))
       (let ((mb (match-beginning 0))
-            (me (match-end 0)))
-        (setq pos (1+ mb))
-        (unless (or (and (> mb 0)
-                         (string-match-p "[[:alnum:]]" (string (aref string (1- mb)))))
-                    (neoment-room--claimed-p mb string))
-          (let ((end mb))
-            (while (and (< end me) (not (neoment-room--claimed-p end string)))
-              (setq end (1+ end)))
-            (let* ((url (neoment-room--trim-bare-url
-                         (substring-no-properties string mb end)))
-                   (e (+ mb (length url))))
-              (when (string-match-p "://." url)
-                (add-face-text-property mb e 'neoment-link nil string)
-                (add-text-properties mb e (list 'neoment-link url
-                                                'keymap neoment-room-link-map
-                                                'help-echo url
-                                                'mouse-face 'highlight
-                                                'neoment--protected t)
-                                     string)
-                (setq pos e)))))))))
+            (se (match-end 0)))
+        (cond
+         ((neoment-room--claimed-p mb string)
+          (setq pos (neoment-room--unclaimed-from mb string len)))
+         ((and (> mb 0)
+               (string-match-p "[[:alnum:]]" (string (aref string (1- mb)))))
+          (setq pos (1+ mb)))
+         (t
+          (setq pos (1+ mb))
+          (string-match neoment-room--bare-url-rest-regexp string se)
+          (let* ((end (neoment-room--claimed-from mb string (match-end 0)))
+                 (url (neoment-room--trim-bare-url
+                       (substring-no-properties string mb end)))
+                 (e (+ mb (length url))))
+            (when (string-match-p "://." url)
+              (add-face-text-property mb e 'neoment-link nil string)
+              (add-text-properties mb e (list 'neoment-link url
+                                              'keymap neoment-room-link-map
+                                              'help-echo url
+                                              'mouse-face 'highlight
+                                              'neoment--protected t)
+                                   string)
+              (setq pos e)))))))))
 
 (defun neoment-room--style-headings (string)
   "Style the heading lines of STRING."

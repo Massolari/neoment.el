@@ -24,7 +24,7 @@ In message bodies and reply quotes of room and thread buffers, a bare URL starti
 - **THEN** no part of it is a link
 
 ### Requirement: Bare URL boundaries
-A bare URL SHALL end before whitespace, `<`, `>`, `"` or a backtick. Trailing `.`, `,`, `;`, `:`, `!`, `?`, `'`, `*`, `_` and `~` SHALL NOT be part of it. A trailing `)`, `]` or `}` SHALL NOT be part of it when the URL has more of that closing character than of its opening one.
+A bare URL SHALL end before whitespace (including newlines and Unicode spaces, whatever the syntax table), `<`, `>`, `"` or a backtick. Trailing `.,;:!?'*_~` and closing quotes or full-width punctuation (`”’»›…。、，．！？：；`) SHALL NOT be part of it. A trailing `)`, `]` or `}` SHALL NOT be part of it when the URL has more of that closing character than of its opening one.
 
 #### Scenario: URL followed by punctuation
 - **WHEN** the body is `see https://example.com.`
@@ -37,6 +37,14 @@ A bare URL SHALL end before whitespace, `<`, `>`, `"` or a backtick. Trailing `.
 #### Scenario: Balanced parentheses kept
 - **WHEN** the body is `see https://en.wikipedia.org/wiki/Foo_(bar).`
 - **THEN** the link is `https://en.wikipedia.org/wiki/Foo_(bar)`
+
+#### Scenario: URL in typographic quotes
+- **WHEN** the body is `“https://example.com”`
+- **THEN** the link is `https://example.com` and neither quote is a link
+
+#### Scenario: URL before a newline
+- **WHEN** the body is `see https://x.com` followed by a newline and `next line`
+- **THEN** the link is `https://x.com` and `next` is not a link
 
 #### Scenario: URL in angle brackets
 - **WHEN** the body is `<https://example.com>`

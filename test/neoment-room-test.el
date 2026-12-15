@@ -837,8 +837,51 @@ BODY sees `room', `a', `c' and `messages' (the list of A and C)."
                   ("https://en.wikipedia.org/wiki/Foo_(bar)"
                    . "https://en.wikipedia.org/wiki/Foo_(bar)")
                   ("https://example.com/a_" . "https://example.com/a")
-                  ("https://example.com)." . "https://example.com")))
+                  ("https://example.com)." . "https://example.com")
+                  ("https://example.com”" . "https://example.com")
+                  ("https://example.com»" . "https://example.com")
+                  ("https://example.com…" . "https://example.com")
+                  ("https://example.com。" . "https://example.com")
+                  ("https://x.com/a’" . "https://x.com/a")
+                  ("https://example.com！？" . "https://example.com")
+                  ("https://a.example/(b))))" . "https://a.example/(b)")))
     (should (equal (neoment-room--trim-bare-url (car case)) (cdr case)))))
+
+(ert-deftest neoment-room-style-bare-urls-unicode-boundaries ()
+  (neoment-room-test
+    (dolist (body '("“https://example.com”" "«https://example.com»"
+                    "see https://example.com…" "see https://example.com。"
+                    "https://example.com、 次"
+                    "a\N{U+00A0}https://example.com\N{U+00A0}b"
+                    "a\N{U+3000}https://example.com\N{U+3000}b"
+                    "a\N{U+2009}https://example.com\N{U+2009}b"))
+      (should (neoment-room-test-bare-link body "https://example.com")))
+    (should (neoment-room-test-bare-link "‘https://x.com/a’" "https://x.com/a"))
+    ;; A newline ends the URL whatever the current syntax table says.
+    (with-temp-buffer
+      (emacs-lisp-mode)
+      (dolist (body '("see https://x.com\nnext line" "see https://x.com\fnext"
+                      "see https://x.com\rnext" "see https://x.com\tnext"))
+        (should (neoment-room-test-bare-link body "https://x.com"))))))
+
+(ert-deftest neoment-room-style-bare-urls-long-runs ()
+  "Long runs without whitespace are styled in about linear time."
+  (neoment-room-test
+    (dolist (body (list (apply #'concat (make-list 8000 "xhttp://"))
+                        (concat "`" (apply #'concat (make-list 8000 "http://")) "`")
+                        (concat "https://a" (make-string 64000 ?.))
+                        (concat "https://a" (make-string 32000 ?\)))))
+      (let ((start (float-time)))
+        (neoment-room--style-body body)
+        (should (< (- (float-time) start) 2.0))))
+    ;; The same shapes, small, keep their behavior.
+    (should (neoment-room-test-bare-link "xhttp://a,http://b" "http://b"))
+    (should (neoment-room-test-bare-link "xhttp://http://a" "http://a"))
+    (should-not (neoment-room-test-links (neoment-room--style-body "`http://http://a`")))
+    (should (equal (mapcar #'caddr (neoment-room-test-links (neoment-room--style-body "`a`http://b")))
+                   '("http://b")))
+    (should (neoment-room-test-bare-link "https://a...." "https://a"))
+    (should (neoment-room-test-bare-link "https://a))))" "https://a"))))
 
 (defun neoment-room-test-links (string)
   "Return the (START END URL) runs of `neoment-link' in STRING."

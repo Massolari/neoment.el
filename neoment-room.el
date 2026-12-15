@@ -1014,8 +1014,9 @@ With THREAD-ROOT-ID, render that thread instead."
 
 (defvar-local neoment-room--image-heights nil
   "Alist from message key to the max height of its inline image.
-The height is a fraction of the window height; a missing entry means
-the default size.")
+The height is a fraction of the usable height of the window (see
+`neoment-media--usable-height'); a missing entry means the default
+size.")
 
 (defun neoment-room--image-position (key)
   "Return the position of the image character of KEY's inline image, or nil."

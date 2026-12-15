@@ -1317,6 +1317,203 @@ shows !other:s.  Both are killed afterwards if still live."
       (neoment-join "#x:s")
       (should (neoment-test-message-p "Not logged in")))))
 
+;;;; Knocking
+
+(defun neoment-actions-test-route (routes)
+  "Return an HTTP handler answering by URL.
+ROUTES is a list of (SUBSTRING . RESULT); the first SUBSTRING found
+in the request URL gives the result."
+  (lambda (args)
+    (let ((url (plist-get args :url)))
+      (or (cdr (seq-find (lambda (route) (string-search (car route) url)) routes))
+          (error "Unexpected request %s" url)))))
+
+(defun neoment-actions-test-requests-to (substring)
+  "Return the captured requests whose URL contains SUBSTRING."
+  (seq-filter (lambda (r) (string-search substring (plist-get r :url)))
+              neoment-test--requests))
+
+(ert-deftest neoment-actions-knock-request ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) '(:ok ((room_id . "!club:s")))))
+    ;; With a reason.
+    (let (result)
+      (neoment-api-knock "#club:s" "Hi, I'm Ann" nil (lambda (r) (setq result r)))
+      (let ((req (car (last neoment-test--requests))))
+        (should (eq (plist-get req :method) 'post))
+        (should (string-suffix-p "/_matrix/client/v3/knock/%23club%3As" (plist-get req :url)))
+        (should (equal (plist-get req :query) '((via "s" "matrix.org"))))
+        (should (equal (plist-get req :json) '((reason . "Hi, I'm Ann")))))
+      (should (equal result '(:ok "!club:s")))
+      (should (neoment-room-knocked-p "!club:s"))
+      (should (equal (neoment-knocked-room-name "!club:s") "#club:s")))
+    ;; Without a reason: no JSON, so the POST body is the empty object.
+    (dolist (reason '("" nil))
+      (neoment-api-knock "!r2:s" reason '("other.org") #'ignore)
+      (let ((req (car (last neoment-test--requests))))
+        (should (string-suffix-p "/knock/%21r2%3As" (plist-get req :url)))
+        (should (equal (plist-get req :query) '((via "s" "matrix.org" "other.org"))))
+        (should-not (plist-get req :json))))
+    ;; A failed knock records nothing.
+    (setq neoment-actions-test--http
+          (lambda (_) '(:error (:status 403 :errcode "M_FORBIDDEN"
+                                :error "You are banned from the room"))))
+    (let (result)
+      (neoment-api-knock "#bad:s" nil nil (lambda (r) (setq result r)))
+      (should (plist-get result :error)))
+    (should (equal (neoment-knocked-room-ids) '("!club:s")))))
+
+(ert-deftest neoment-actions-room-summary-request ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http
+          (lambda (_) (list :ok (neoment-json-decode
+                                 "{\"room_id\":\"!club:s\",\"join_rule\":\"knock\"}"))))
+    (let (result)
+      (neoment-api-room-summary "#club:s" nil (lambda (r) (setq result r)))
+      (let ((req (car (last neoment-test--requests))))
+        (should (memq (plist-get req :method) '(nil get)))
+        (should (string-suffix-p "/_matrix/client/v1/room_summary/%23club%3As"
+                                 (plist-get req :url)))
+        (should (equal (plist-get req :query) '((via "s" "matrix.org")))))
+      (should (equal (alist-get 'join_rule (plist-get result :ok)) "knock")))))
+
+(ert-deftest neoment-actions-knock-command ()
+  ;; Logged out: nothing is sent.
+  (let ((neoment--client nil))
+    (neoment-test-with-messages
+      (neoment-test-with-http (lambda (_) (error "No request expected"))
+        (neoment-knock "#club:s" "")
+        (should (neoment-test-message-p "Not logged in"))
+        (should-not neoment-test--requests))))
+  (neoment-actions-test
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id) (push id opened))))
+        ;; Already joined id and alias: opened, no knock.
+        (neoment-knock "!r:s" "")
+        (should (neoment-test-message-p "Room !r:s already joined. Opening..."))
+        (should (equal (car opened) "!r:s"))
+        (setf (neoment-room-aliases room) '("#dev:s"))
+        (neoment-knock "#dev:s" "")
+        (should (neoment-test-message-p "Room #dev:s already joined. Opening..."))
+        (should (equal (car opened) "!r:s"))
+        (should-not neoment-test--requests)
+        ;; Success.
+        (setq neoment-actions-test--http (lambda (_) '(:ok ((room_id . "!club:s")))))
+        (neoment-knock "#club:s" "Hi")
+        (should (equal (length (neoment-actions-test-requests-to "/knock/")) 1))
+        (should-not (neoment-actions-test-requests-to "/join/"))
+        (should (neoment-test-message-p
+                 "Knocked on #club:s; you'll be invited once a member accepts"))
+        (should (neoment-room-knocked-p "!club:s"))
+        ;; Refused.
+        (setq neoment-actions-test--http
+              (lambda (_) '(:error (:status 403 :errcode "M_FORBIDDEN"
+                                    :error "You are banned from the room"))))
+        (neoment-knock "#ban:s" "")
+        (should (eq (neoment-test-message-level
+                     "[Neoment] Failed to knock on room #ban:s: You are banned from the room")
+                    'error))
+        (should (equal (neoment-knocked-room-ids) '("!club:s")))))))
+
+(defconst neoment-actions-test-forbidden
+  '(:error (:status 403 :errcode "M_FORBIDDEN" :error "You are not invited"))
+  "A refused join.")
+
+(defun neoment-actions-test-summary (join-rule)
+  "Return a successful room summary result with JOIN-RULE."
+  (list :ok `((room_id . "!club:s") (join_rule . ,join-rule))))
+
+(defmacro neoment-actions-test-join-knock (routes answer &rest body)
+  "Run BODY after `neoment-join' of #club:s answered by ROUTES.
+ANSWER is the answer to the knock question.  In BODY, `asked' is the
+list of questions asked, newest first, and `opened' the rooms opened."
+  (declare (indent 2))
+  `(neoment-actions-test
+     (let ((asked nil) (opened nil))
+       (setq neoment-actions-test--http (neoment-actions-test-route ,routes))
+       (cl-letf (((symbol-function 'neoment--defer)
+                  (lambda (fn &rest args) (apply fn args)))
+                 ((symbol-function 'y-or-n-p)
+                  (lambda (prompt) (push prompt asked) ,answer))
+                 ((symbol-function 'read-string)
+                  (lambda (prompt &rest _) (push prompt asked) ""))
+                 ((symbol-function 'neoment-rooms-open-room)
+                  (lambda (id) (push id opened))))
+         (neoment-join "#club:s"))
+       ,@body)))
+
+(ert-deftest neoment-actions-join-knock-room-knocks ()
+  (neoment-actions-test-join-knock
+      `(("/join/" . ,neoment-actions-test-forbidden)
+        ("/room_summary/" . ,(neoment-actions-test-summary "knock"))
+        ("/knock/" . (:ok ((room_id . "!club:s")))))
+      t
+    (should (equal (reverse asked)
+                   '("This room requires knocking. Knock? " "Reason (optional): ")))
+    (let ((summary (car (neoment-actions-test-requests-to "/room_summary/"))))
+      (should (string-suffix-p "/room_summary/%23club%3As" (plist-get summary :url)))
+      (should (equal (plist-get summary :query) '((via "s" "matrix.org")))))
+    (let ((knock (car (neoment-actions-test-requests-to "/knock/"))))
+      (should (string-suffix-p "/knock/%23club%3As" (plist-get knock :url)))
+      (should-not (plist-get knock :json)))
+    (should (neoment-test-message-p
+             "Knocked on #club:s; you'll be invited once a member accepts"))
+    (should-not (seq-some (lambda (m) (string-search "Failed to join" m))
+                          neoment-test--messages))))
+
+(ert-deftest neoment-actions-join-knock-declined ()
+  (neoment-actions-test-join-knock
+      `(("/join/" . ,neoment-actions-test-forbidden)
+        ("/room_summary/" . ,(neoment-actions-test-summary "knock")))
+      nil
+    (should (equal asked '("This room requires knocking. Knock? ")))
+    (should-not (neoment-actions-test-requests-to "/knock/"))
+    (should (neoment-test-message-p "Failed to join room #club:s: You are not invited"))))
+
+(ert-deftest neoment-actions-join-invite-only-asks-nothing ()
+  (neoment-actions-test-join-knock
+      `(("/join/" . ,neoment-actions-test-forbidden)
+        ("/room_summary/" . ,(neoment-actions-test-summary "invite")))
+      t
+    (should-not asked)
+    (should-not (neoment-actions-test-requests-to "/knock/"))
+    (should (neoment-test-message-p "Failed to join room #club:s: You are not invited"))))
+
+(ert-deftest neoment-actions-join-summary-unavailable ()
+  (neoment-actions-test-join-knock
+      `(("/join/" . ,neoment-actions-test-forbidden)
+        ("/room_summary/" . (:error (:status 404 :errcode "M_UNRECOGNIZED"
+                                     :error "Unrecognized request"))))
+      t
+    (should-not asked)
+    (should-not (neoment-actions-test-requests-to "/knock/"))
+    (should (neoment-test-message-p "Failed to join room #club:s: You are not invited"))))
+
+(ert-deftest neoment-actions-join-other-error-no-summary ()
+  (neoment-actions-test-join-knock
+      '(("/join/" . (:error (:status 404 :errcode "M_NOT_FOUND" :error "No such room"))))
+      t
+    (should-not asked)
+    (should-not (neoment-actions-test-requests-to "/room_summary/"))
+    (should (neoment-test-message-p "Failed to join room #club:s: No such room"))))
+
+(ert-deftest neoment-actions-join-knock-restricted ()
+  ;; Member of an allowed room: the join succeeds, no summary or knock.
+  (neoment-actions-test-join-knock
+      '(("/join/" . (:ok ((room_id . "!club:s")))))
+      t
+    (should-not asked)
+    (should-not (neoment-actions-test-requests-to "/room_summary/"))
+    (should-not (neoment-actions-test-requests-to "/knock/"))
+    (should (neoment-test-message-p "Successfully joined room #club:s"))
+    (should (equal opened '("!club:s"))))
+  ;; Not a member of an allowed room: the knock is offered.
+  (neoment-actions-test-join-knock
+      `(("/join/" . ,neoment-actions-test-forbidden)
+        ("/room_summary/" . ,(neoment-actions-test-summary "knock_restricted")))
+      nil
+    (should (equal asked '("This room requires knocking. Knock? ")))))
+
 ;;;; 7.7 Keys
 
 (ert-deftest neoment-actions-key-bindings ()

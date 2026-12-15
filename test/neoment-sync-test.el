@@ -505,13 +505,14 @@ BEFORE is evaluated just before the throw."
   (neoment-sync-test (lambda (_) 'pending)
     (let ((calls nil))
       (cl-letf (((symbol-function 'neoment-notify-clear-candidates) (lambda () (push 'clear calls)))
+                ((symbol-function 'neoment-sync--process-knocked) (lambda (_) (push 'knock calls) nil))
                 ((symbol-function 'neoment-sync--process-invited) (lambda (_) (push 'invite calls) nil))
                 ((symbol-function 'neoment-sync--process-joined) (lambda (_) (push 'join calls) nil))
                 ((symbol-function 'neoment-sync--process-left) (lambda (&rest _) (push 'leave calls) nil))
                 ((symbol-function 'neoment-sync--process-account-data) (lambda (_) (push 'account calls) nil))
                 ((symbol-function 'neoment-sync--process-presence) (lambda (_) (push 'presence calls) nil)))
         (neoment-sync-process '((next_batch . "x"))))
-      (should (equal (nreverse calls) '(clear invite join leave account presence clear))))))
+      (should (equal (nreverse calls) '(clear knock invite join leave account presence clear))))))
 
 (ert-deftest neoment-sync-invited-room-by-alias ()
   (neoment-sync-test (lambda (_) 'pending)
@@ -941,6 +942,138 @@ marked unread."
             {\"type\":\"m.push_rules\",\"content\":{\"global\":{\"override\":[]}}}]}}"))
       (should (equal (neoment-client-push-rules neoment--client) '((global (override)))))
       (should (= (length (neoment-sync-test-skip-messages)) 1)))))
+
+;;;; Knocked rooms
+
+(ert-deftest neoment-sync-knocked-client-helpers ()
+  (let ((neoment--client nil))
+    ;; Without a client every helper is nil-safe.
+    (should-not (neoment-room-knocked-p "!club:s"))
+    (should-not (neoment-knocked-room-ids))
+    (should-not (neoment-knocked-room-name "!club:s"))
+    (should-not (neoment-client-set-knocked "!club:s" "Club"))
+    (should-not (neoment-client-clear-knocked "!club:s"))
+    (neoment-test-new-client)
+    (neoment-client-set-knocked "!club:s" "Club")
+    (should (eq (neoment-room-knocked-p "!club:s") t))
+    (should (equal (neoment-knocked-room-ids) '("!club:s")))
+    (should (equal (neoment-knocked-room-name "!club:s") "Club"))
+    (neoment-client-clear-knocked "!club:s")
+    (should-not (neoment-room-knocked-p "!club:s"))
+    (should-not (neoment-knocked-room-ids))
+    ;; Removing a room also forgets its knock.
+    (neoment-client-set-knocked "!club:s" "Club")
+    (let ((neoment-client-room-removed-functions nil))
+      (neoment-remove-room "!club:s"))
+    (should-not (neoment-room-knocked-p "!club:s"))))
+
+(defun neoment-sync-test-knock (&optional events)
+  "Return a sync response with !club:s in rooms.knock.
+EVENTS is the JSON text of its `knock_state' events."
+  (neoment-json-decode
+   (format "{\"rooms\":{\"knock\":{\"!club:s\":{\"knock_state\":{\"events\":[%s]}}}}}"
+           (or events ""))))
+
+(ert-deftest neoment-sync-knocked-room-recorded ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (should (equal (neoment-sync-process
+                    (neoment-sync-test-knock
+                     "{\"type\":\"m.room.canonical_alias\",\"content\":{\"alias\":\"#club:s\"}},
+                      {\"type\":\"m.room.name\",\"content\":{\"name\":\"Club\"}},
+                      {\"type\":\"m.room.member\",\"state_key\":\"@me:s\",
+                       \"content\":{\"membership\":\"knock\"}}"))
+                   '("!club:s")))
+    (should (neoment-room-knocked-p "!club:s"))
+    (should (equal (neoment-knocked-room-name "!club:s") "Club"))
+    (should-not (neoment-has-room "!club:s"))
+    (should-not (neoment-has-invited-room "!club:s"))
+    (should-not (neoment-rooms))
+    (should-not (neoment-invited-rooms))))
+
+(ert-deftest neoment-sync-knocked-room-names ()
+  ;; No name or alias: the id.
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-sync-process (neoment-sync-test-knock))
+    (should (equal (neoment-knocked-room-name "!club:s") "!club:s")))
+  ;; Empty name: the canonical alias.
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-sync-process
+     (neoment-sync-test-knock
+      "{\"type\":\"m.room.name\",\"content\":{\"name\":\"\"}},
+       {\"type\":\"m.room.canonical_alias\",\"content\":{\"alias\":\"#club:s\"}}"))
+    (should (equal (neoment-knocked-room-name "!club:s") "#club:s")))
+  ;; No canonical alias: the first alternative alias.
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-sync-process
+     (neoment-sync-test-knock
+      "{\"type\":\"m.room.canonical_alias\",
+        \"content\":{\"alt_aliases\":[\"#alt:s\",\"#other:s\"]}}"))
+    (should (equal (neoment-knocked-room-name "!club:s") "#alt:s"))))
+
+(ert-deftest neoment-sync-knock-accepted-becomes-invite ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-client-set-knocked "!club:s" "Club")
+    (neoment-sync-process
+     (neoment-json-decode
+      "{\"rooms\":{\"invite\":{\"!club:s\":{\"invite_state\":{\"events\":[
+         {\"type\":\"m.room.name\",\"content\":{\"name\":\"Club\"}}]}}}}}"))
+    (should-not (neoment-room-knocked-p "!club:s"))
+    (should (neoment-has-invited-room "!club:s"))))
+
+(ert-deftest neoment-sync-knocked-room-joined ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-client-set-knocked "!club:s" "Club")
+    (neoment-sync-process
+     (neoment-json-decode "{\"rooms\":{\"join\":{\"!club:s\":{}}}}"))
+    (should-not (neoment-room-knocked-p "!club:s"))
+    (should (neoment-has-room "!club:s"))))
+
+(defun neoment-sync-test-knock-leave (sender)
+  "Return a rooms.leave entry for !club:s where SENDER removed @me:s."
+  (neoment-json-decode
+   (format "{\"rooms\":{\"leave\":{\"!club:s\":{\"timeline\":{\"events\":[
+      {\"type\":\"m.room.member\",\"event_id\":\"$l\",\"sender\":%S,
+       \"state_key\":\"@me:s\",\"origin_server_ts\":5,
+       \"content\":{\"membership\":\"leave\"},
+       \"unsigned\":{\"prev_content\":{\"membership\":\"knock\"}}}]}}}}}"
+           sender)))
+
+(defmacro neoment-sync-test-knock-left (sender initial &rest body)
+  "Process a leave of knocked !club:s by SENDER, then run BODY.
+INITIAL non-nil makes it the initial sync.  DIALOGS and REMOVED are
+bound in BODY to the acknowledgement texts and removal hook calls,
+and UPDATED to the ids `neoment-sync-process' returned."
+  (declare (indent 2))
+  `(neoment-sync-test (lambda (_) 'pending)
+     (let ((dialogs nil) (removed nil) (updated nil))
+       (unless ,initial
+         (setf (neoment-client-sync-token neoment--client) "s1"))
+       (neoment-client-set-knocked "!club:s" "Club")
+       (let ((neoment-sync-acknowledge-function (lambda (text) (push text dialogs)))
+             (neoment-client-room-removed-functions
+              (list (lambda (id) (push id removed)))))
+         (setq updated (neoment-sync-process (neoment-sync-test-knock-leave ,sender))))
+       (should-not (neoment-room-knocked-p "!club:s"))
+       (should-not (neoment-has-room "!club:s"))
+       (should-not (neoment-has-invited-room "!club:s"))
+       (should-not dialogs)
+       (should-not removed)
+       (should (member "!club:s" updated))
+       ,@body)))
+
+(ert-deftest neoment-sync-knock-declined ()
+  (neoment-sync-test-knock-left "@mod:s" nil
+    (should (neoment-test-message-p "Your knock on Club was declined"))))
+
+(ert-deftest neoment-sync-knock-withdrawn ()
+  (neoment-sync-test-knock-left "@me:s" nil
+    (should-not (seq-some (lambda (m) (string-search "knock" m))
+                          neoment-test--messages))))
+
+(ert-deftest neoment-sync-knock-left-initial-sync ()
+  (neoment-sync-test-knock-left "@mod:s" t
+    (should-not (seq-some (lambda (m) (string-search "knock" m))
+                          neoment-test--messages))))
 
 ;;;; Cached power levels and state_default
 

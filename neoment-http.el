@@ -700,13 +700,18 @@ state.  CALLBACK, if non-nil, receives the result."
       (url-host (url-generic-parse-url
                  (neoment-client-homeserver neoment--client))))))
 
+(defun neoment-api--via (via)
+  "Return the `via' query of a join or knock through the servers VIA.
+The user's server and matrix.org come first."
+  `((via . ,(delete-dups (append (list (neoment-api-server-name) "matrix.org")
+                                 via)))))
+
 (defun neoment-api-join (id-or-alias via callback)
   "Join the room ID-OR-ALIAS through the servers VIA.
 CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
   (neoment-api-request
    'post (concat "/_matrix/client/v3/join/" (neoment-api-encode id-or-alias))
-   :query `((via . ,(delete-dups (append (list (neoment-api-server-name) "matrix.org")
-                                         via))))
+   :query (neoment-api--via via)
    :callback (lambda (result)
                (if (plist-get result :error)
                    (funcall callback result)
@@ -714,6 +719,35 @@ CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
                    (when room-id
                      (remhash room-id (neoment-client-invited-rooms neoment--client)))
                    (funcall callback (list :ok room-id)))))))
+
+(defun neoment-api-knock (id-or-alias reason via callback)
+  "Knock on the room ID-OR-ALIAS through the servers VIA.
+REASON is sent when it is a non-empty string.  On success the room
+is recorded as knocked, named ID-OR-ALIAS until sync names it.
+CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
+  (neoment-api-request
+   'post (concat "/_matrix/client/v3/knock/" (neoment-api-encode id-or-alias))
+   :query (neoment-api--via via)
+   ;; A POST without a body is sent as the empty object `{}'.
+   :json (and (stringp reason) (not (string-empty-p reason))
+              `((reason . ,reason)))
+   :callback (lambda (result)
+               (if (plist-get result :error)
+                   (funcall callback result)
+                 (let ((room-id (alist-get 'room_id (plist-get result :ok))))
+                   (when (stringp room-id)
+                     (neoment-client-set-knocked room-id id-or-alias))
+                   (funcall callback (list :ok room-id)))))))
+
+(defun neoment-api-room-summary (id-or-alias via callback)
+  "Request the summary of the room ID-OR-ALIAS through the servers VIA.
+CALLBACK receives (:ok SUMMARY), SUMMARY being the parsed object, or
+\(:error ERR)."
+  (neoment-api-request
+   'get (concat "/_matrix/client/v1/room_summary/"
+                (neoment-api-encode id-or-alias))
+   :query (neoment-api--via via)
+   :callback callback))
 
 (defun neoment-api-leave (room-id callback)
   "Leave ROOM-ID and call CALLBACK.

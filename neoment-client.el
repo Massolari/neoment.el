@@ -55,6 +55,7 @@ insertion order, oldest first."
   sync-token
   (rooms (make-hash-table :test 'equal))
   (invited-rooms (make-hash-table :test 'equal))
+  (knocked-rooms (make-hash-table :test 'equal)) ; room id -> name
   (display-names (make-hash-table :test 'equal)) ; user -> (NAME . TS), profile only
   (presence (make-hash-table :test 'equal))      ; user -> plist
   desired-presence
@@ -226,9 +227,10 @@ Run `neoment-client-reset-hook' and return the new client."
        (gethash room-id (neoment-client-invited-rooms neoment--client))))
 
 (defun neoment-remove-room (room-id)
-  "Forget the joined or invited room ROOM-ID."
+  "Forget the joined, invited or knocked room ROOM-ID."
   (remhash room-id (neoment-client-rooms neoment--client))
   (remhash room-id (neoment-client-invited-rooms neoment--client))
+  (remhash room-id (neoment-client-knocked-rooms neoment--client))
   (clrhash (neoment-client-space-cache neoment--client))
   (run-hook-wrapped 'neoment-client-room-removed-functions
                     #'neoment-client--run-room-removed room-id))
@@ -252,6 +254,35 @@ Return nil so `run-hook-wrapped' goes on with the next function."
   "Return the list of invited rooms."
   (and neoment--client
        (hash-table-values (neoment-client-invited-rooms neoment--client))))
+
+;;;; Knocked rooms
+
+(defun neoment-room-knocked-p (room-id)
+  "Return non-nil when the user has knocked on ROOM-ID."
+  (and neoment--client
+       (gethash room-id (neoment-client-knocked-rooms neoment--client))
+       t))
+
+(defun neoment-knocked-room-ids ()
+  "Return the ids of the rooms the user has knocked on."
+  (and neoment--client
+       (hash-table-keys (neoment-client-knocked-rooms neoment--client))))
+
+(defun neoment-knocked-room-name (room-id)
+  "Return the name of the knocked room ROOM-ID, or nil."
+  (and neoment--client
+       (gethash room-id (neoment-client-knocked-rooms neoment--client))))
+
+(defun neoment-client-set-knocked (room-id name)
+  "Record ROOM-ID as knocked, with display NAME."
+  (when neoment--client
+    (puthash room-id (or name room-id)
+             (neoment-client-knocked-rooms neoment--client))))
+
+(defun neoment-client-clear-knocked (room-id)
+  "Forget the knock on ROOM-ID."
+  (when neoment--client
+    (remhash room-id (neoment-client-knocked-rooms neoment--client))))
 
 ;;;; Messages
 

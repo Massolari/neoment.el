@@ -46,7 +46,8 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment` | Log in, or toggle the room list when logged in |
 | `neoment-command` | Run a subcommand chosen with completion |
 | `neoment-menu` | Transient menu of the commands below |
-| `neoment-join` | Join a room id or alias, or open/create a DM with a user id |
+| `neoment-join` | Join a room id or alias, or open/create a DM with a user id; offers a knock when the room requires one |
+| `neoment-knock` | Knock on a room id or alias with an optional reason; a member accepts by inviting you |
 | `neoment-logout` | Log out and delete the saved session |
 | `neoment-pick-room` | Pick a room and open it |
 | `neoment-pick-open-room` | Pick one of the rooms open in buffers |

@@ -102,10 +102,10 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `W` | `neoment-room-show-read-receipts` (who has read the message at point, and when; the time shown is that of each member's latest receipt, which may be on a later message) |
 | `P` | `neoment-room-load-previous` |
 | `L` | `neoment-room-leave` |
-| `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content) / `neoment-room-save-attachment` |
+| `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content; elsewhere on a message without an attachment, open its only link or ask which of its links to open) / `neoment-room-save-attachment` |
 | `u` / `U` | `neoment-room-upload` / `neoment-room-upload-clipboard-image` |
 | `z` | `neoment-room-toggle-image-zoom` (on a message header line) |
-| `O` | `neoment-room-open-attachment-with` (open the attachment, emoticon or custom reaction at point with a program you choose, like dired's `&`: same suggestions and history, output in `*Async Shell Command*`) |
+| `O` | `neoment-room-open-attachment-with` (open the link, attachment, emoticon or custom reaction at point, or a link chosen from a message without an attachment as with `o`, with a program you choose, like dired's `&`: same suggestions and history, output in `*Async Shell Command*`) |
 | `i` | `neoment-room-show-info` |
 | `N` | `neoment-room-notification-settings` |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |

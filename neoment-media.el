@@ -782,9 +782,108 @@ OPENER is called with the downloaded path and ATTACHMENT with :origin
          (funcall opener (plist-get result :ok)
                   (append (list :origin 'message) attachment)))))))
 
+;;;; Links of a message
+
+(defun neoment-media--with-message-link (function)
+  "Call FUNCTION with a link of the message at point.
+The link is chosen with `neoment-media--choose-link'.  Without links,
+say so."
+  (let ((links (neoment-media--message-links)))
+    (if (null links)
+        (neoment-notify--message "No link or attachment on this message")
+      (let ((url (neoment-media--choose-link links)))
+        (when url (funcall function url))))))
+
+(defun neoment-media--message-block ()
+  "Return (START . END) of the lines of the message at point, or nil.
+These are the contiguous lines whose `neoment-message' key is the one
+of the current line."
+  (let ((key (get-text-property (line-beginning-position) 'neoment-message)))
+    (when key
+      (save-excursion
+        (let (start)
+          (beginning-of-line)
+          (while (and (not (bobp))
+                      (equal (get-text-property (line-beginning-position 0)
+                                                'neoment-message)
+                             key))
+            (forward-line -1))
+          (setq start (point))
+          (while (and (zerop (forward-line 1))
+                      (not (eobp))
+                      (equal (get-text-property (point) 'neoment-message) key)))
+          (cons start (point)))))))
+
+(defun neoment-media--link-text (start end)
+  "Return the visible link text between START and END, trimmed.
+Characters hidden as markup are left out, whether markup is shown or not."
+  (let ((pos start) (parts nil))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 'invisible nil end)))
+        (unless (eq (get-text-property pos 'invisible) 'neoment-markup)
+          (push (buffer-substring-no-properties pos next) parts))
+        (setq pos next)))
+    (string-trim (apply #'concat (nreverse parts)))))
+
+(defun neoment-media--message-links ()
+  "Return the links of the message at point as (URL . TEXT) pairs.
+They are read from the rendered lines of the message, in order.
+Spoilers, emoticons, mentions, `mxc://' URLs and the links of the reply
+quote are left out.  A URL seen before is dropped."
+  (let ((block (neoment-media--message-block))
+        (links nil))
+    (when block
+      (let ((pos (car block)) (end (cdr block)))
+        (while (< pos end)
+          (let ((next (next-single-property-change pos 'neoment-link nil end))
+                (url (get-text-property pos 'neoment-link)))
+            (when (and url
+                       (not (get-text-property pos 'neoment-spoiler))
+                       (not (get-text-property pos 'neoment-emoticon))
+                       (not (get-text-property pos 'neoment-reply-quote))
+                       (not (neoment-events-mxc-p url))
+                       (not (string-match-p neoment-room--mention-url-regexp url))
+                       (not (assoc url links)))
+              (push (cons (substring-no-properties url)
+                          (neoment-media--link-text pos next))
+                    links))
+            (setq pos next)))))
+    (nreverse links)))
+
+(defun neoment-media--choose-link (links)
+  "Return the URL of one of LINKS, a list of (URL . TEXT), or nil.
+One link is returned without asking.  With several, the user chooses
+with `completing-read', in the order of LINKS.  When the minibuffer is
+already in use, nothing is asked and nil is returned."
+  (cond
+   ((null links) nil)
+   ((null (cdr links)) (car (car links)))
+   ((active-minibuffer-window)
+    (neoment-notify--message "Open link cancelled: minibuffer is busy")
+    nil)
+   (t
+    (let* ((candidates
+            (mapcar (lambda (link)
+                      (let ((url (car link)) (text (cdr link)))
+                        (cons (if (or (string-empty-p text) (equal text url))
+                                  url
+                                (concat text " — " url))
+                              url)))
+                    links))
+           (collection
+            (lambda (string pred action)
+              (if (eq action 'metadata)
+                  '(metadata (display-sort-function . identity)
+                             (cycle-sort-function . identity))
+                (complete-with-action action candidates string pred))))
+           (choice (completing-read "Open link: " collection nil t)))
+      (cdr (assoc choice candidates))))))
+
 (defun neoment-room-open-attachment ()
   "Open the link, attachment, emoticon or reaction under the cursor.
-A spoiler link shows its content instead."
+A spoiler link shows its content instead.  Elsewhere on a message
+without an attachment, its only link is opened, or the user chooses
+one of its links."
   (interactive)
   (let ((link (get-text-property (point) 'neoment-link))
         (mxc (neoment-media--mxc-at-point)))
@@ -801,7 +900,8 @@ A spoiler link shows its content instead."
              (attachment (and message (neoment-message-attachment message))))
         (cond
          ((null message))
-         ((null attachment) (neoment-notify--message "No attachment on this message"))
+         ((null attachment)
+          (neoment-media--with-message-link #'browse-url))
          ((eq (plist-get attachment :type) 'location)
           (if (plist-get attachment :url)
               (neoment-media--call-handler (plist-get attachment :url)
@@ -822,37 +922,52 @@ A spoiler link shows its content instead."
 (declare-function dired-do-async-shell-command "dired-aux"
                   (command &optional arg file-list))
 
-(defun neoment-media--open-with (path attachment)
-  "Ask for a shell command and run it on PATH, like Dired's `&'.
-ATTACHMENT names the file in the prompt with its :filename, else the
-base name of PATH.  The suggestions, history and command substitution
-are Dired's.  An empty command runs nothing.  When the minibuffer is
-already in use, nothing is asked."
+(defun neoment-media--run-with (target name opening)
+  "Ask for a shell command and run it on TARGET, like Dired's `&'.
+NAME is shown in the prompt and OPENING is shown before the command
+runs.  The suggestions, history and command substitution are Dired's.
+An empty command runs nothing.  When the minibuffer is already in use,
+nothing is asked."
   (if (active-minibuffer-window)
       (neoment-notify--message "Open with cancelled: minibuffer is busy")
     (require 'dired-aux)
     ;; Both the guess (which may run `xdg-mime') and the command run in
     ;; the media directory, never in the current buffer's directory.
     (let* ((default-directory (neoment-storage-media-dir))
-           (filename (or (plist-get attachment :filename)
-                         (file-name-nondirectory path)))
            (command (dired-guess-shell-command
-                     (format "Open %s with: " filename) (list path))))
+                     (format "Open %s with: " name) (list target))))
       (unless (or (null command) (string-blank-p command))
-        (neoment-notify--message (format "Opening attachment %s..." filename))
-        (dired-do-async-shell-command command nil (list path))))))
+        (neoment-notify--message opening)
+        (dired-do-async-shell-command command nil (list target))))))
+
+(defun neoment-media--open-with (path attachment)
+  "Ask for a shell command and run it on PATH, like Dired's `&'.
+ATTACHMENT names the file in the prompt with its :filename, else the
+base name of PATH.  See `neoment-media--run-with'."
+  (let ((filename (or (plist-get attachment :filename)
+                      (file-name-nondirectory path))))
+    (neoment-media--run-with path filename
+                             (format "Opening attachment %s..." filename))))
+
+(defun neoment-media--open-url-with (url)
+  "Ask for a shell command and run it on URL, like Dired's `&'.
+Nothing is downloaded.  See `neoment-media--run-with'."
+  (neoment-media--run-with url url "Opening URL..."))
 
 (defun neoment-room-open-attachment-with ()
-  "Open the attachment, emoticon or reaction under the cursor with a program.
+  "Open the link, attachment, emoticon or reaction at point with a program.
 The file is fetched as `neoment-room-open-attachment' does, then a shell
-command is asked for as Dired's `&' does and run on the file."
+command is asked for as Dired's `&' does and run on the file.  A link
+is passed as a URL; elsewhere on a message without an attachment, one
+of its links is chosen as `neoment-room-open-attachment' does."
   (interactive)
   (let ((link (get-text-property (point) 'neoment-link))
         (mxc (neoment-media--mxc-at-point)))
     (cond
-     ((and link (or (get-text-property (point) 'neoment-spoiler)
-                    (not (neoment-events-mxc-p link))))
+     ((and link (get-text-property (point) 'neoment-spoiler))
       (neoment-notify--message "No file to open here"))
+     ((and link (not (neoment-events-mxc-p link)))
+      (neoment-media--open-url-with link))
      (mxc
       (pcase-let ((`(,url ,title ,origin) mxc))
         (neoment-media-open-image url title origin #'neoment-media--open-with)))
@@ -861,7 +976,8 @@ command is asked for as Dired's `&' does and run on the file."
              (attachment (and message (neoment-message-attachment message))))
         (cond
          ((null message))
-         ((null attachment) (neoment-notify--message "No attachment on this message"))
+         ((null attachment)
+          (neoment-media--with-message-link #'neoment-media--open-url-with))
          ((eq (plist-get attachment :type) 'location)
           (neoment-notify--message "No file to open here"))
          (t

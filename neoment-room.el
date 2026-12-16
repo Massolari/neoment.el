@@ -462,6 +462,10 @@ nil means MODE gave no faces or failed."
   :doc "Keymap on link text in room buffers."
   "<mouse-1>" #'neoment-room-open-link-at-mouse)
 
+(defconst neoment-room--mention-url-regexp
+  "\\`https://matrix\\.to/#/@[^[:space:]]+:[^[:space:]]+\\'"
+  "Regexp matching the URL of a user mention pill.")
+
 (defun neoment-room--style-links (string &optional spoilers-only)
   "Style the markdown links of STRING.
 With SPOILERS-ONLY, style only the spoilers made by the converter, whose
@@ -486,8 +490,7 @@ backticks in a spoiler can't expose it."
             (setq pos (1+ mb))
           (let ((spoiler (string-match-p neoment-room--spoiler-text-regexp text))
                 (face (cond
-                       ((string-match-p "\\`https://matrix\\.to/#/@[^[:space:]]+:[^[:space:]]+\\'"
-                                        url)
+                       ((string-match-p neoment-room--mention-url-regexp url)
                         (if (and user (string-search user url))
                             'neoment-mention-user
                           'neoment-mention))
@@ -993,7 +996,14 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
                            (add-face-text-property 0 (length line) 'neoment-notice t line)
                            line))
                        body-lines)))))
-    (setq content-lines (append (nreverse quote-lines) body-lines))
+    ;; Mark the quote's text, so its links aren't taken as this message's.
+    (setq content-lines (append (mapcar (lambda (line)
+                                          (let ((line (copy-sequence line)))
+                                            (put-text-property 0 (length line)
+                                                               'neoment-reply-quote t line)
+                                            line))
+                                        (nreverse quote-lines))
+                                body-lines))
     (let* ((first t)
            (lines
             (mapcar

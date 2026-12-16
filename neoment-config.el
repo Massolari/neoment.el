@@ -117,6 +117,15 @@ When nil, or in a terminal frame, they show their shortcode or the
 image icon.  A change takes effect on the next render."
   :type 'boolean)
 
+(defcustom neoment-reply-quote-max-lines 3
+  "Maximum number of text rows shown in the quote of a reply.
+A quoted line counts as one row for every 80 columns, so a very long
+line is cut too; the line naming the sender is not counted.  A cut quote
+ends in `…', and `neoment-room-toggle-reply-quote' shows all of it.
+When nil, quotes are shown in full; a number below 1 counts as 1.  A
+change takes effect on the next render."
+  :type '(choice (const :tag "No limit" nil) integer))
+
 (defcustom neoment-show-read-receipts t
   "Whether room and thread buffers show who read each message.
 When non-nil, a message is followed by a `Read by' line naming the

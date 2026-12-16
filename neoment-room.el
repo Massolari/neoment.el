@@ -944,6 +944,47 @@ quote never assigns a face."
   (and (not (neoment-message-attachment message))
        (equal (neoment-message-msgtype message) "m.emote")))
 
+(defconst neoment-room--quote-row-width 80
+  "Columns of a quoted line counted as one row of the quote limit.")
+
+(defvar-local neoment-room--expanded-quotes nil
+  "Ids of the messages whose reply quote is shown in full.
+They are effective ids, which edits do not change.")
+
+(defun neoment-room--quote-text-lines (replied)
+  "Return the styled, non-empty body lines of the message REPLIED."
+  (split-string (neoment-room--style-body (neoment-room--body-text replied)) "\n" t))
+
+(defun neoment-room--truncate-quote (lines)
+  "Return the styled LINES cut to `neoment-reply-quote-max-lines' rows.
+Return nil when they fit.  Hidden markup takes no columns."
+  (when neoment-reply-quote-max-lines
+    (let ((rows (max 1 neoment-reply-quote-max-lines))
+          (shown nil)
+          (cut nil))
+      (while (and lines (not cut))
+        (if (<= rows 0)
+            (setq cut t)
+          (let* ((line (pop lines))
+                 (limit (* rows neoment-room--quote-row-width))
+                 (columns 0)
+                 (pos 0))
+            (while (and (not cut) (< pos (length line)))
+              (let ((width (if (and neoment-room-hide-markup
+                                    (eq (get-text-property pos 'invisible line)
+                                        'neoment-markup))
+                               0
+                             (char-width (aref line pos)))))
+                (if (> (+ columns width) limit)
+                    (setq cut t)
+                  (setq columns (+ columns width)
+                        pos (1+ pos)))))
+            (push (substring line 0 pos) shown)
+            (setq rows (- rows (max 1 (ceiling columns neoment-room--quote-row-width)))))))
+      (when cut
+        (setcar shown (concat (car shown) (propertize "…" 'neoment-decoration t)))
+        (nreverse shown)))))
+
 (defun neoment-room--message-lines (room message thread-root-id &optional readers)
   "Return the lines of MESSAGE in ROOM as (TEXT . PROPERTIES) pairs.
 THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
@@ -967,10 +1008,11 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
                         ":")
                 quote-lines)
           (let ((prefix (and (neoment-room--emote-p replied)
-                             (neoment-room--emote-prefix room replied t))))
-            (dolist (line (split-string (neoment-room--style-body
-                                         (neoment-room--body-text replied))
-                                        "\n" t))
+                             (neoment-room--emote-prefix room replied t)))
+                (lines (neoment-room--quote-text-lines replied)))
+            (dolist (line (or (and (not (member key neoment-room--expanded-quotes))
+                                   (neoment-room--truncate-quote lines))
+                              lines))
               (push (concat bar " " prefix line) quote-lines)
               (setq prefix nil))))))
     ;; Attachment bubble and caption, or the body
@@ -1210,6 +1252,7 @@ DELETE is passed on to `buffer-substring--filter'."
   "m" #'neoment-room-set-read-marker
   "V" #'neoment-room-show-event
   "W" #'neoment-room-show-read-receipts
+  "TAB" #'neoment-room-toggle-reply-quote
   "P" #'neoment-room-load-previous
   "L" #'neoment-room-leave
   "o" #'neoment-room-open-attachment
@@ -1243,7 +1286,8 @@ DELETE is passed on to `buffer-substring--filter'."
     ("R" "Go to replied message" neoment-room-goto-replied)
     ("m" "Set read marker" neoment-room-set-read-marker)
     ("V" "Show event" neoment-room-show-event)
-    ("W" "Who read" neoment-room-show-read-receipts)]
+    ("W" "Who read" neoment-room-show-read-receipts)
+    ("TAB" "Toggle reply quote" neoment-room-toggle-reply-quote)]
    ["Navigate"
     ("n" "Next message" neoment-room-next-message)
     ("p" "Previous message" neoment-room-previous-message)
@@ -2334,6 +2378,56 @@ a non-empty string and BODY looks like a file name for the mimetype
          ((neoment-room--goto-message (neoment-message-id replied)))
          ((y-or-n-p (concat "The replied message is older than the loaded messages." " Load more messages? "))
           (neoment-room--load-and-find (current-buffer) (neoment-message-id replied))))))))
+
+;;;; Reply quote
+
+(defun neoment-room--quote-line-p ()
+  "Return non-nil when point is on a line of a reply quote."
+  ;; Look at the end: a header line starts with the margin anchor.
+  (get-text-property (max (point-min) (1- (line-end-position)))
+                     'neoment-reply-quote))
+
+(defun neoment-room--message-end ()
+  "Return the end of the message at point."
+  (or (next-single-property-change (point) 'neoment-message) (point-max)))
+
+(defun neoment-room--toggle-quote (id)
+  "Expand or cut the reply quote of the message ID at point.
+Point stays on the same text, or goes to the last quote line when its
+text gets hidden."
+  (let* ((quoted (neoment-room--quote-line-p))
+         (image (get-text-property (line-beginning-position) 'neoment-image))
+         ;; Nothing changes after the quote, so count from the end.
+         (from-end (- (neoment-room--message-end) (point))))
+    (setq neoment-room--expanded-quotes
+          (if (member id neoment-room--expanded-quotes)
+              (remove id neoment-room--expanded-quotes)
+            (cons id neoment-room--expanded-quotes)))
+    (neoment-room-render-buffer)
+    (cond
+     (image)
+     (quoted
+      (while (and (not (neoment-room--quote-line-p))
+                  (zerop (forward-line -1)))))
+     (t (goto-char (- (neoment-room--message-end) from-end))))))
+
+(defun neoment-room-toggle-reply-quote ()
+  "Expand or cut the reply quote of the message under the cursor.
+See `neoment-reply-quote-max-lines'.  The choice lasts until the buffer
+is killed."
+  (interactive)
+  (let ((message (neoment-room-message-at-point)))
+    (when message
+      (let ((replied (neoment-room-replied-message
+                      (neoment-get-room neoment--room-id) message)))
+        (cond
+         ((null replied)
+          (neoment-notify--error "This message is not replying to another message"))
+         ((or (neoment-message-placeholder replied)
+              (not (neoment-room--truncate-quote
+                    (neoment-room--quote-text-lines replied))))
+          (neoment-notify--message "The reply quote is already shown in full"))
+         (t (neoment-room--toggle-quote (neoment-message-effective-id message))))))))
 
 ;;;; Membership
 

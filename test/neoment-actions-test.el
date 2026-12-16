@@ -1654,6 +1654,7 @@ list of questions asked, newest first, and `opened' the rooms opened."
                    ("d" . neoment-room-redact) ("w" . neoment-room-forward)
                    ("R" . neoment-room-goto-replied) ("m" . neoment-room-set-read-marker)
                    ("V" . neoment-room-show-event) ("W" . neoment-room-show-read-receipts)
+                   ("TAB" . neoment-room-toggle-reply-quote)
                    ("P" . neoment-room-load-previous)
                    ("L" . neoment-room-leave) ("o" . neoment-room-open-attachment)
                    ("s" . neoment-room-save-attachment) ("u" . neoment-room-upload)
@@ -1894,6 +1895,108 @@ list of questions asked, newest first, and `opened' the rooms opened."
       (should (member "!dev:s" offered))
       (should (member "!r:s" offered))
       (should-not (member "!ann:s" offered)))))
+
+;;;; Reply quote
+
+(defun neoment-actions-test-long-quote ()
+  "Add two replies to a message of twelve lines and render.
+The first, `I agree', has a reaction, a thread and a receipt."
+  (let ((quoted (neoment-message--create
+                 :id "$q" :sender "@alice:s"
+                 :content (mapconcat (lambda (i) (format "line%d" i))
+                                     (number-sequence 1 12) "\n"))))
+    (neoment-actions-test-msg "$b" "@bob:s" "I agree\nfully" 1 :replying-to quoted
+                              :reactions '(("👍" ("$re" . "@me:s")))
+                              :thread-replies-count 2)
+    (neoment-actions-test-msg "$c" "@me:s" "me too" 2 :replying-to quoted)
+    (neoment-actions-test-receipt "@alice:s" "$b" 1000)
+    (neoment-actions-test-render)))
+
+(defun neoment-actions-test-count (text)
+  "Return how many times TEXT is in the buffer."
+  (how-many (regexp-quote text) (point-min) (point-max)))
+
+(defun neoment-actions-test-on (text)
+  "Move to the start of TEXT in the buffer."
+  (goto-char (point-min))
+  (search-forward text)
+  (goto-char (match-beginning 0)))
+
+(ert-deftest neoment-actions-toggle-quote-from-any-line ()
+  (neoment-actions-test
+    (neoment-actions-test-long-quote)
+    (dolist (text '("┃ Alice:" "┃ line2" "I agree" "fully" "👍" "2 replies" "Read by"))
+      (ert-info (text)
+        (neoment-actions-test-on text)
+        (neoment-room-toggle-reply-quote)
+        ;; Only this message changes.
+        (should (= (neoment-actions-test-count "┃ line12") 1))
+        (should (= (neoment-actions-test-count "┃ line3…") 1))
+        (should (equal neoment-room--expanded-quotes '("$b")))
+        (neoment-room-toggle-reply-quote)
+        (should (= (neoment-actions-test-count "┃ line12") 0))
+        (should (= (neoment-actions-test-count "┃ line3…") 2))
+        (should-not neoment-room--expanded-quotes)))
+    ;; From the menu
+    (neoment-actions-test-on "me too")
+    (call-interactively (neoment-actions-test-menu-command "TAB"))
+    (should (equal neoment-room--expanded-quotes '("$c")))))
+
+(ert-deftest neoment-actions-toggle-quote-nothing-cut ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-msg "$p" "@bob:s" "pending" 4
+                              :replying-to (neoment-message--create :id "$x" :placeholder t))
+    (neoment-actions-test-render)
+    (pcase-dolist (`(,text . ,message)
+                   '(("line2" . "The reply quote is already shown in full")
+                     ("pending" . "The reply quote is already shown in full")
+                     ("mine" . "This message is not replying to another message")
+                     ("November" . "No message under the cursor")))
+      (ert-info (text)
+        (goto-char (point-min))
+        (unless (equal text "November")
+          (neoment-actions-test-on text))
+        (setq neoment-test--messages nil)
+        (let ((before (buffer-string)))
+          (neoment-room-toggle-reply-quote)
+          (should (neoment-test-message-p message))
+          (should (equal (buffer-string) before)))))
+    ;; No limit
+    (neoment-actions-test-long-quote)
+    (setq neoment-test--messages nil)
+    (let ((neoment-reply-quote-max-lines nil))
+      (neoment-actions-test-render)
+      (neoment-actions-test-on "I agree")
+      (neoment-room-toggle-reply-quote)
+      (should (neoment-test-message-p "The reply quote is already shown in full")))
+    (should-not neoment-room--expanded-quotes)))
+
+(ert-deftest neoment-actions-toggle-quote-keeps-point ()
+  (neoment-actions-test
+    (neoment-actions-test-long-quote)
+    ;; Text after the quote, the header line and a line always shown.
+    (dolist (text '("agree" "fully" "2 replies" "Read by" "Alice:" "ine2"))
+      (ert-info (text)
+        (neoment-actions-test-on text)
+        (dotimes (_ 2)
+          (neoment-room-toggle-reply-quote)
+          (should (looking-at-p (regexp-quote text)))
+          (should (equal (get-text-property (point) 'neoment-message) "$b")))))
+    ;; The end of the buffer
+    (goto-char (point-max))
+    (dotimes (_ 2)
+      (neoment-room-toggle-reply-quote)
+      (should (eobp)))
+    ;; Text that gets hidden
+    (dolist (text '("ine4" "ine10" "ine12"))
+      (ert-info (text)
+        (neoment-actions-test-on "agree")
+        (neoment-room-toggle-reply-quote)
+        (neoment-actions-test-on text)
+        (neoment-room-toggle-reply-quote)
+        (should (equal (neoment-test-display-current-line) "┃ line3…"))
+        (should (equal (get-text-property (point) 'neoment-message) "$b"))))))
 
 (provide 'neoment-actions-test)
 ;;; neoment-actions-test.el ends here

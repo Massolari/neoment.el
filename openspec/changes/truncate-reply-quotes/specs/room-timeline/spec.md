@@ -1,0 +1,88 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: Message body rendering
+The body SHALL be `formatted_content` converted to markdown, or else `content`, with NUL characters removed. A reply SHALL be prefixed by `┃ <replied sender>:` and, within the quote limit, each non-empty replied line as `┃ <line>`, in the comment face. Redacted and state messages SHALL render the whole header line, margin included, in the comment face. State messages have no time or name, and their margin is empty. Edited messages SHALL end their last line with ` (edited)` in the comment face.
+
+#### Scenario: Edited reply
+- **WHEN** Bob edits a reply to Alice
+- **THEN** the body shows `┃ Alice:` and the quoted lines, then Bob's text ending in ` (edited)`
+
+#### Scenario: Membership line
+- **WHEN** Carol joins
+- **THEN** a line `Membership: Carol joined the room` appears at column 0 of the text area in the comment face, with an empty margin
+
+#### Scenario: Redacted message
+- **WHEN** Bob's message is redacted
+- **THEN** the margin shows Bob's time and name and the text area shows `[Redacted]`, all in the comment face
+
+## ADDED Requirements
+
+### Requirement: Reply quote limit
+The option `neoment-reply-quote-max-lines` (default 3) SHALL limit the rows of quoted body text shown for a reply in room and thread buffers; the `┃ <sender>:` line is not counted and always shows. When text is left out, the last quoted line shown SHALL end with `…`. `nil` SHALL mean no limit, and a number below 1 SHALL count as 1. A changed value SHALL apply on the next render.
+
+#### Scenario: Long quote
+- **WHEN** Bob replies `ok` to Alice's message of five lines `one` to `five`, with the default limit
+- **THEN** the lines show `┃ Alice:`, `┃ one`, `┃ two`, `┃ three…`, then `ok`
+
+#### Scenario: Quote within the limit
+- **WHEN** the replied message has exactly three short lines
+- **THEN** all three are shown without `…`
+
+#### Scenario: No limit
+- **WHEN** `neoment-reply-quote-max-lines` is nil
+- **THEN** every non-empty line of the replied message is quoted
+
+#### Scenario: Limit below one
+- **WHEN** the limit is 0 and the replied message has two lines
+- **THEN** the quote shows the sender line and the first line ending in `…`
+
+#### Scenario: Quote not loaded
+- **WHEN** the replied message is still being fetched
+- **THEN** the quote is `┃ …`, as without a limit
+
+### Requirement: Long lines in a reply quote
+A quoted line SHALL count as one row for every 80 columns of visible text it has, rounded up, and at least one. A line that does not fit in the rows left SHALL be cut at the last column that fits. Markup hidden by `neoment-room-hide-markup` SHALL NOT count as visible text, and the `* <name> ` prefix of a quoted emote SHALL NOT count.
+
+#### Scenario: One huge paragraph
+- **WHEN** the replied message is a single line of 1000 columns and the limit is 3
+- **THEN** the quote shows its first 240 columns followed by `…` on one buffer line
+
+#### Scenario: Long line after a short one
+- **WHEN** the limit is 3 and the replied message is `hi` followed by a line of 500 columns
+- **THEN** the quote shows `hi` and the first 160 columns of the second line followed by `…`
+
+#### Scenario: Hidden link URL
+- **WHEN** the replied message is `see [docs](<URL of 300 characters>)` with markup hidden
+- **THEN** the quote is shown in full without `…`
+
+### Requirement: Styling of a cut reply quote
+The text shown in a cut quote SHALL keep the faces, links, mentions and hidden markup it has in the full quote, including when the cut falls inside a link or emphasis. The `…` SHALL be decoration, in the comment face, so copying the quote leaves it out.
+
+#### Scenario: Cut inside bold text
+- **WHEN** the cut falls inside a `**…**` span
+- **THEN** the shown part stays bold and no raw `**` becomes visible
+
+#### Scenario: Link in the shown part
+- **WHEN** a link is in the part of the quote that is shown
+- **THEN** `o` on it opens its full URL
+
+#### Scenario: Copy a cut line
+- **WHEN** the user copies the line shown as `┃ three…`
+- **THEN** the copied text has no `…`
+
+### Requirement: Expanded reply quotes persist
+A reply quote the user expanded SHALL stay expanded in that buffer until the user cuts it again or the buffer is killed, across incoming events, `g`, and edits of the reply or of the replied message. Room and thread buffers SHALL each keep their own state. The state SHALL NOT be saved to disk.
+
+#### Scenario: New event after expanding
+- **WHEN** the user expanded a quote and a new message arrives
+- **THEN** that quote is still shown in full and other long quotes are still cut
+
+#### Scenario: Reply edited after expanding
+- **WHEN** the user expanded the quote of Bob's reply and Bob edits the reply
+- **THEN** the quote is still shown in full
+
+#### Scenario: Buffer reopened
+- **WHEN** the user kills the room buffer and opens the room again
+- **THEN** long quotes are cut again

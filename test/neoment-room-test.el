@@ -3152,5 +3152,201 @@ The paths requested are collected in `requests'; refreshed room ids in
     (should-not (memq 'neoment-notice
                       (neoment-room-test-face-at (neoment-room-render "!r:s") "fine")))))
 
+;;;; Cut reply quotes
+
+(defun neoment-room-test-cut (body)
+  "Return the lines of the quoted BODY after the limit, or nil when they fit."
+  (mapcar #'substring-no-properties
+          (neoment-room--truncate-quote
+           (split-string (neoment-room--style-body body) "\n" t))))
+
+(defun neoment-room-test-quote (room quoted &rest props)
+  "Add Bob's reply `ok' to Alice's message QUOTED with PROPS to ROOM.
+Return the quoted message."
+  (let ((orig (apply #'neoment-room-test-msg room "$a" "@alice:s" quoted
+                     (neoment-room-test-ts 9 0 0) props)))
+    (neoment-room-test-msg room "$b" "@bob:s" "ok" (neoment-room-test-ts 9 1 0)
+                           :replying-to (copy-neoment-message orig))
+    orig))
+
+(defun neoment-room-test-quote-lines (&optional thread)
+  "Return the quote lines shown in !r:s (THREAD), without their margin."
+  (seq-keep (lambda (line)
+              (let ((start (string-search "┃" line)))
+                (and start (substring line start))))
+            (neoment-room-test-displayed "!r:s" thread)))
+
+(ert-deftest neoment-room-truncate-quote ()
+  (neoment-room-test
+    (should (= (default-value 'neoment-reply-quote-max-lines) 3))
+    (should (equal (neoment-room-test-cut "one\ntwo\nthree\nfour\nfive")
+                   '("one" "two" "three…")))
+    (should-not (neoment-room-test-cut "one\ntwo\n\nthree"))
+    ;; Long lines
+    (should-not (neoment-room-test-cut (make-string 240 ?x)))
+    (should (equal (neoment-room-test-cut (make-string 1000 ?x))
+                   (list (concat (make-string 240 ?x) "…"))))
+    (should (equal (neoment-room-test-cut (concat "hi\n" (make-string 500 ?x)))
+                   (list "hi" (concat (make-string 160 ?x) "…"))))
+    (should (equal (neoment-room-test-cut (concat (make-string 161 ?x) "\nend"))
+                   (list (concat (make-string 161 ?x) "…"))))
+    ;; Wide and zero-width characters
+    (should-not (neoment-room-test-cut (make-string 120 ?漢)))
+    (should (equal (neoment-room-test-cut (make-string 121 ?漢))
+                   (list (concat (make-string 120 ?漢) "…"))))
+    (should (equal (neoment-room-test-cut (concat (make-string 240 ?e) "́x"))
+                   (list (concat (make-string 240 ?e) "́…"))))
+    ;; Other limits
+    (let ((neoment-reply-quote-max-lines nil))
+      (should-not (neoment-room-test-cut (make-string 1000 ?x))))
+    (dolist (limit '(0 -1 1))
+      (let ((neoment-reply-quote-max-lines limit))
+        (should (equal (neoment-room-test-cut "one\ntwo") '("one…")))))))
+
+(ert-deftest neoment-room-truncate-quote-hidden-markup ()
+  (neoment-room-test
+    (let ((link (concat "see [docs](https://example.org/" (make-string 300 ?x) ")"))
+          (bold (concat "**" (make-string 240 ?x) "**")))
+      (let ((neoment-room-hide-markup t))
+        (should-not (neoment-room-test-cut link))
+        (should-not (neoment-room-test-cut bold)))
+      (let ((neoment-room-hide-markup nil))
+        (should (equal (neoment-room-test-cut link)
+                       (list (concat (substring link 0 240) "…"))))
+        (should (equal (neoment-room-test-cut bold)
+                       (list (concat (substring bold 0 240) "…"))))))))
+
+(ert-deftest neoment-room-reply-quote-limit ()
+  (neoment-room-test
+    (neoment-room-test-quote room "one\ntwo\nthree\nfour\nfive")
+    (should (equal (last (neoment-room-test-displayed "!r:s") 5)
+                   '("09:01:00                 Bob ┃ Alice:" "┃ one" "┃ two" "┃ three…" "ok")))
+    (let ((neoment-reply-quote-max-lines 0))
+      (should (equal (neoment-room-test-quote-lines) '("┃ Alice:" "┃ one…"))))
+    (let ((neoment-reply-quote-max-lines nil))
+      (should (equal (neoment-room-test-quote-lines)
+                     '("┃ Alice:" "┃ one" "┃ two" "┃ three" "┃ four" "┃ five"))))
+    (neoment-room-test-quote room "one\ntwo\nthree")
+    (should (equal (neoment-room-test-quote-lines)
+                   '("┃ Alice:" "┃ one" "┃ two" "┃ three")))
+    ;; HTML body
+    (neoment-room-test-quote room "plain" :formatted-content
+                             "<p>one</p><p>two</p><p>three</p><p>four</p>")
+    (should (equal (neoment-room-test-quote-lines)
+                   '("┃ Alice:" "┃ one" "┃ two" "┃ three…")))))
+
+(ert-deftest neoment-room-reply-quote-limit-placeholder ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$b" "@bob:s" "ok" (neoment-room-test-ts 9 1 0)
+                           :replying-to (neoment-message--create :id "$x" :placeholder t))
+    (should (equal (neoment-room-test-quote-lines) '("┃ …")))))
+
+(ert-deftest neoment-room-reply-quote-limit-emote ()
+  (neoment-room-test
+    (neoment-room-test-quote room (make-string 240 ?x) :msgtype "m.emote")
+    (should (equal (neoment-room-test-quote-lines)
+                   (list "┃ Alice:" (concat "┃ * Alice " (make-string 240 ?x)))))
+    (neoment-room-test-quote room (make-string 241 ?x) :msgtype "m.emote")
+    (should (equal (neoment-room-test-quote-lines)
+                   (list "┃ Alice:" (concat "┃ * Alice " (make-string 240 ?x) "…"))))))
+
+(ert-deftest neoment-room-reply-quote-cut-styling ()
+  (neoment-room-test
+    (let ((neoment-room-hide-markup t)
+          (start (make-string 230 ?a))
+          (rest (make-string 50 ?b))
+          (mention "[Bob](https://matrix.to/#/@bob:s)"))
+      (cl-flet ((cut-quote (body)
+                  (neoment-room-test-quote room body)
+                  (let* ((text (neoment-room-render "!r:s"))
+                         (beg (1+ (string-search "┃" text (string-search "┃ Alice:" text)))))
+                    (setq beg (string-search "┃" text beg))
+                    (substring text beg (string-search "\n" text beg)))))
+        ;; Bold across the cut
+        (let ((line (cut-quote (concat start "**" rest "**"))))
+          (should (equal (neoment-room-test-visible line)
+                         (concat "┃ " start (make-string 10 ?b) "…")))
+          (should (memq 'neoment-bold (neoment-room-test-faces line "b…")))
+          (let ((dots (string-search "…" line)))
+            (should (equal (ensure-list (get-text-property dots 'face line))
+                           '(neoment-comment)))
+            (should (get-text-property dots 'neoment-decoration line))))
+        ;; Link across the cut
+        (let ((line (cut-quote (concat start "[" rest "](https://example.org/full)"))))
+          (should (equal (neoment-room-test-visible line)
+                         (concat "┃ " start (make-string 10 ?b) "…")))
+          (should (equal (get-text-property (string-search "b…" line) 'neoment-link line)
+                         "https://example.org/full")))
+        ;; Mention in the shown part
+        (let* ((line (cut-quote (concat mention " " start rest)))
+               (full (neoment-room--style-body mention)))
+          (should (string-suffix-p "…" line))
+          (should (memq (car (neoment-room-test-faces full "Bob"))
+                        (neoment-room-test-faces line "Bob"))))))))
+
+(ert-deftest neoment-room-reply-quote-copy-cut-line ()
+  (neoment-room-test
+    (neoment-room-test-quote room "one\ntwo\nthree\nfour")
+    (let ((buffer (neoment-room-test-buffer)))
+      (with-current-buffer buffer
+        (goto-char (point-min))
+        (search-forward "┃ three…")
+        (should (equal (filter-buffer-substring (line-beginning-position)
+                                                (line-end-position))
+                       "┃ three")))
+      (kill-buffer buffer))))
+
+;; A room and a thread buffer keep their own expanded quotes, which
+;; survive new messages, renders and edits.
+(ert-deftest neoment-room-reply-quote-expanded-persists ()
+  (neoment-room-test
+    (let* ((buffers (neoment-room-test--open-room-and-thread room))
+           (quoted (neoment-message--create :id "$q" :sender "@alice:s"
+                                            :content "one\ntwo\nthree\nfour")))
+      (neoment-room-test-msg room "$r" "@bob:s" "long reply" 40
+                             :thread-root-id "$a" :replying-to quoted)
+      (neoment-room-test-msg room "$s" "@bob:s" "other reply" 50 :replying-to quoted)
+      (neoment-room-test-msg room "$u" "@bob:s" "thread reply" 60
+                             :thread-root-id "$a" :replying-to quoted)
+      (unwind-protect
+          (cl-flet ((full-count ()
+                      (neoment-room-render-buffer)
+                      (how-many "^.*┃ four$" (point-min) (point-max)))
+                    (cut-count ()
+                      (how-many "┃ three…$" (point-min) (point-max)))
+                    (toggle (text)
+                      (neoment-room-render-buffer)
+                      (goto-char (point-min))
+                      (search-forward text)
+                      (neoment-room-toggle-reply-quote)))
+            (with-current-buffer (cdr buffers)
+              (should (= (full-count) 0))
+              (should (= (cut-count) 2))
+              (toggle "long reply")
+              (should (= (full-count) 1))
+              (should (= (cut-count) 1)))
+            (with-current-buffer (car buffers)
+              (should (= (full-count) 0))
+              (should (= (cut-count) 1))
+              (toggle "other reply")
+              (should (= (full-count) 1)))
+            (neoment-events-handle-multiple
+             room (list (neoment-test-event "m.room.message" :id "$new" :ts 70
+                                            :content '((msgtype . "m.text") (body . "new")))
+                        (neoment-room-test-edit-event "$e" "$s" "m.text" "edited reply"
+                                                      80 "@bob:s")))
+            (should (equal (neoment-message-id (neoment-room-get-message room "$s"))
+                           "$e"))
+            (with-current-buffer (car buffers)
+              (should (= (full-count) 1))
+              (should (string-search "edited reply" (buffer-string)))
+              (should (string-search "new" (buffer-string)))
+              (toggle "edited reply")
+              (should (= (full-count) 0)))
+            (with-current-buffer (cdr buffers)
+              (should (= (full-count) 1))))
+        (kill-buffer (car buffers))
+        (kill-buffer (cdr buffers))))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

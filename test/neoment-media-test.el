@@ -904,6 +904,23 @@ measures 40 pixels more, like an image."
             (mapc (lambda (b) (when (buffer-live-p b) (kill-buffer b))) opened)
             (kill-buffer buffer)))))))
 
+;; The quote of an image shows its bubble, never the image itself.
+(ert-deftest neoment-media-image-reply-quote-has-no-image ()
+  (neoment-media-test
+    (save-window-excursion
+      (let* ((image (neoment-media-test-image-message "$i"))
+             (reply (neoment-message--create :id "$r" :sender "@b:s" :content "ok"
+                                             :timestamp 2000 :replying-to image)))
+        (puthash "$i" image (neoment-room-messages (neoment-get-room "!r:s")))
+        (let ((buffer (neoment-media-test-gui (neoment-media-test-buffer reply))))
+          (unwind-protect
+              (progn
+                (should (neoment-room--image-position "$i"))
+                (should-not (neoment-room--image-position "$r"))
+                (goto-char (point-min))
+                (should (re-search-forward "^┃ .*Image: cat\\.png" nil t)))
+            (kill-buffer buffer)))))))
+
 (ert-deftest neoment-media-window-start-on-missing-image ()
   (neoment-media-test
     (save-window-excursion

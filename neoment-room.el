@@ -223,6 +223,8 @@ CAPTION is nil when there is none."
      ((neoment-room-filename-p (plist-get attachment :mimetype) body)
       (setq name-part (concat ": " body) caption nil)))
     (let* ((sep (neoment-room--separator))
+           ;; The bubble takes one line.
+           (name-part (replace-regexp-in-string "\n+" " " name-part))
            (size (neoment-room-format-bytes (plist-get attachment :size)))
            (duration (neoment-room-format-duration (plist-get attachment :duration)))
            (text
@@ -967,10 +969,14 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
                         ":")
                 quote-lines)
           (let ((prefix (and (neoment-room--emote-p replied)
-                             (neoment-room--emote-prefix room replied t))))
-            (dolist (line (split-string (neoment-room--style-body
-                                         (neoment-room--body-text replied))
-                                        "\n" t))
+                             (neoment-room--emote-prefix room replied t)))
+                (text (neoment-room--body-text replied)))
+            (when (neoment-message-attachment replied)
+              (let ((bubble (neoment-room--attachment-bubble
+                             (neoment-message-attachment replied) text)))
+                (push (concat bar " " (car bubble)) quote-lines)
+                (setq text (or (cdr bubble) ""))))
+            (dolist (line (split-string (neoment-room--style-body text) "\n" t))
               (push (concat bar " " prefix line) quote-lines)
               (setq prefix nil))))))
     ;; Attachment bubble and caption, or the body

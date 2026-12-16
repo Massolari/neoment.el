@@ -3076,6 +3076,147 @@ The paths requested are collected in `requests'; refreshed room ids in
         (should (memq (neoment-room--sender-face room "@alice:s")
                       (ensure-list (get-text-property (+ quote 4) 'face text))))))))
 
+;; Attachment reply quotes (issue #224)
+
+(defun neoment-room-test-attachment-reply (room body attachment &rest props)
+  "Add to ROOM Alice's message BODY with ATTACHMENT and Bob's reply `ok'.
+PROPS are added to the reply."
+  (let ((alice (neoment-room-test-msg room "$a" "@alice:s" body (neoment-room-test-ts 9 0 0)
+                                      :attachment attachment)))
+    (apply #'neoment-room-test-msg room "$b" "@bob:s" "ok" (neoment-room-test-ts 9 1 0)
+           :replying-to (copy-neoment-message alice) props)))
+
+(defun neoment-room-test-audio-bubble (&optional name)
+  "Return the bubble of a 5000 ms, 2048 bytes audio with file NAME."
+  (neoment-room-test-bubble (concat (neoment-icon 'audio) "  Audio" (and name (concat ": " name))
+                                    " │ 00:05 │ 2.00 KB")))
+
+(ert-deftest neoment-room-attachment-reply-quote-empty-body ()
+  (neoment-room-test
+    (neoment-room-test-attachment-reply room "" '(:type audio :duration 5000 :size 2048))
+    (should (equal (last (neoment-room-test-displayed "!r:s") 3)
+                   (list "09:01:00                 Bob ┃ Alice:"
+                         (concat "┃ " (neoment-room-test-audio-bubble))
+                         "ok")))
+    (let* ((text (neoment-room-render "!r:s"))
+           (quote (string-search (concat "┃ " (neoment-room-test-audio-bubble)) text))
+           (audio (string-search "Audio" text quote)))
+      (should-not (get-text-property quote 'neoment-decoration text))
+      (should (get-text-property audio 'neoment-decoration text))
+      (should (equal (get-text-property audio 'neoment-message text) "$b"))
+      ;; The bubble face stays above the quote face.
+      (should (equal (get-text-property audio 'face text)
+                     '(neoment-bubble-content neoment-comment))))))
+
+(ert-deftest neoment-room-attachment-reply-quote-caption ()
+  (neoment-room-test
+    (neoment-room-test-attachment-reply room "Voice message"
+                                        '(:type audio :duration 5000 :size 2048))
+    (should (equal (last (neoment-room-test-displayed "!r:s") 4)
+                   (list "09:01:00                 Bob ┃ Alice:"
+                         (concat "┃ " (neoment-room-test-audio-bubble))
+                         "┃ Voice message"
+                         "ok")))))
+
+(ert-deftest neoment-room-attachment-reply-quote-filename ()
+  (neoment-room-test
+    (neoment-room-test-attachment-reply
+     room "s.ogg" '(:type audio :filename "s.ogg" :duration 5000 :size 2048))
+    (should (equal (last (neoment-room-test-displayed "!r:s") 3)
+                   (list "09:01:00                 Bob ┃ Alice:"
+                         (concat "┃ " (neoment-room-test-audio-bubble "s.ogg"))
+                         "ok")))))
+
+;; A newline in the file name splits neither the bubble nor its quote.
+(ert-deftest neoment-room-attachment-reply-quote-newline-in-name ()
+  (pcase-dolist (`(,body ,attachment ,label)
+                 `(("a\nb.ogg" (:type audio :filename "a\nb.ogg" :duration 5000 :size 2048)
+                    ,(neoment-room-test-audio-bubble "a b.ogg"))
+                   ("a\n\nb.png" (:type image :mimetype "image/png")
+                    ,(neoment-room-test-bubble
+                      (concat (neoment-icon 'image) "  Image: a b.png")))))
+    (neoment-room-test
+      (neoment-room-test-attachment-reply room body attachment)
+      (let ((lines (last (neoment-room-test-displayed "!r:s") 4)))
+        (should (string-suffix-p (concat " Alice " label) (car lines)))
+        (should (equal (cdr lines)
+                       (list "09:01:00                 Bob ┃ Alice:"
+                             (concat "┃ " label)
+                             "ok")))))))
+
+(ert-deftest neoment-room-attachment-reply-quote-image ()
+  (neoment-room-test
+    (neoment-room-test-attachment-reply
+     room "look at this" '(:type image :filename "cat.png" :mimetype "image/png"))
+    (should (equal (last (neoment-room-test-displayed "!r:s") 4)
+                   (list "09:01:00                 Bob ┃ Alice:"
+                         (concat "┃ " (neoment-room-test-bubble
+                                       (concat (neoment-icon 'image) "  Image: cat.png")))
+                         "┃ look at this"
+                         "ok")))))
+
+(ert-deftest neoment-room-attachment-reply-quote-copy ()
+  (neoment-room-test
+    (neoment-room-test-attachment-reply room "" '(:type audio :duration 5000 :size 2048))
+    (let ((buffer (neoment-room-test-buffer)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (goto-char (point-min))
+            (search-forward "┃ Alice:")
+            (forward-line 1)
+            (should (search-forward "Audio" (line-end-position) t))
+            (should (equal (filter-buffer-substring (line-beginning-position)
+                                                    (line-end-position))
+                           "┃ ")))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-room-attachment-reply-quote-in-thread ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$root" "@bob:s" "root" (neoment-room-test-ts 8 0 0)
+                           :thread-replies-count 1)
+    (neoment-room-test-attachment-reply room "" '(:type audio :duration 5000 :size 2048)
+                                        :thread-root-id "$root")
+    (should (equal (last (neoment-room-test-displayed "!r:s" "$root") 3)
+                   (list "09:01:00                 Bob ┃ Alice:"
+                         (concat "┃ " (neoment-room-test-audio-bubble))
+                         "ok")))))
+
+(defun neoment-room-test-audio-event ()
+  "Return Alice's audio event $a with an empty body."
+  (neoment-test-event "m.room.message" :id "$a" :ts 10 :sender "@alice:s"
+                      :content '((msgtype . "m.audio") (body . "") (url . "mxc://s/a")
+                                 (info . ((duration . 5000) (size . 2048))))))
+
+(defun neoment-room-test-reply-event ()
+  "Return Bob's reply `ok' to the event $a."
+  (neoment-test-event "m.room.message" :id "$b" :ts 20 :sender "@bob:s"
+                      :content '((msgtype . "m.text") (body . "ok")
+                                 (m.relates_to . ((m.in_reply_to . ((event_id . "$a"))))))))
+
+(ert-deftest neoment-room-attachment-reply-quote-redacted ()
+  (neoment-room-test
+    (neoment-events-handle room (neoment-room-test-audio-event))
+    (neoment-events-handle room (neoment-room-test-reply-event))
+    (should (member (concat "┃ " (neoment-room-test-audio-bubble))
+                    (neoment-room-test-displayed "!r:s")))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.redaction" :id "$x" :ts 30 :sender "@alice:s"
+                              :content '((redacts . "$a"))))
+    (should (equal (last (neoment-room-test-displayed "!r:s") 2) '("┃ [Redacted]" "ok")))
+    (should-not (string-search "Audio" (neoment-room-test-plain "!r:s")))))
+
+(ert-deftest neoment-room-attachment-reply-quote-not-loaded ()
+  (neoment-room-test
+    (neoment-events-handle room (neoment-room-test-reply-event))
+    (should (string-suffix-p " Bob ┃ …" (car (last (neoment-room-test-displayed "!r:s") 2))))
+    (let ((request (seq-find (lambda (r) (string-search "/event/" (plist-get r :url)))
+                             neoment-test--requests)))
+      (funcall (plist-get request :callback) (list :ok (neoment-room-test-audio-event))))
+    (let ((lines (last (neoment-room-test-displayed "!r:s") 3)))
+      (should (string-suffix-p " Bob ┃ Alice:" (car lines)))
+      (should (equal (cdr lines)
+                     (list (concat "┃ " (neoment-room-test-audio-bubble)) "ok"))))))
+
 (ert-deftest neoment-room-emote-with-attachment ()
   (neoment-room-test
     (neoment-room-test-emote room "$a" "@alice:s" "p.png" (neoment-room-test-ts 9 0 0)

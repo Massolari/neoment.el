@@ -223,6 +223,8 @@ CAPTION is nil when there is none."
      ((neoment-room-filename-p (plist-get attachment :mimetype) body)
       (setq name-part (concat ": " body) caption nil)))
     (let* ((sep (neoment-room--separator))
+           ;; The bubble takes one line.
+           (name-part (replace-regexp-in-string "\n+" " " name-part))
            (size (neoment-room-format-bytes (plist-get attachment :size)))
            (duration (neoment-room-format-duration (plist-get attachment :duration)))
            (text

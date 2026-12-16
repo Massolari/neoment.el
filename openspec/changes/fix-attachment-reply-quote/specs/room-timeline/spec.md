@@ -26,11 +26,15 @@ When the replied message's shown version has an attachment of any type, the line
 - **THEN** the quote shows `┃ [Redacted]` and no bubble
 
 ### Requirement: Quoted bubble appearance
-The bubble in a reply quote SHALL be decoration and keep its bubble faces. A reply quote SHALL NOT show an inline image.
+The bubble in a reply quote SHALL be decoration and keep its bubble faces. A reply quote SHALL NOT show an inline image. The bubble SHALL take one line, in the quote and in the replied message itself: each run of newlines in the file name is shown as one space.
 
 #### Scenario: Reply to an image
 - **WHEN** Bob replies to Alice's image with `filename` `cat.png` and body `look at this`
 - **THEN** the quote shows the bubble `󰋩  Image: cat.png` and then `┃ look at this`, with no inline image in the quote
+
+#### Scenario: Newline in the file name
+- **WHEN** Bob replies to Alice's `m.audio` whose body and `filename` are both `a`, a newline and `b.ogg`
+- **THEN** both the message and the quote show `Audio: a b.ogg` on one line, and no other line shows a part of the name
 
 #### Scenario: Copy a quoted bubble line
 - **WHEN** the user copies the line of a quoted audio bubble

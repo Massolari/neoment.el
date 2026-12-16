@@ -3110,6 +3110,23 @@ PROPS are added to the reply."
                          (concat "┃ " (neoment-room-test-audio-bubble "s.ogg"))
                          "ok")))))
 
+;; A newline in the file name splits neither the bubble nor its quote.
+(ert-deftest neoment-room-attachment-reply-quote-newline-in-name ()
+  (pcase-dolist (`(,body ,attachment ,label)
+                 `(("a\nb.ogg" (:type audio :filename "a\nb.ogg" :duration 5000 :size 2048)
+                    ,(neoment-room-test-audio-bubble "a b.ogg"))
+                   ("a\n\nb.png" (:type image :mimetype "image/png")
+                    ,(neoment-room-test-bubble
+                      (concat (neoment-icon 'image) "  Image: a b.png")))))
+    (neoment-room-test
+      (neoment-room-test-attachment-reply room body attachment)
+      (let ((lines (last (neoment-room-test-displayed "!r:s") 4)))
+        (should (string-suffix-p (concat " Alice " label) (car lines)))
+        (should (equal (cdr lines)
+                       (list "09:01:00                 Bob ┃ Alice:"
+                             (concat "┃ " label)
+                             "ok")))))))
+
 (ert-deftest neoment-room-attachment-reply-quote-image ()
   (neoment-room-test
     (neoment-room-test-attachment-reply

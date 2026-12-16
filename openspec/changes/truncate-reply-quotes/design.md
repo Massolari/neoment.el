@@ -12,13 +12,13 @@ See proposal.md for the motivation. What shapes the approach in `neoment-room.el
 - A test requires every key bound directly in `neoment-room-mode-map` to have an entry in `neoment-room-menu`.
 - PR #223 puts `neoment-reply-quote` on quote text, so that `o` skips quoted links. This change needs that property.
 
-Quotes never show inline images: a quoted image is only its body text (caption or file name), which is cut like any text.
+Quotes never show inline images: a quoted attachment is its bubble line (#224, merged) followed by its caption, if any.
 
 ## Goals / Non-Goals
 
 **Goals:** one option, one command, one key; no change to the message model or to the cached session.
 
-**Non-Goals:** fixing empty audio quotes (#224); changing quotes in compose buffers, notifications or the room list; fitting the cut to the window width.
+**Non-Goals:** changing the attachment bubble of a quote; changing quotes in compose buffers, notifications or the room list; fitting the cut to the window width.
 
 ## Decisions
 
@@ -37,7 +37,7 @@ A line without visible text (only hidden markup, such as a code fence, or only b
 `…` is appended to the last line shown, not on a line of its own (which would cost a row). It has `neoment-decoration`, so copies leave it out.
 
 ### The limit applies to text lines only
-The sender line, the `┃ …` placeholder and the emote prefix are added outside the helper. Issue #224 can therefore add an attachment bubble line to the quote next to the sender line, and pass only the caption through the helper, without touching the limit. Both changes edit the same block, so whichever lands second has a small merge.
+The sender line, the attachment bubble, the `┃ …` placeholder and the emote prefix are added outside the helper, so they are never counted or cut, however long a file name is. `neoment-room--quote-text-lines` returns the body lines, or only the caption lines of an attachment. The render and the toggle both use it, so they agree on whether a quote is cut.
 
 ### Buffer-local list of expanded ids
 `neoment-room--expanded-quotes`, a buffer-local list of effective ids (`neoment-message-effective-id`). Present means expanded. It follows `neoment-room--image-heights`, dies with the buffer, and needs no cleanup hook: an id whose message was removed is only an unused string, and is right again if the message is loaded back. Using the effective id, the same as the text-property key, and not `neoment-message-id`, keeps the state when the reply is edited. Storing it in the message struct was rejected, as it would leak view state into the model and into other buffers.

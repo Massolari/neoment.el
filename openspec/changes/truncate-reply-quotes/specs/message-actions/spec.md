@@ -60,6 +60,10 @@ When there is no quote to switch, `TAB` SHALL change nothing and say why: `No me
 - **WHEN** the user presses `TAB` on a reply to `hi`
 - **THEN** `The reply quote is already shown in full` is shown and the buffer does not change
 
+#### Scenario: Attachment without a caption
+- **WHEN** the user presses `TAB` on a reply to an audio message without a caption
+- **THEN** `The reply quote is already shown in full` is shown
+
 #### Scenario: Date separator
 - **WHEN** the user presses `TAB` on a date separator
 - **THEN** `No message under the cursor` is shown

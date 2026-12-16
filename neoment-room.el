@@ -223,6 +223,8 @@ CAPTION is nil when there is none."
      ((neoment-room-filename-p (plist-get attachment :mimetype) body)
       (setq name-part (concat ": " body) caption nil)))
     (let* ((sep (neoment-room--separator))
+           ;; The bubble takes one line.
+           (name-part (replace-regexp-in-string "\n+" " " name-part))
            (size (neoment-room-format-bytes (plist-get attachment :size)))
            (duration (neoment-room-format-duration (plist-get attachment :duration)))
            (text
@@ -952,8 +954,13 @@ quote never assigns a face."
 They are effective ids, which edits do not change.")
 
 (defun neoment-room--quote-text-lines (replied)
-  "Return the styled, non-empty body lines of the message REPLIED."
-  (split-string (neoment-room--style-body (neoment-room--body-text replied)) "\n" t))
+  "Return the styled, non-empty body lines of the message REPLIED.
+With an attachment, they are the lines of its caption, if any."
+  (let ((body (neoment-room--body-text replied))
+        (attachment (neoment-message-attachment replied)))
+    (when attachment
+      (setq body (or (cdr (neoment-room--attachment-bubble attachment body)) "")))
+    (split-string (neoment-room--style-body body) "\n" t)))
 
 (defun neoment-room--truncate-quote (lines)
   "Return the styled LINES cut to `neoment-reply-quote-max-lines' rows.
@@ -1019,6 +1026,11 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
           (let ((prefix (and (neoment-room--emote-p replied)
                              (neoment-room--emote-prefix room replied t)))
                 (lines (neoment-room--quote-text-lines replied)))
+            (when (neoment-message-attachment replied)
+              (push (concat bar " " (car (neoment-room--attachment-bubble
+                                          (neoment-message-attachment replied)
+                                          (neoment-room--body-text replied))))
+                    quote-lines))
             (dolist (line (or (and (not (member key neoment-room--expanded-quotes))
                                    (neoment-room--truncate-quote lines))
                               lines))

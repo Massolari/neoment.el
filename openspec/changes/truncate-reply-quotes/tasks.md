@@ -23,6 +23,7 @@
 
 - [x] 4.1 Keep point when the toggle also draws pending changes; verify with ERT tests for a reaction added, a reaction and thread bubble removed, and an edit, expanding and cutting.
 - [x] 4.2 Leave lines without visible text out of the limit; verify with ERT tests for code fences (hidden and shown), whitespace-only and no-break space lines.
+- [x] 4.3 Merge `origin/main` with the attachment bubble of #224 and limit only the caption; verify with ERT tests for a long caption (cut, then expanded with `TAB`) and no caption.
 
 ## Workflow follow-up
 

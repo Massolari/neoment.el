@@ -6,12 +6,12 @@ A reply shows the whole body of the message it replies to, so a long original ta
 
 ## What Changes
 
-- Reply quotes in room and thread buffers are cut to a few rows of text, ending in `…` when something was hidden. The `┃ <sender>:` line always shows. One very long line is cut too, not only quotes with many lines.
+- Reply quotes in room and thread buffers are cut to a few rows of text, ending in `…` when something was hidden. The `┃ <sender>:` line and the bubble of a quoted attachment always show in full. One very long line is cut too, not only quotes with many lines.
 - New option `neoment-reply-quote-max-lines` (default `3`); `nil` shows every quote in full, as today.
 - New command `neoment-room-toggle-reply-quote`, bound to `TAB` and listed in the `M` room menu. It expands or cuts the quote of the message at point, from any line of that message.
 - The choice is remembered per message for as long as the buffer lives, so new events, `g` and edits of the reply don't undo it.
 
-Not included: a command to expand or collapse every quote (optional in the issue; see design.md), and the empty quote of audio messages (issue #224).
+Not included: a command to expand or collapse every quote (optional in the issue; see design.md).
 
 ## Capabilities
 
@@ -19,7 +19,7 @@ Not included: a command to expand or collapse every quote (optional in the issue
 None.
 
 ### Modified Capabilities
-- `room-timeline`: "Message body rendering" limits the quoted lines; new requirements for the limit, the cut of long lines, and the per-message expanded state.
+- `room-timeline`: "Message body rendering" and "Attachment reply quotes" limit the quoted lines; new requirements for the limit, the cut of long lines, and the per-message expanded state.
 - `message-actions`: `TAB` joins the room mode message keys; new requirements for toggling the quote of the message at point.
 
 ## Impact

@@ -20,7 +20,7 @@ The body SHALL be `formatted_content` converted to markdown, or else `content`, 
 ## ADDED Requirements
 
 ### Requirement: Reply quote limit
-The option `neoment-reply-quote-max-lines` (default 3) SHALL limit the rows of quoted body text shown for a reply in room and thread buffers; the `┃ <sender>:` line is not counted and always shows. When text is left out, the last quoted line shown SHALL end with `…`. `nil` SHALL mean no limit, and a number below 1 SHALL count as 1. A changed value SHALL apply on the next render.
+The option `neoment-reply-quote-max-lines` (default 3) SHALL limit the rows of quoted body text shown for a reply in room and thread buffers; the `┃ <sender>:` line is not counted and always shows. When visible text is left out, and only then, the last quoted line shown SHALL end with `…`. `nil` SHALL mean no limit, and a number below 1 SHALL count as 1. A changed value SHALL apply on the next render.
 
 #### Scenario: Long quote
 - **WHEN** Bob replies `ok` to Alice's message of five lines `one` to `five`, with the default limit
@@ -43,7 +43,19 @@ The option `neoment-reply-quote-max-lines` (default 3) SHALL limit the rows of q
 - **THEN** the quote is `┃ …`, as without a limit
 
 ### Requirement: Long lines in a reply quote
-A quoted line SHALL count as one row for every 80 columns of visible text it has, rounded up, and at least one. A line that does not fit in the rows left SHALL be cut at the last column that fits. Markup hidden by `neoment-room-hide-markup` SHALL NOT count as visible text, and the `* <name> ` prefix of a quoted emote SHALL NOT count.
+A quoted line SHALL count as one row for every 80 columns of visible text it has, rounded up. A line that does not fit in the rows left SHALL be cut at the last column that fits. Markup hidden by `neoment-room-hide-markup` SHALL NOT count as visible text, and the `* <name> ` prefix of a quoted emote SHALL NOT count. A line without visible text (only hidden markup, or only whitespace, no-break spaces included) SHALL take no rows and SHALL be left out of a cut quote.
+
+#### Scenario: Short code block
+- **WHEN** markup is hidden, the limit is 3 and the replied message is `one` followed by a fenced code block containing only `foo`
+- **THEN** the quote is shown in full without `…`
+
+#### Scenario: Code block with visible fences
+- **WHEN** `neoment-room-hide-markup` is nil and the replied message is the same
+- **THEN** the quote shows `one`, the opening fence and `foo…`
+
+#### Scenario: Blank lines in a cut quote
+- **WHEN** the limit is 3 and the replied message is `one`, a line with only a no-break space, `two`, `three` and `four`
+- **THEN** the quote shows `one`, `two` and `three…`
 
 #### Scenario: One huge paragraph
 - **WHEN** the replied message is a single line of 1000 columns and the limit is 3

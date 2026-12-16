@@ -3216,6 +3216,27 @@ Return the quoted message."
         (should (equal (neoment-room-test-cut bold)
                        (list (concat (substring bold 0 240) "…"))))))))
 
+;; Lines without visible text take no rows and are not what `…' stands for.
+(ert-deftest neoment-room-truncate-quote-blank-lines ()
+  (neoment-room-test
+    (let ((neoment-room-hide-markup t))
+      (dolist (body (list "one\n```\nfoo\n```" "```\na\nb\n```" "```\na\nb\nc\n```"
+                          "one\n \n\t\n\u00a0\ntwo\n\u00a0 \nthree\n\u00a0"
+                          (concat (make-string 240 ?x) " \u00a0\n ")))
+        (ert-info (body)
+          (should-not (neoment-room-test-cut body))))
+      (should (equal (neoment-room-test-cut "```\na\nb\nc\nd\n```") '("a" "b" "c…")))
+      (should (equal (neoment-room-test-cut "one\n\u00a0\ntwo\n \nthree\nfour")
+                     '("one" "two" "three…")))
+      (should (equal (neoment-room-test-cut (concat (make-string 300 ?\s) "x"))
+                     (list (concat (make-string 240 ?\s) "…"))))
+      (let ((neoment-reply-quote-max-lines 1))
+        (should-not (neoment-room-test-cut "```\nfoo\n```"))
+        (should (equal (neoment-room-test-cut "```\nfoo\nbar\n```") '("foo…")))))
+    (let ((neoment-room-hide-markup nil))
+      (should (equal (neoment-room-test-cut "one\n```\nfoo\n```")
+                     '("one" "```" "foo…"))))))
+
 (ert-deftest neoment-room-reply-quote-limit ()
   (neoment-room-test
     (neoment-room-test-quote room "one\ntwo\nthree\nfour\nfive")

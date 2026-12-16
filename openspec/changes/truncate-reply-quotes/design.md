@@ -23,14 +23,16 @@ Quotes never show inline images: a quoted image is only its body text (caption o
 ## Decisions
 
 ### Cut by rows of 80 columns, with one option
-The limit N is a number of rows. A buffer line uses `max(1, ceil(visible columns / 80))` rows, and the line that overflows is cut at (rows left × 80) columns. 80 is an internal constant.
+The limit N is a number of rows. A buffer line uses `ceil(visible columns / 80)` rows, and the line that overflows is cut at (rows left × 80) columns. 80 is an internal constant.
 
 This handles the single huge paragraph, which a plain line count would show whole. Alternatives: a second option for the width (more to configure, little gain); real screen lines from the window (the renderer takes no window, and a buffer can be in several windows of different widths). Default 3: enough to recognise the message, and two-line quotes keep today's look.
 
 ### Cut the styled text, after styling
 A helper, `neoment-room--truncate-quote (LINES)`, takes the already styled lines and returns the shortened list, or nil when they fit. It walks the visible characters of the overflowing line, adding `char-width`, and takes a `substring`, which keeps text properties. Characters whose `invisible` is `neoment-markup` add no width when `neoment-room-hide-markup` is non-nil (`string-width` does not do this: it counts hidden URLs). Zero-width characters following the last one that fits stay with it.
 
-Cutting the markdown before styling would leave unclosed markers and broken links visible. If only hidden markup follows the last visible character that fits, nothing is cut from that line.
+Cutting the markdown before styling would leave unclosed markers and broken links visible. If only hidden markup or blanks follow the last visible character that fits, nothing is cut from that line.
+
+A line without visible text (only hidden markup, such as a code fence, or only blanks, no-break space included) takes no rows and is dropped from a cut quote. `…` appears only when visible text was left out, so the walk goes on past the limit until it finds some; when there is none the helper returns nil and the full quote is shown, blank rows included. Counting such lines as rows made a short code block look cut, with `TAB` revealing only an empty row. With `neoment-room-hide-markup` nil, fences are visible text and count.
 
 `…` is appended to the last line shown, not on a line of its own (which would cost a row). It has `neoment-decoration`, so copies leave it out.
 
@@ -47,9 +49,11 @@ The sender line, the `┃ …` placeholder and the emote prefix are added outsid
 The generic restore is right for ordinary renders but not for a toggle, as the text before point changes length. `neoment-room-toggle-reply-quote` handles it without changing `neoment-room-render-buffer`:
 
 1. Find the message with `neoment-room-message-at-point`, and whether the current line is a quote line. The property is not on the margin anchor that starts a header line, so test the last character of the line, not the first.
-2. Off the quote, remember the distance from point to the end of the message. No inline image can be in between: it is always below the header line, which in a reply belongs to the quote.
+2. Off the quote, remember the distance from the end of the quote to point. No inline image can be in between: it is always below the header line, which in a reply belongs to the quote.
 3. Flip the state and render.
-4. Off the quote, go back from the end of the message by that distance: nothing after the quote changed. On the quote, the generic restore is right unless its position is past the quote, in which case go to the last quote line.
+4. Find the message again by its id; if it is no longer shown, keep the generic restore. Off the quote, go forward from the end of the quote by that distance, at most to the end of the message. On the quote, the generic restore is right unless its position is past the quote, in which case go to the end of the quote.
+
+The distance is not measured from the end of the message because the render in step 3 also draws changes still waiting for the idle render (`neoment-room-refresh`): a reaction, thread bubble, receipt or ` (edited)` can appear or go away after the body. Rendering once before measuring was rejected: it renders twice, and point itself can move in that render.
 
 On an inline image line the generic restore already returns to the image, so steps 2 and 4 are skipped.
 
@@ -62,7 +66,8 @@ The command calls the same helper to learn whether the quote is longer than the 
 ## Risks / Trade-offs
 
 - [In windows narrower than 80 columns, 3 rows can wrap to more screen lines] → still bounded; the user can lower the option.
-- [A hidden closing code fence counts as a line, so expanding may reveal just an empty row] → harmless; a special case is not worth the code.
+- [Lines without visible text are dropped from a cut quote but shown in a full one, so a short code block keeps the empty rows of its hidden fences] → same look as without a limit.
+- [A pending edit that changes the body itself moves the text after the change] → point stays in the message.
 - [A cut can split a multi-character emoji] → cosmetic, and only at the cut.
 - [Another window on the same buffer, or the window start inside the toggled message, keeps the generic offset and may shift by a few lines] → only on a user's own toggle; redisplay keeps point visible.
 - [`…` at the end of a quote may also be the author's own] → `TAB` tells: it says the quote is already full.

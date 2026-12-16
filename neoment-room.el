@@ -957,30 +957,39 @@ They are effective ids, which edits do not change.")
 
 (defun neoment-room--truncate-quote (lines)
   "Return the styled LINES cut to `neoment-reply-quote-max-lines' rows.
-Return nil when they fit.  Hidden markup takes no columns."
+Return nil when no visible text has to be left out.  Hidden markup takes
+no columns, and lines without visible text take no rows and are dropped."
   (when neoment-reply-quote-max-lines
     (let ((rows (max 1 neoment-reply-quote-max-lines))
           (shown nil)
           (cut nil))
       (while (and lines (not cut))
-        (if (<= rows 0)
-            (setq cut t)
-          (let* ((line (pop lines))
-                 (limit (* rows neoment-room--quote-row-width))
-                 (columns 0)
-                 (pos 0))
-            (while (and (not cut) (< pos (length line)))
-              (let ((width (if (and neoment-room-hide-markup
-                                    (eq (get-text-property pos 'invisible line)
-                                        'neoment-markup))
-                               0
-                             (char-width (aref line pos)))))
-                (if (> (+ columns width) limit)
-                    (setq cut t)
-                  (setq columns (+ columns width)
-                        pos (1+ pos)))))
-            (push (substring line 0 pos) shown)
-            (setq rows (- rows (max 1 (ceiling columns neoment-room--quote-row-width)))))))
+        (let ((line (pop lines))
+              (columns 0)
+              (pos 0)
+              (end nil)                 ; where the text stops fitting
+              (visible nil))
+          (while (and (not cut) (< pos (length line)))
+            (let* ((char (aref line pos))
+                   (width (if (and neoment-room-hide-markup
+                                   (eq (get-text-property pos 'invisible line)
+                                       'neoment-markup))
+                              0
+                            (char-width char))))
+              (setq columns (+ columns width))
+              (when (and (not end) (> columns (* rows neoment-room--quote-row-width)))
+                (setq end pos))
+              ;; Blanks, no-break space included, are not visible text.
+              (unless (or (zerop width)
+                          (memq (get-char-code-property char 'general-category)
+                                '(Zs Cc)))
+                (setq visible t
+                      cut end))
+              (setq pos (1+ pos))))
+          (when (and visible (> rows 0))
+            (push (substring line 0 end) shown))
+          (when visible
+            (setq rows (- rows (ceiling columns neoment-room--quote-row-width))))))
       (when cut
         (setcar shown (concat (car shown) (propertize "…" 'neoment-decoration t)))
         (nreverse shown)))))
@@ -2387,29 +2396,38 @@ a non-empty string and BODY looks like a file name for the mimetype
   (get-text-property (max (point-min) (1- (line-end-position)))
                      'neoment-reply-quote))
 
-(defun neoment-room--message-end ()
-  "Return the end of the message at point."
-  (or (next-single-property-change (point) 'neoment-message) (point-max)))
+(defun neoment-room--quote-bounds (id)
+  "Return (QUOTE-END . MESSAGE-END) of the message ID, or nil when not shown.
+ID is compared with `eq'."
+  (let ((start (text-property-any (point-min) (point-max) 'neoment-message id)))
+    (when start
+      (let* ((next (next-single-property-change start 'neoment-message))
+             (end (if next (1- next) (point-max))))
+        (cons (previous-single-property-change end 'neoment-reply-quote nil start)
+              end)))))
 
 (defun neoment-room--toggle-quote (id)
   "Expand or cut the reply quote of the message ID at point.
-Point stays on the same text, or goes to the last quote line when its
+Point stays on the same text, or goes to the end of the quote when its
 text gets hidden."
-  (let* ((quoted (neoment-room--quote-line-p))
-         (image (get-text-property (line-beginning-position) 'neoment-image))
-         ;; Nothing changes after the quote, so count from the end.
-         (from-end (- (neoment-room--message-end) (point))))
+  (let ((quoted (neoment-room--quote-line-p))
+        (image (get-text-property (line-beginning-position) 'neoment-image))
+        ;; Count from the end of the quote: the render also draws pending
+        ;; changes, which can be before the message or at its end.
+        ;; A pending edit can have replaced the id string.
+        (offset (- (point) (car (neoment-room--quote-bounds
+                                 (get-text-property (line-beginning-position)
+                                                    'neoment-message))))))
     (setq neoment-room--expanded-quotes
           (if (member id neoment-room--expanded-quotes)
               (remove id neoment-room--expanded-quotes)
             (cons id neoment-room--expanded-quotes)))
     (neoment-room-render-buffer)
-    (cond
-     (image)
-     (quoted
-      (while (and (not (neoment-room--quote-line-p))
-                  (zerop (forward-line -1)))))
-     (t (goto-char (- (neoment-room--message-end) from-end))))))
+    (let ((bounds (neoment-room--quote-bounds id)))
+      (when (and bounds (not image))
+        (goto-char (if quoted
+                       (min (point) (car bounds))
+                     (min (+ (car bounds) offset) (cdr bounds))))))))
 
 (defun neoment-room-toggle-reply-quote ()
   "Expand or cut the reply quote of the message under the cursor.

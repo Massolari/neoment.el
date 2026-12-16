@@ -1998,5 +1998,62 @@ The first, `I agree', has a reaction, a thread and a receipt."
         (should (equal (neoment-test-display-current-line) "┃ line3…"))
         (should (equal (get-text-property (point) 'neoment-message) "$b"))))))
 
+;; A toggle also draws changes of the model that were waiting for the
+;; idle render.
+(ert-deftest neoment-actions-toggle-quote-keeps-point-with-pending-changes ()
+  (dolist (expanded '(nil t))
+    (dolist (change '(add remove quoted previous edit))
+      (ert-info ((format "%s, expanded: %s" change expanded))
+        (neoment-actions-test
+          (neoment-actions-test-msg "$a" "@bob:s" "previous message" 0)
+          (neoment-actions-test-long-quote)
+          (let ((message (neoment-room-get-message room "$b"))
+                (reactions '(("🎉" ("$rf" . "@me:s")) ("👍" ("$re" . "@me:s")))))
+            (when (eq change 'add)
+              (setf (neoment-message-reactions message) nil))
+            (when expanded
+              (setq neoment-room--expanded-quotes '("$b")))
+            (neoment-actions-test-render)
+            (neoment-actions-test-on "agree")
+            (pcase change
+              ('add (setf (neoment-message-reactions message) reactions))
+              ('remove (setf (neoment-message-reactions message) nil
+                             (neoment-message-thread-replies-count message) nil))
+              ('quoted (setf (neoment-message-content
+                              (neoment-message-replying-to message))
+                             "1\n2\n3\n4"))
+              ('edit
+               (neoment-events-handle
+                room (neoment-test-event
+                      "m.room.message" :id "$e" :ts 1795999999000 :sender "@bob:s"
+                      :content `((msgtype . "m.text") (body . "* I agree")
+                                 (m.new_content . ((msgtype . "m.text") (body . "I agree")))
+                                 (m.relates_to . ((rel_type . "m.replace")
+                                                  (event_id . ,(copy-sequence "$b"))))))))
+              ('previous (neoment-actions-test-msg "$a2" "@bob:s" "one\ntwo" 0.5)))
+            (neoment-room-toggle-reply-quote)
+            (should (looking-at-p "agree"))
+            (should (equal (get-text-property (point) 'neoment-message) "$b"))
+            ;; Text that is gone: stay in the message.
+            (when (eq change 'add)
+              (neoment-actions-test-on "🎉")
+              (end-of-line)
+              (setf (neoment-message-reactions message) nil
+                    (neoment-message-thread-replies-count message) nil)
+              (neoment-room-toggle-reply-quote)
+              (should (equal (get-text-property (point) 'neoment-message) "$b")))))))))
+
+;; The end of the buffer belongs to the last message, but has no text of it.
+(ert-deftest neoment-actions-toggle-quote-at-end-with-pending-message ()
+  (neoment-actions-test
+    (neoment-actions-test-long-quote)
+    (setq neoment-room--expanded-quotes '("$c"))
+    (neoment-actions-test-render)
+    (goto-char (point-max))
+    (neoment-actions-test-msg "$d" "@bob:s" (string-join (make-list 20 "new") "\n") 3)
+    (neoment-room-toggle-reply-quote)
+    (should (equal (get-text-property (point) 'neoment-message) "$c"))
+    (should (looking-back "me too" (line-beginning-position)))))
+
 (provide 'neoment-actions-test)
 ;;; neoment-actions-test.el ends here

@@ -35,11 +35,15 @@ Each of these keys SHALL call a named interactive command.
 - **THEN** the quote is expanded, as with `TAB`
 
 ### Requirement: Cursor after toggling a reply quote
-Toggling a quote SHALL keep the cursor on the same text of the message. When the quoted text under the cursor gets hidden, the cursor SHALL move to the last quoted line shown.
+Toggling a quote SHALL keep the cursor on the same text of the message, also when the toggle draws other changes of the timeline not shown yet. When that text is gone, the cursor SHALL stay in the message. When the quoted text under the cursor gets hidden, the cursor SHALL move to the last quoted line shown.
 
 #### Scenario: Cursor on the body
 - **WHEN** the cursor is on the word `agree` in the body of a reply and the user presses `TAB` twice
 - **THEN** the cursor is on `agree` after each press
+
+#### Scenario: Reaction not shown yet
+- **WHEN** the cursor is on the word `agree` in the body of a reply, a reaction to it arrived but is not drawn yet, and the user presses `TAB`
+- **THEN** the reaction is shown and the cursor is on `agree`
 
 #### Scenario: Cursor on text that gets hidden
 - **WHEN** the cursor is on the tenth line of an expanded quote and the user presses `TAB`

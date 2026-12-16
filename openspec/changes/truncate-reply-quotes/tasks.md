@@ -19,6 +19,11 @@
 
 - [x] 3.1 Run `make compile lint test` and `openspec validate truncate-reply-quotes --strict`; verify all pass.
 
+## 4. Review findings
+
+- [x] 4.1 Keep point when the toggle also draws pending changes; verify with ERT tests for a reaction added, a reaction and thread bubble removed, and an edit, expanding and cutting.
+- [x] 4.2 Leave lines without visible text out of the limit; verify with ERT tests for code fences (hidden and shown), whitespace-only and no-break space lines.
+
 ## Workflow follow-up
 
 - In a live GUI and terminal session, press `TAB` and `M TAB` on a long reply and check the display.

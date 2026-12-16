@@ -206,6 +206,11 @@ example) clears that state here.")
 `neoment-http-shutdown' kills only these buffers, and deletes a
 registered connection only while it is idle or serving one of them.")
 
+(defvar-local neoment-http--abort nil
+  "Function that fails the `url.el' request of the buffer.
+It takes the error text, calls the callback of the request with it and
+ends the request.  It does nothing once the request is done.")
+
 (defun neoment-http--register (process)
   "Add PROCESS to `neoment-http--processes' when it is live.
 Dead entries are removed first.  Return PROCESS."
@@ -256,6 +261,31 @@ The buffers they were redirected to are marked as owned and included."
               (push redirect pending))))))
     owned))
 
+;; `delete-process' waits for the name lookup of a `:nowait' connection,
+;; and on GNU/Linux it never returns when the lookup ends at that very
+;; moment (it loops while `gai_suspend' is non-zero, which is always the
+;; case for a finished lookup).  `kill-buffer' deletes the processes of
+;; the buffer in the same way.
+(defun neoment-http--delete-process (process)
+  "Delete PROCESS without waiting for a name lookup.
+A network connection in use is detached from `url.el' first: otherwise,
+when it was reused, `url.el' sends its request again on a new
+connection.  An idle one has no buffer and keeps its sentinel, which
+removes it from the connections `url.el' reuses.  While its name lookup
+is pending, a connection is deleted only when its attempt ends."
+  (when (and (eq (process-type process) 'network) (process-buffer process))
+    (set-process-buffer process nil)
+    (set-process-filter process #'ignore)
+    (set-process-sentinel process #'ignore)
+    (set-process-query-on-exit-flag process nil))
+  (if (and (eq (process-status process) 'connect)
+           (null (process-contact process t t)))
+      (set-process-sentinel process
+                            (lambda (process _event)
+                              (set-process-sentinel process #'ignore)
+                              (delete-process process)))
+    (delete-process process)))
+
 (defun neoment-http-shutdown ()
   "End every request Neoment has in flight and close its connections.
 Callbacks of the requests sent before this call are dropped, and
@@ -275,12 +305,16 @@ buffer.  Requests sent afterwards behave normally."
         (let ((buffer (process-buffer process)))
           (if (or (not (buffer-live-p buffer))
                   (buffer-local-value 'neoment-http--owned buffer))
-              (delete-process process)
+              (neoment-http--delete-process process)
             ;; A pooled connection serving another package's request:
             ;; keep it, so a later shutdown closes it once it is idle.
             (neoment-http--register process)))))
     (let ((kill-buffer-query-functions nil))
       (dolist (buffer buffers)
+        ;; The callback is dropped, but this cancels the timeout timer.
+        (when (buffer-live-p buffer)
+          (let ((abort (buffer-local-value 'neoment-http--abort buffer)))
+            (when abort (funcall abort "Request cancelled"))))
         (when (buffer-live-p buffer)
           (kill-buffer buffer)))))
   (run-hooks 'neoment-http-shutdown-hook))
@@ -442,7 +476,7 @@ and OUTPUT-FILE are as in `neoment-http-request'."
   "Kill BUFFER and its process without asking."
   (when (buffer-live-p buffer)
     (let ((process (get-buffer-process buffer)))
-      (when process (delete-process process)))
+      (when process (neoment-http--delete-process process)))
     (let ((kill-buffer-query-functions nil))
       (kill-buffer buffer))))
 
@@ -468,11 +502,15 @@ when it passes, the request fails without a status."
          (done nil)
          (timer nil)
          (buffer nil))
-    (cl-flet ((finish (result)
-                (unless done
-                  (setq done t)
-                  (when (timerp timer) (cancel-timer timer))
-                  (neoment-http--safe-call callback result))))
+    (cl-labels ((finish (result)
+                  (unless done
+                    (setq done t)
+                    (when (timerp timer) (cancel-timer timer))
+                    (neoment-http--safe-call callback result)))
+                (abort (text)
+                  (unless done
+                    (finish (list :error (list :status nil :error text)))
+                    (neoment-http--kill-buffer buffer))))
       (condition-case err
           (setq buffer
                 (url-retrieve
@@ -491,20 +529,27 @@ when it passes, the request fails without a status."
         (error (finish (list :error (list :status nil
                                           :error (error-message-string err))))))
       (neoment-http--own buffer)
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (setq neoment-http--abort #'abort)))
       (let ((process (and (buffer-live-p buffer) (get-buffer-process buffer))))
         (when process
           (set-process-query-on-exit-flag process nil))
         (when (and timeout (not done))
-          (setq timer (run-at-time timeout nil
-                                   (lambda ()
-                                     ;; Report first: killing the connection
-                                     ;; makes `url.el' call back too.
-                                     (unless done
-                                       (finish (list :error
-                                                     (list :status nil
-                                                           :error "Operation timed out")))
-                                       (neoment-http--kill-buffer buffer))))))
+          (setq timer (run-at-time timeout nil #'abort "Operation timed out")))
         process))))
+
+(defun neoment-http-cancel (buffer)
+  "End the request whose process had BUFFER when it was sent.
+Its callback gets an error.  Do nothing when the request is done: its
+connection may already serve another request, but BUFFER is gone."
+  (when (buffer-live-p buffer)
+    (let ((abort (buffer-local-value 'neoment-http--abort buffer))
+          (process (get-buffer-process buffer)))
+      (cond
+       (abort (funcall abort "Request cancelled"))
+       ;; plz reports the error and kills the buffer by itself.
+       (process (delete-process process))))))
 
 ;;;; Authenticated requests
 

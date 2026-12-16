@@ -113,8 +113,10 @@ unsent text.  A message, upload or other change still being sent is
 aborted and may or may not have reached the server.  Run `neoment' to
 start again."
   (interactive)
-  (neoment-sync-stop t)
+  ;; Before `neoment-sync-stop', which reports an error to the requests
+  ;; waiting for a token refresh started by the sync request.
   (neoment-http-shutdown)
+  (neoment-sync-stop t)
   (neoment-auth-cancel-pending)
   (neoment-ui-cancel-timer)
   ;; Before `neoment-media-shutdown', which would kill the player's

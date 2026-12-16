@@ -64,8 +64,10 @@
 (defvar neoment-sync--in-flight nil
   "Non-nil while a sync request is in flight.")
 
-(defvar neoment-sync--process nil
-  "The process of the sync request in flight, if any.")
+(defvar neoment-sync--buffer nil
+  "The buffer of the sync request in flight, if any.
+While the request waits for a token refresh it started, this is the
+buffer of the refresh request.")
 
 (defvar neoment-sync--generation 0
   "Counter bumped when the loop stops, to drop late responses.")
@@ -402,13 +404,15 @@ in one warning.  Return the ids of the rooms that changed."
           (generation neoment-sync--generation))
       (setq neoment-sync--in-flight t)
       (neoment-sync--set-status :kind 'syncing)
-      (setq neoment-sync--process
-            (neoment-api-request
-             'get "/_matrix/client/v3/sync"
-             :query (neoment-sync--query)
-             :timeout neoment-sync-client-timeout
-             :callback (lambda (result)
-                         (neoment-sync--handle client generation result)))))))
+      (let ((process
+             (neoment-api-request
+              'get "/_matrix/client/v3/sync"
+              :query (neoment-sync--query)
+              :timeout neoment-sync-client-timeout
+              :callback (lambda (result)
+                          (neoment-sync--handle client generation result)))))
+        (setq neoment-sync--buffer (and (processp process)
+                                        (process-buffer process)))))))
 
 (defconst neoment-sync--retry-delay 1
   "Seconds to wait before retrying after the first sync error.")
@@ -438,7 +442,7 @@ The delay doubles with each error, up to `neoment-sync--max-retry-delay'."
   (when (and (= generation neoment-sync--generation)
              (eq client neoment--client))
     (setq neoment-sync--in-flight nil
-          neoment-sync--process nil)
+          neoment-sync--buffer nil)
     (neoment-sync--set-status :kind 'stopped)
     (if (plist-get result :error)
         (neoment-sync--error (neoment-http-error-message (plist-get result :error)))
@@ -499,9 +503,8 @@ With SILENT, do not show a message."
   (when (timerp neoment-sync--timer)
     (cancel-timer neoment-sync--timer))
   (setq neoment-sync--timer nil)
-  (when (processp neoment-sync--process)
-    (delete-process neoment-sync--process))
-  (setq neoment-sync--process nil
+  (neoment-http-cancel neoment-sync--buffer)
+  (setq neoment-sync--buffer nil
         neoment-sync--in-flight nil
         neoment-sync--error-count 0)
   (neoment-sync--set-status :kind 'stopped)

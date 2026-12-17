@@ -663,9 +663,11 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
 
 ;;;; Point on an open room shown in Spaces (#240)
 
-(defmacro neoment-rooms-test-open-space-child (&rest body)
-  "Run BODY in the room list with open room \"child\" under an unfolded space."
-  (declare (indent 0))
+(defmacro neoment-rooms-test-space-child (open-ids &rest body)
+  "Run BODY in the room list with room \"child\" under an unfolded space.
+OPEN-IDS is the initial list of open room ids.  BODY can change
+which rooms are open by setting the variable `open'."
+  (declare (indent 1))
   `(neoment-rooms-test
      (neoment-rooms-test-many-rooms 10)
      (neoment-rooms-test-room "!c:s" "child" :ago 100)
@@ -674,16 +676,25 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
      ;; Load the fold state before unfolding the space.
      (neoment-rooms-test-lines)
      (setq neoment-rooms--fold-spaces '(("!sp:s")))
-     (let ((open '("!c:s")))
+     (let ((open ,open-ids))
        (neoment-rooms-test-with-open open
          (with-current-buffer (neoment-rooms-test-buffer)
            (unwind-protect
                (progn ,@body)
              (kill-buffer)))))))
 
+(defmacro neoment-rooms-test-open-space-child (&rest body)
+  "Run BODY in the room list with open room \"child\" under an unfolded space."
+  (declare (indent 0))
+  `(neoment-rooms-test-space-child (list "!c:s") ,@body))
+
+(defun neoment-rooms-test-goto-space-child ()
+  "Move point to the line of \"child\" under its space."
+  (neoment-rooms-test-goto (concat "    " (neoment-icon 'room) "  child")))
+
 (ert-deftest neoment-rooms-refresh-keeps-open-room-in-spaces ()
   (neoment-rooms-test-open-space-child
-    (neoment-rooms-test-goto (concat "    " (neoment-icon 'room) "  child"))
+    (neoment-rooms-test-goto-space-child)
     (should (equal (neoment-rooms-test-line-room) "!c:s"))
     (should (eq (neoment-rooms--section-at (point)) 'spaces))
     (neoment-rooms-refresh)
@@ -698,6 +709,36 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
     (neoment-rooms-refresh)
     (should (equal (neoment-rooms-test-line-room) "!c:s"))
     (should (eq (neoment-rooms--section-at (point)) 'buffers))))
+
+;; A space child that is not open is listed under its space and in
+;; Rooms.  Point on its Rooms line used to jump up to the Spaces line.
+(ert-deftest neoment-rooms-refresh-keeps-space-child-in-rooms ()
+  (neoment-rooms-test-space-child nil
+    (neoment-rooms-test-goto "child 1h Space")
+    (should (equal (neoment-rooms-test-line-room) "!c:s"))
+    (should (eq (neoment-rooms--section-at (point)) 'rooms))
+    (neoment-rooms-refresh)
+    (should (equal (neoment-rooms-test-line-room) "!c:s"))
+    (should (eq (neoment-rooms--section-at (point)) 'rooms))))
+
+(ert-deftest neoment-rooms-refresh-follows-space-child-into-buffers ()
+  (neoment-rooms-test-space-child nil
+    (neoment-rooms-test-goto "child 1h Space")
+    (should (eq (neoment-rooms--section-at (point)) 'rooms))
+    (setq open (list "!c:s"))
+    (neoment-rooms-refresh)
+    (should (equal (neoment-rooms-test-line-room) "!c:s"))
+    (should (eq (neoment-rooms--section-at (point)) 'buffers))))
+
+(ert-deftest neoment-rooms-refresh-keeps-space-child-in-spaces-when-opened ()
+  (neoment-rooms-test-space-child nil
+    (neoment-rooms-test-goto-space-child)
+    (should (equal (neoment-rooms-test-line-room) "!c:s"))
+    (should (eq (neoment-rooms--section-at (point)) 'spaces))
+    (setq open (list "!c:s"))
+    (neoment-rooms-refresh)
+    (should (equal (neoment-rooms-test-line-room) "!c:s"))
+    (should (eq (neoment-rooms--section-at (point)) 'spaces))))
 
 ;;;; 4.5 Window
 

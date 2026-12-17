@@ -2,7 +2,7 @@
 
 ## Why
 
-An open room is listed both in Buffers and, when its space is unfolded, under that space in Spaces. If point is on the Spaces copy, every room list refresh (sync, window resize, `g`) moves point to the Buffers copy, because the refresh looks up the room by id only and takes the first line that matches. Buffers is above Spaces, so the Buffers copy always wins. For a keyboard-only user this makes the Spaces copy impossible to stay on (GitHub issue #240).
+An open room is listed both in Buffers and, when its space is unfolded, under that space in Spaces. If point is on the Spaces copy, every room list refresh (sync, window resize, `g`) moves point to the Buffers copy, because the refresh looks up the room by id only and takes the first line that matches. Buffers is above Spaces, so the Buffers copy always wins. For a keyboard-only user this makes the Spaces copy impossible to stay on (GitHub issue #240). The same lookup also moved point from the Rooms, Favorites or People line of a space child up to its line under Spaces, which is above those sections.
 
 ## What Changes
 
@@ -23,5 +23,5 @@ None.
 ## Impact
 
 - `neoment-rooms.el`: `neoment-rooms-refresh` and the line lookup it uses (`neoment-rooms--goto-key`).
-- `test/neoment-rooms-test.el`: a new regression test for the Spaces copy of an open room.
+- `test/neoment-rooms-test.el`: regression tests for rooms listed both under a space and in another section.
 - No API, dependency or data format changes.

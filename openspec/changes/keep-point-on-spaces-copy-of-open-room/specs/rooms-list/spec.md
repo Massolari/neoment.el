@@ -25,6 +25,16 @@ When the room list re-renders, point SHALL move to the line of the room or secti
 - **WHEN** the list re-renders
 - **THEN** point is on the line of `C` in Buffers
 
+#### Scenario: Space child opened from its Spaces line
+- **GIVEN** room `C` is listed under an unfolded space and is not open, and point is on the line of `C` under Spaces
+- **WHEN** `C` is opened in a room buffer and the list re-renders
+- **THEN** point is on the line of `C` under Spaces, not on its line in Buffers
+
+#### Scenario: Space child in Rooms stays in Rooms
+- **GIVEN** room `C` is listed under an unfolded space and is not open, and point is on the line of `C` in Rooms
+- **WHEN** the list re-renders
+- **THEN** point is on the line of `C` in Rooms, not on its line under Spaces
+
 #### Scenario: Room no longer shown
 - **GIVEN** point is on room `B`
 - **WHEN** the user leaves `B` and the list re-renders without it

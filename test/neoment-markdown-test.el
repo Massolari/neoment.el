@@ -98,6 +98,16 @@
      "<blockquote><pre><code>a\n\nb</code></pre></blockquote>")
     ;; Both newlines must be present to be stripped
     ("```\n```" "<pre><code>\n</code></pre>")
+    ;; Any first word after the fence is the language (#235)
+    ("```c++\nx\n```" "<pre><code class=\"language-c++\">x</code></pre>")
+    ("```objective-c\nx\n```" "<pre><code class=\"language-objective-c\">x</code></pre>")
+    ("```shell-session\nx\n```" "<pre><code class=\"language-shell-session\">x</code></pre>")
+    ("```py title\nx\n```" "<pre><code class=\"language-py\">x</code></pre>")
+    ("``` py\nx\n```" "<pre><code class=\"language-py\">x</code></pre>")
+    ("> ```c++\n> x\n> ```"
+     "<blockquote><pre><code class=\"language-c++\">x</code></pre></blockquote>")
+    ;; The language is escaped in the attribute
+    ("```a\"&b\nx\n```" "<pre><code class=\"language-a&quot;&amp;b\">x</code></pre>")
     ("[x](C:\\new)" "<a href=\"C:\\new\">x</a>")
     ("a\nb" "a<br />b")
     ("" "")))
@@ -278,7 +288,11 @@
     ("<p data-mx-forwarded-notice>Forwarded</p><p>Text</p>" "_↪️ Forwarded:_\n\nText")
     ("<p data-mx-forwarded-notice>Forwarded</p>\n<p>A</p><p>B</p>" "_↪️ Forwarded:_\n\nA\n\nB")
     ("<mx-reply><blockquote><a href=\"x\">In reply to</a> <a href=\"y\">@a:s</a><br>quoted</blockquote></mx-reply>answer"
-     "answer")))
+     "answer")
+    ;; Fence languages (#235)
+    ("<pre><code class=\"language-c++\">x</code></pre>" "\n```c++\nx\n```\n")
+    ("<pre><code class=\"language-a&amp;b\">x</code></pre>" "\n```a&b\nx\n```\n")
+    ("<pre><code class=\"language-py hljs\">x</code></pre>" "\n```py\nx\n```\n")))
 
 ;; Mention pills
 
@@ -325,7 +339,9 @@
                   ;; A fence without a language keeps no extra newlines (#233)
                   "<pre><code>x</code></pre>"
                   ;; Empty lines inside code survive (#230)
-                  "<pre><code class=\"language-r\">a\n\nb</code></pre>"))
+                  "<pre><code class=\"language-r\">a\n\nb</code></pre>"
+                  ;; A non-alphanumeric language survives (#235)
+                  "<pre><code class=\"language-c++\">x</code></pre>"))
     ;; The compose buffer drops only the edge newlines, as the edit
     ;; prefill does.
     (should (equal (neoment-markdown-to-html

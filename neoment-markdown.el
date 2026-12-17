@@ -34,6 +34,12 @@
 (defconst neoment-markdown--any "\\(?:.\\|\n\\)*?"
   "Regexp matching any text, including newlines, as little as possible.")
 
+(defconst neoment-markdown--fence-open-regexp
+  "```[ \t]*\\([^`[:space:]]+\\)[^`\n]*\n"
+  "Regexp matching the opening line of a fence with a language.
+The language, the first word after the backticks, is group 1.  The
+rest of the line, which holds no backtick, is ignored.")
+
 (defconst neoment-markdown-mention-regexp
   (concat "@[a-zA-Z0-9._=/+-]+:"
           "\\(?:[a-zA-Z0-9-]+\\(?:\\.[a-zA-Z0-9-]+\\)*\\|\\[[0-9a-fA-F:.]+\\]\\)"
@@ -91,6 +97,14 @@ In TEMPLATE, %N stands for group N."
                (string-replace "&" "&amp;")
                (string-replace "<" "&lt;")
                (string-replace ">" "&gt;")))
+
+(defun neoment-markdown--escape-attribute (text)
+  "Escape TEXT for use in a quoted HTML attribute value.
+Like `neoment-markdown--escape', and also escape double and single
+quotes."
+  (thread-last (neoment-markdown--escape text)
+               (string-replace "\"" "&quot;")
+               (string-replace "'" "&#39;")))
 
 (defun neoment-markdown--numeric-entity (code)
   "Return the character of the numeric entity CODE, or an empty string."
@@ -231,11 +245,13 @@ order they appear.  Without it the id goes in as is."
                       placeholder))
                   (fences (text)
                     (setq text (neoment-markdown--gsub
-                                (concat "```\\([[:alnum:]]+\\)\n\\(" any "\\)\n```") text
+                                (concat neoment-markdown--fence-open-regexp
+                                        "\\(" any "\\)\n```")
+                                text
                                 (lambda (g)
                                   (preserve "CODEBLOCK"
                                             (format "<pre><code class=\"language-%s\">%s</code></pre>"
-                                                    (nth 1 g)
+                                                    (neoment-markdown--escape-attribute (nth 1 g))
                                                     (neoment-markdown--escape (nth 2 g)))))))
                     (neoment-markdown--gsub
                      (concat "```\\(" any "\\)```") text
@@ -254,7 +270,7 @@ order they appear.  Without it the id goes in as is."
         ;; it is converted without its `> ' prefixes and put back as one
         ;; quote line holding its placeholder.
         (setq html (neoment-markdown--gsub
-                    (concat "^[ \t]*>[ \t]+```[[:alnum:]]*\n"
+                    (concat "^[ \t]*>[ \t]+```[^`\n]*\n"
                             "\\(?:[ \t]*>\\(?:[ \t].*\\)?\n\\)*?"
                             "[ \t]*>[ \t]+```")
                     html
@@ -438,10 +454,12 @@ their reason) and custom emoticons their title or alt text, which
                               (string-replace "<br />" "\n")))
         ;; Code
         (setq md (neoment-markdown--gsub
-                  (concat "<pre><code class=[\"']language-\\([^\"']+\\)[\"']>\\("
+                  (concat "<pre><code class=[\"']language-\\([^\"'[:space:]]+\\)[^\"']*[\"']>\\("
                           any "\\)</code></pre>")
                   md (lambda (g)
-                       (preserve (concat "\n```" (nth 1 g) "\n"
+                       (preserve (concat "\n```"
+                                         (neoment-markdown--decode-entities (nth 1 g))
+                                         "\n"
                                          (neoment-markdown--decode-entities (nth 2 g))
                                          "\n```\n")))))
         (setq md (neoment-markdown--gsub

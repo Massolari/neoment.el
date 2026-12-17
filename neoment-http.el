@@ -203,6 +203,8 @@ example) clears that state here.")
 
 (defvar-local neoment-http--owned nil
   "Non-nil in the buffer of a request sent by Neoment.
+The value is a function that ends the request, and does nothing once
+the request is done.  The buffers of a redirected request share it.
 `neoment-http-shutdown' kills only these buffers, and deletes a
 registered connection only while it is idle or serving one of them.")
 
@@ -217,14 +219,15 @@ Dead entries are removed first.  Return PROCESS."
     (puthash process t neoment-http--processes))
   process)
 
-(defun neoment-http--own (buffer)
+(defun neoment-http--own (buffer abort)
   "Mark BUFFER as the buffer of a Neoment request and register its process.
+ABORT is the value of `neoment-http--owned' there.
 A `url.el' buffer also hands the mark to the buffer it is redirected
 to when it is killed, since `url.el' may kill it before the redirected
 request ends.  Return BUFFER."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (setq neoment-http--owned t)
+      (setq neoment-http--owned abort)
       (add-hook 'kill-buffer-hook #'neoment-http--own-redirect nil t))
     (neoment-http--register (get-buffer-process buffer)))
   buffer)
@@ -238,7 +241,7 @@ request ends.  Return BUFFER."
   "Mark the buffer the current buffer was redirected to as owned."
   (let ((redirect (neoment-http--redirect-buffer (current-buffer))))
     (when (and redirect (not (buffer-local-value 'neoment-http--owned redirect)))
-      (neoment-http--own redirect))))
+      (neoment-http--own redirect neoment-http--owned))))
 
 (defun neoment-http--owned-buffers ()
   "Return the live buffers of Neoment requests.
@@ -252,9 +255,39 @@ The buffers they were redirected to are marked as owned and included."
           (push buffer owned)
           (let ((redirect (neoment-http--redirect-buffer buffer)))
             (when redirect
-              (neoment-http--own redirect)
+              (neoment-http--own redirect
+                                 (buffer-local-value 'neoment-http--owned buffer))
               (push redirect pending))))))
     owned))
+
+;; `delete-process' waits for the name lookup of a `:nowait' connection,
+;; and on GNU/Linux it never returns when the lookup ends at that very
+;; moment (it loops while `gai_suspend' is non-zero, which is always the
+;; case for a finished lookup).  `kill-buffer' deletes the processes of
+;; the buffer in the same way.
+(defun neoment-http--delete-process (process)
+  "Delete PROCESS without waiting for a name lookup.
+A network connection in use is detached from `url.el' first: otherwise,
+when it was reused, `url.el' sends its request again on a new
+connection.  An idle one has no buffer and keeps its sentinel, which
+removes it from the connections `url.el' reuses.  While its name lookup
+is pending, a connection is deleted only when its attempt ends."
+  (when (and (eq (process-type process) 'network) (process-buffer process))
+    (set-process-buffer process nil)
+    (set-process-filter process #'ignore)
+    (set-process-sentinel process #'ignore)
+    (set-process-query-on-exit-flag process nil))
+  (if (not (and (eq (process-status process) 'connect)
+                (null (process-contact process t t))))
+      (delete-process process)
+    ;; Without TLS parameters Emacs skips the handshake, which could ask
+    ;; about a certificate, and runs the sentinel once connected.
+    (when (fboundp 'gnutls-asynchronous-parameters)
+      (gnutls-asynchronous-parameters process nil))
+    (set-process-sentinel process
+                          (lambda (process _event)
+                            (set-process-sentinel process #'ignore)
+                            (delete-process process)))))
 
 (defun neoment-http-shutdown ()
   "End every request Neoment has in flight and close its connections.
@@ -265,24 +298,20 @@ buffer.  Requests sent afterwards behave normally."
   (setq neoment-http--generation (1+ neoment-http--generation))
   (let ((buffers (neoment-http--owned-buffers))
         processes)
+    (dolist (buffer buffers)
+      (when (buffer-live-p buffer)
+        (funcall (buffer-local-value 'neoment-http--owned buffer)))
+      ;; A request whose callback is running is done, but has a buffer.
+      (neoment-http--kill-buffer buffer))
     (maphash (lambda (p _) (push p processes)) neoment-http--processes)
     (clrhash neoment-http--processes)
-    (dolist (buffer buffers)
-      (let ((process (get-buffer-process buffer)))
-        (when process (push process processes))))
-    (dolist (process (delete-dups processes))
+    (dolist (process processes)
       (when (process-live-p process)
-        (let ((buffer (process-buffer process)))
-          (if (or (not (buffer-live-p buffer))
-                  (buffer-local-value 'neoment-http--owned buffer))
-              (delete-process process)
+        (if (buffer-live-p (process-buffer process))
             ;; A pooled connection serving another package's request:
             ;; keep it, so a later shutdown closes it once it is idle.
-            (neoment-http--register process)))))
-    (let ((kill-buffer-query-functions nil))
-      (dolist (buffer buffers)
-        (when (buffer-live-p buffer)
-          (kill-buffer buffer)))))
+            (neoment-http--register process)
+          (neoment-http--delete-process process)))))
   (run-hooks 'neoment-http-shutdown-hook))
 
 (defun neoment-http--safe-call (callback result)
@@ -388,7 +417,9 @@ Return the curl process, whose buffer is marked as owned."
                         (and connect-timeout (list :connect-timeout connect-timeout))
                         (and timeout (list :timeout timeout))))))
     (when (processp process)
-      (neoment-http--own (process-buffer process)))
+      ;; plz reports the error and kills the buffer by itself.
+      (neoment-http--own (process-buffer process)
+                         (lambda () (delete-process process))))
     process))
 
 ;;;;; url.el backend
@@ -442,7 +473,7 @@ and OUTPUT-FILE are as in `neoment-http-request'."
   "Kill BUFFER and its process without asking."
   (when (buffer-live-p buffer)
     (let ((process (get-buffer-process buffer)))
-      (when process (delete-process process)))
+      (when process (neoment-http--delete-process process)))
     (let ((kill-buffer-query-functions nil))
       (kill-buffer buffer))))
 
@@ -468,11 +499,17 @@ when it passes, the request fails without a status."
          (done nil)
          (timer nil)
          (buffer nil))
-    (cl-flet ((finish (result)
-                (unless done
-                  (setq done t)
-                  (when (timerp timer) (cancel-timer timer))
-                  (neoment-http--safe-call callback result))))
+    (cl-labels ((finish (result)
+                  (unless done
+                    (setq done t)
+                    (when (timerp timer) (cancel-timer timer))
+                    (neoment-http--safe-call callback result)))
+                (abort (&optional (text "Request cancelled"))
+                  (unless done
+                    (finish (list :error (list :status nil :error text)))
+                    (dolist (b (neoment-http--owned-buffers))
+                      (when (eq (buffer-local-value 'neoment-http--owned b) #'abort)
+                        (neoment-http--kill-buffer b))))))
       (condition-case err
           (setq buffer
                 (url-retrieve
@@ -480,9 +517,9 @@ when it passes, the request fails without a status."
                  (lambda (status)
                    (let ((response (current-buffer)))
                      (unwind-protect
-                         ;; After `neoment-http-shutdown' the response is
-                         ;; not read, so a download writes no file.
-                         (if (= generation neoment-http--generation)
+                         ;; After a timeout or `neoment-http-shutdown' the
+                         ;; response is not read, so a download writes no file.
+                         (if (and (not done) (= generation neoment-http--generation))
                              (finish (neoment-http--url-result status as output-file))
                            (setq done t)
                            (when (timerp timer) (cancel-timer timer)))
@@ -490,21 +527,22 @@ when it passes, the request fails without a status."
                  nil t t))
         (error (finish (list :error (list :status nil
                                           :error (error-message-string err))))))
-      (neoment-http--own buffer)
+      (neoment-http--own buffer #'abort)
       (let ((process (and (buffer-live-p buffer) (get-buffer-process buffer))))
         (when process
           (set-process-query-on-exit-flag process nil))
         (when (and timeout (not done))
-          (setq timer (run-at-time timeout nil
-                                   (lambda ()
-                                     ;; Report first: killing the connection
-                                     ;; makes `url.el' call back too.
-                                     (unless done
-                                       (finish (list :error
-                                                     (list :status nil
-                                                           :error "Operation timed out")))
-                                       (neoment-http--kill-buffer buffer))))))
+          (setq timer (run-at-time timeout nil #'abort "Operation timed out")))
         process))))
+
+(defun neoment-http-cancel-function (process)
+  "Return a function that ends the request just sent with PROCESS.
+It does nothing once the request is done, even when PROCESS then serves
+another request."
+  (let ((buffer (and (processp process) (process-buffer process))))
+    (or (and (buffer-live-p buffer)
+             (buffer-local-value 'neoment-http--owned buffer))
+        #'ignore)))
 
 ;;;; Authenticated requests
 
@@ -538,16 +576,21 @@ PATH may already be a full URL."
 
 (cl-defun neoment-api-request (method path &rest args
                                       &key callback (client neoment--client)
-                                      retried &allow-other-keys)
+                                      retried (send-function #'funcall)
+                                      &allow-other-keys)
   "Send an authenticated METHOD request to PATH on the homeserver.
-ARGS are passed to `neoment-http-request' (except CLIENT and RETRIED).
+ARGS are passed to `neoment-http-request' (except CLIENT, RETRIED and
+SEND-FUNCTION).
 CALLBACK is called with the result, unless CLIENT stopped being the
-current client in the meantime.  RETRIED is non-nil for a resend."
+current client in the meantime.  RETRIED is non-nil for a resend.
+SEND-FUNCTION is called each time the request is about to be sent: after
+a token refresh, and again for a resend.  Its argument is a function
+that sends the request and returns its process."
   (if (null client)
       (neoment-http--safe-call callback
                                (list :error (list :error "Not logged in")))
     (let ((http-args (cl-loop for (k v) on args by #'cddr
-                              unless (memq k '(:callback :client :retried))
+                              unless (memq k '(:callback :client :retried :send-function))
                               append (list k v)))
           (generation neoment-http--generation)
           (send nil))
@@ -565,26 +608,29 @@ current client in the meantime.  RETRIED is non-nil for a resend."
                                  (list (cons "Authorization"
                                              (concat "Bearer " token))))
                             (plist-get http-args :headers))))
-             (apply
-              #'neoment-http-request
-              :method method :url url :headers headers
-              :callback
-              (lambda (result)
-                (when (eq client neoment--client)
-                  (let ((err (plist-get result :error)))
-                    (if (and err (not retried)
-                             (equal (plist-get err :errcode) "M_UNKNOWN_TOKEN")
-                             neoment-http-unknown-token-function)
-                        (funcall neoment-http-unknown-token-function
-                                 client err token
-                                 (lambda ()
-                                   (apply #'neoment-api-request method path
-                                          :retried t args))
-                                 (lambda ()
-                                   (neoment-http--safe-call callback result)))
-                      (neoment-http--safe-call callback result)))))
-              (cl-loop for (k v) on http-args by #'cddr
-                       unless (eq k :headers) append (list k v)))))))
+             (funcall
+              send-function
+              (lambda ()
+                (apply
+                 #'neoment-http-request
+                 :method method :url url :headers headers
+                 :callback
+                 (lambda (result)
+                   (when (eq client neoment--client)
+                     (let ((err (plist-get result :error)))
+                       (if (and err (not retried)
+                                (equal (plist-get err :errcode) "M_UNKNOWN_TOKEN")
+                                neoment-http-unknown-token-function)
+                           (funcall neoment-http-unknown-token-function
+                                    client err token
+                                    (lambda ()
+                                      (apply #'neoment-api-request method path
+                                             :retried t args))
+                                    (lambda ()
+                                      (neoment-http--safe-call callback result)))
+                         (neoment-http--safe-call callback result)))))
+                 (cl-loop for (k v) on http-args by #'cddr
+                          unless (eq k :headers) append (list k v)))))))))
       (if neoment-http-ensure-token-function
           (funcall neoment-http-ensure-token-function client send
                    (lambda (err)

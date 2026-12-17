@@ -532,6 +532,34 @@ at the bottom); otherwise they are fully visible."
                   (should (= (window-start w) (line-beginning-position)))))
             (kill-buffer buffer)))))))
 
+(ert-deftest neoment-media-toggle-quote-keeps-point ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (let ((buffer (neoment-media-test-buffer
+                       (neoment-media-test-image-message
+                        "$i" :content "caption"
+                        :replying-to (neoment-message--create
+                                      :id "$q" :sender "@b:s"
+                                      :content "one\ntwo\nthree\nfour\nfive")))))
+          (unwind-protect
+              (progn
+                ;; The image line is inside the quote, below its first line.
+                (forward-line 1)
+                (should (neoment-media-test-on-image-p "$i"))
+                (dolist (last-line '("┃ five" "┃ three…"))
+                  (neoment-room-toggle-reply-quote)
+                  (should (string-search last-line (buffer-string)))
+                  (should (= (point) (neoment-room--image-position "$i"))))
+                (dolist (text '("two" "caption"))
+                  (goto-char (point-min))
+                  (search-forward text)
+                  (goto-char (match-beginning 0))
+                  (dotimes (_ 2)
+                    (neoment-room-toggle-reply-quote)
+                    (should (looking-at-p text)))))
+            (kill-buffer buffer)))))))
+
 ;;;; Image keymap: zoom and resize
 
 (ert-deftest neoment-media-image-resize-in-place ()

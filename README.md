@@ -100,6 +100,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `m` | `neoment-room-set-read-marker` (in a thread buffer, a threaded receipt for the reply at point; see below) |
 | `V` | `neoment-room-show-event` |
 | `W` | `neoment-room-show-read-receipts` (who has read the message at point, and when; the time shown is that of each member's latest receipt, which may be on a later message) |
+| `TAB` | `neoment-room-toggle-reply-quote` (expand or cut the reply quote of the message at point, from any line of it; lasts until the buffer is killed) |
 | `P` | `neoment-room-load-previous` |
 | `L` | `neoment-room-leave` |
 | `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content; elsewhere on a message without an attachment, open its only link or ask which of its links to open) / `neoment-room-save-attachment` |
@@ -303,6 +304,7 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-player-forward-keys` | `t` | Forward keys typed in the player buffer to `mpv` |
 | `neoment-reaction-images` | `t` | Show custom emoji reaction images in GUI frames (`nil` shows their shortcodes) |
 | `neoment-room-hide-markup` | `t` | Hide markdown markers and link URLs in room buffers (`nil` shows them dimmed) |
+| `neoment-reply-quote-max-lines` | `3` | Rows of text shown in a reply quote, counting 80 columns as one row (`nil` shows quotes in full) |
 | `neoment-show-read-receipts` | `t` | Show a `Read by` line under the messages other members have read up to |
 | `neoment-read-receipt-type` | `public` | Receipt sent when you read a room or thread: `public` (`m.read`) or `private` (`m.read.private`) |
 | `neoment-rooms-display-last-message` | `message` | `no`, `message`, `sender_message`, `sender_message_inline` |

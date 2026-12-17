@@ -174,10 +174,15 @@ In `neoment-rooms-mode`, these keys SHALL be bound:
 - `n`/`p` move to the next/previous room, space or section line, skipping preview lines
 - `M-n` opens the global notification settings
 - `s` changes presence
+- `/` opens the room directory
 
 #### Scenario: Close the rooms list
 - **WHEN** the user presses `q` in the rooms list
 - **THEN** the rooms list window is closed
+
+#### Scenario: Open the room directory
+- **WHEN** the user presses `/` in the rooms list
+- **THEN** the room directory opens next to the rooms list
 
 ### Requirement: Room list navigation
 `n`/`p` SHALL move to the start of the next/previous line that has a room, a space or a section header, skipping preview and blank lines. With nothing further in that direction they SHALL show `No more rooms in this direction`.

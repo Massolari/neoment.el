@@ -1264,6 +1264,25 @@ ATTACHMENT, when non-nil, is sent with the edit."
       (should (equal (alist-get 'msgtype c) "m.emote"))
       (should (equal (alist-get 'msgtype (alist-get 'm.new_content c)) "m.emote")))))
 
+;; Issue #230: an edit sent unchanged keeps the message's empty lines.
+(ert-deftest neoment-compose-send-unchanged-edit-keeps-empty-lines ()
+  (dolist (formatted '(nil "<p>Hello!</p><p>How are you?</p>"))
+    (neoment-compose-test
+      (save-window-excursion
+        (with-current-buffer
+            (neoment-compose-open
+             "!r:s" :relation
+             (list :type 'replace
+                   :message (neoment-message--create
+                             :id "$m" :sender "@me:s"
+                             :content "Hello!\n\nHow are you?"
+                             :formatted-content formatted)))
+          (should (equal (buffer-string) "Hello!\n\nHow are you?"))
+          (neoment-compose-send-and-close)))
+      (let ((c (plist-get (car neoment-test--requests) :json)))
+        (should (equal (alist-get 'body (alist-get 'm.new_content c))
+                       "Hello!\n\nHow are you?"))))))
+
 ;;;; Edit mentions
 
 (defun neoment-compose-test-edit (replied &optional mentions text body)

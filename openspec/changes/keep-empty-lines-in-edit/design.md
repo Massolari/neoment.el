@@ -17,7 +17,7 @@ See proposal.md for the problem. The current state:
 
 **Non-Goals:**
 - Paragraph gaps inside blockquotes. The blockquote conversion still splits its content with OMIT-NULLS, so `<blockquote><p>a</p><p>b</p></blockquote>` stays `> a\n> b`. Keeping them would need `>`-only lines, which `neoment-markdown-to-html` does not read as a quote line today.
-- `<p>` tags with attributes (`<p dir="auto">`). They are not converted as paragraphs today, and this change does not touch them.
+- Converting `<p>` tags with attributes (`<p dir="auto">`) as paragraphs. They are not converted today, and this change does not convert them; only their `</p>`, when a plain `<p>` follows it, gets the empty line (see below).
 - Other round-trip differences of the converter, such as the newlines a plain ```` ``` ```` fence puts inside `<pre><code>`.
 
 ## Decisions
@@ -33,6 +33,8 @@ Alternatives:
 ### Separate consecutive paragraphs with an empty line
 
 Before the `<p>` rule, `</p>[ \t\n]*<p>` is replaced with `</p>\n\n<p>`. The existing rule then turns `<p>A</p>\n\n<p>B</p>` into `A\n` + `\nB\n`, that is `A\n\nB`, and the edge trimming removes the final newline. A paragraph that is not directly followed by another one is unchanged, so `<p>Intro</p><ul>…` and `<p>x</p>Text after` keep their current output and their tests.
+
+The rule matches any `</p>`, so the end of a `<p dir="auto">` paragraph followed by a plain `<p>` gets the empty line too. The forwarded notice is the exception: `<p data-mx-forwarded-notice>…</p>` and the whitespace after it are converted to `_↪️ Forwarded:_\n\n` before the paragraph rules run, so its `</p>` is gone by then and `<p data-mx-forwarded-notice>Forwarded</p><p>Text</p>` still gives `_↪️ Forwarded:_\n\nText`, not extra empty lines.
 
 Why an empty line and not a single newline: `neoment-markdown-to-html` sends a single newline as `<br />` and an empty line as `<br /><br />`. Other clients render `<p>A</p><p>B</p>` with a gap between the paragraphs. With a single newline, sending the edit unchanged would send `A<br />B`, which removes the gap: an edit the user did not make. With an empty line it sends `A<br /><br />B`, which keeps it.
 

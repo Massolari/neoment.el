@@ -266,6 +266,10 @@
     ("<img data-mx-emoticon src=\"mxc://s/a\" title=\":party:\">" "[img: :party:](mxc://s/a)")
     ("<span data-mx-spoiler>a b</span>" "[Spoiler](<a b>)")
     ("<p data-mx-forwarded-notice>Forwarded message</p>hello" "_↪️ Forwarded:_\n\nhello")
+    ("<p dir=\"auto\">A</p><p>B</p>" "A\n\nB")
+    ;; The notice's `</p>' does not start a paragraph gap.
+    ("<p data-mx-forwarded-notice>Forwarded</p><p>Text</p>" "_↪️ Forwarded:_\n\nText")
+    ("<p data-mx-forwarded-notice>Forwarded</p>\n<p>A</p><p>B</p>" "_↪️ Forwarded:_\n\nA\n\nB")
     ("<mx-reply><blockquote><a href=\"x\">In reply to</a> <a href=\"y\">@a:s</a><br>quoted</blockquote></mx-reply>answer"
      "answer")))
 

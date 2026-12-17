@@ -1267,6 +1267,45 @@ BODY sees `room', `a', `c' and `messages' (the list of A and C)."
           (should (equal (get-text-property (point) 'neoment-message) "$2"))))
       (kill-buffer buffer))))
 
+(defun neoment-room-test-edit-under-point (edits &optional sender)
+  "Check that point stays on $a, from SENDER, after each edit of EDITS.
+Each edit is (ID BODY TS SENDER).  Return the final buffer text."
+  (neoment-room-test
+    (neoment-room-test-handle-msg room "$a" "first message" 1000 sender)
+    (neoment-room-test-handle-msg room "$b" "second" 2000)
+    (let ((buffer (neoment-room-test-buffer)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (goto-char (point-min))
+            (search-forward "first m")
+            (pcase-dolist (`(,id ,body ,ts ,sender) edits)
+              (neoment-events-handle
+               room (neoment-room-test-edit-event
+                     id (copy-sequence "$a") "m.text" body ts sender))
+              (neoment-room-render-buffer)
+              (should-not (= (point) (point-max)))
+              (should (equal (get-text-property (point) 'neoment-message) "$a")))
+            (buffer-substring-no-properties (point-min) (point-max)))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-room-stable-rerender-edit-by-other ()
+  ;; Issue #231: an edit of the message under point kept point on it.
+  (should (string-search "first message edited"
+                         (neoment-room-test-edit-under-point
+                          '(("$e" "first message edited" 3000 "@bob:s"))))))
+
+(ert-deftest neoment-room-stable-rerender-own-edit ()
+  (should (string-search "first message mine"
+                         (neoment-room-test-edit-under-point
+                          '(("$e" "first message mine" 3000 "@me:s"))
+                          "@me:s"))))
+
+(ert-deftest neoment-room-stable-rerender-edit-again ()
+  (should (string-search "first message v2"
+                         (neoment-room-test-edit-under-point
+                          '(("$e1" "first message v1" 3000 "@bob:s")
+                            ("$e2" "first message v2" 4000 "@bob:s"))))))
+
 ;;;; Hiding and copying markup
 
 (defun neoment-room-test-visible-line ()
@@ -2663,6 +2702,27 @@ The paths requested are collected in `requests'; refreshed room ids in
          (users (list (cons (intern user) data)))
          (content (list (cons (intern event-id) (list (cons 'm.read users))))))
     (neoment-events-handle room (neoment-test-event "m.receipt" :content content))))
+
+(ert-deftest neoment-room-stable-rerender-edit-window ()
+  ;; Issue #231: window start and point stay on an edited message.
+  (neoment-room-test
+    (neoment-room-test-handle-msg room "$a" "first message" 1000)
+    (neoment-room-test-handle-msg room "$b" "second" 2000)
+    (neoment-room-test-selected
+      (neoment-room-render-buffer)
+      (let ((w (selected-window)))
+        (goto-char (point-min))
+        (search-forward "first m")
+        (set-window-point w (point))
+        (set-window-start w (save-excursion (beginning-of-line) (point)) t)
+        (should (equal (get-text-property (window-start w) 'neoment-message) "$a"))
+        (neoment-events-handle
+         room (neoment-room-test-edit-event
+               "$e" (copy-sequence "$a") "m.text" "first message edited" 3000 "@bob:s"))
+        (neoment-room-render-buffer)
+        (should-not (= (window-point w) (point-max)))
+        (should (equal (get-text-property (window-point w) 'neoment-message) "$a"))
+        (should (equal (get-text-property (window-start w) 'neoment-message) "$a"))))))
 
 (defun neoment-room-test-marker-after-p (before after)
   "Return non-nil when the \"New messages\" line is between BEFORE and AFTER."

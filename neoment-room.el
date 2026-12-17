@@ -1499,12 +1499,25 @@ inline image text.  IMAGE-P is non-nil when POS is on an image line."
                   (and (get-text-property (line-beginning-position) 'neoment-image) t))))
       (cons nil (neoment-room--text-line-number pos)))))
 
+(defun neoment-room--message-position (key)
+  "Return the first position whose `neoment-message' is `equal' to KEY, or nil.
+Ids are compared by value: handling an edit stores a new string for the
+message's effective id."
+  (let ((pos (point-min))
+        (found nil))
+    (while (and (not found) (< pos (point-max)))
+      (if (equal (get-text-property pos 'neoment-message) key)
+          (setq found pos)
+        (setq pos (or (next-single-property-change pos 'neoment-message)
+                      (point-max)))))
+    found))
+
 (defun neoment-room--anchor-position (anchor)
   "Return the buffer position of ANCHOR, see `neoment-room--position-anchor'.
 An anchor on an image line resolves to that image when it is shown."
   (if (car anchor)
       (let* ((key (car anchor))
-             (pos (text-property-any (point-min) (point-max) 'neoment-message key)))
+             (pos (neoment-room--message-position key)))
         (cond
          ((null pos) (point-max))
          ((and (nth 2 anchor) (neoment-room--image-position key)))

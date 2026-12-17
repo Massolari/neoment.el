@@ -475,6 +475,159 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
             (should-not (neoment-rooms--space-folded-p "!sp:s")))
         (kill-buffer)))))
 
+;;;; Point after re-render (#238)
+
+(defmacro neoment-rooms-test-with-open (ids-var &rest body)
+  "Run BODY with `neoment-rooms--open-room-ids' returning IDS-VAR's value."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'neoment-rooms--open-room-ids)
+              (lambda () ,ids-var)))
+     ,@body))
+
+(ert-deftest neoment-rooms-section-at ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!o:s" "opened" :ago 1)
+    (neoment-rooms-test-room "!r:s" "plain" :ago 2 :message "hello")
+    (neoment-rooms-test-room "!c:s" "child" :ago 3)
+    (let ((sp (neoment-rooms-test-room "!sp:s" "Space")))
+      (neoment-room-add-space-child sp "!c:s"))
+    ;; Load the fold state before unfolding the space.
+    (neoment-rooms-test-lines)
+    (setq neoment-rooms--fold-spaces '(("!sp:s")))
+    (let ((open '("!o:s")))
+      (neoment-rooms-test-with-open open
+        (with-current-buffer (neoment-rooms-test-buffer)
+          (unwind-protect
+              (progn
+                (should-not (neoment-rooms--section-at (point-min)))
+                (neoment-rooms-test-goto "Buffers (1)")
+                (should (eq (neoment-rooms--section-at (point)) 'buffers))
+                (neoment-rooms-test-goto "opened 1m")
+                (should (eq (neoment-rooms--section-at (point)) 'buffers))
+                (neoment-rooms-test-goto "plain 2m")
+                (should (eq (neoment-rooms--section-at (point)) 'rooms))
+                ;; Preview line of plain.
+                (forward-line 1)
+                (should (get-text-property (point) 'neoment-preview))
+                (should (eq (neoment-rooms--section-at (point)) 'rooms))
+                ;; Room inside the space subtree.
+                (neoment-rooms-test-goto (concat "    " (neoment-icon 'room) "  child"))
+                (should (eq (neoment-rooms--section-at (point)) 'spaces))
+                (should (eq (neoment-rooms--section-at (line-end-position)) 'spaces)))
+            (kill-buffer)))))))
+
+(defun neoment-rooms-test-many-rooms (n)
+  "Create N plain rooms with recent activity."
+  (dotimes (i n)
+    (neoment-rooms-test-room (format "!p%02d:s" i) (format "plain%02d" i) :ago (1+ i))))
+
+(defun neoment-rooms-test-line-room ()
+  "Return the room id on the line at point."
+  (get-text-property (line-beginning-position) 'neoment-room))
+
+(ert-deftest neoment-rooms-close-far-room-keeps-point ()
+  (neoment-rooms-test
+    (neoment-rooms-test-many-rooms 30)
+    (neoment-rooms-test-room "!z:s" "zulu" :ago 100 :low t)
+    (let ((open '("!z:s")))
+      (neoment-rooms-test-with-open open
+        (with-current-buffer (neoment-rooms-test-buffer)
+          (unwind-protect
+              (progn
+                (neoment-rooms-test-goto "zulu")
+                (should (eq (neoment-rooms--section-at (point)) 'buffers))
+                (forward-char 3)
+                (let ((line (line-number-at-pos))
+                      (column (current-column)))
+                  (setq open nil)
+                  (neoment-rooms-refresh)
+                  (should (= (line-number-at-pos) line))
+                  ;; Same column, or the end of a shorter line.
+                  (should (= (current-column)
+                             (min column (- (line-end-position) (line-beginning-position)))))
+                  (should-not (equal (neoment-rooms-test-line-room) "!z:s"))))
+            (kill-buffer)))))))
+
+(ert-deftest neoment-rooms-close-far-room-keeps-window-start ()
+  (neoment-rooms-test
+    (neoment-rooms-test-many-rooms 30)
+    (neoment-rooms-test-room "!z:s" "zulu" :ago 100 :low t)
+    (let ((open '("!z:s")))
+      (neoment-rooms-test-with-open open
+        (delete-other-windows)
+        (let ((window (neoment-rooms--show)))
+          (unwind-protect
+              (progn
+                (skip-unless (and window (window-live-p window)))
+                (with-current-buffer (neoment-rooms--buffer)
+                  (neoment-rooms-test-goto "zulu")
+                  (set-window-point window (point))
+                  (set-window-start window (point-min))
+                  (let ((line (line-number-at-pos))
+                        (start-line (line-number-at-pos (window-start window))))
+                    (setq open nil)
+                    (neoment-rooms-refresh)
+                    (should (= (line-number-at-pos (window-point window)) line))
+                    (should (= (line-number-at-pos (window-start window)) start-line)))))
+            (when (window-live-p window) (delete-window window))
+            (kill-buffer (neoment-rooms--buffer))))))))
+
+(ert-deftest neoment-rooms-close-with-other-open-keeps-point ()
+  (neoment-rooms-test
+    (neoment-rooms-test-many-rooms 10)
+    (neoment-rooms-test-room "!a:s" "alpha" :ago 1)
+    (neoment-rooms-test-room "!z:s" "zulu" :ago 100 :low t)
+    (let ((open '("!a:s" "!z:s")))
+      (neoment-rooms-test-with-open open
+        (with-current-buffer (neoment-rooms-test-buffer)
+          (unwind-protect
+              (progn
+                (neoment-rooms-test-goto "zulu")
+                (should (eq (neoment-rooms--section-at (point)) 'buffers))
+                (let ((line (line-number-at-pos)))
+                  (setq open '("!a:s"))
+                  (neoment-rooms-refresh)
+                  (should (= (line-number-at-pos) line))
+                  (should-not (equal (neoment-rooms-test-line-room) "!z:s"))
+                  (should-not (eq (neoment-rooms--section-at (point)) 'low_priority))))
+            (kill-buffer)))))))
+
+(ert-deftest neoment-rooms-refresh-follows-room-on-resort ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!a:s" "alpha" :ago 1)
+    (neoment-rooms-test-room "!b:s" "bravo" :ago 2)
+    (neoment-rooms-test-room "!c:s" "charlie" :ago 3)
+    (let ((open nil))
+      (neoment-rooms-test-with-open open
+        (with-current-buffer (neoment-rooms-test-buffer)
+          (unwind-protect
+              (progn
+                (neoment-rooms-test-goto "bravo")
+                (let ((line (line-number-at-pos)))
+                  ;; charlie gets newer activity and moves above bravo.
+                  (neoment-rooms-test-room "!c:s" "charlie" :ago 0)
+                  (neoment-rooms-refresh)
+                  (should (equal (neoment-rooms-test-line-room) "!b:s"))
+                  (should (/= (line-number-at-pos) line))))
+            (kill-buffer)))))))
+
+(ert-deftest neoment-rooms-refresh-follows-room-into-buffers ()
+  (neoment-rooms-test
+    (neoment-rooms-test-many-rooms 10)
+    (neoment-rooms-test-room "!b:s" "bravo" :ago 50)
+    (let ((open nil))
+      (neoment-rooms-test-with-open open
+        (with-current-buffer (neoment-rooms-test-buffer)
+          (unwind-protect
+              (progn
+                (neoment-rooms-test-goto "bravo")
+                (should (eq (neoment-rooms--section-at (point)) 'rooms))
+                (setq open '("!b:s"))
+                (neoment-rooms-refresh)
+                (should (equal (neoment-rooms-test-line-room) "!b:s"))
+                (should (eq (neoment-rooms--section-at (point)) 'buffers)))
+            (kill-buffer)))))))
+
 ;;;; 4.5 Window
 
 (ert-deftest neoment-rooms-toggle-window ()

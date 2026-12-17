@@ -449,6 +449,18 @@ time in seconds (default: the current time)."
           (setq pos (next-single-property-change pos prop))))
       (when found (goto-char found) t))))
 
+(defun neoment-rooms--section-at (pos)
+  "Return the section of the nearest header line at or before POS.
+Return nil when there is no header line at or before POS."
+  (save-excursion
+    (goto-char pos)
+    (forward-line 0)
+    (let (section)
+      (while (and (not (setq section (get-text-property (point) 'neoment-section)))
+                  (not (bobp)))
+        (forward-line -1))
+      section)))
+
 (defun neoment-rooms-refresh ()
   "Re-render the room list buffer, keeping point on the same line."
   (let ((buffer (neoment-rooms--buffer)))
@@ -456,6 +468,10 @@ time in seconds (default: the current time)."
       (with-current-buffer buffer
         (let* ((window (get-buffer-window buffer))
                (key (neoment-rooms--line-key))
+               ;; A room that leaves Buffers (its chat was closed) is
+               ;; not followed: point stays on the same line.
+               (was-in-buffers (and (eq (car key) 'room)
+                                    (eq (neoment-rooms--section-at (point)) 'buffers)))
                (line (line-number-at-pos))
                (column (current-column))
                (start-line (and window (line-number-at-pos (window-start window))))
@@ -467,7 +483,10 @@ time in seconds (default: the current time)."
                    :width (if window (window-width window) (neoment-rooms--default-width))
                    :open-ids (neoment-rooms--open-room-ids)))
           (goto-char (point-min))
-          (unless (neoment-rooms--goto-key key)
+          (unless (and (neoment-rooms--goto-key key)
+                       (or (not was-in-buffers)
+                           (eq (neoment-rooms--section-at (point)) 'buffers)))
+            (goto-char (point-min))
             (forward-line (1- line)))
           (move-to-column column)
           (when window

@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Ending a request never waits for a name lookup
-When a request ends early, because of `neoment-quit`, `neoment-sync-stop` or its timeout, while the host name of its connection is still being looked up, the client SHALL NOT wait for the lookup. The request's buffer SHALL be gone at once, the request SHALL NOT be sent, and its connection SHALL be closed when the connection attempt succeeds or fails. Quitting Emacs meanwhile SHALL NOT ask for confirmation because of that connection.
+When a request ends early, because of `neoment-quit`, `neoment-sync-stop` or its timeout, while the host name of its connection is still being looked up, the client SHALL NOT wait for the lookup. The request's buffer SHALL be gone at once, the request SHALL NOT be sent, and its connection SHALL be closed when the connection attempt succeeds or fails, without a TLS handshake and without asking about a certificate. Quitting Emacs meanwhile SHALL NOT ask for confirmation because of that connection.
 
 #### Scenario: Quit while the name server does not answer
 - **WHEN** the `url.el` backend is used, a request is waiting for a name server that does not answer, and the user runs `neoment-quit`
@@ -21,6 +21,10 @@ When a request ends early, because of `neoment-quit`, `neoment-sync-stop` or its
 - **WHEN** a request was ended during its lookup and its connection is then established or fails
 - **THEN** the connection is closed, no HTTP request is sent over it, no message is shown and no callback runs
 
+#### Scenario: Lookup of an HTTPS server ends after the request was ended
+- **WHEN** a request to a homeserver whose certificate is not trusted was ended during its lookup and its connection is then established
+- **THEN** the connection is closed without a TLS handshake and the user is not asked about the certificate
+
 ### Requirement: Ending a request does not send it again
 When a request ends early, because of `neoment-quit`, `neoment-sync-stop` or its timeout, the client SHALL NOT send that request again and SHALL NOT open a new connection for it, including when the request was using a connection kept open from an earlier request.
 
@@ -36,16 +40,35 @@ When a request ends early, because of `neoment-quit`, `neoment-sync-stop` or its
 - **WHEN** the `url.el` backend is used and a request on a connection kept open from an earlier request reaches its timeout
 - **THEN** the request fails with a timeout error, the connection is closed and no new connection is opened for that request
 
+### Requirement: Ending a request ends its redirects
+When a `url.el` request that was redirected ends early, because of `neoment-sync-stop` or its timeout, the connections and buffers of the whole redirect chain SHALL be gone. A download that reached its timeout SHALL NOT write its file, even when its response arrives later.
+
+#### Scenario: Timeout of a redirected request
+- **WHEN** the `url.el` backend follows a redirect for a request and the request reaches its timeout before the redirected request ends
+- **THEN** the request fails with a timeout error, and the redirected request's connection and buffer are gone
+
+#### Scenario: Response after the timeout of a download
+- **WHEN** a download reaches its timeout and the response arrives while its timeout error is being handled
+- **THEN** no file is written
+
 ### Requirement: Stopping sync ends only the sync request
-`neoment-sync-stop` SHALL end the sync request in flight and SHALL NOT end another request, of Neoment or of another package, that now uses the connection of an earlier sync request. With the `url.el` backend, when the sync request was still waiting for the token refresh it started, the refresh SHALL fail at once for every request waiting for it, so that a sync started right after can refresh the token again.
+`neoment-sync-stop` SHALL end the sync request in flight, including one that was sent after a token refresh or sent again because the server rejected the access token. It SHALL NOT end another request, of Neoment or of another package, that now uses the connection of an earlier sync request. It SHALL NOT end a token refresh, even one the sync request started. A sync request that still waits for a token refresh when `neoment-sync-stop` runs SHALL NOT be sent.
 
 #### Scenario: Old connection used by another request
 - **WHEN** the server rejected the access token of a sync request, another request reuses its connection while the token is refreshed, and `neoment-sync-stop` runs
 - **THEN** that other request is not interrupted
 
+#### Scenario: Stop after a token refresh
+- **WHEN** a sync request is in flight that was sent after a token refresh, or sent again after the server rejected the access token, and `neoment-sync-stop` runs
+- **THEN** that request is ended
+
+#### Scenario: Stop during a token refresh another request waits for
+- **WHEN** a sync request started a token refresh, a message being sent waits for the same refresh, and `neoment-sync-stop` runs
+- **THEN** the refresh goes on, the message is sent when it ends, and the sync request is never sent
+
 #### Scenario: Stop and start during the token refresh
-- **WHEN** the `url.el` backend is used, a sync request waits for the token refresh it started, and sync is stopped and started again
-- **THEN** a new refresh and then a new sync request are sent at once, without waiting for the timeout of the first refresh
+- **WHEN** a sync request waits for a token refresh, and sync is stopped and started again
+- **THEN** no second refresh is started, and one sync request is sent when the refresh ends
 
 ## MODIFIED Requirements
 

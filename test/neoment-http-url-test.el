@@ -50,6 +50,15 @@ process."
                     (unless keep-alive
                       (process-send-eof proc)))))))))
 
+(defun neoment-url-test-answer (path body)
+  "Answer the request for PATH the test server left unanswered with BODY."
+  (dolist (proc (process-list))
+    (when (string-match-p (concat "\\`[A-Z]+ " (regexp-quote path))
+                          (or (process-get proc 'data) ""))
+      (process-put proc 'data nil)
+      (process-send-string proc (format "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s"
+                                        (length body) body)))))
+
 (defun neoment-url-test-port (server)
   "Return the port of SERVER."
   (process-contact server :service))
@@ -248,11 +257,15 @@ process."
     (let* ((buffer (generate-new-buffer " *neoment-lookup*"))
            (process (make-network-process
                      :name "neoment-lookup" :buffer buffer
-                     :host "127.0.0.1" :service port :family 'ipv4 :nowait t)))
+                     :host "127.0.0.1" :service port :family 'ipv4 :nowait t))
+           (tls 'unset))
       ;; Only Linux has asynchronous lookups: act as if one were pending.
       (cl-letf (((symbol-function 'process-status) (lambda (_) 'connect))
-                ((symbol-function 'process-contact) #'ignore))
+                ((symbol-function 'process-contact) #'ignore)
+                ((symbol-function 'gnutls-asynchronous-parameters)
+                 (lambda (_ params) (setq tls params))))
         (neoment-http--delete-process process))
+      (should-not tls)
       (should (process-live-p process))
       (should-not (process-buffer process))
       (should-not (process-query-on-exit-flag process))
@@ -260,6 +273,76 @@ process."
       (neoment-url-test-wait (lambda () (not (process-live-p process))))
       (should-not (process-live-p process))
       (should-not neoment-url-test--requests))))
+
+;; This needs a real pending lookup, so it is skipped outside Linux.
+(ert-deftest neoment-http-url-shutdown-skips-tls-handshake ()
+  (skip-unless (gnutls-available-p))
+  (neoment-url-test (lambda (_) nil)
+    (let ((process (neoment-http-request :url (format "https://127.0.0.1:%d/sync" port)
+                                         :callback #'ignore))
+          (received nil))
+      (set-process-filter server (lambda (_ data) (push data received)))
+      (let ((pending (null (process-contact process t t))))
+        (neoment-http-shutdown)
+        (skip-unless pending))
+      (neoment-url-test-wait (lambda () (not (process-live-p process))))
+      (should-not (process-live-p process))
+      (neoment-url-test-wait #'ignore 0.1)
+      (should-not received))))
+
+(defun neoment-url-test--check-redirect-ends (end)
+  "Check that END ends a redirected request and its whole redirect chain.
+END is called with the function its timeout runs and the one that
+cancels it."
+  ;; url.el kills the buffer of the first request when it wants.
+  (dolist (first-killed '(nil t))
+    (neoment-url-test (lambda (data)
+                        (and (string-match-p "\\`GET /r " data)
+                             '("302 Found" ("Location: /final") "")))
+      (let* ((timeout nil)
+             (result nil)
+             (process (cl-letf (((symbol-function 'run-at-time)
+                                 (lambda (_time _repeat &rest call)
+                                   (setq timeout (lambda () (apply #'funcall call))))))
+                        (neoment-http-request
+                         :url (format "http://127.0.0.1:%d/r" port)
+                         :timeout 60 :callback (lambda (r) (setq result r)))))
+             (first (process-buffer process))
+             (cancel (neoment-http-cancel-function process)))
+        (neoment-url-test-wait (lambda () (= (length neoment-url-test--requests) 2)))
+        (when first-killed (url-gc-dead-buffers))
+        (should (eq (buffer-live-p first) (not first-killed)))
+        (should (neoment-url-test--client-processes port))
+        (funcall end timeout cancel)
+        (should (plist-get result :error))
+        (should-not (neoment-http--owned-buffers))
+        (should-not (neoment-url-test--client-processes port))))))
+
+(ert-deftest neoment-http-url-timeout-ends-redirect ()
+  (neoment-url-test--check-redirect-ends (lambda (timeout _) (funcall timeout))))
+
+(ert-deftest neoment-http-url-cancel-ends-redirect ()
+  (neoment-url-test--check-redirect-ends (lambda (_ cancel) (funcall cancel))))
+
+(ert-deftest neoment-http-url-no-file-after-timeout ()
+  ;; The response arrives while the callback handles the timeout.
+  (let ((dir (make-temp-file "neoment-url" t)))
+    (unwind-protect
+        (neoment-url-test (lambda (_) nil)
+          (let ((file (expand-file-name "out.bin" dir))
+                (results nil))
+            (neoment-http-request
+             :url (format "http://127.0.0.1:%d/media" port)
+             :timeout 0.5 :as 'file :output-file file
+             :callback (lambda (r)
+                         (push r results)
+                         (neoment-url-test-answer "/media" "bytes")
+                         (neoment-url-test-wait (lambda () (file-exists-p file)) 0.5)))
+            (neoment-url-test-wait (lambda () (and results (not (neoment-http--owned-buffers)))))
+            (should (equal results
+                           '((:error (:status nil :error "Operation timed out")))))
+            (should-not (file-exists-p file))))
+      (delete-directory dir t))))
 
 ;; url.el sends the request of a reused connection again on a new one
 ;; when the connection is deleted.

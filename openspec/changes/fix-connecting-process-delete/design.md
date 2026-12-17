@@ -79,7 +79,7 @@ A private `neoment-http--delete-process` replaces `delete-process` in `neoment-h
    - An idle connection (no buffer) keeps its sentinel, because it removes the connection from the ones `url.el` reuses. Without it, the next request to the same server fails on Emacs 31.1 with `Wrong type argument: stringp, nil`.
    - A `curl` process of the `plz` backend, because `plz` cleans up in its own sentinel.
 2. If the lookup is not pending, call `delete-process`, as today.
-3. If it is pending, set a sentinel that resets the sentinel to `ignore` and deletes the process. Emacs runs it when the connection opens or fails, and there is no lookup left by then.
+3. If it is pending, clear its TLS parameters (see below) and set a sentinel that resets the sentinel to `ignore` and deletes the process. Emacs runs it when the connection opens or fails, and there is no lookup left by then.
 
 `(process-contact PROCESS t t)` (the last argument is NO-BLOCK, available in 29.1) returns nil exactly while a network process has no socket. Together with the status `connect`, it detects a pending lookup without waiting.
 
@@ -90,25 +90,45 @@ Alternatives considered:
 - **Change only the tests**, to wait before shutting down. CI would pass while users could still hang.
 - **Skip the tests, or rely on `timeout-minutes`.** This hides the cause.
 
-### Cancel the sync request by its buffer
+### Skip the TLS handshake of a deferred connection
 
-`neoment-sync-stop` calls a new public function, `neoment-http-cancel`, with the buffer of the request. `neoment-sync--process` becomes `neoment-sync--buffer`, read from the process when the request is sent.
+For `https`, Emacs runs the sentinel only after the TLS handshake and the checks of the Network Security Manager. Left alone, an ended request would still do the handshake, and Emacs could ask about a certificate after the user quit.
 
-The process cannot identify the request, because the variable can hold a process that is doing something else:
-- After an `M_UNKNOWN_TOKEN` answer, the connection of the sync goes back to the pool while the token is refreshed, and any request can reuse it, including one of another package. A buffer belongs to a single request and is killed when its response is handled, so a late cancel does nothing.
-- When the token is stale, `neoment-api-request` returns the process of the token refresh, which other requests may be waiting for.
+So before deferring, `neoment-http--delete-process` clears the pending parameters with `(gnutls-asynchronous-parameters process nil)`. While the lookup is pending the handshake has not started, and it only starts if there are parameters when the socket connects (`connect_network_socket`). Without them, `wait_reading_process_output` runs the "open" sentinel as for a plain connection, and the process is deleted. The code is the same in 29.1 and 31.1. Checked on both with a self-signed server: before, the server got a ClientHello and Emacs asked; with the fix, neither happens.
 
-Because of the second case, `neoment-http-cancel` also reports an error to the callback of the request, as deleting a new connection does today. Otherwise the waiting requests, and a sync started right after, would hang until the refresh times out. For `url.el`, the request leaves in its buffer the function that its timeout already uses: report the error, then end the connection with `neoment-http--kill-buffer`. This also cancels the timeout timer. A `plz` process is only deleted, as today: `plz` then reports the error and kills the buffer. (On macOS it does neither, because it does not recognize the status text `killed: 9`. That is an older problem in `plz`, left out of this change.)
+The function is missing in an Emacs built without GnuTLS, where `https` does not work anyway, so the call is guarded with `fboundp`.
 
-The error of the stopped sync itself is ignored, because `neoment-sync-stop` changes `neoment-sync--generation` first.
+Alternative considered: a repeating timer that deletes the process once its lookup is over. It needs more code, and the handshake could start before the timer runs.
 
-`neoment-quit` now runs `neoment-http-shutdown` before `neoment-sync-stop`. Its spec wants the results of ended requests to be discarded, but cancelling a token refresh reports an error to every request waiting for it. After the shutdown nothing is left to cancel.
+### The mark of a request is the function that ends it
 
-Alternative considered: pass the process and check that its buffer is owned by Neoment. It spares other packages, but could end another Neoment request, such as a message being sent.
+`neoment-http--owned` already marks the buffers of Neoment's requests and is handed on to redirected buffers, even when `url.el` killed the first one. Its value is now the function that ends the request, instead of `t`:
+
+- For `url.el`, it is the function the timeout uses. It reports an error and then kills every buffer with the same mark, so the whole redirect chain. It does nothing once the request is done. It also cancels the timeout timer, so `neoment-http-shutdown` calls it for every buffer.
+- For `plz`, it deletes the `curl` process, as today; `plz` then reports the error and kills the buffer. (On macOS it does neither, because it does not recognize the status text `killed: 9`. That is an older problem in `plz`, left out of this change. `neoment-http-shutdown` kills the buffer itself.)
+
+A request that timed out is done, so the `url.el` callback no longer reads a response that arrives later, and a download writes no file.
+
+### Cancel the sync request each time it is sent, never a token refresh
+
+The process that `neoment-api-request` returns cannot identify the sync request:
+- After an `M_UNKNOWN_TOKEN` answer, the connection of the sync goes back to the pool while the token is refreshed, and any request can reuse it, including one of another package.
+- When the token is stale, the process is the one of the token refresh. Other requests, such as a message being sent, may be waiting for it, so stopping sync must not end it.
+- A sync sent after a refresh, or resent after a 401, is never returned at all.
+
+So `neoment-api-request` takes a `:send-function`, called each time the request is about to be sent with a function that sends it and returns its process. Sync uses it for two things:
+- It does nothing when `neoment-sync--generation` has changed, so a sync stopped while it waits for a refresh is not sent.
+- Otherwise it sends the request and stores the function that ends it in `neoment-sync--cancel`, from `neoment-http-cancel-function`. `neoment-sync-stop` calls it. The function belongs to a single request, so a late call does nothing.
+
+A refresh goes on after sync stops, and a sync started right after joins it as any other request does. The error of the stopped sync is ignored, because `neoment-sync-stop` changes the generation first. `neoment-quit` can keep its order, sync first and then `neoment-http-shutdown`: stopping sync reports nothing to other requests.
+
+Alternatives considered:
+- **End the refresh too, and report an error to the requests waiting for it.** This was the first version. A message being sent while sync stopped failed with "Request cancelled".
+- **Store the buffer of the request** instead of a function. `url.el` can kill the first buffer of a redirected request at any time, and the request could then not be ended.
 
 ### Tests
 
-Emacs on macOS has no asynchronous lookup, so a plain test would never reach the new branch there. The new test stubs `process-status` and `process-contact` during the call, on a real connection. The long Linux loop stays a manual check: the hang depends on timing, and the loop takes minutes.
+Emacs on macOS has no asynchronous lookup, so a plain test would never reach the new branch there. The new test stubs `process-status`, `process-contact` and `gnutls-asynchronous-parameters` during the call, on a real connection. One more test uses a real pending lookup to check that an `https` server gets no data; it is skipped where there is none. The long Linux loop stays a manual check: the hang depends on timing, and the loop takes minutes.
 
 Two tests can hang because of what they do themselves: `no-exit-query` deletes a new connection (way 1), and the cleanup of `shutdown-spares-foreign-request` is way 2. Both must use Neoment's functions instead.
 
@@ -120,5 +140,5 @@ Two tests can hang because of what they do themselves: `no-exit-query` deletes a
 
 - [A connection can outlive `neoment-quit` until its attempt ends] → It has no buffer, callback or request to send, and closes on its own. The spec says so.
 - [A server that never completes the connection keeps the process until the system gives up] → Same as above; it does not block Emacs or its exit.
-- [The timeout timer of a request ended by `neoment-quit` is no longer cancelled by the `url.el` callback, which does not run any more] → `neoment-http-shutdown` uses the function left in the buffer (see "Cancel the sync request by its buffer") to cancel it. The timer of a request that was redirected can remain. When it fires, the callback is dropped by the generation check and the buffer is already gone.
+- [The timeout timer of a request ended by `neoment-quit` is no longer cancelled by the `url.el` callback, which does not run any more] → `neoment-http-shutdown` calls the function that ends the request (see "The mark of a request"), which cancels it, also for a redirected request.
 - [`url.el` itself, or another package, can still hang Emacs this way] → Out of scope; it needs the fix in Emacs.

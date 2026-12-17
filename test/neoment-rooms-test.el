@@ -568,7 +568,14 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
                     (setq open nil)
                     (neoment-rooms-refresh)
                     (should (= (line-number-at-pos (window-point window)) line))
-                    (should (= (line-number-at-pos (window-start window)) start-line)))))
+                    ;; Batch mode has no redisplay, so window start
+                    ;; never moves on its own and this check alone
+                    ;; cannot fail.  Also check that window point is
+                    ;; inside the visible window, which fails when
+                    ;; point jumps to the room's new far position.
+                    (should (= (line-number-at-pos (window-start window)) start-line))
+                    (should (< (line-number-at-pos (window-point window))
+                               (+ start-line (window-body-height window)))))))
             (when (window-live-p window) (delete-window window))
             (kill-buffer (neoment-rooms--buffer))))))))
 
@@ -590,6 +597,32 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
                   (should (= (line-number-at-pos) line))
                   (should-not (equal (neoment-rooms-test-line-room) "!z:s"))
                   (should-not (eq (neoment-rooms--section-at (point)) 'low_priority))))
+            (kill-buffer)))))))
+
+(ert-deftest neoment-rooms-close-space-child-keeps-point ()
+  ;; A closed room that is also in an unfolded space is not followed
+  ;; into the Spaces section.
+  (neoment-rooms-test
+    (neoment-rooms-test-many-rooms 30)
+    (neoment-rooms-test-room "!c:s" "child" :ago 100)
+    (let ((sp (neoment-rooms-test-room "!sp:s" "Space")))
+      (neoment-room-add-space-child sp "!c:s"))
+    ;; Load the fold state before unfolding the space.
+    (neoment-rooms-test-lines)
+    (setq neoment-rooms--fold-spaces '(("!sp:s")))
+    (let ((open '("!c:s")))
+      (neoment-rooms-test-with-open open
+        (with-current-buffer (neoment-rooms-test-buffer)
+          (unwind-protect
+              (progn
+                (neoment-rooms-test-goto "child")
+                (should (eq (neoment-rooms--section-at (point)) 'buffers))
+                (let ((line (line-number-at-pos)))
+                  (setq open nil)
+                  (neoment-rooms-refresh)
+                  (should (= (line-number-at-pos) line))
+                  (should-not (equal (neoment-rooms-test-line-room) "!c:s"))
+                  (should-not (eq (neoment-rooms--section-at (point)) 'spaces))))
             (kill-buffer)))))))
 
 (ert-deftest neoment-rooms-refresh-follows-room-on-resort ()

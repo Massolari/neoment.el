@@ -294,7 +294,8 @@ join, then opens the room.
 
 `S` shows the directory of another server, such as `matrix.org` or `gitter.im`. It offers your
 server, then `neoment-room-directory-servers`, then the servers added during this Emacs session,
-and accepts any other server name (`host` or `host:port`, without a scheme or a path). Each
+and accepts any other server name (`host` or `host:port`, without a scheme or a path); an
+empty answer picks the first offered server other than the current one. Each
 server has its own buffer, `*neoment: room directory <server>*`, with its own search and pages;
 picking a server whose buffer exists shows it as it is. After the first successful load from a
 server you typed, neoment asks once whether to save it to `neoment-room-directory-servers`.

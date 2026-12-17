@@ -179,7 +179,7 @@ In the directory buffer, `RET`, `i`, `s`, `+`, `g` and `S` SHALL act as describe
 ## ADDED Requirements
 
 ### Requirement: Pick a directory server
-`S` SHALL read a server name with completion. The candidates SHALL be, in this order and without duplicates: the user's server, the servers of `neoment-room-directory-servers`, then the servers added during this Emacs session. A name that is not a candidate SHALL be accepted too.
+`S` SHALL read a server name with completion. The candidates SHALL be, in this order and without duplicates: the user's server, the servers of `neoment-room-directory-servers`, then the servers added during this Emacs session. A name that is not a candidate SHALL be accepted too. The default, shown in the prompt and picked by an empty answer, SHALL be the first candidate that is not the server of the current directory buffer.
 
 #### Scenario: Candidate order
 - **WHEN** the user `@me:s` has `neoment-room-directory-servers` `("matrix.org" "gitter.im")`, added `x.org` earlier in the session and presses `S`
@@ -193,6 +193,14 @@ In the directory buffer, `RET`, `i`, `s`, `+`, `g` and `S` SHALL act as describe
 - **WHEN** the user presses `S` and types `other.org`, which is not a candidate
 - **THEN** the directory of `other.org` is shown
 
+#### Scenario: Default from the own directory
+- **WHEN** the user `@me:s` with the default `neoment-room-directory-servers` presses `S` in the own directory and answers with an empty RET
+- **THEN** the prompt is `Room directory server (default matrix.org): ` and the directory of `matrix.org` is shown
+
+#### Scenario: Default from another directory
+- **WHEN** the user `@me:s` presses `S` in the directory of `matrix.org`
+- **THEN** the default is `s`
+
 ### Requirement: Default directory servers
 The user option `neoment-room-directory-servers` SHALL be a list of server names whose default is `("matrix.org")`.
 
@@ -201,7 +209,7 @@ The user option `neoment-room-directory-servers` SHALL be a list of server names
 - **THEN** its value is `("matrix.org")`
 
 ### Requirement: Directory server name validation
-The server name read by `S` SHALL be trimmed of surrounding whitespace. An empty name, a name with a scheme (such as `https://`) or a name with a path SHALL be rejected with a message saying so, and no buffer is shown and no request is sent. A `host` or `host:port` name SHALL be accepted.
+The server name read by `S` SHALL be trimmed of surrounding whitespace. An empty name, a name with a scheme (such as `https://`), a name with a path, a name with whitespace inside, or a name starting with `#` or `@` (a room alias or user id) SHALL be rejected with a message saying so, and no buffer is shown and no request is sent. A `host` or `host:port` name SHALL be accepted.
 
 #### Scenario: Surrounding whitespace
 - **WHEN** the user enters `  other.org  `
@@ -223,6 +231,14 @@ The server name read by `S` SHALL be trimmed of surrounding whitespace. An empty
 - **WHEN** the user enters `other.org/rooms`
 - **THEN** a message says to enter the server name without a path and nothing else happens
 
+#### Scenario: Whitespace inside
+- **WHEN** the user enters `other org`
+- **THEN** a message says to enter the server name without spaces and nothing else happens
+
+#### Scenario: Room alias or user id
+- **WHEN** the user enters `#emacs:matrix.org` or `@me:matrix.org`
+- **THEN** a message says to enter a server name, not a room alias or a user id, and nothing else happens
+
 ### Requirement: Session directory servers
 A valid server name picked with `S` that is not already a candidate SHALL be added at the end of the session list, so it is a candidate of later `S` prompts until Emacs exits. It SHALL NOT be saved anywhere by this alone.
 
@@ -241,6 +257,7 @@ After the first successful load of the popular rooms or of a search from a serve
 - **WHEN** the first page of `x.org`, a session server, loads successfully and the user answers yes
 - **THEN** `x.org` is added to `neoment-room-directory-servers` and the option is saved
 
+
 #### Scenario: Asked once
 - **WHEN** the user answered no for `x.org` and then reloads, searches, or opens `x.org` again
 - **THEN** the question is not asked again
@@ -252,6 +269,13 @@ After the first successful load of the popular rooms or of a search from a serve
 #### Scenario: Not for configured servers
 - **WHEN** the directory of `matrix.org`, which is in `neoment-room-directory-servers`, loads
 - **THEN** no question is asked
+
+### Requirement: Failure to save a directory server
+When saving `neoment-room-directory-servers` after a yes fails, neoment SHALL show the error notification `Could not save <server>: <error>`.
+
+#### Scenario: Save fails
+- **WHEN** the user answers yes for `x.org` and saving the option fails with `Cannot write custom file`
+- **THEN** the error notification `Could not save x.org: Cannot write custom file` is shown
 
 ### Requirement: One directory buffer per server
 Each server SHALL have its own directory buffer, named `*neoment: room directory <server>*`, with its own search term, page token, rooms and loads. Showing the directory of another server SHALL leave the previous buffer as it was, and a response SHALL only change the buffer of the server it was requested for.
@@ -269,14 +293,14 @@ Each server SHALL have its own directory buffer, named `*neoment: room directory
 - **THEN** the response of `a.org` changes only the buffer of `a.org`
 
 ### Requirement: Hidden directory of another server
-For another server's directory, a first page that fails with error code `M_FORBIDDEN` or HTTP status 401 or 404, or a first page of the popular rooms with no rooms, SHALL show the line `<server> does not share its room directory with other servers` in place of the rooms and the same text as an error notification, instead of the directory error messages. `g` SHALL try again.
+For another server's directory, a first page of the popular rooms that fails with error code `M_FORBIDDEN` or HTTP status 401, 403 or 404, or that has no rooms, SHALL show the line `<server> does not share its room directory with other servers` in place of the rooms and the same text as an error notification, instead of the directory error messages. `g` SHALL try again.
 
 #### Scenario: Forbidden
 - **WHEN** the first page of `other.org` fails with `errcode` `M_FORBIDDEN`
 - **THEN** the buffer shows `other.org does not share its room directory with other servers` and the same notification is shown
 
 #### Scenario: Not found
-- **WHEN** the first page of `other.org` fails with status 404
+- **WHEN** the first page of `other.org` fails with status 403 or 404
 - **THEN** the buffer shows `other.org does not share its room directory with other servers`
 
 #### Scenario: Empty popular rooms
@@ -285,4 +309,15 @@ For another server's directory, a first page that fails with error code `M_FORBI
 
 #### Scenario: Own server forbidden
 - **WHEN** the first page of the user's own directory fails with `M_FORBIDDEN` and error `Forbidden`
+- **THEN** `Failed to load the room directory: Forbidden` is shown, as for any other error
+
+### Requirement: Errors of another server's directory that are not hidden
+For another server's directory, a 401 with error code `M_UNKNOWN_TOKEN` or `M_MISSING_TOKEN` (the user's session, not the directory) and any error of a search SHALL be shown as other directory errors, not as a hidden directory.
+
+#### Scenario: Expired session
+- **WHEN** the first page of `other.org` fails with status 401, `errcode` `M_UNKNOWN_TOKEN` and error `Token expired`
+- **THEN** `Failed to load the room directory: Token expired` is shown, as for any other error
+
+#### Scenario: Search error
+- **WHEN** a search in the directory of `other.org` fails with `M_FORBIDDEN` and error `Forbidden`
 - **THEN** `Failed to load the room directory: Forbidden` is shown, as for any other error

@@ -794,7 +794,15 @@ first."
                   ("https://other.org"
                    . "Enter the server name without a scheme, such as matrix.org")
                   ("other.org/rooms"
-                   . "Enter the server name without a path, such as matrix.org")))
+                   . "Enter the server name without a path, such as matrix.org")
+                  ("other .org"
+                   . "Enter the server name without spaces, such as matrix.org")
+                  ("other.org\t8448"
+                   . "Enter the server name without spaces, such as matrix.org")
+                  ("#emacs:matrix.org"
+                   . "Enter a server name, not a room alias, such as matrix.org")
+                  ("  @me:matrix.org"
+                   . "Enter a server name, not a user id, such as matrix.org")))
     (should (equal (cadr (should-error (neoment-room-directory--validate-server (car pair))
                                        :type 'user-error))
                    (cdr pair)))))
@@ -815,7 +823,8 @@ first."
   (neoment-room-directory-test
     (with-current-buffer (neoment-room-directory)
       (let ((buffers (length (buffer-list))))
-        (dolist (name '("  " "https://other.org" "other.org/rooms"))
+        (dolist (name '("  " "https://other.org" "other.org/rooms" "other org"
+                        "#emacs:matrix.org" "@me:matrix.org"))
           (should-error (neoment-room-directory-test-pick name) :type 'user-error))
         (should (= (length (neoment-room-directory-test-requests)) 1))
         (should (= (length (buffer-list)) buffers))
@@ -851,20 +860,53 @@ first."
       (let ((neoment-room-directory--session-servers '("x.org"))
             got)
         (cl-letf (((symbol-function 'completing-read)
-                   (lambda (prompt table pred require initial history)
+                   (lambda (prompt table pred require initial history default)
                      (setq got (list prompt pred require initial history
                                      (funcall table "" nil 'metadata)
-                                     (all-completions "" table)))
+                                     (all-completions "" table)
+                                     default))
                      "x.org")))
           (call-interactively #'neoment-room-directory-select-server))
-        (pcase-let ((`(,prompt ,pred ,require ,initial ,history ,metadata ,all) got))
-          (should (equal prompt "Room directory server: "))
+        (pcase-let ((`(,prompt ,pred ,require ,initial ,history ,metadata ,all ,default)
+                     got))
+          (should (equal prompt "Room directory server (default matrix.org): "))
+          (should (equal default "matrix.org"))
           (should-not pred)
           (should-not require)
           (should-not initial)
           (should (eq history 'neoment-room-directory--server-history))
           (should (eq (alist-get 'display-sort-function (cdr metadata)) 'identity))
           (should (equal all '("s" "matrix.org" "x.org"))))))))
+
+(ert-deftest neoment-room-directory-server-default ()
+  (neoment-room-directory-test
+    (let ((neoment-room-directory--session-servers '("x.org"))
+          got)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (prompt _table _pred _require _initial _history default)
+                   (push (list prompt default) got)
+                   ;; An empty RET returns the default, else "".
+                   (or default ""))))
+        ;; From the own directory: the first other server.
+        (with-current-buffer (neoment-room-directory)
+          (call-interactively #'neoment-room-directory-select-server))
+        (should (equal (car got) '("Room directory server (default matrix.org): "
+                                   "matrix.org")))
+        (should (equal (buffer-name (window-buffer (selected-window)))
+                       "*neoment: room directory matrix.org*"))
+        ;; From matrix.org: the user's own server.
+        (with-current-buffer (window-buffer (selected-window))
+          (call-interactively #'neoment-room-directory-select-server))
+        (should (equal (car got) '("Room directory server (default s): " "s")))
+        (should (equal (buffer-name (window-buffer (selected-window)))
+                       "*neoment: room directory s*"))
+        ;; Only the own server offered: no default.
+        (let ((neoment-room-directory-servers nil)
+              (neoment-room-directory--session-servers nil))
+          (with-current-buffer (window-buffer (selected-window))
+            (should-error (call-interactively #'neoment-room-directory-select-server)
+                          :type 'user-error))
+          (should (equal (car got) '("Room directory server: " nil))))))))
 
 (ert-deftest neoment-room-directory-session-servers ()
   (neoment-room-directory-test
@@ -981,6 +1023,7 @@ first."
   (let ((text "other.org does not share its room directory with other servers"))
     (dolist (result `((:error (:status 403 :errcode "M_FORBIDDEN" :error "Forbidden"))
                       (:error (:status 401 :error "Unauthorized"))
+                      (:error (:status 403 :error "Forbidden"))
                       (:error (:status 404 :error "Not found"))
                       ,(neoment-room-directory-test-page nil)
                       (:ok nil)))
@@ -989,6 +1032,33 @@ first."
         (should (neoment-test-message-p text))
         (should (eq (neoment-test-message-level (concat "[Neoment] " text)) 'error))
         (should-not (seq-some (lambda (m) (string-search "Failed to load" m))
+                              neoment-test--messages))))))
+
+(ert-deftest neoment-room-directory-other-server-expired-token ()
+  ;; A 401 for the user's own access token is not a hidden directory.
+  (dolist (errcode '("M_UNKNOWN_TOKEN" "M_MISSING_TOKEN"))
+    (neoment-room-directory-test
+      (should (equal (neoment-room-directory-test-hidden
+                      `(:error (:status 401 :errcode ,errcode :error "Token expired")))
+                     '("Could not load rooms; press g to try again")))
+      (should (neoment-test-message-p
+               "Failed to load the room directory: Token expired"))
+      (should-not (seq-some (lambda (m) (string-search "does not share" m))
+                            neoment-test--messages)))))
+
+(ert-deftest neoment-room-directory-other-server-search-error ()
+  ;; A search error on another server is not a hidden directory.
+  (neoment-room-directory-test
+    (neoment-test-with-http
+        (neoment-room-directory-test-handler
+         (list (neoment-room-directory-test-page '("!a:o"))
+               '(:error (:status 403 :errcode "M_FORBIDDEN" :error "Forbidden"))))
+      (with-current-buffer (neoment-room-directory "other.org")
+        (neoment-room-directory-search "emacs")
+        (should (equal (neoment-room-directory-test-lines)
+                       '("Could not load rooms; press g to try again")))
+        (should (neoment-test-message-p "Failed to load the room directory: Forbidden"))
+        (should-not (seq-some (lambda (m) (string-search "does not share" m))
                               neoment-test--messages))))))
 
 (ert-deftest neoment-room-directory-hidden-retry ()
@@ -1082,6 +1152,24 @@ first."
               (neoment-room-directory-test-pick "x.org"))
             (should-not deferred)
             (should (= (length asked) 1))))))))
+
+(ert-deftest neoment-room-directory-save-offer-save-fails ()
+  (neoment-room-directory-test
+    (neoment-room-directory-test-deferred
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t))
+                ((symbol-function 'customize-save-variable)
+                 (lambda (&rest _) (error "Cannot write custom file"))))
+        (neoment-test-with-http
+            (neoment-room-directory-test-handler
+             (list (neoment-room-directory-test-page '("!a:x"))
+                   (neoment-room-directory-test-page '("!b:x"))))
+          (with-current-buffer (neoment-room-directory)
+            (neoment-room-directory-test-pick "x.org"))
+          (mapc #'funcall deferred)
+          (let ((text "Could not save x.org: Cannot write custom file"))
+            (should (neoment-test-message-p text))
+            (should (eq (neoment-test-message-level (concat "[Neoment] " text))
+                        'error))))))))
 
 (ert-deftest neoment-room-directory-save-offer-declined ()
   (neoment-room-directory-test

@@ -256,9 +256,11 @@ showing the buffer is the one kept."
   (format "%s does not share its room directory with other servers" server))
 
 (defun neoment-room-directory--hidden-error-p (err)
-  "Return non-nil when ERR means the server hides its directory."
-  (or (equal (plist-get err :errcode) "M_FORBIDDEN")
-      (memq (plist-get err :status) '(401 404))))
+  "Return non-nil when ERR means the server hides its directory.
+A 401 for an expired or missing access token is not one."
+  (and (not (member (plist-get err :errcode) '("M_UNKNOWN_TOKEN" "M_MISSING_TOKEN")))
+       (or (equal (plist-get err :errcode) "M_FORBIDDEN")
+           (memq (plist-get err :status) '(401 403 404)))))
 
 (defun neoment-room-directory--show-hidden ()
   "Show that the server of the current directory buffer hides its directory."
@@ -273,7 +275,8 @@ showing the buffer is the one kept."
   "Offer once to save SERVER to `neoment-room-directory-servers'.
 Only a server of the session list not already in the option is
 offered, and only once per Emacs session.  The question is asked from
-the command loop; quitting it counts as no."
+the command loop; quitting it counts as no.  A failure to save is
+shown as an error notification."
   (when (and server
              (member server neoment-room-directory--session-servers)
              (not (member server neoment-room-directory-servers))
@@ -285,24 +288,29 @@ the command loop; quitting it counts as no."
                  (y-or-n-p (format "Save %s to `neoment-room-directory-servers'? "
                                    server))
                ((error quit) nil))
-         (customize-save-variable
-          'neoment-room-directory-servers
-          (append neoment-room-directory-servers (list server))))))))
+         (condition-case err
+             (customize-save-variable
+              'neoment-room-directory-servers
+              (append neoment-room-directory-servers (list server)))
+           (error
+            (neoment-notify--error
+             (format "Could not save %s: %s" server (error-message-string err))))))))))
 
 (defun neoment-room-directory--handle (buffer load result page)
   "Handle the RESULT of a directory request of BUFFER for the load LOAD.
 PAGE is non-nil for a following page, whose rooms are added at the
 end; otherwise the rooms are replaced.  Nothing is done when LOAD is
 no longer the latest load of BUFFER, or BUFFER was killed.  For
-another server's first page, a forbidden or not found error, or no
-popular rooms, shows that the server hides its directory."
+another server's first page of the popular rooms, a forbidden or not
+found error, or no rooms, shows that the server hides its directory."
   (when (neoment-ui-load-current-p buffer 'neoment-room-directory--load load)
     (with-current-buffer buffer
       (setq neoment-room-directory--loading nil)
       (let ((err (plist-get result :error))
             (other (and (not page) neoment-room-directory--server)))
         (cond
-         ((and other err (neoment-room-directory--hidden-error-p err))
+         ((and other err (null neoment-room-directory--search)
+               (neoment-room-directory--hidden-error-p err))
           (neoment-room-directory--show-hidden))
          ((and other (not err) (null neoment-room-directory--search)
                (null (alist-get 'chunk (plist-get result :ok))))
@@ -463,8 +471,9 @@ On the Load more… line, load the next page."
 
 (defun neoment-room-directory--validate-server (name)
   "Return NAME trimmed, or signal a user error when it is not a server name.
-An empty name, a scheme or a path is refused; host and host:port
-are accepted."
+An empty name, a scheme, a path, whitespace inside, or a room alias
+or user id (starting with # or @) is refused; host and host:port are
+accepted."
   (let ((name (string-trim name)))
     (cond
      ((string-empty-p name)
@@ -473,6 +482,12 @@ are accepted."
       (user-error "Enter the server name without a scheme, such as matrix.org"))
      ((string-search "/" name)
       (user-error "Enter the server name without a path, such as matrix.org"))
+     ((string-match-p "[[:space:]]" name)
+      (user-error "Enter the server name without spaces, such as matrix.org"))
+     ((string-prefix-p "#" name)
+      (user-error "Enter a server name, not a room alias, such as matrix.org"))
+     ((string-prefix-p "@" name)
+      (user-error "Enter a server name, not a user id, such as matrix.org"))
      (t name))))
 
 (defun neoment-room-directory--server-candidates ()
@@ -487,19 +502,24 @@ the servers added during this session."
 (defun neoment-room-directory-select-server (server)
   "Show the room directory of SERVER, read with completion.
 Any server name is accepted; one that is not offered is added to the
-servers offered during this Emacs session."
+servers offered during this Emacs session.  The default, picked by
+an empty answer, is the first server offered that is not the one of
+the current buffer."
   (interactive
    (progn
      (neoment-room-directory--ensure-buffer)
-     (let ((candidates (neoment-room-directory--server-candidates)))
+     (let* ((candidates (neoment-room-directory--server-candidates))
+            (current (neoment-room-directory--server-name
+                      neoment-room-directory--server))
+            (default (seq-find (lambda (c) (not (equal c current))) candidates)))
        (list (completing-read
-              "Room directory server: "
+              (format-prompt "Room directory server" default)
               (lambda (string pred action)
                 (if (eq action 'metadata)
                     '(metadata (display-sort-function . identity)
                                (cycle-sort-function . identity))
                   (complete-with-action action candidates string pred)))
-              nil nil nil 'neoment-room-directory--server-history)))))
+              nil nil nil 'neoment-room-directory--server-history default)))))
   (let ((server (neoment-room-directory--validate-server server)))
     (unless (member server (neoment-room-directory--server-candidates))
       (setq neoment-room-directory--session-servers

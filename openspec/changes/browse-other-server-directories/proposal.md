@@ -13,7 +13,7 @@ The room directory (#213) only lists the public rooms of the user's own homeserv
 - One directory buffer per server, `*neoment: room directory <server>*`, each with its own search, page token and load counter. `S` shows the buffer of the chosen server (creating and loading it when missing) and leaves the previous buffer as it was. Picking the user's own server shows the same buffer as `/`.
 - Requests for another server's directory send the `server` query parameter.
 - Joining a room (and knocking on one) from another server's directory goes through that server (`via`), in addition to the user's server and `matrix.org`.
-- A server that does not share its directory over federation (the request fails with `M_FORBIDDEN`, 401 or 404, or the popular rooms come back empty) shows `<server> does not share its room directory with other servers` in the buffer and as a notification, instead of a raw HTTP error.
+- A server that does not share its directory over federation (the popular rooms request fails with `M_FORBIDDEN`, 401, 403 or 404 — not an expired session — or comes back empty) shows `<server> does not share its room directory with other servers` in the buffer and as a notification, instead of a raw HTTP error.
 - An unreachable server or a timeout leaves the existing error line in the buffer, and `g` retries.
 
 ## Capabilities

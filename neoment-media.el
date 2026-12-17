@@ -202,7 +202,7 @@ IMAGE-WIDTH and IMAGE-HEIGHT are the real size, when known; each caps
 the limit only when it is a number of at least 1, and any other value
 is ignored so the window limit applies.  FRACTION is the max height as a
 fraction of the usable height of WINDOW (see `neoment-media--usable-height'),
-so at 1.0 the image fits in the window with its header line."
+so at 1.0 the image fits in the window with the line above it."
   (let* ((char (frame-char-width (window-frame window)))
          (max-w (* char (max 1 (- (window-width window) 4))))
          (max-h (* fraction (neoment-media--usable-height window))))
@@ -212,9 +212,9 @@ so at 1.0 the image fits in the window with its header line."
 
 (defconst neoment-media--reserved-lines 3
   "Lines of window height a full-size image or zoomed avatar leaves free.
-They keep the line above it (a message header or title), the line after
-it and a spare line visible.  Used by `neoment-media-avatar-size' and
-`neoment-media--usable-height'.")
+They keep the line above it (its attachment bubble line, or a title),
+the line after it and a spare line visible.  Used by
+`neoment-media-avatar-size' and `neoment-media--usable-height'.")
 
 (defun neoment-media--line-height (window)
   "Return the default line height of WINDOW in pixels.
@@ -295,7 +295,8 @@ A window on a graphical frame is preferred, from any frame."
     text))
 
 (defun neoment-media--place-image (buffer tick marker file key)
-  "Show the image FILE on a line below the header at MARKER in BUFFER.
+  "Show the image FILE on a line below the line at MARKER in BUFFER.
+That line is the message's attachment bubble line.
 KEY is the message.  Nothing happens when BUFFER was re-rendered since
 TICK.  MARKER is released."
   (unwind-protect
@@ -438,15 +439,15 @@ is non-nil."
             (room (neoment-get-room neoment--room-id))
             (pos (point-min))
             (pending nil))
-        ;; Collect every header first: placing an image shifts the text.
-        (while (setq pos (text-property-any pos (point-max) 'neoment-header t))
+        ;; Collect every bubble line first: placing an image shifts the text.
+        (while (setq pos (text-property-any pos (point-max) 'neoment-image-anchor t))
           (let* ((key (get-text-property pos 'neoment-message))
                  (message (and key (neoment-room-get-message room key)))
                  (mxc (and message (plist-get (neoment-media--image-attachment message)
                                               :mxc-url))))
             (when (neoment-events-mxc-p mxc)
               (push (list (copy-marker pos) key mxc) pending))
-            ;; Adjacent header lines share one property run: go line by line.
+            ;; Adjacent bubble lines share one property run: go line by line.
             (setq pos (save-excursion (goto-char pos) (forward-line 1) (point)))))
         (pcase-dolist (`(,marker ,key ,mxc) (nreverse pending))
           (condition-case err
@@ -475,14 +476,15 @@ is non-nil."
 
 (defun neoment-media--start-above (window header image-end)
   "Return (START . VSCROLL) placing HEADER below the scroll margin of WINDOW.
-HEADER is the start of an image's header line and IMAGE-END the end of
-its image line.  Moving back from HEADER one screen line at a time,
-START is the first one at least the effective scroll margin (in pixels)
-above HEADER, so wrapped lines and images above count by their height,
-and VSCROLL is 0.  When a screen line is taller than the room left by
-the header, the image and the bottom margin (another image), START is
-that line and VSCROLL the pixels of it to hide, so HEADER is exactly
-the margin below the top of WINDOW."
+HEADER is the start of the line to show first, at or above an image,
+as chosen by `neoment-media--image-start', and IMAGE-END the end of the
+image line.  Moving back from HEADER one screen line at a time, START is the
+first one at least the effective scroll margin (in pixels) above
+HEADER, so wrapped lines and images above count by their height, and
+VSCROLL is 0.  When a screen line is taller than the room left by the
+lines from HEADER through the image and the bottom margin (another
+image), START is that line and VSCROLL the pixels of it to hide, so
+HEADER is exactly the margin below the top of WINDOW."
   (let* ((margin (* (neoment-media--scroll-margin window)
                     (neoment-media--line-height window)))
          (room (- (window-body-height window t) margin
@@ -502,11 +504,59 @@ the margin below the top of WINDOW."
             (setq start (point) above height)))))
     (cons start vscroll)))
 
+(defun neoment-media--message-header-start (pos key)
+  "Return the start of message KEY's header line, at or above POS.
+POS is on a line of KEY, such as its attachment bubble line.  When no
+header line of KEY is found above it, return the start of POS's line."
+  (save-excursion
+    (goto-char pos)
+    (let ((found nil)
+          (done nil))
+      (while (not (or found done))
+        (let ((bol (line-beginning-position)))
+          (cond ((not (equal (get-text-property bol 'neoment-message) key))
+                 (setq done t))
+                ((get-text-property bol 'neoment-header) (setq found bol))
+                ((bobp) (setq done t))
+                (t (forward-line -1)))))
+      (or found (progn (goto-char pos) (line-beginning-position))))))
+
+(defun neoment-media--image-start (window key point)
+  "Return (START . VSCROLL) of WINDOW to show KEY's inline image whole.
+POINT is the position of point, which must stay visible.  The top line,
+placed below the effective scroll margin by `neoment-media--start-above',
+is the message's header line when everything from it to the image fits
+between the scroll margins (the usable height plus
+`neoment-media--reserved-lines' lines, see
+`neoment-media--usable-height').  Otherwise it is the line above the
+image (its attachment bubble line), or POINT's line when POINT is above
+that line, as on a reply's header or quote lines.  For a message whose
+header line is its bubble line, the top line is always that line."
+  (save-excursion
+    (goto-char (neoment-room--image-position key))
+    (let* ((image-end (line-end-position))
+           (bubble (line-beginning-position 0))
+           (header (neoment-media--message-header-start bubble key))
+           (margin (* (neoment-media--scroll-margin window)
+                      (neoment-media--line-height window)))
+           (top (cond
+                 ((= header bubble) bubble)
+                 ((<= (cdr (window-text-pixel-size window header image-end))
+                      (- (window-body-height window t) (* 2 margin)))
+                  header)
+                 ((< point bubble)
+                  (goto-char point)
+                  (line-beginning-position))
+                 (t bubble))))
+      (neoment-media--start-above window top image-end))))
+
 (defun neoment-media--show-image (key)
   "Scroll the selected window so KEY's inline image is fully visible.
 Only when the window shows the current buffer and the image is clipped:
-its message header line then becomes the first line below the effective
-scroll margin (see `neoment-media--start-above').  Point does not move."
+the message's header line, or when the message does not fit the line
+above the image (its attachment bubble line), then becomes the first
+line below the effective scroll margin (see `neoment-media--image-start').
+Point does not move: when it is above that line, its own line is used."
   (let ((window (selected-window))
         (pos (neoment-room--image-position key)))
     (when (and pos (eq (window-buffer window) (current-buffer)))
@@ -514,27 +564,27 @@ scroll margin (see `neoment-media--start-above').  Point does not move."
         (unless (and visible
                      (or (null (cddr visible))
                          (and (eql (nth 2 visible) 0) (eql (nth 3 visible) 0))))
-          (let ((start (save-excursion
-                         (goto-char pos)
-                         (neoment-media--start-above window (line-beginning-position 0)
-                                                     (line-end-position)))))
+          (let ((start (neoment-media--image-start window key (point))))
             (set-window-start window (car start))
             (set-window-vscroll window (cdr start) t t)))))))
 
 (defun neoment-media--image-key-at-point (&optional header)
   "Return the message key of the inline image on the current line, or nil.
-With HEADER, a message header line also gives its image."
+With HEADER, a message header line or the attachment bubble line the
+image is shown below also gives its image."
   (let ((bol (line-beginning-position)))
     (or (get-text-property bol 'neoment-image)
         (and header
-             (get-text-property bol 'neoment-header)
+             (or (get-text-property bol 'neoment-header)
+                 (get-text-property bol 'neoment-image-anchor))
              (let ((key (get-text-property bol 'neoment-message)))
                (and key (neoment-room--image-position key) key))))))
 
 (defun neoment-room-toggle-image-zoom ()
   "Toggle the inline image of the current line between default and full height.
-Works on the image line and on its message header line.  A resized
-image returns to the default size."
+Works on the image line, on its message header line and on the
+attachment bubble line it is shown below.  A resized image returns to
+the default size."
   (interactive)
   (let ((key (neoment-media--image-key-at-point t)))
     (if (not key)

@@ -544,9 +544,14 @@ at the bottom); otherwise they are fully visible."
                                       :content "one\ntwo\nthree\nfour\nfive")))))
           (unwind-protect
               (progn
-                ;; The image line is inside the quote, below its first line.
-                (forward-line 1)
+                ;; The image line is the reply's own bubble, after the quote.
+                (goto-char (neoment-room--image-position "$i"))
                 (should (neoment-media-test-on-image-p "$i"))
+                (save-excursion
+                  (forward-line -1)
+                  (should (string-search "Image: cat.png" (thing-at-point 'line t)))
+                  (forward-line -1)
+                  (should (string-search "┃ three…" (thing-at-point 'line t))))
                 (dolist (last-line '("┃ five" "┃ three…"))
                   (neoment-room-toggle-reply-quote)
                   (should (string-search last-line (buffer-string)))
@@ -947,6 +952,175 @@ measures 40 pixels more, like an image."
                 (should-not (neoment-room--image-position "$r"))
                 (goto-char (point-min))
                 (should (re-search-forward "^┃ .*Image: cat\\.png" nil t)))
+            (kill-buffer buffer)))))))
+
+(defun neoment-media-test-message-lines (key)
+  "Return the lines of message KEY in the current buffer, in order.
+Each is (TEXT . KIND): KIND is `image' for the inline image line,
+`quote' for a line with reply quote text, and nil otherwise."
+  (let (lines)
+    (save-excursion
+      (goto-char (point-min))
+      (while (not (eobp))
+        (let ((bol (line-beginning-position))
+              (eol (line-end-position)))
+          (when (equal (get-text-property bol 'neoment-message) key)
+            (push (cons (buffer-substring-no-properties bol eol)
+                        (cond ((get-text-property bol 'neoment-image) 'image)
+                              ((text-property-any bol eol 'neoment-reply-quote t) 'quote)))
+                  lines)))
+        (forward-line 1)))
+    (nreverse lines)))
+
+(defun neoment-media-test-line-index (lines regexp)
+  "Return the index of the first of LINES whose text matches REGEXP."
+  (cl-position-if (lambda (line) (string-match-p regexp (car line))) lines))
+
+(defun neoment-media-test-image-reply (&optional caption)
+  "Return a rendered buffer with @b:s's image shot.png replying to \"hi\".
+CAPTION is the caption of the image, if any.  The reply is $r."
+  (let ((text (neoment-message--create :id "$t" :sender "@a:s" :content "hi"
+                                       :timestamp 1000)))
+    (puthash "$t" text (neoment-room-messages (neoment-get-room "!r:s")))
+    (neoment-media-test-buffer
+     (neoment-message--create
+      :id "$r" :sender "@b:s" :content (or caption "shot.png") :timestamp 2000
+      :replying-to text
+      :attachment (list :type 'image :filename "shot.png" :mimetype "image/png"
+                        :mxc-url "mxc://s/r")))))
+
+;; The image of a reply comes after the whole quote, right after its bubble.
+(ert-deftest neoment-media-image-reply-after-quote ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (let ((buffer (neoment-media-test-image-reply)))
+          (unwind-protect
+              (let* ((lines (neoment-media-test-message-lines "$r"))
+                     (image (cl-position 'image lines :key #'cdr)))
+                (should image)
+                (should (string-match-p "┃ @a:s:\\'" (car (nth 0 lines))))
+                (should (string-match-p "\\`┃ hi\\'" (car (nth 1 lines))))
+                (should (string-match-p "\\`[^┃]*Image: shot\\.png" (car (nth 2 lines))))
+                (should-not (cdr (nth 2 lines)))
+                (should (= image 3))
+                (should-not (memq 'quote (mapcar #'cdr (nthcdr image lines)))))
+            (kill-buffer buffer)))))))
+
+(ert-deftest neoment-media-image-reply-caption-after-image ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (let ((buffer (neoment-media-test-image-reply "look")))
+          (unwind-protect
+              (let* ((lines (neoment-media-test-message-lines "$r"))
+                     (bubble (neoment-media-test-line-index lines "Image: shot\\.png"))
+                     (image (cl-position 'image lines :key #'cdr))
+                     (caption (neoment-media-test-line-index lines "\\`look\\'")))
+                (should (and bubble image caption))
+                (should (= image (1+ bubble)))
+                (should (= caption (1+ image)))
+                (should-not (memq 'quote (mapcar #'cdr (nthcdr image lines)))))
+            (kill-buffer buffer)))))))
+
+(ert-deftest neoment-media-image-reply-to-image ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (let* ((a (neoment-message--create
+                   :id "$a" :sender "@a:s" :content "a.png" :timestamp 1000
+                   :attachment (list :type 'image :filename "a.png" :mimetype "image/png"
+                                     :mxc-url "mxc://s/a")))
+               (b (neoment-message--create
+                   :id "$b" :sender "@b:s" :content "b.png" :timestamp 2000
+                   :replying-to a
+                   :attachment (list :type 'image :filename "b.png" :mimetype "image/png"
+                                     :mxc-url "mxc://s/b"))))
+          (puthash "$a" a (neoment-room-messages (neoment-get-room "!r:s")))
+          (let ((buffer (neoment-media-test-buffer b)))
+            (unwind-protect
+                (let* ((lines (neoment-media-test-message-lines "$b"))
+                       (quoted (neoment-media-test-line-index lines "\\`┃ .*Image: a\\.png"))
+                       (bubble (neoment-media-test-line-index lines "\\`[^┃]*Image: b\\.png"))
+                       (image (cl-position 'image lines :key #'cdr)))
+                  (should (neoment-room--image-position "$a"))
+                  (should (and quoted bubble image))
+                  (should (eq (cdr (nth quoted lines)) 'quote))
+                  (should (< quoted bubble))
+                  (should (= image (1+ bubble)))
+                  (should (= 1 (cl-count 'image lines :key #'cdr))))
+              (kill-buffer buffer))))))))
+
+;; `z' works from the bubble line of a reply, and still from its header.
+(ert-deftest neoment-media-image-reply-zoom-from-bubble ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (let ((buffer (neoment-media-test-image-reply)))
+          (unwind-protect
+              (progn
+                (goto-char (point-min))
+                (re-search-forward "^[^┃\n]*Image: shot\\.png")
+                (neoment-room-toggle-image-zoom)
+                (should (= (neoment-media--image-fraction "$r") 1.0))
+                (neoment-room-toggle-image-zoom)
+                (should (= (neoment-media--image-fraction "$r")
+                           neoment-media-image-default-height))
+                (goto-char (point-min))
+                (re-search-forward "┃ @a:s:$")
+                (should (get-text-property (line-beginning-position) 'neoment-header))
+                (neoment-room-toggle-image-zoom)
+                (should (= (neoment-media--image-fraction "$r") 1.0))
+                (neoment-room-toggle-image-zoom)
+                (should (= (neoment-media--image-fraction "$r")
+                           neoment-media-image-default-height)))
+            (kill-buffer buffer)))))))
+
+;; Zooming a reply's image keeps its header line on screen when it fits,
+;; and never scrolls point out of view.
+(ert-deftest neoment-media-image-reply-start ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (let ((buffer (neoment-media-test-image-reply))
+              (scroll-margin 0))
+          (unwind-protect
+              (let* ((w (selected-window))
+                     (line (lambda (regexp)
+                             (save-excursion
+                               (goto-char (point-min))
+                               (re-search-forward regexp)
+                               (line-beginning-position))))
+                     (header (funcall line "┃ @a:s:$"))
+                     (quoted (funcall line "^┃ hi$"))
+                     (bubble (funcall line "^[^┃\n]*Image: shot\\.png"))
+                     (image-line (save-excursion
+                                   (goto-char (neoment-room--image-position "$r"))
+                                   (line-beginning-position))))
+                (should (< header quoted bubble image-line))
+                (should (= (neoment-media--message-header-start bubble "$r") header))
+                ;; Header through image fits: the header line comes first.
+                (dolist (pt (list header quoted bubble image-line))
+                  (should (equal (neoment-media--image-start w "$r" pt) (cons header 0))))
+                ;; It does not fit: the bubble line, or point's line above it.
+                (cl-letf (((symbol-function 'window-body-height) (lambda (&rest _) 2)))
+                  (should (equal (neoment-media--image-start w "$r" header) (cons header 0)))
+                  (should (equal (neoment-media--image-start w "$r" (1+ quoted))
+                                 (cons quoted 0)))
+                  (should (equal (neoment-media--image-start w "$r" bubble) (cons bubble 0)))
+                  (should (equal (neoment-media--image-start w "$r" image-line)
+                                 (cons bubble 0))))
+                ;; `z' on the header line of a clipped image: point stays visible.
+                (dolist (body '(nil 2))
+                  (goto-char header)
+                  (set-window-start w (point-min))
+                  (cl-letf (((symbol-function 'window-body-height)
+                             (if body (lambda (&rest _) body)
+                               (symbol-function 'window-body-height))))
+                    (neoment-media-test-clipped t (neoment-room-toggle-image-zoom)))
+                  (should (= (window-start w) header))
+                  (should (= (point) header))
+                  (neoment-media--set-image-fraction "$r" nil)))
             (kill-buffer buffer)))))))
 
 (ert-deftest neoment-media-window-start-on-missing-image ()

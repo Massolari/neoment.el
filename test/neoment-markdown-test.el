@@ -94,6 +94,10 @@
     ;; A fence without a language drops the newlines around its content (#233)
     ("```\nx\n```" "<pre><code>x</code></pre>")
     ("```\na\n\nb\n```" "<pre><code>a\n\nb</code></pre>")
+    ("> ```\n> a\n>\n> b\n> ```"
+     "<blockquote><pre><code>a\n\nb</code></pre></blockquote>")
+    ;; Both newlines must be present to be stripped
+    ("```\n```" "<pre><code>\n</code></pre>")
     ("[x](C:\\new)" "<a href=\"C:\\new\">x</a>")
     ("a\nb" "a<br />b")
     ("" "")))

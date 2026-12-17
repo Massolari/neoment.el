@@ -24,7 +24,7 @@ A fenced code block typed without a language is sent with the newlines that foll
 
 ## Impact
 
-- `neoment-markdown.el`: the fence conversion in `neoment-markdown-to-html` (and the matching entry of `neoment-markdown--patterns`).
+- `neoment-markdown.el`: the fence conversion in `neoment-markdown-to-html`.
 - `test/neoment-markdown-test.el`: expected outputs of the no-language fence cases in the markdown -> HTML test, and a new no-language fence case in `neoment-markdown-editable-round-trip`.
 - `openspec/specs/markdown-conversion/spec.md`: updated at archive time through the delta.
 - Messages sent with a plain fence lose the leading and trailing empty line in other clients; no API or dependency change.

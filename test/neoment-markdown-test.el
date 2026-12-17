@@ -108,9 +108,29 @@
      "<blockquote><pre><code class=\"language-c++\">x</code></pre></blockquote>")
     ;; The language is escaped in the attribute
     ("```a\"&b\nx\n```" "<pre><code class=\"language-a&quot;&amp;b\">x</code></pre>")
+    ;; Blanks before the language only when the fence starts a line:
+    ;; the closing backticks of a single-line fence are not an opener
+    ("x ```a``` y\n```\nz\n```"
+     "x <pre><code>a</code></pre> y<br /><pre><code>z</code></pre>")
+    ("Use ```foo``` or\nmaybe\n```bar```"
+     "Use <pre><code>foo</code></pre> or<br />maybe<br /><pre><code>bar</code></pre>")
+    ("a ```c++\nx\n``` b" "a <pre><code class=\"language-c++\">x</code></pre> b")
+    ("  ``` py\nx\n```" "  <pre><code class=\"language-py\">x</code></pre>")
     ("[x](C:\\new)" "<a href=\"C:\\new\">x</a>")
     ("a\nb" "a<br />b")
     ("" "")))
+
+;; Fence regexps must not depend on the buffer's syntax table: in
+;; `emacs-lisp-mode' a newline is not whitespace.
+(ert-deftest neoment-markdown-fence-language-syntax-table-independent ()
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (should (equal (neoment-markdown-to-html "```py\nx\n```\n```\ny\n```")
+                   (concat "<pre><code class=\"language-py\">x</code></pre>"
+                           "<br /><pre><code>y</code></pre>")))
+    (should (equal (neoment-markdown-from-html
+                    "<pre><code class=\"language-py\nhljs\">x</code></pre>")
+                   "\n```py\nx\n```\n"))))
 
 (defun neoment-markdown-test-well-formed-p (html)
   "Return non-nil if the tags of HTML nest and each <li> is in a <ul>."

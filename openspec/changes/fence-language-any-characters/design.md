@@ -27,9 +27,12 @@ On the receiving side, `neoment-markdown-from-html` reads `<pre><code class=["']
 
 ## Decisions
 
-**Language regexp.** The opening line becomes ```` ```[ \t]*\([^`[:space:]]+\)[^`\n]*\n ````: optional blanks, the language as group 1, then the rest of the line without backticks. The group numbers of the code (group 2) stay the same, so the replacement function only changes in how it escapes. Alternatives considered:
+**Language regexp.** The opening line becomes ```` \(?:^\([ \t]*\)```[ \t]*\|```\)\([^` \t\n\r\f\v]+\)[^`\n]*\n ````: the language as group 2, then the rest of the line without backticks. Blanks between the backticks and the language are allowed only when the fence starts a line (after optional blanks, group 1, which the replacement puts back in front of the placeholder). Mid-line, the language must follow the backticks directly, as before. Otherwise the closing backticks of a single-line fence followed by words (```` x ```a``` y ````) would look like an opener and swallow the next fence. The code is group 3. Alternatives considered:
 - Keep the whole info string as the language: this sends `class="language-py title"`, which clients read as two classes. CommonMark uses the first word.
 - Allow a backtick in the rest of the line: CommonMark says such a line is not a backtick fence opener. Excluding it also keeps single-line fences (```` ```x``` ````) on pass 2.
+- Allow blanks before the language anywhere: this breaks ```` x ```a``` y\n```\nz\n``` ```` and ```` Use ```foo``` or\nmaybe\n```bar``` ````, which work today.
+
+**No syntax classes.** Whitespace is written as explicit characters (`` \t\n\r\f\v``), not `[:space:]`. `[:space:]` follows the current buffer's syntax table, and in `emacs-lisp-mode` a newline is not whitespace, so the language could run across lines. The same applies to the receiving regexp. This follows `neoment-markdown-mention-regexp`.
 
 The quoted-fence opener becomes `^[ \t]*>[ \t]+```[^`\n]*\n`. It only has to find the block. `fences` then decides the language with the regexp above, so the two cannot disagree.
 
@@ -37,10 +40,10 @@ The quoted-fence opener becomes `^[ \t]*>[ \t]+```[^`\n]*\n`. It only has to fin
 
 **Attribute escaping.** A new helper escapes `&`, `<`, `>` (through `neoment-markdown--escape`), plus `"` as `&quot;` and `'` as `&#39;`. Escaping `'` too means the receiving regexp, which stops at either quote character, always reads the whole language. `neoment-markdown--decode-entities` already decodes both entities.
 
-**Receiving side.** The language group becomes `\([^"'[:space:]]+\)[^"']*`, so it stops at the first whitespace, and the language is passed through `neoment-markdown--decode-entities` before it goes on the fence line. The inline `<code class="language-…">` pass is not changed (see Risks).
+**Receiving side.** The language group becomes `\([^"' \t\n\r\f\v]+\)[^"']*`, so it stops at the first whitespace, and the language is passed through `neoment-markdown--decode-entities` before it goes on the fence line. The inline `<code class="language-…">` pass is not changed (see Risks).
 
 ## Risks / Trade-offs
 
 - [A message whose first code line was meant to be content right after ```` ``` ```` on the same line (for example ```` ```echo hi\n…``` ````) now treats `echo` as the language and drops `hi`] → This is CommonMark behavior and what other Matrix clients do. Before, it only "worked" by accident for multi-word lines, and single-word alphanumeric lines were already treated as a language.
-- [Leading blanks before the language (```` ``` py ````) change from code text to a language] → Intended. It matches CommonMark and the room buffer's styling, which already shows `py` as the language.
+- [Leading blanks before the language (```` ``` py ````) change from code text to a language when the fence starts a line] → Intended. It matches CommonMark and the room buffer's styling, which already shows `py` as the language. Mid-line fences keep requiring the language right after the backticks.
 - [Languages with characters that clients do not expect, for example `a"b`] → Escaped, so the HTML stays valid. How a client then highlights the block is up to the client.

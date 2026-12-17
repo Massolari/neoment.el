@@ -6,7 +6,7 @@ Issue #235: when sending, a fenced code block's language is recognized only if i
 
 ## What Changes
 
-- When sending, the language of a fenced block is the first word of the text after the opening ```` ``` ````, as in CommonMark: any run of characters other than whitespace and backticks. Spaces or tabs between the fence and the language are allowed. Anything after the first word on that line is ignored, so it is not sent as code.
+- When sending, the language of a fenced block is the first word of the text after the opening ```` ``` ````, as in CommonMark: any run of characters other than whitespace and backticks. Spaces or tabs between the fence and the language are allowed when the fence starts a line; mid-line, the language must follow the backticks directly. Anything after the first word on that line is ignored, so it is not sent as code.
 - The quoted-fence pass (a fence whose lines all start with `> `) accepts the same opening lines, so a quoted ```` ```c++ ```` block is code inside the blockquote, with its `> ` prefixes removed.
 - The language is escaped before it goes in the `class` attribute (`&`, `<`, `>`, `"` and `'`), so a language with one of these characters cannot break the HTML.
 - When displaying, the language read from `class="language-…"` has its entities decoded and stops at the first whitespace, so a sent `language-a&amp;b` shows as ```` ```a&b ```` and `class="language-py hljs"` shows as ```` ```py ````.

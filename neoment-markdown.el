@@ -35,10 +35,17 @@
   "Regexp matching any text, including newlines, as little as possible.")
 
 (defconst neoment-markdown--fence-open-regexp
-  "```[ \t]*\\([^`[:space:]]+\\)[^`\n]*\n"
+  (concat "\\(?:^\\([ \t]*\\)```[ \t]*\\|```\\)"
+          "\\([^` \t\n\r\f\v]+\\)[^`\n]*\n")
   "Regexp matching the opening line of a fence with a language.
-The language, the first word after the backticks, is group 1.  The
-rest of the line, which holds no backtick, is ignored.")
+The language, the first word after the backticks, is group 2.  The
+rest of the line, which holds no backtick, is ignored.  Blanks between
+the backticks and the language are allowed only when the fence starts
+a line, after optional blanks that are group 1; mid-line, the language
+must follow the backticks directly, so the closing backticks of a
+single-line fence followed by words are not an opening fence.  The
+regexp uses no syntax classes, so it matches the same text in every
+buffer.")
 
 (defconst neoment-markdown-mention-regexp
   (concat "@[a-zA-Z0-9._=/+-]+:"
@@ -249,10 +256,12 @@ order they appear.  Without it the id goes in as is."
                                         "\\(" any "\\)\n```")
                                 text
                                 (lambda (g)
-                                  (preserve "CODEBLOCK"
-                                            (format "<pre><code class=\"language-%s\">%s</code></pre>"
-                                                    (neoment-markdown--escape-attribute (nth 1 g))
-                                                    (neoment-markdown--escape (nth 2 g)))))))
+                                  (concat
+                                   (or (nth 1 g) "")
+                                   (preserve "CODEBLOCK"
+                                             (format "<pre><code class=\"language-%s\">%s</code></pre>"
+                                                     (neoment-markdown--escape-attribute (nth 2 g))
+                                                     (neoment-markdown--escape (nth 3 g))))))))
                     (neoment-markdown--gsub
                      (concat "```\\(" any "\\)```") text
                      (lambda (g)
@@ -454,7 +463,7 @@ their reason) and custom emoticons their title or alt text, which
                               (string-replace "<br />" "\n")))
         ;; Code
         (setq md (neoment-markdown--gsub
-                  (concat "<pre><code class=[\"']language-\\([^\"'[:space:]]+\\)[^\"']*[\"']>\\("
+                  (concat "<pre><code class=[\"']language-\\([^\"' \t\n\r\f\v]+\\)[^\"']*[\"']>\\("
                           any "\\)</code></pre>")
                   md (lambda (g)
                        (preserve (concat "\n```"

@@ -231,8 +231,9 @@
     ("Line 1<br>Line 2<br/>Line 3<br />Line 4" "Line 1\nLine 2\nLine 3\nLine 4")
     ("Text before\n<p>Paragraph 2</p>" "Text before\nParagraph 2")
     ("<p>Paragraph 1</p>Text after" "Paragraph 1\nText after")
-    ("<p>Paragraph 1</p><p>Paragraph 2</p>" "Paragraph 1\nParagraph 2")
-    ("<p>\nParagraph 1</p><p>Paragraph 2</p>" "Paragraph 1\nParagraph 2")
+    ("<p>Paragraph 1</p><p>Paragraph 2</p>" "Paragraph 1\n\nParagraph 2")
+    ("<p>Hello!</p><p>How <b>are</b> you?</p>" "Hello!\n\nHow **are** you?")
+    ("<p>\nParagraph 1</p><p>Paragraph 2</p>" "Paragraph 1\n\nParagraph 2")
     ("&lt;tag&gt; &amp; &quot;quotes&quot;" "<tag> & \"quotes\"")
     ("<span data-mx-spoiler>This is a spoiler</span>" "[Spoiler](<This is a spoiler>)")
     ("<span data-mx-spoiler=\"ending\">The character dies</span>"
@@ -260,11 +261,15 @@
     ("This is a &lt;message&gt;&lt;/message&gt; with &quot;quotes&quot; outside code and inside <pre><code>{ title = &quot;Code&quot;}</code></pre>"
      "This is a <message></message> with \"quotes\" outside code and inside\n```\n{ title = \"Code\"}\n```\n")
     ("Test <code>-&gt;</code>" "Test `->`")
-    ("<p>Paragraph</p>\n<p>Another paragraph</p>\n" "Paragraph\nAnother paragraph")
+    ("<p>Paragraph</p>\n<p>Another paragraph</p>\n" "Paragraph\n\nAnother paragraph")
     ;; Spec scenarios
     ("<img data-mx-emoticon src=\"mxc://s/a\" title=\":party:\">" "[img: :party:](mxc://s/a)")
     ("<span data-mx-spoiler>a b</span>" "[Spoiler](<a b>)")
     ("<p data-mx-forwarded-notice>Forwarded message</p>hello" "_↪️ Forwarded:_\n\nhello")
+    ("<p dir=\"auto\">A</p><p>B</p>" "A\n\nB")
+    ;; The notice's `</p>' does not start a paragraph gap.
+    ("<p data-mx-forwarded-notice>Forwarded</p><p>Text</p>" "_↪️ Forwarded:_\n\nText")
+    ("<p data-mx-forwarded-notice>Forwarded</p>\n<p>A</p><p>B</p>" "_↪️ Forwarded:_\n\nA\n\nB")
     ("<mx-reply><blockquote><a href=\"x\">In reply to</a> <a href=\"y\">@a:s</a><br>quoted</blockquote></mx-reply>answer"
      "answer")))
 
@@ -309,13 +314,21 @@
                   "see <span data-mx-spoiler>secret</span> now"
                   ;; Quote and spoiler syntax inside code survives (#181)
                   "<pre><code class=\"language-r\">&gt; x &lt;- 1</code></pre>"
-                  "<code>&gt;!x&lt;!</code>"))
-    ;; The compose buffer drops empty lines, as the edit prefill does.
+                  "<code>&gt;!x&lt;!</code>"
+                  ;; Empty lines inside code survive (#230)
+                  "<pre><code class=\"language-r\">a\n\nb</code></pre>"))
+    ;; The compose buffer drops only the edge newlines, as the edit
+    ;; prefill does.
     (should (equal (neoment-markdown-to-html
-                    (string-join (split-string (neoment-markdown-from-html html t)
-                                               "\n" t)
-                                 "\n"))
-                   html))))
+                    (string-trim (neoment-markdown-from-html html t) "\n+" "\n+"))
+                   html)))
+  ;; Consecutive paragraphs come back as line breaks with an empty line
+  ;; between them, which converts to the same markdown (#230).
+  (let ((html (neoment-markdown-to-html
+               (string-trim (neoment-markdown-from-html "<p>A</p><p>B</p>" t)
+                            "\n+" "\n+"))))
+    (should (equal html "A<br /><br />B"))
+    (should (equal (neoment-markdown-from-html html t) "A\n\nB"))))
 
 (provide 'neoment-markdown-test)
 ;;; neoment-markdown-test.el ends here

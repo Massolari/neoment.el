@@ -16,6 +16,7 @@ jobs:
   test:
     name: test (${{ matrix.emacs }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
@@ -48,6 +49,7 @@ jobs:
   compile:
     name: compile (${{ matrix.emacs }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
@@ -79,6 +81,7 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       EMACS_VERSION: '31.1'
     steps:
@@ -102,6 +105,7 @@ jobs:
 
   openspec:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:

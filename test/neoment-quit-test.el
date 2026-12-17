@@ -155,6 +155,187 @@
         (should-not neoment-test--messages)
         (should-not called)))))
 
+;;;; Ending the sync request
+
+(defmacro neoment-quit-test--syncing (handler &rest body)
+  "Run BODY logged in to a keep-alive server answering with HANDLER.
+The sync loop is stopped and the real token functions are used."
+  (declare (indent 1))
+  `(neoment-test-with-temp-dir
+     (neoment-test-with-messages
+       (let* ((neoment-url-test--requests nil)
+              (neoment-http--processes (make-hash-table :test 'eq))
+              (neoment-http--generation 0)
+              (neoment-http-backend 'url)
+              (neoment-http-ensure-token-function #'neoment-token-ensure-fresh)
+              (neoment-http-unknown-token-function #'neoment-token-handle-unknown-token)
+              (neoment-token--waiters nil)
+              (url-show-status nil)
+              (neoment--client nil)
+              (neoment-sync--running nil)
+              (neoment-sync--in-flight nil)
+              (neoment-sync--cancel #'ignore)
+              (neoment-sync--timer nil)
+              (neoment-sync--error-count 0)
+              (neoment-sync-after-functions nil)
+              (server (neoment-url-test-server ,handler t))
+              (port (neoment-url-test-port server))
+              (base (format "http://127.0.0.1:%d" port)))
+         (neoment-test-new-client)
+         (setf (neoment-client-homeserver neoment--client) base)
+         (unwind-protect (progn ,@body)
+           (neoment-http-shutdown)
+           (neoment-sync-stop t)
+           (delete-process server))))))
+
+(defconst neoment-quit-test--new-token
+  "{\"access_token\":\"AT2\",\"expires_in_ms\":3600000}"
+  "Answer of the server to a token refresh.")
+
+(defun neoment-quit-test--count (path)
+  "Return how many requests whose target starts with PATH the server got."
+  (seq-count (lambda (r) (string-match-p (concat "\\`[A-Z]+ " (regexp-quote path)) r))
+             neoment-url-test--requests))
+
+(defun neoment-quit-test--check-sync-ends (end)
+  "Check that END ends a sync request on a reused connection for good."
+  (neoment-quit-test--syncing
+      (lambda (data) (and (string-match-p "\\`GET /a " data) '("200 OK" () "{}")))
+    (neoment-url-test-request :url (concat base "/a"))
+    (let ((idle (neoment-url-test--client-processes port))
+          (opened 0))
+      (neoment-sync-start)
+      (neoment-url-test-wait
+       (lambda () (= (neoment-quit-test--count "/_matrix/client/v3/sync") 1)))
+      (let ((buffer (process-buffer (car idle)))
+            (count (lambda (&rest _) (setq opened (1+ opened)))))
+        (should (buffer-live-p buffer))
+        (advice-add 'url-http :before count)
+        (unwind-protect (funcall end)
+          (advice-remove 'url-http count))
+        (should (zerop opened))
+        (should-not (buffer-live-p buffer))
+        (should-not (neoment-http--owned-buffers))
+        (should-not (neoment-url-test--client-processes port))))))
+
+(ert-deftest neoment-sync-stop-does-not-resend ()
+  (neoment-quit-test--check-sync-ends (lambda () (neoment-sync-stop t))))
+
+(ert-deftest neoment-quit-does-not-resend-sync ()
+  (neoment-quit-test--check-sync-ends
+   (lambda () (neoment-quit-test--capturing (neoment-quit)))))
+
+(ert-deftest neoment-sync-stop-then-start ()
+  (let ((syncs 0))
+    (neoment-quit-test--syncing
+        (lambda (data)
+          (when (string-match-p "\\`GET /_matrix/client/v3/sync" data)
+            (setq syncs (1+ syncs))
+            (and (= syncs 2) '("200 OK" () "{\"next_batch\":\"s1\"}"))))
+      (neoment-sync-start)
+      (neoment-url-test-wait (lambda () (= syncs 1)))
+      (neoment-sync-stop t)
+      (neoment-sync-start)
+      (neoment-url-test-wait (lambda () (neoment-client-sync-token neoment--client)))
+      (should (equal (neoment-client-sync-token neoment--client) "s1"))
+      (should (zerop neoment-sync--error-count))
+      (should-not (neoment-test-message-p "Error syncing")))))
+
+(ert-deftest neoment-sync-stop-spares-reused-connection ()
+  ;; The connection of a rejected sync goes back to the pool while the
+  ;; token is refreshed, and another request reuses it.
+  (neoment-quit-test--syncing
+      (lambda (data)
+        (and (string-match-p "\\`GET /_matrix/client/v3/sync" data)
+             '("401 Unauthorized" () "{\"errcode\":\"M_UNKNOWN_TOKEN\"}")))
+    (let ((rejected nil) (opened 0) (called nil))
+      (let ((neoment-http-unknown-token-function
+             (lambda (&rest _) (setq rejected t))))
+        (neoment-sync-start)
+        (neoment-url-test-wait (lambda () rejected)))
+      (let ((process (car (neoment-url-test--client-processes port)))
+            (other (neoment-http-request :url (concat base "/other")
+                                         :callback (lambda (r) (setq called r))))
+            (count (lambda (&rest _) (setq opened (1+ opened)))))
+        (should (eq other process))
+        (should neoment-sync--in-flight)
+        (neoment-url-test-wait (lambda () (= (neoment-quit-test--count "/other") 1)))
+        (advice-add 'url-http :before count)
+        (unwind-protect (neoment-sync-stop t)
+          (advice-remove 'url-http count))
+        (should (process-live-p other))
+        (should (buffer-live-p (process-buffer other)))
+        (should (zerop opened))
+        (should-not called)))))
+
+(defun neoment-quit-test--start-refresh ()
+  "Start a sync request that waits for a token refresh."
+  (setf (neoment-client-refresh-token neoment--client) "RT"
+        (neoment-client-expires-at neoment--client) (truncate (float-time)))
+  (neoment-sync-start)
+  (should neoment-token--waiters)
+  (neoment-url-test-wait
+   (lambda () (= (neoment-quit-test--count "/_matrix/client/v3/refresh") 1))))
+
+(ert-deftest neoment-sync-stop-keeps-refresh ()
+  ;; Another request waits for the refresh the sync request started.  The
+  ;; stopped sync is not sent, and one started again joins the refresh.
+  (dolist (restart '(nil t))
+    (neoment-quit-test--syncing
+        (lambda (data) (and (string-match-p "\\`GET /b " data) '("200 OK" () "{}")))
+      (let ((result nil))
+        (neoment-quit-test--start-refresh)
+        (neoment-api-request 'get "/b" :callback (lambda (r) (setq result r)))
+        (neoment-sync-stop t)
+        (when restart (neoment-sync-start))
+        (should-not result)
+        (neoment-url-test-answer "/_matrix/client/v3/refresh"
+                                 neoment-quit-test--new-token)
+        (neoment-url-test-wait
+         (lambda ()
+           (and result
+                (or (not restart)
+                    (= (neoment-quit-test--count "/_matrix/client/v3/sync") 1)))))
+        (neoment-url-test-wait #'ignore 0.1)
+        (should (equal result '(:ok nil)))
+        (should (= (neoment-quit-test--count "/_matrix/client/v3/refresh") 1))
+        (should (= (neoment-quit-test--count "/_matrix/client/v3/sync")
+                   (if restart 1 0)))))))
+
+(ert-deftest neoment-sync-stop-ends-resent-sync ()
+  ;; The sync request in flight was sent after a token refresh, or sent
+  ;; again because the server rejected the token.
+  (dolist (stale '(t nil))
+    (neoment-quit-test--syncing
+        (lambda (data)
+          (cond ((string-match-p "\\`POST /_matrix/client/v3/refresh" data)
+                 (list "200 OK" () neoment-quit-test--new-token))
+                ((not (string-search "Bearer AT2" data))
+                 '("401 Unauthorized" ()
+                   "{\"errcode\":\"M_UNKNOWN_TOKEN\",\"soft_logout\":true}"))))
+      (setf (neoment-client-refresh-token neoment--client) "RT"
+            (neoment-client-expires-at neoment--client)
+            (and stale (truncate (float-time))))
+      (neoment-sync-start)
+      (neoment-url-test-wait
+       (lambda () (= (neoment-quit-test--count "/_matrix/client/v3/sync")
+                     (if stale 1 2))))
+      (should (neoment-http--owned-buffers))
+      (neoment-sync-stop t)
+      (should-not (neoment-http--owned-buffers))
+      (should-not (seq-some #'process-buffer
+                            (neoment-url-test--client-processes port))))))
+
+(ert-deftest neoment-quit-during-sync-refresh-is-silent ()
+  (neoment-quit-test--syncing #'ignore
+    (let ((called nil))
+      (neoment-quit-test--start-refresh)
+      (neoment-api-request 'get "/b" :callback (lambda (r) (setq called r)))
+      (neoment-quit-test--capturing (neoment-quit))
+      (should-not called)
+      (should-not neoment-token--waiters)
+      (should (zerop (neoment-quit-test--count "/b"))))))
+
 ;;;; Restart after quit
 
 (ert-deftest neoment-quit-forgets-token-refresh ()

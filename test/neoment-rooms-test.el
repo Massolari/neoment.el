@@ -661,6 +661,44 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
                 (should (eq (neoment-rooms--section-at (point)) 'buffers)))
             (kill-buffer)))))))
 
+;;;; Point on an open room shown in Spaces (#240)
+
+(defmacro neoment-rooms-test-open-space-child (&rest body)
+  "Run BODY in the room list with open room \"child\" under an unfolded space."
+  (declare (indent 0))
+  `(neoment-rooms-test
+     (neoment-rooms-test-many-rooms 10)
+     (neoment-rooms-test-room "!c:s" "child" :ago 100)
+     (let ((sp (neoment-rooms-test-room "!sp:s" "Space")))
+       (neoment-room-add-space-child sp "!c:s"))
+     ;; Load the fold state before unfolding the space.
+     (neoment-rooms-test-lines)
+     (setq neoment-rooms--fold-spaces '(("!sp:s")))
+     (let ((open '("!c:s")))
+       (neoment-rooms-test-with-open open
+         (with-current-buffer (neoment-rooms-test-buffer)
+           (unwind-protect
+               (progn ,@body)
+             (kill-buffer)))))))
+
+(ert-deftest neoment-rooms-refresh-keeps-open-room-in-spaces ()
+  (neoment-rooms-test-open-space-child
+    (neoment-rooms-test-goto (concat "    " (neoment-icon 'room) "  child"))
+    (should (equal (neoment-rooms-test-line-room) "!c:s"))
+    (should (eq (neoment-rooms--section-at (point)) 'spaces))
+    (neoment-rooms-refresh)
+    (should (equal (neoment-rooms-test-line-room) "!c:s"))
+    (should (eq (neoment-rooms--section-at (point)) 'spaces))))
+
+(ert-deftest neoment-rooms-refresh-keeps-open-room-in-buffers ()
+  (neoment-rooms-test-open-space-child
+    (neoment-rooms-test-goto "child")
+    (should (equal (neoment-rooms-test-line-room) "!c:s"))
+    (should (eq (neoment-rooms--section-at (point)) 'buffers))
+    (neoment-rooms-refresh)
+    (should (equal (neoment-rooms-test-line-room) "!c:s"))
+    (should (eq (neoment-rooms--section-at (point)) 'buffers))))
+
 ;;;; 4.5 Window
 
 (ert-deftest neoment-rooms-toggle-window ()

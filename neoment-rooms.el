@@ -437,16 +437,23 @@ time in seconds (default: the current time)."
      ((plist-get props 'neoment-section) (list 'section (plist-get props 'neoment-section)))
      ((plist-get props 'neoment-room) (list 'room (plist-get props 'neoment-room))))))
 
-(defun neoment-rooms--goto-key (key)
-  "Move to the line identified by KEY.  Return non-nil when found."
+(defun neoment-rooms--goto-key (key &optional section)
+  "Move to the line identified by KEY.  Return non-nil when found.
+For a room KEY shown on several lines, prefer the first line in
+SECTION, when SECTION is non-nil, and otherwise use the first line."
   (when key
-    (let ((prop (if (eq (car key) 'section) 'neoment-section 'neoment-room))
-          (pos (point-min))
-          found)
+    (let* ((room-p (eq (car key) 'room))
+           (prop (if room-p 'neoment-room 'neoment-section))
+           (pos (point-min))
+           first found)
       (while (and (not found) pos (< pos (point-max)))
-        (if (equal (get-text-property pos prop) (cadr key))
-            (setq found pos)
-          (setq pos (next-single-property-change pos prop))))
+        (when (equal (get-text-property pos prop) (cadr key))
+          (unless first (setq first pos))
+          (when (or (not (and room-p section))
+                    (eq (neoment-rooms--section-at pos) section))
+            (setq found pos)))
+        (setq pos (next-single-property-change pos prop)))
+      (setq found (or found first))
       (when found (goto-char found) t))))
 
 (defun neoment-rooms--section-at (pos)
@@ -468,10 +475,11 @@ Return nil when there is no header line at or before POS."
       (with-current-buffer buffer
         (let* ((window (get-buffer-window buffer))
                (key (neoment-rooms--line-key))
+               (section (and (eq (car key) 'room)
+                             (neoment-rooms--section-at (point))))
                ;; A room that leaves Buffers (its chat was closed) is
                ;; not followed: point stays on the same line.
-               (was-in-buffers (and (eq (car key) 'room)
-                                    (eq (neoment-rooms--section-at (point)) 'buffers)))
+               (was-in-buffers (eq section 'buffers))
                (line (line-number-at-pos))
                (column (current-column))
                (start-line (and window (line-number-at-pos (window-start window))))
@@ -483,7 +491,7 @@ Return nil when there is no header line at or before POS."
                    :width (if window (window-width window) (neoment-rooms--default-width))
                    :open-ids (neoment-rooms--open-room-ids)))
           (goto-char (point-min))
-          (unless (and (neoment-rooms--goto-key key)
+          (unless (and (neoment-rooms--goto-key key section)
                        (or (not was-in-buffers)
                            (eq (neoment-rooms--section-at (point)) 'buffers)))
             (goto-char (point-min))

@@ -125,6 +125,33 @@
                   (should (eq (keymap-lookup neoment-space-mode-map "l") 'neoment-toggle-rooms-list)))
               (kill-buffer buffer))))))))
 
+;; An unjoined sub-space opens as a space after the join, even before
+;; sync delivers its state.
+(ert-deftest neoment-space-join-sub-space-opens-space ()
+  (neoment-space-test
+    (save-window-excursion
+      (let (spaces rooms)
+        (neoment-test-with-http
+            (lambda (args)
+              (cond
+               ((string-search "/hierarchy" (plist-get args :url))
+                (list :ok neoment-space-test-hierarchy))
+               ((string-search "/join/" (plist-get args :url)) '(:ok ((room_id . "!sub:s"))))
+               (t 'pending)))
+          (let ((buffer (neoment-space-open "!sp:s")))
+            (unwind-protect
+                (progn
+                  (should-not (neoment-has-room "!sub:s"))
+                  (search-forward "Subespaco")
+                  (cl-letf (((symbol-function 'neoment-space-open) (lambda (id) (push id spaces)))
+                            ((symbol-function 'neoment-room-open) (lambda (id) (push id rooms)))
+                            ((symbol-function 'read-multiple-choice)
+                             (lambda (&rest _) '(?j "Join"))))
+                    (neoment-space-enter))
+                  (should (equal spaces '("!sub:s")))
+                  (should-not rooms))
+              (kill-buffer buffer))))))))
+
 (ert-deftest neoment-space-hierarchy-error ()
   (neoment-space-test
     (save-window-excursion

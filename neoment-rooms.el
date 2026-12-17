@@ -34,6 +34,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'hl-line)
+(require 'text-property-search)
 (require 'neoment-config)
 (require 'neoment-faces)
 (require 'neoment-client)
@@ -46,6 +47,7 @@
 (declare-function neoment-room-open "neoment-room")
 (declare-function neoment-room-refresh "neoment-room")
 (declare-function neoment-space-open "neoment-space")
+(declare-function neoment-room-directory "neoment-room-directory")
 (declare-function neoment-room-info-open "neoment-room-info")
 (declare-function neoment-room-info-refresh "neoment-room-info")
 (declare-function neoment-notification-settings "neoment-notification-settings")
@@ -538,6 +540,7 @@ Return nil when there is no header line at or before POS."
   "r" #'neoment-rooms-toggle-read
   "s" #'neoment-rooms-change-status
   "u" #'neoment-rooms-refresh-room-state
+  "/" #'neoment-room-directory
   "?" #'describe-mode)
 
 (define-derived-mode neoment-rooms-mode special-mode "Neoment Rooms"
@@ -599,12 +602,44 @@ Return nil when there is no header line at or before POS."
             (split-window list-window nil 'right))
       (selected-window))))
 
-(defun neoment-rooms-open-room (room-id)
-  "Open ROOM-ID (a room or a space) next to the room list."
+(defun neoment-rooms-open-room (room-id &optional is-space)
+  "Open ROOM-ID (a room or a space) next to the room list.
+It opens in the space buffer when IS-SPACE is non-nil or the joined
+room is a space, so a space joined before sync delivered its state
+still opens as a space."
   (select-window (neoment-rooms-target-window))
-  (if (neoment-room-is-space room-id)
+  (if (or is-space (neoment-room-is-space room-id))
       (neoment-space-open room-id)
     (neoment-room-open room-id)))
+
+(defun neoment-rooms-join-or-open (room-id via is-space &optional on-error)
+  "Open ROOM-ID, or offer to join it when the user is not a member.
+The join goes through the servers VIA; on success the joined room
+opens, in the space buffer when IS-SPACE is non-nil (see
+`neoment-rooms-open-room').  A join error is passed to ON-ERROR when
+given, else shown as \"Error joining room: <e>\"."
+  (if (neoment-room-is-member-p room-id)
+      (neoment-rooms--open-room room-id is-space)
+    (when (eq (car (read-multiple-choice "Do you want to join this room?"
+                                         '((?j "Join") (?c "Cancel"))))
+              ?j)
+      (neoment-api-join
+       room-id via
+       (lambda (result)
+         (let ((err (plist-get result :error)))
+           (cond
+            ((null err)
+             (neoment-rooms--open-room (or (plist-get result :ok) room-id) is-space))
+            (on-error (funcall on-error err))
+            (t (neoment-notify--error
+                (concat "Error joining room: " (neoment-http-error-message err)))))))))))
+
+(defun neoment-rooms--open-room (room-id is-space)
+  "Call `neoment-rooms-open-room' on ROOM-ID, passing IS-SPACE when non-nil.
+A room is opened with the one-argument call, as before IS-SPACE existed."
+  (if is-space
+      (neoment-rooms-open-room room-id t)
+    (neoment-rooms-open-room room-id)))
 
 ;;;; Actions
 
@@ -972,6 +1007,30 @@ that is not shown waits until it is displayed."
     (neoment-ui-flush)))
 
 (add-hook 'window-buffer-change-functions #'neoment-ui--on-window-buffer-change)
+
+(defun neoment-ui-load-current-p (buffer variable load)
+  "Return non-nil when BUFFER is live and LOAD is its latest load.
+The latest load of BUFFER is the buffer-local value of VARIABLE."
+  (and (buffer-live-p buffer)
+       (eql (buffer-local-value variable buffer) load)))
+
+(defun neoment-ui-replace-text (text property key-function key line)
+  "Replace the buffer text with TEXT, keeping point on the same item.
+When KEY is non-nil, point goes to the start of the first line whose
+PROPERTY value, passed to KEY-FUNCTION, is `equal' to KEY.  Otherwise,
+or when no line matches, point goes to line LINE (or the last line)."
+  (let ((inhibit-read-only t))
+    (erase-buffer)
+    (insert text)
+    (goto-char (point-min))
+    (if-let* ((key)
+              (match (text-property-search-forward
+                      property key
+                      (lambda (want value)
+                        (and value (equal want (funcall key-function value)))))))
+        (goto-char (prop-match-beginning match))
+      (goto-char (point-min))
+      (forward-line (1- line)))))
 
 (defun neoment-rooms-schedule-refresh ()
   "Re-render the room list soon."

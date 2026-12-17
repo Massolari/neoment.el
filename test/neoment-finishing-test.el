@@ -27,6 +27,24 @@
       (neoment-command "knock"))
     (should (eq called 'knock))))
 
+(ert-deftest neoment-command-dispatches-room-directory ()
+  (let ((called nil))
+    (cl-letf (((symbol-function 'neoment-room-directory)
+               (lambda () (interactive) (setq called 'room-directory)))
+              ((symbol-function 'neoment--init) #'ignore))
+      (neoment-command "room_directory"))
+    (should (eq called 'room-directory))))
+
+(ert-deftest neoment-menu-room-directory-key ()
+  (let ((suffix (transient-get-suffix 'neoment-menu "/")))
+    (should suffix)
+    (should (member "Room directory" (flatten-tree suffix)))
+    (should (eq (cadr (memq :command (flatten-tree suffix)))
+                'neoment-room-directory))))
+
+(ert-deftest neoment-rooms-list-room-directory-key ()
+  (should (eq (keymap-lookup neoment-rooms-mode-map "/") 'neoment-room-directory)))
+
 (ert-deftest neoment-menu-knock-key ()
   (let ((suffix (transient-get-suffix 'neoment-menu "k")))
     (should suffix)
@@ -38,7 +56,8 @@
 
 (ert-deftest neoment-help-key-in-every-mode ()
   (dolist (map (list neoment-rooms-mode-map neoment-room-mode-map neoment-space-mode-map
-                     neoment-room-info-mode-map neoment-notification-settings-mode-map))
+                     neoment-room-info-mode-map neoment-notification-settings-mode-map
+                     neoment-room-directory-mode-map))
     (should (eq (keymap-lookup map "?") 'describe-mode))))
 
 (ert-deftest neoment-menu-defined ()
@@ -76,7 +95,7 @@
                                neoment-pick-room neoment-pick-open-room neoment-sync-start
                                neoment-sync-stop neoment-reload-config neoment-clear-cache
                                neoment-toggle-rooms-list neoment-notification-settings
-                               neoment-quit))
+                               neoment-quit neoment-room-directory))
       (should (member (symbol-name command) symbols)))))
 
 (provide 'neoment-finishing-test)

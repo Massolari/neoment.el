@@ -563,7 +563,8 @@ mentions them again."
 THREAD-ROOT-ID sends to a thread.  RELATION is a plist (:type reply or
 replace, :message MESSAGE).  ATTACHMENT is an attachment plist, see
 `neoment-compose--attachment'.  An edit is prefilled with the message's
-edit text (see `neoment-compose--edit-text'), unless ATTACHMENT's
+edit text (see `neoment-compose--edit-text'), empty lines included, with
+only the newlines at its start and end removed, unless ATTACHMENT's
 :filename equals its plain content: the content is then the file name,
 not a caption, and the buffer starts empty."
   (let* ((room-window (selected-window))
@@ -583,10 +584,8 @@ not a caption, and the buffer starts empty."
           (unless (and attachment
                        (stringp content)
                        (equal (plist-get attachment :filename) content))
-            (insert (string-join
-                     (split-string (neoment-compose--edit-text message room-id)
-                                   "\n" t)
-                     "\n"))))))
+            (insert (string-trim (neoment-compose--edit-text message room-id)
+                                 "\n+" "\n+"))))))
     (let ((window (display-buffer buffer '((display-buffer-below-selected)
                                            (window-height . 10)))))
       (when window

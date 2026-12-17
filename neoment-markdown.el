@@ -413,7 +413,10 @@ their reason) and custom emoticons their title or alt text, which
                   (let ((placeholder (format "{{CODEBLOCK%d}}" count)))
                     (push (cons placeholder text) preserved)
                     placeholder)))
-        ;; Paragraphs and line breaks
+        ;; Paragraphs and line breaks.  Consecutive paragraphs are
+        ;; separated by an empty line; any other paragraph ends with a
+        ;; single newline.
+        (setq md (replace-regexp-in-string "</p>[ \t\n]*<p>" "</p>\n\n<p>" md t t))
         (setq md (neoment-markdown--replace (concat "<p>\\(" any "\\)</p>\n?") md "%1\n"))
         (setq md (replace-regexp-in-string "\n\\'" "" md))
         (setq md (replace-regexp-in-string "\\`\n" "" md))

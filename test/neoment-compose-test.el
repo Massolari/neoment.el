@@ -54,7 +54,7 @@
              (buffer (neoment-compose-open "!r:s" :relation (list :type 'replace :message msg))))
         (with-current-buffer buffer
           (should (eq major-mode 'neoment-compose-mode))
-          (should (equal (buffer-string) "hello\nworld"))
+          (should (equal (buffer-string) "hello\n\nworld"))
           (should (= (point) (point-max)))
           (should (eq window-size-fixed 'height)))
         (should (eq (window-buffer (selected-window)) buffer))
@@ -127,6 +127,18 @@ ATTACHMENT, when non-nil, is the message's and the edit's attachment."
                      "hi @alice:s"))
       ;; No formatted content.
       (should (equal (neoment-compose-test-edit-prefill "hello" nil) "hello"))
+      ;; Issue #230: empty lines are kept, also inside a code block.
+      (should (equal (neoment-compose-test-edit-prefill "```\na\n\nb\n```" nil)
+                     "```\na\n\nb\n```"))
+      ;; Only the newlines at the edges are removed.
+      (should (equal (neoment-compose-test-edit-prefill
+                      "x" "<pre><code class=\"language-r\">x</code></pre>")
+                     "```r\nx\n```"))
+      ;; Paragraphs from another client keep their gap.
+      (should (equal (neoment-compose-test-edit-prefill
+                      "Hello!\n\nHow are you?"
+                      "<p>Hello!</p><p>How <b>are</b> you?</p>")
+                     "Hello!\n\nHow **are** you?"))
       ;; A mention pill becomes the user id.
       (should (equal (neoment-compose-test-edit-prefill
                       "hi Alice, see this"

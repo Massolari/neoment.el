@@ -274,26 +274,12 @@ line of point is not counted, since TEXT has none."
          (line (- (line-number-at-pos)
                   (if (and avatar-pos (< avatar-pos (line-beginning-position))) 1 0)))
          (item (get-text-property (line-beginning-position) 'neoment-space-item))
-         (key (and item (list (plist-get item :room-id) (plist-get item :parent))))
-         (inhibit-read-only t)
          (neoment--bubble-edges (neoment-faces-bubble-edges)))
-    (erase-buffer)
-    (insert text)
-    (goto-char (point-min))
-    (if-let* ((key)
-              (match (text-property-search-forward
-                      'neoment-space-item key
-                      (lambda (want value)
-                        (equal want (list (plist-get value :room-id)
-                                         (plist-get value :parent)))))))
-        (goto-char (prop-match-beginning match))
-      (goto-char (point-min))
-      (forward-line (1- line)))))
-
-(defun neoment-space--load-current-p (buffer load)
-  "Return non-nil when BUFFER is live and LOAD is its latest load."
-  (and (buffer-live-p buffer)
-       (eql (buffer-local-value 'neoment-space--load buffer) load)))
+    (neoment-ui-replace-text
+     text 'neoment-space-item
+     (lambda (value) (list (plist-get value :room-id) (plist-get value :parent)))
+     (and item (list (plist-get item :room-id) (plist-get item :parent)))
+     line)))
 
 (defun neoment-space--fetch-page (buffer space-id load from rooms sent)
   "Fetch the hierarchy page of SPACE-ID starting at the token FROM.
@@ -308,7 +294,7 @@ load of BUFFER, or BUFFER was killed."
    :query (and from (list (cons 'from from)))
    :callback
    (lambda (result)
-     (when (neoment-space--load-current-p buffer load)
+     (when (neoment-ui-load-current-p buffer 'neoment-space--load load)
        (if (plist-get result :error)
            (neoment-notify--error
             (concat "Failed to fetch space hierarchy: "
@@ -380,23 +366,8 @@ The name is from `neoment-space--display-name'."
   (let ((item (get-text-property (line-beginning-position) 'neoment-space-item)))
     (if (null item)
         (neoment-notify--error "No room or space under the cursor")
-      (let ((id (plist-get item :room-id)))
-        (cond
-         ((not (neoment-room-is-member-p id))
-          (when (eq (car (read-multiple-choice "Do you want to join this room?"
-                                               '((?j "Join") (?c "Cancel"))))
-                    ?j)
-            (neoment-api-join
-             id (plist-get item :via)
-             (lambda (result)
-               (if (plist-get result :error)
-                   (neoment-notify--error
-                    (concat "Error joining room: "
-                            (neoment-http-error-message (plist-get result :error))))
-                 (neoment-rooms-open-room (or (plist-get result :ok) id)))))))
-         ((or (plist-get item :is-space) (neoment-room-is-space id))
-          (neoment-space-open id))
-         (t (neoment-rooms-open-room id)))))))
+      (neoment-rooms-join-or-open (plist-get item :room-id) (plist-get item :via)
+                                  (plist-get item :is-space)))))
 
 ;;;; Managing rooms
 

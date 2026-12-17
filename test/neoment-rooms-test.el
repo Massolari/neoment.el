@@ -1208,6 +1208,18 @@ which rooms are open by setting the variable `open'."
 
 ;;;; 4.7 Pickers
 
+(ert-deftest neoment-rooms-open-room-is-space ()
+  (neoment-rooms-test
+    (save-window-excursion
+      (let (spaces rooms)
+        (cl-letf (((symbol-function 'neoment-space-open) (lambda (id) (push id spaces)))
+                  ((symbol-function 'neoment-room-open) (lambda (id) (push id rooms))))
+          ;; Not known locally: IS-SPACE decides.
+          (neoment-rooms-open-room "!new:s" t)
+          (neoment-rooms-open-room "!other:s"))
+        (should (equal spaces '("!new:s")))
+        (should (equal rooms '("!other:s")))))))
+
 (ert-deftest neoment-rooms-pickers ()
   (neoment-rooms-test
     (neoment-rooms-test-room "!r:s" "dev" :ago 5 :notifications 1)

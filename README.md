@@ -48,6 +48,7 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-menu` | Transient menu of the commands below |
 | `neoment-join` | Join a room id or alias, or open/create a DM with a user id; offers a knock when the room requires one |
 | `neoment-knock` | Knock on a room id or alias with an optional reason; a member accepts by inviting you |
+| `neoment-room-directory` | Browse and search the public room directory of your homeserver, and join rooms from it |
 | `neoment-logout` | Log out and delete the saved session |
 | `neoment-pick-room` | Pick a room and open it |
 | `neoment-pick-open-room` | Pick one of the rooms open in buffers |
@@ -81,6 +82,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `N` | `neoment-rooms-room-notification-settings` |
 | `M-n` | `neoment-notification-settings` |
 | `f` / `F` | `neoment-pick-room` / `neoment-pick-open-room` |
+| `/` | `neoment-room-directory` |
 | `q` | `neoment-toggle-rooms-list` |
 | `Q` | `neoment-rooms-quit` (asks, then runs `neoment-quit`) |
 
@@ -272,6 +274,36 @@ removing and toggling suggested need the permission to manage the rooms of that 
 | `q` | `neoment-space-quit` | `neoment-room-info-quit` |
 | `g` | `revert-buffer` | `revert-buffer` |
 
+### Room directory (`neoment-room-directory-mode-map`)
+
+`neoment-room-directory` (also `/` in the room list, `room_directory` in `neoment-command` and
+"Room directory" in `neoment-menu`) lists the public rooms of your homeserver, most popular
+first, next to the room list. Each line shows the room's alias and name, the markers `[joined]`,
+`[invited]`, `[space]` and `[knock]`, the member count (`1.2k`, `1.1M`) and the first line of its
+topic. Every command acts on the room on the current line.
+
+Rooms come 30 at a time. When there are more, the last line is `Load more…`: `RET` on it, or `+`
+anywhere, adds the next page at the end; nothing is loaded by itself. `s` searches (an empty term
+returns to the popular rooms) and `g` runs the current search again from the first page. The
+header line shows the server and the search.
+
+`RET` on a room opens it when you are a member (a space opens in the space buffer), answers the
+invite of an `[invited]` room, offers to knock on a `[knock]` room (a `knock_restricted` room
+offers the join first and the knock when the join is forbidden), and otherwise asks whether to
+join, then opens the room.
+
+| Key | Command |
+| --- | --- |
+| `RET` | `neoment-room-directory-enter` (open, join, answer the invite or knock; load more on `Load more…`) |
+| `i` | `neoment-room-directory-details` (name, alias, id, members, join rule, access, type and topic; `q` closes it) |
+| `s` | `neoment-room-directory-search` |
+| `+` | `neoment-room-directory-load-more` |
+| `g` | `neoment-room-directory-reload` |
+| `/` | `neoment-room-directory` |
+| `f` / `F` | `neoment-pick-room` / `neoment-pick-open-room` |
+| `l` | `neoment-toggle-rooms-list` |
+| `q` | `quit-window` |
+
 ### Evil
 
 No evil bindings are shipped. Configure the states yourself, for example:
@@ -279,7 +311,7 @@ No evil bindings are shipped. Configure the states yourself, for example:
 ```elisp
 (with-eval-after-load 'evil
   (dolist (mode '(neoment-rooms-mode neoment-room-mode neoment-space-mode
-                  neoment-room-info-mode))
+                  neoment-room-info-mode neoment-room-directory-mode))
     (evil-set-initial-state mode 'emacs)))
 ```
 

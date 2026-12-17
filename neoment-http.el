@@ -766,6 +766,24 @@ CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
                      (remhash room-id (neoment-client-invited-rooms neoment--client)))
                    (funcall callback (list :ok room-id)))))))
 
+(cl-defun neoment-api-public-rooms (&key server search since (limit 30) callback)
+  "Request a page of the public room directory of SERVER.
+SERVER nil is the user's own server.  SEARCH is a search term, left
+out when nil or blank; SINCE is the page token of a following page,
+left out when nil or empty.  LIMIT is the page size.  Rooms and spaces
+are listed.  CALLBACK receives (:ok RESPONSE) or (:error ERR)."
+  (let ((filter `(,@(and (stringp search) (not (string-empty-p (string-trim search)))
+                         `((generic_search_term . ,search)))
+                  (room_types . [:null "m.space"]))))
+    (neoment-api-request
+     'post "/_matrix/client/v3/publicRooms"
+     :query (and server `((server . ,server)))
+     :json `((limit . ,limit)
+             ,@(and (stringp since) (not (string-empty-p since))
+                    `((since . ,since)))
+             (filter . ,filter))
+     :callback callback)))
+
 (defun neoment-api-knock (id-or-alias reason via callback)
   "Knock on the room ID-OR-ALIAS through the servers VIA.
 REASON is sent when it is a non-empty string.  On success the room

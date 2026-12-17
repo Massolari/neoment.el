@@ -83,7 +83,9 @@
         (with-temp-file file (insert "{}"))
         (dolist (mode '(neoment-room-mode neoment-rooms-mode neoment-compose-mode
                         neoment-space-mode neoment-room-info-mode
-                        neoment-notification-settings-mode))
+                        neoment-notification-settings-mode
+                        neoment-room-directory-mode
+                        neoment-room-directory-details-mode))
           (with-current-buffer (generate-new-buffer " *neoment-quit-test*")
             (let ((neoment-room-mode-hook nil) (neoment-compose-mode-hook nil))
               (cl-letf (((symbol-function mode) (lambda () (setq major-mode mode))))
@@ -111,6 +113,36 @@
         (should (equal shown '("Neoment closed")))
         (sleep-for 0.1)
         (should-not (get-buffer neoment-rooms-buffer-name))))))
+
+(ert-deftest neoment-quit-kills-room-directory ()
+  (neoment-test-with-temp-dir
+    (neoment-test-with-messages
+      (let ((neoment--client nil) (pending nil))
+        (neoment-test-new-client)
+        (neoment-test-with-http (lambda (args) (push args pending) 'pending)
+          (save-window-excursion
+            (let* ((directory (neoment-room-directory))
+                   (details (with-current-buffer directory
+                              (setq neoment-room-directory--rooms
+                                    (list '((room_id . "!a:s") (name . "A"))))
+                              (neoment-room-directory--render-buffer 1)
+                              (neoment-room-directory-details)
+                              (get-buffer neoment-room-directory-details-buffer-name))))
+              (should (buffer-live-p details))
+              (neoment-quit-test--capturing
+               (cl-letf (((symbol-function 'neoment-sync-stop) #'ignore))
+                 (neoment-quit)))
+              (should-not (buffer-live-p directory))
+              (should-not (buffer-live-p details))
+              ;; The response of the request in flight changes nothing.
+              (setq neoment-test--messages nil)
+              (funcall (plist-get (car (last pending)) :callback)
+                       '(:ok ((chunk . (((room_id . "!b:s")))))))
+              (should-not neoment-test--messages)
+              (should-not (seq-some (lambda (b)
+                                      (eq (buffer-local-value 'major-mode b)
+                                          'neoment-room-directory-mode))
+                                    (buffer-list))))))))))
 
 (ert-deftest neoment-quit-stops-player ()
   (let* ((process (neoment-quit-test--sleep-process "neoment-mpv"))

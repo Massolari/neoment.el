@@ -420,7 +420,15 @@ their reason) and custom emoticons their title or alt text, which
                   (let ((placeholder (format "{{CODEBLOCK%d}}" count)))
                     (push (cons placeholder text) preserved)
                     placeholder)))
-        ;; Paragraphs and line breaks
+        ;; Forwarded notice, before the paragraphs, so its `</p>' is
+        ;; not taken for the end of a paragraph followed by another.
+        (setq md (neoment-markdown--replace
+                  (concat "<p data-mx-forwarded-notice>" any "</p>[ \t\n]*")
+                  md "_↪️ Forwarded:_\n\n"))
+        ;; Paragraphs and line breaks.  A `</p>' followed by a plain
+        ;; `<p>' is separated from it by an empty line; any other
+        ;; paragraph ends with a single newline.
+        (setq md (replace-regexp-in-string "</p>[ \t\n]*<p>" "</p>\n\n<p>" md t t))
         (setq md (neoment-markdown--replace (concat "<p>\\(" any "\\)</p>\n?") md "%1\n"))
         (setq md (replace-regexp-in-string "\n\\'" "" md))
         (setq md (replace-regexp-in-string "\\`\n" "" md))
@@ -456,10 +464,6 @@ their reason) and custom emoticons their title or alt text, which
                           "</blockquote>[[:space:]]*</mx-reply>")
                   md ""))
         (setq md (neoment-markdown--replace (concat "<mx-reply>" any "</mx-reply>") md ""))
-        ;; Forwarded notice
-        (setq md (neoment-markdown--replace
-                  (concat "<p data-mx-forwarded-notice>" any "</p>")
-                  md "_↪️ Forwarded:_\n\n"))
         ;; Spoilers
         (setq md (neoment-markdown--replace-spoilers
                   md (lambda (description content)

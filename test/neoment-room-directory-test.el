@@ -13,20 +13,27 @@
 
 (defmacro neoment-room-directory-test (&rest body)
   "Run BODY with a client @me:s, captured messages and no network.
-Directory and details buffers left by BODY are killed."
+Deferred functions are dropped, so no question is left for later
+tests (see `neoment-room-directory-test-deferred').  Directory and
+details buffers left by BODY are killed."
   (declare (indent 0))
   `(neoment-test-with-temp-dir
      (neoment-test-with-messages
-       (let ((neoment--client nil))
+       (let ((neoment--client nil)
+             (neoment-room-directory-servers '("matrix.org"))
+             (neoment-room-directory--session-servers nil)
+             (neoment-room-directory--save-offered nil)
+             (neoment-room-directory--server-history nil))
          (neoment-test-new-client)
-         (neoment-test-with-http (lambda (_) 'pending)
-           (save-window-excursion
-             (unwind-protect (progn ,@body)
-               (dolist (buffer (buffer-list))
-                 (when (memq (buffer-local-value 'major-mode buffer)
-                             '(neoment-room-directory-mode
-                               neoment-room-directory-details-mode))
-                   (kill-buffer buffer))))))))))
+         (cl-letf (((symbol-function 'neoment--defer) #'ignore))
+           (neoment-test-with-http (lambda (_) 'pending)
+             (save-window-excursion
+               (unwind-protect (progn ,@body)
+                 (dolist (buffer (buffer-list))
+                   (when (memq (buffer-local-value 'major-mode buffer)
+                               '(neoment-room-directory-mode
+                                 neoment-room-directory-details-mode))
+                     (kill-buffer buffer)))))))))))
 
 (defun neoment-room-directory-test-room (id &rest props)
   "Return a directory entry for ID with the plist PROPS.
@@ -223,6 +230,8 @@ unanswered.  Other requests are answered by OTHER, or kept pending."
       (should (equal (neoment-room-directory-render nil nil nil nil 80) "No rooms found"))
       (should (equal (neoment-room-directory-render nil nil nil t 80)
                      "Could not load rooms; press g to try again"))
+      (should (equal (neoment-room-directory-render nil nil nil "x.org hides it" 80)
+                     "x.org hides it"))
       (should (equal (neoment-room-directory-render nil nil t nil 80) "Loading…"))
       (let ((text (neoment-room-directory-render rooms "t1" nil nil 80)))
         (should (string-suffix-p "\nLoad more…" text))
@@ -245,6 +254,7 @@ unanswered.  Other requests are answered by OTHER, or kept pending."
                   ("f" . neoment-pick-room)
                   ("F" . neoment-pick-open-room)
                   ("l" . neoment-toggle-rooms-list)
+                  ("S" . neoment-room-directory-select-server)
                   ("?" . describe-mode)))
     (should (eq (keymap-lookup neoment-room-directory-mode-map (car pair)) (cdr pair))))
   (should (eq (keymap-lookup neoment-room-directory-details-mode-map "q") 'quit-window)))
@@ -670,7 +680,8 @@ first."
                      (should (equal prompt "Do you want to join this room?"))
                      '(?j "Join")))
                   ((symbol-function 'neoment-room--offer-knock)
-                   (lambda (target err) (push (list target (plist-get err :errcode)) offered))))
+                   (lambda (target err &optional _via)
+                     (push (list target (plist-get err :errcode)) offered))))
           (neoment-room-directory-test-goto "!kr:s")
           (neoment-room-directory-enter)
           (should (equal offered '(("#r:s" "M_FORBIDDEN"))))
@@ -739,6 +750,468 @@ first."
         (neoment-room-directory-enter)
         (should (neoment-test-message-p "No room under the cursor"))
         (should (= (length neoment-test--requests) 1))))))
+
+;;;; Other servers
+
+(defun neoment-room-directory-test-pick (name)
+  "Press `S' in the current buffer and answer NAME."
+  (cl-letf (((symbol-function 'completing-read)
+             (lambda (&rest _) name)))
+    (call-interactively #'neoment-room-directory-select-server)))
+
+(defun neoment-room-directory-test-queries ()
+  "Return the queries of the captured /publicRooms requests."
+  (mapcar (lambda (r) (plist-get r :query)) (neoment-room-directory-test-requests)))
+
+(defun neoment-room-directory-test-via (url-part)
+  "Return the `via' of the captured request whose URL contains URL-PART."
+  (alist-get 'via (plist-get (seq-find (lambda (r) (string-search url-part
+                                                                    (plist-get r :url)))
+                                       neoment-test--requests)
+                             :query)))
+
+(defmacro neoment-room-directory-test-deferred (&rest body)
+  "Run BODY collecting deferred functions in `deferred', oldest first."
+  (declare (indent 0))
+  `(let ((deferred nil))
+     (cl-letf (((symbol-function 'neoment--defer)
+                (lambda (fn &rest args)
+                  (setq deferred (append deferred (list (lambda () (apply fn args))))))))
+       ,@body)))
+
+(ert-deftest neoment-room-directory-servers-default ()
+  (should (equal (eval (car (get 'neoment-room-directory-servers 'standard-value)) t)
+                 '("matrix.org")))
+  (should (equal (get 'neoment-room-directory-servers 'custom-type) '(repeat string)))
+  (should (memq 'neoment-room-directory-servers
+                (mapcar #'car (get 'neoment 'custom-group)))))
+
+(ert-deftest neoment-room-directory-validate-server ()
+  (should (equal (neoment-room-directory--validate-server "  other.org  ") "other.org"))
+  (should (equal (neoment-room-directory--validate-server "other.org:8448") "other.org:8448"))
+  (dolist (pair '(("   " . "Enter a server name, such as matrix.org")
+                  ("" . "Enter a server name, such as matrix.org")
+                  ("https://other.org"
+                   . "Enter the server name without a scheme, such as matrix.org")
+                  ("other.org/rooms"
+                   . "Enter the server name without a path, such as matrix.org")))
+    (should (equal (cadr (should-error (neoment-room-directory--validate-server (car pair))
+                                       :type 'user-error))
+                   (cdr pair)))))
+
+(ert-deftest neoment-room-directory-select-server-valid-names ()
+  (neoment-room-directory-test
+    (with-current-buffer (neoment-room-directory)
+      (neoment-room-directory-test-pick "  other.org  ")
+      (should (equal (buffer-name (window-buffer (selected-window)))
+                     "*neoment: room directory other.org*"))
+      (neoment-room-directory-test-pick "other.org:8448")
+      (should (equal (buffer-name (window-buffer (selected-window)))
+                     "*neoment: room directory other.org:8448*"))
+      (should (equal (neoment-room-directory-test-queries)
+                     '(nil ((server . "other.org")) ((server . "other.org:8448"))))))))
+
+(ert-deftest neoment-room-directory-select-server-rejected ()
+  (neoment-room-directory-test
+    (with-current-buffer (neoment-room-directory)
+      (let ((buffers (length (buffer-list))))
+        (dolist (name '("  " "https://other.org" "other.org/rooms"))
+          (should-error (neoment-room-directory-test-pick name) :type 'user-error))
+        (should (= (length (neoment-room-directory-test-requests)) 1))
+        (should (= (length (buffer-list)) buffers))
+        (should-not neoment-room-directory--session-servers)))))
+
+(ert-deftest neoment-room-directory-select-server-outside-buffer ()
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _) (error "Prompted"))))
+      (should (equal (cadr (should-error
+                            (call-interactively #'neoment-room-directory-select-server)
+                            :type 'user-error))
+                     "Not in a room directory buffer")))))
+
+(ert-deftest neoment-room-directory-server-candidates ()
+  (neoment-room-directory-test
+    (let ((neoment-room-directory-servers '("matrix.org" "gitter.im"))
+          (neoment-room-directory--session-servers '("x.org")))
+      (should (equal (neoment-room-directory--server-candidates)
+                     '("s" "matrix.org" "gitter.im" "x.org")))
+      ;; The option is not changed by removing duplicates.
+      (let ((neoment-room-directory--session-servers '("gitter.im" "s")))
+        (should (equal (neoment-room-directory--server-candidates)
+                       '("s" "matrix.org" "gitter.im")))
+        (should (equal neoment-room-directory--session-servers '("gitter.im" "s")))))
+    ;; The user's server is matrix.org: offered once.
+    (neoment-test-new-client "@me:matrix.org")
+    (should (equal (neoment-room-directory--server-candidates) '("matrix.org")))))
+
+(ert-deftest neoment-room-directory-server-prompt ()
+  (neoment-room-directory-test
+    (with-current-buffer (neoment-room-directory)
+      (let ((neoment-room-directory--session-servers '("x.org"))
+            got)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (prompt table pred require initial history)
+                     (setq got (list prompt pred require initial history
+                                     (funcall table "" nil 'metadata)
+                                     (all-completions "" table)))
+                     "x.org")))
+          (call-interactively #'neoment-room-directory-select-server))
+        (pcase-let ((`(,prompt ,pred ,require ,initial ,history ,metadata ,all) got))
+          (should (equal prompt "Room directory server: "))
+          (should-not pred)
+          (should-not require)
+          (should-not initial)
+          (should (eq history 'neoment-room-directory--server-history))
+          (should (eq (alist-get 'display-sort-function (cdr metadata)) 'identity))
+          (should (equal all '("s" "matrix.org" "x.org"))))))))
+
+(ert-deftest neoment-room-directory-session-servers ()
+  (neoment-room-directory-test
+    (with-current-buffer (neoment-room-directory)
+      (neoment-room-directory-test-pick "x.org")
+      (should (equal neoment-room-directory--session-servers '("x.org")))
+      (with-current-buffer (window-buffer (selected-window))
+        (neoment-room-directory-test-pick "x.org")
+        (should (equal neoment-room-directory--session-servers '("x.org")))
+        (should (member "x.org" (neoment-room-directory--server-candidates)))
+        ;; A configured server is not added.
+        (neoment-room-directory-test-pick "matrix.org")
+        (should (equal neoment-room-directory--session-servers '("x.org")))
+        ;; Nor the user's own server.
+        (neoment-room-directory-test-pick "s")
+        (should (equal neoment-room-directory--session-servers '("x.org")))))))
+
+(ert-deftest neoment-room-directory-own-server-same-buffer ()
+  (neoment-room-directory-test
+    (let ((own (neoment-room-directory)))
+      (with-current-buffer own
+        (neoment-room-directory-test-pick "s"))
+      (should (eq (window-buffer (selected-window)) own))
+      (should (eq (neoment-room-directory "s") own))
+      (should (= (length (neoment-room-directory-test-requests)) 1))
+      (should-not (buffer-local-value 'neoment-room-directory--server own)))))
+
+(ert-deftest neoment-room-directory-server-buffers ()
+  (neoment-room-directory-test
+    (let* ((own (neoment-room-directory))
+           (own-text (with-current-buffer own (buffer-string))))
+      (with-current-buffer own (neoment-room-directory-test-pick "a.org"))
+      (let ((a (window-buffer (selected-window))))
+        (should-not (eq a own))
+        (should (equal (buffer-name a) "*neoment: room directory a.org*"))
+        (should (buffer-live-p own))
+        (should (equal (with-current-buffer own (buffer-string)) own-text))
+        (neoment-room-directory-test-answer 1 (neoment-room-directory-test-page '("!a1:a")))
+        (with-current-buffer a
+          (should (equal (neoment-room-directory-test-ids) '("!a1:a")))
+          (neoment-room-directory-search "emacs"))
+        ;; The search of a.org is in flight; b.org opens and searches.
+        (let ((b (neoment-room-directory "b.org")))
+          (should (equal (buffer-name b) "*neoment: room directory b.org*"))
+          (with-current-buffer b
+            (should (equal (neoment-room-directory--header) "b.org — popular rooms"))
+            (neoment-room-directory-test-answer 3 (neoment-room-directory-test-page
+                                                   '("!b1:b")))
+            (neoment-room-directory-search "lisp"))
+          (with-current-buffer a
+            (should (equal (neoment-room-directory--header) "a.org — \"emacs\""))
+            (should (equal (neoment-room-directory-test-ids) '("!a1:a"))))
+          ;; The response of a.org only changes a.org.
+          (neoment-room-directory-test-answer 2 (neoment-room-directory-test-page '("!e:a")))
+          (with-current-buffer a
+            (should (equal (neoment-room-directory-test-ids) '("!e:a")))
+            (should (= neoment-room-directory--load 2)))
+          (with-current-buffer b
+            (should (equal (neoment-room-directory--header) "b.org — \"lisp\""))
+            (should (equal (neoment-room-directory-test-ids) '("!b1:b")))
+            (should neoment-room-directory--loading)
+            (should (= neoment-room-directory--load 2)))
+          ;; Opening an existing server buffer sends no request.
+          (let ((count (length (neoment-room-directory-test-requests)))
+                (text (with-current-buffer a (buffer-string))))
+            (with-current-buffer b (neoment-room-directory-test-pick "a.org"))
+            (should (eq (window-buffer (selected-window)) a))
+            (should (equal (with-current-buffer a (buffer-string)) text))
+            (should (= (length (neoment-room-directory-test-requests)) count))))))))
+
+(ert-deftest neoment-room-directory-server-query-all-requests ()
+  (neoment-room-directory-test
+    (neoment-test-with-http
+        (neoment-room-directory-test-handler
+         (list (neoment-room-directory-test-page '("!a:s") "t1")
+               (neoment-room-directory-test-page '("!b:s") "t2")
+               (neoment-room-directory-test-page '("!c:s") "t3")
+               (neoment-room-directory-test-page '("!x:o") "u1")
+               (neoment-room-directory-test-page '("!y:o") "u2")
+               (neoment-room-directory-test-page '("!z:o") "u3")))
+      (with-current-buffer (neoment-room-directory)
+        (neoment-room-directory-search "emacs")
+        (neoment-room-directory-load-more)
+        (neoment-room-directory-test-pick "other.org"))
+      (with-current-buffer (window-buffer (selected-window))
+        (neoment-room-directory-search "emacs")
+        (neoment-room-directory-load-more))
+      (should (equal (neoment-room-directory-test-queries)
+                     '(nil nil nil
+                           ((server . "other.org")) ((server . "other.org"))
+                           ((server . "other.org")))))
+      (should (equal (alist-get 'since (plist-get (nth 5 (neoment-room-directory-test-requests))
+                                                  :json))
+                     "u2")))))
+
+(ert-deftest neoment-room-directory-quit-kills-server-buffers ()
+  (neoment-room-directory-test
+    (let ((own (neoment-room-directory))
+          (other (neoment-room-directory "other.org")))
+      (neoment-quit)
+      (should-not (buffer-live-p own))
+      (should-not (buffer-live-p other)))))
+
+;;;; Hidden directories
+
+(defun neoment-room-directory-test-hidden (result)
+  "Open the directory of other.org answered by RESULT; return its lines."
+  (neoment-test-with-http
+      (neoment-room-directory-test-handler (list result))
+    (with-current-buffer (neoment-room-directory "other.org")
+      (neoment-room-directory-test-lines))))
+
+(ert-deftest neoment-room-directory-hidden ()
+  (let ((text "other.org does not share its room directory with other servers"))
+    (dolist (result `((:error (:status 403 :errcode "M_FORBIDDEN" :error "Forbidden"))
+                      (:error (:status 401 :error "Unauthorized"))
+                      (:error (:status 404 :error "Not found"))
+                      ,(neoment-room-directory-test-page nil)
+                      (:ok nil)))
+      (neoment-room-directory-test
+        (should (equal (neoment-room-directory-test-hidden result) (list text)))
+        (should (neoment-test-message-p text))
+        (should (eq (neoment-test-message-level (concat "[Neoment] " text)) 'error))
+        (should-not (seq-some (lambda (m) (string-search "Failed to load" m))
+                              neoment-test--messages))))))
+
+(ert-deftest neoment-room-directory-hidden-retry ()
+  (neoment-room-directory-test
+    (neoment-test-with-http
+        (neoment-room-directory-test-handler
+         (list '(:error (:status 404 :error "Not found"))
+               (neoment-room-directory-test-page '("!a:o"))))
+      (with-current-buffer (neoment-room-directory "other.org")
+        (neoment-room-directory-reload)
+        (should (equal (neoment-room-directory-test-ids) '("!a:o")))
+        (should-not neoment-room-directory--failed)))))
+
+(ert-deftest neoment-room-directory-other-server-search-empty ()
+  (neoment-room-directory-test
+    (neoment-test-with-http
+        (neoment-room-directory-test-handler
+         (list (neoment-room-directory-test-page '("!a:o"))
+               (neoment-room-directory-test-page nil)))
+      (with-current-buffer (neoment-room-directory "other.org")
+        (neoment-room-directory-search "nothing")
+        (should (equal (neoment-room-directory-test-lines) '("No rooms found")))
+        (should-not neoment-test--messages)))))
+
+(ert-deftest neoment-room-directory-other-server-page-errors ()
+  (neoment-room-directory-test
+    (neoment-test-with-http
+        (neoment-room-directory-test-handler
+         (list (neoment-room-directory-test-page '("!a:o") "t1")
+               '(:error (:status 404 :error "Not found"))))
+      (with-current-buffer (neoment-room-directory "other.org")
+        (neoment-room-directory-load-more)
+        (should (neoment-test-message-p "Failed to load the room directory: Not found"))
+        (should (equal (neoment-room-directory-test-ids) '("!a:o")))
+        (should (equal (car (last (neoment-room-directory-test-lines))) "Load more…"))))))
+
+(ert-deftest neoment-room-directory-own-server-forbidden ()
+  (neoment-room-directory-test
+    (neoment-test-with-http
+        (neoment-room-directory-test-handler
+         (list '(:error (:status 403 :errcode "M_FORBIDDEN" :error "Forbidden"))))
+      (with-current-buffer (neoment-room-directory)
+        (should (neoment-test-message-p "Failed to load the room directory: Forbidden"))
+        (should (equal (neoment-room-directory-test-lines)
+                       '("Could not load rooms; press g to try again")))))))
+
+(ert-deftest neoment-room-directory-other-server-unreachable ()
+  (neoment-room-directory-test
+    (neoment-test-with-http
+        (neoment-room-directory-test-handler
+         (list '(:error (:error "Connection refused"))))
+      (with-current-buffer (neoment-room-directory "other.org")
+        (should (equal (neoment-room-directory-test-lines)
+                       '("Could not load rooms; press g to try again")))
+        (should (neoment-test-message-p
+                 "Failed to load the room directory: Connection refused"))
+        (call-interactively (keymap-lookup neoment-room-directory-mode-map "g"))
+        (should (equal (neoment-room-directory-test-queries)
+                       '(((server . "other.org")) ((server . "other.org")))))))))
+
+;;;; Save offer
+
+(ert-deftest neoment-room-directory-save-offer ()
+  (neoment-room-directory-test
+    (neoment-room-directory-test-deferred
+      (let ((asked nil) (saved nil) (answer t))
+        (cl-letf (((symbol-function 'y-or-n-p)
+                   (lambda (prompt) (push prompt asked) answer))
+                  ((symbol-function 'customize-save-variable)
+                   (lambda (symbol value) (push (list symbol value) saved))))
+          (neoment-test-with-http
+              (neoment-room-directory-test-handler
+               (list (neoment-room-directory-test-page '("!a:x"))
+                     (neoment-room-directory-test-page '("!b:x"))
+                     (neoment-room-directory-test-page '("!c:x"))))
+            (with-current-buffer (neoment-room-directory)
+              (neoment-room-directory-test-pick "x.org"))
+            ;; Asked from the command loop, not from the response.
+            (should-not asked)
+            (should (= (length deferred) 1))
+            (mapc #'funcall deferred)
+            (should (equal asked '("Save x.org to `neoment-room-directory-servers'? ")))
+            (should (equal saved '((neoment-room-directory-servers
+                                    ("matrix.org" "x.org")))))
+            ;; Reload, search and reopen: not asked again.
+            (setq deferred nil)
+            (with-current-buffer (window-buffer (selected-window))
+              (neoment-room-directory-reload)
+              (neoment-room-directory-search "emacs"))
+            (with-current-buffer (neoment-room-directory)
+              (neoment-room-directory-test-pick "x.org"))
+            (should-not deferred)
+            (should (= (length asked) 1))))))))
+
+(ert-deftest neoment-room-directory-save-offer-declined ()
+  (neoment-room-directory-test
+    (neoment-room-directory-test-deferred
+      (let ((saved nil) (asked 0))
+        (cl-letf (((symbol-function 'customize-save-variable)
+                   (lambda (&rest args) (push args saved))))
+          (neoment-test-with-http
+              (neoment-room-directory-test-handler
+               (list (neoment-room-directory-test-page '("!a:x"))
+                     (neoment-room-directory-test-page '("!b:x"))))
+            (with-current-buffer (neoment-room-directory)
+              (neoment-room-directory-test-pick "x.org"))
+            ;; Quitting counts as no.
+            (cl-letf (((symbol-function 'y-or-n-p)
+                       (lambda (_) (cl-incf asked) (signal 'quit nil))))
+              (mapc #'funcall deferred))
+            (should (= asked 1))
+            (should-not saved)
+            (setq deferred nil)
+            (with-current-buffer (window-buffer (selected-window))
+              (neoment-room-directory-reload))
+            (should-not deferred)))))))
+
+(ert-deftest neoment-room-directory-save-offer-after-failure ()
+  (neoment-room-directory-test
+    (neoment-room-directory-test-deferred
+      (neoment-test-with-http
+          (neoment-room-directory-test-handler
+           (list (neoment-room-directory-test-page '("!a:s"))
+                 '(:error (:status 500 :error "boom"))
+                 (neoment-room-directory-test-page nil)
+                 '(:error (:status 404 :error "Not found"))
+                 (neoment-room-directory-test-page '("!a:x"))))
+        (with-current-buffer (neoment-room-directory)
+          (neoment-room-directory-test-pick "x.org"))
+        (with-current-buffer (window-buffer (selected-window))
+          ;; Failed, then hidden twice: nothing offered.
+          (should-not deferred)
+          (neoment-room-directory-reload)
+          (should-not deferred)
+          (neoment-room-directory-reload)
+          (should-not deferred)
+          (should-not neoment-room-directory--save-offered)
+          ;; A later success offers it.
+          (neoment-room-directory-reload)
+          (should (= (length deferred) 1))
+          (should (equal neoment-room-directory--save-offered '("x.org"))))))))
+
+(ert-deftest neoment-room-directory-save-offer-not-configured ()
+  (neoment-room-directory-test
+    (neoment-room-directory-test-deferred
+      (neoment-test-with-http
+          (neoment-room-directory-test-handler
+           (list (neoment-room-directory-test-page '("!a:s"))
+                 (neoment-room-directory-test-page '("!a:m"))))
+        (with-current-buffer (neoment-room-directory)
+          (neoment-room-directory-test-pick "matrix.org"))
+        (should-not deferred)
+        ;; Nor a server reached without S.
+        (neoment-room-directory "y.org")
+        (neoment-room-directory-test-answer 2 (neoment-room-directory-test-page '("!y:y")))
+        (should-not deferred)))))
+
+;;;; Joining through another server
+
+(ert-deftest neoment-room-directory-join-via ()
+  (neoment-room-directory-test
+    (cl-letf (((symbol-function 'read-multiple-choice) (lambda (&rest _) '(?j "Join")))
+              ((symbol-function 'neoment-room-open) #'ignore))
+      (neoment-test-with-http
+          (neoment-room-directory-test-handler
+           (list (neoment-room-directory-test-page '("!p:s"))
+                 (neoment-room-directory-test-page '("!o:o")))
+           (lambda (_) '(:ok ((room_id . "!x:x")))))
+        (with-current-buffer (neoment-room-directory)
+          (neoment-room-directory-test-goto "!p:s")
+          (neoment-room-directory-enter))
+        (should (equal (neoment-room-directory-test-via "/join/%21p") '("s" "matrix.org")))
+        (with-current-buffer (neoment-room-directory "other.org")
+          (neoment-room-directory-test-goto "!o:o")
+          (neoment-room-directory-enter))
+        (should (equal (neoment-room-directory-test-via "/join/%21o")
+                       '("s" "matrix.org" "other.org")))))))
+
+(ert-deftest neoment-room-directory-knock-via ()
+  (neoment-room-directory-test
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t))
+              ((symbol-function 'read-string) (lambda (&rest _) "")))
+      (neoment-test-with-http
+          (neoment-room-directory-test-handler
+           (list (neoment-room-directory-test-page
+                  (list (neoment-room-directory-test-room "!k:o" :alias "#k:o"
+                                                          :rule "knock"))))
+           (lambda (_) '(:ok ((room_id . "!k:o")))))
+        (with-current-buffer (neoment-room-directory "other.org")
+          (neoment-room-directory-test-goto "!k:o")
+          (neoment-room-directory-enter))
+        (should (equal (neoment-room-directory-test-via "/knock/")
+                       '("s" "matrix.org" "other.org")))))))
+
+(ert-deftest neoment-room-directory-knock-restricted-via ()
+  (neoment-room-directory-test
+    (neoment-room-directory-test-deferred
+      (cl-letf (((symbol-function 'read-multiple-choice) (lambda (&rest _) '(?j "Join")))
+                ((symbol-function 'y-or-n-p) (lambda (_) t))
+                ((symbol-function 'read-string) (lambda (&rest _) "")))
+        (neoment-test-with-http
+            (neoment-room-directory-test-handler
+             (list (neoment-room-directory-test-page
+                    (list (neoment-room-directory-test-room "!kr:o" :alias "#kr:o"
+                                                            :rule "knock_restricted"))))
+             (lambda (args)
+               (let ((url (plist-get args :url)))
+                 (cond
+                  ((string-search "/join/" url)
+                   '(:error (:status 403 :errcode "M_FORBIDDEN" :error "Forbidden")))
+                  ((string-search "/room_summary/" url)
+                   '(:ok ((room_id . "!kr:o") (join_rule . "knock_restricted"))))
+                  (t '(:ok ((room_id . "!kr:o"))))))))
+          (with-current-buffer (neoment-room-directory "other.org")
+            (neoment-room-directory-test-goto "!kr:o")
+            (neoment-room-directory-enter))
+          (should (equal (neoment-room-directory-test-via "/join/")
+                         '("s" "matrix.org" "other.org")))
+          (should (equal (neoment-room-directory-test-via "/room_summary/")
+                         '("s" "matrix.org" "other.org")))
+          (mapc #'funcall deferred)
+          (should (equal (neoment-room-directory-test-via "/knock/")
+                         '("s" "matrix.org" "other.org"))))))))
 
 ;;;; Details
 

@@ -1043,6 +1043,53 @@ CAPTION is the caption of the image, if any.  The reply is $r."
                            neoment-media-image-default-height)))
             (kill-buffer buffer)))))))
 
+;; Zooming a reply's image keeps its header line on screen when it fits,
+;; and never scrolls point out of view.
+(ert-deftest neoment-media-image-reply-start ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-gui
+        (let ((buffer (neoment-media-test-image-reply))
+              (scroll-margin 0))
+          (unwind-protect
+              (let* ((w (selected-window))
+                     (line (lambda (regexp)
+                             (save-excursion
+                               (goto-char (point-min))
+                               (re-search-forward regexp)
+                               (line-beginning-position))))
+                     (header (funcall line "┃ @a:s:$"))
+                     (quoted (funcall line "^┃ hi$"))
+                     (bubble (funcall line "^[^┃\n]*Image: shot\\.png"))
+                     (image-line (save-excursion
+                                   (goto-char (neoment-room--image-position "$r"))
+                                   (line-beginning-position))))
+                (should (< header quoted bubble image-line))
+                (should (= (neoment-media--message-header-start bubble "$r") header))
+                ;; Header through image fits: the header line comes first.
+                (dolist (pt (list header quoted bubble image-line))
+                  (should (equal (neoment-media--image-start w "$r" pt) (cons header 0))))
+                ;; It does not fit: the bubble line, or point's line above it.
+                (cl-letf (((symbol-function 'window-body-height) (lambda (&rest _) 2)))
+                  (should (equal (neoment-media--image-start w "$r" header) (cons header 0)))
+                  (should (equal (neoment-media--image-start w "$r" (1+ quoted))
+                                 (cons quoted 0)))
+                  (should (equal (neoment-media--image-start w "$r" bubble) (cons bubble 0)))
+                  (should (equal (neoment-media--image-start w "$r" image-line)
+                                 (cons bubble 0))))
+                ;; `z' on the header line of a clipped image: point stays visible.
+                (dolist (body '(nil 2))
+                  (goto-char header)
+                  (set-window-start w (point-min))
+                  (cl-letf (((symbol-function 'window-body-height)
+                             (if body (lambda (&rest _) body)
+                               (symbol-function 'window-body-height))))
+                    (neoment-media-test-clipped t (neoment-room-toggle-image-zoom)))
+                  (should (= (window-start w) header))
+                  (should (= (point) header))
+                  (neoment-media--set-image-fraction "$r" nil)))
+            (kill-buffer buffer)))))))
+
 (ert-deftest neoment-media-window-start-on-missing-image ()
   (neoment-media-test
     (save-window-excursion

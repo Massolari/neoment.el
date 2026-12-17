@@ -476,15 +476,15 @@ is non-nil."
 
 (defun neoment-media--start-above (window header image-end)
   "Return (START . VSCROLL) placing HEADER below the scroll margin of WINDOW.
-HEADER is the start of the line above an image (its attachment bubble
-line) and IMAGE-END the end of its image line.  Moving back from HEADER
-one screen line at a time, START is the first one at least the
-effective scroll margin (in pixels) above HEADER, so wrapped lines and
-images above count by their height, and VSCROLL is 0.  When a screen
-line is taller than the room left by the line above the image, the
-image and the bottom margin (another image), START is that line and
-VSCROLL the pixels of it to hide, so HEADER is exactly the margin below
-the top of WINDOW."
+HEADER is the start of the line to show first, at or above an image,
+as chosen by `neoment-media--image-start', and IMAGE-END the end of the
+image line.  Moving back from HEADER one screen line at a time, START is the
+first one at least the effective scroll margin (in pixels) above
+HEADER, so wrapped lines and images above count by their height, and
+VSCROLL is 0.  When a screen line is taller than the room left by the
+lines from HEADER through the image and the bottom margin (another
+image), START is that line and VSCROLL the pixels of it to hide, so
+HEADER is exactly the margin below the top of WINDOW."
   (let* ((margin (* (neoment-media--scroll-margin window)
                     (neoment-media--line-height window)))
          (room (- (window-body-height window t) margin
@@ -504,12 +504,59 @@ the top of WINDOW."
             (setq start (point) above height)))))
     (cons start vscroll)))
 
+(defun neoment-media--message-header-start (pos key)
+  "Return the start of message KEY's header line, at or above POS.
+POS is on a line of KEY, such as its attachment bubble line.  When no
+header line of KEY is found above it, return the start of POS's line."
+  (save-excursion
+    (goto-char pos)
+    (let ((found nil)
+          (done nil))
+      (while (not (or found done))
+        (let ((bol (line-beginning-position)))
+          (cond ((not (equal (get-text-property bol 'neoment-message) key))
+                 (setq done t))
+                ((get-text-property bol 'neoment-header) (setq found bol))
+                ((bobp) (setq done t))
+                (t (forward-line -1)))))
+      (or found (progn (goto-char pos) (line-beginning-position))))))
+
+(defun neoment-media--image-start (window key point)
+  "Return (START . VSCROLL) of WINDOW to show KEY's inline image whole.
+POINT is the position of point, which must stay visible.  The top line,
+placed below the effective scroll margin by `neoment-media--start-above',
+is the message's header line when everything from it to the image fits
+between the scroll margins (the usable height plus
+`neoment-media--reserved-lines' lines, see
+`neoment-media--usable-height').  Otherwise it is the line above the
+image (its attachment bubble line), or POINT's line when POINT is above
+that line, as on a reply's header or quote lines.  For a message whose
+header line is its bubble line, the top line is always that line."
+  (save-excursion
+    (goto-char (neoment-room--image-position key))
+    (let* ((image-end (line-end-position))
+           (bubble (line-beginning-position 0))
+           (header (neoment-media--message-header-start bubble key))
+           (margin (* (neoment-media--scroll-margin window)
+                      (neoment-media--line-height window)))
+           (top (cond
+                 ((= header bubble) bubble)
+                 ((<= (cdr (window-text-pixel-size window header image-end))
+                      (- (window-body-height window t) (* 2 margin)))
+                  header)
+                 ((< point bubble)
+                  (goto-char point)
+                  (line-beginning-position))
+                 (t bubble))))
+      (neoment-media--start-above window top image-end))))
+
 (defun neoment-media--show-image (key)
   "Scroll the selected window so KEY's inline image is fully visible.
 Only when the window shows the current buffer and the image is clipped:
-the line above the image (its attachment bubble line) then becomes the
-first line below the effective scroll margin (see
-`neoment-media--start-above').  Point does not move."
+the message's header line, or when the message does not fit the line
+above the image (its attachment bubble line), then becomes the first
+line below the effective scroll margin (see `neoment-media--image-start').
+Point does not move: when it is above that line, its own line is used."
   (let ((window (selected-window))
         (pos (neoment-room--image-position key)))
     (when (and pos (eq (window-buffer window) (current-buffer)))
@@ -517,10 +564,7 @@ first line below the effective scroll margin (see
         (unless (and visible
                      (or (null (cddr visible))
                          (and (eql (nth 2 visible) 0) (eql (nth 3 visible) 0))))
-          (let ((start (save-excursion
-                         (goto-char pos)
-                         (neoment-media--start-above window (line-beginning-position 0)
-                                                     (line-end-position)))))
+          (let ((start (neoment-media--image-start window key (point))))
             (set-window-start window (car start))
             (set-window-vscroll window (cdr start) t t)))))))
 

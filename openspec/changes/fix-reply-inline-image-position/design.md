@@ -17,7 +17,7 @@ See proposal.md - Why. Today:
 **Non-Goals:**
 - Showing images inside reply quotes (the spec forbids it).
 - Changing the layout of the quote, the bubble or captions.
-- Making `neoment-media--show-image` scroll the whole reply quote into view.
+- Scrolling a reply's quote into view when it does not fit with the image (the image wins).
 
 ## Decisions
 
@@ -36,9 +36,11 @@ The explicit line property states the intent ("the image goes below this line") 
 
 `neoment-media--image-key-at-point` with HEADER accepts a line whose bol has `neoment-header` or `neoment-image-anchor`. For a message without a quote both are the same line. For a reply the user (keyboard-only) naturally lands on the bubble line right above the image, so `z` there should work; the header line keeps working as specified.
 
-### Scroll-into-view keeps "the line above the image"
+### Scroll-into-view prefers the message header line
 
-`neoment-media--show-image` keeps using the line just above the image, which now is always the anchor (bubble) line. For messages without a quote this is the header, as today. For a reply the quote lines above may scroll out of view when the image is tall; this is preferred over failing to show the image, and matches `neoment-media--reserved-lines`, which reserves one line above the image. Only docstrings that say "header" are reworded to "the line above the image (its attachment bubble line)".
+`neoment-media--show-image` asks `neoment-media--image-start` for the top line, then `neoment-media--start-above` places it below the scroll margin as before. The top line is the message's header line (found by walking back from the bubble line over lines of the same message to the one with `neoment-header`) when the lines from it through the image fit between the top and bottom scroll margins, which is the usable height plus `neoment-media--reserved-lines` lines. Otherwise it is the line above the image (the bubble line), or point's line when point is above the bubble (on a reply's header or quote lines), so redisplay never has to move point. For a message without a quote the header is the bubble line, so the behaviour is unchanged.
+
+Alternative considered: always use the bubble line. Simpler, but `z` on a reply's `┃ Alice:` line then pushed point above the window start and redisplay moved it, breaking "Point SHALL NOT move".
 
 ## Risks / Trade-offs
 

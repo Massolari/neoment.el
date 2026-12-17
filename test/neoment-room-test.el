@@ -3184,8 +3184,13 @@ PROPS are added to the reply."
         (should (equal (cdr (nth 1 anchors))
                        (neoment-room-test-bubble
                         (concat (neoment-icon 'image) "  Image: b.png"))))
-        (let ((quoted (string-search "┃ " text (string-search "Bob" text))))
-          (should-not (get-text-property quoted 'neoment-image-anchor text)))))))
+        ;; The quoted bubble line of the reply has no anchor.
+        (let* ((quoted (string-search "Image: a.png" text
+                                      (1+ (string-search "Image: a.png" text))))
+               (bol (1+ (cl-position ?\n text :end quoted :from-end t))))
+          (should (string-prefix-p "┃ " (substring text bol quoted)))
+          (should (eq (get-text-property bol 'neoment-reply-quote text) t))
+          (should-not (get-text-property bol 'neoment-image-anchor text)))))))
 
 (ert-deftest neoment-room-attachment-reply-quote-copy ()
   (neoment-room-test

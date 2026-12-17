@@ -104,7 +104,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `L` | `neoment-room-leave` |
 | `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content; elsewhere on a message without an attachment, open its only link or ask which of its links to open) / `neoment-room-save-attachment` |
 | `u` / `U` | `neoment-room-upload` / `neoment-room-upload-clipboard-image` |
-| `z` | `neoment-room-toggle-image-zoom` (on a message header line) |
+| `z` | `neoment-room-toggle-image-zoom` (on the header line or attachment line of a message with an inline image) |
 | `O` | `neoment-room-open-attachment-with` (open the link, attachment, emoticon or custom reaction at point, or a link chosen from a message without an attachment as with `o`, with a program you choose, like dired's `&`: same suggestions and history, output in `*Async Shell Command*`) |
 | `i` | `neoment-room-show-info` |
 | `N` | `neoment-room-notification-settings` |
@@ -180,7 +180,8 @@ leaving the room. Seek and speed steps are `neoment-player-seek-step` and
 ### Inline images (`neoment-media-image-map`)
 
 In GUI frames, an image (or a video or location thumbnail) shows on its own line below the
-message header. The cursor can move onto that line with `C-n` / `C-p`. The line belongs to its
+message's attachment line (after the quote of a reply; for other messages that is the header
+line). The cursor can move onto that line with `C-n` / `C-p`. The line belongs to its
 message, so `r`, `e`, `a`, `s` and the other message keys work there, and it is left out of
 copied text. Re-renders keep the cursor on the image and keep each image's size while the
 buffer lives. With the cursor on the image line, these keys apply (every other key falls
@@ -188,14 +189,16 @@ through to the room keys):
 
 | Key | Command |
 | --- | --- |
-| `z` | `neoment-room-toggle-image-zoom` (20% ↔ 100% of the usable window height; a resized image goes back to 20%) |
+| `z` | `neoment-room-toggle-image-zoom` (20% ↔ 100% of the usable window height; a resized image goes back to 20%; also works on the message's header line and attachment line) |
 | `+` / `-` | `neoment-room-image-enlarge` / `neoment-room-image-shrink` (×1.25 / ÷1.25, between 5% and 100% of the usable window height) |
 | `o` | `neoment-room-image-open` (full image in `*neoment-image: <file>*` in `image-mode`; video and location thumbnails open as attachments) |
 
 The usable height is the window body minus three lines and the `scroll-margin` at the top and
-bottom, so a zoomed image fits in the window with its message header line. When `z`, `+` or
-`-` leaves the image partly off screen, the window scrolls so the header line is at the top (just
-below the `scroll-margin`) and the whole image shows; the cursor does not move. Lines use the
+bottom, so a zoomed image fits in the window with the attachment line above it. When `z`, `+`
+or `-` leaves the image partly off screen, the window scrolls so the message header line is at
+the top (just below the `scroll-margin`) and the whole image shows; when a reply's quote makes
+that too tall, the attachment line is at the top instead (or the cursor's line, if it is above).
+The cursor does not move. Lines use the
 window's line height, including `line-spacing`.
 
 ### Compose buffer (`neoment-compose-mode-map`)

@@ -12,6 +12,8 @@
 - [x] 2.3 In `neoment-media--image-key-at-point`, with HEADER also accept a line whose bol has `neoment-image-anchor`; update its docstring and `neoment-room-toggle-image-zoom`'s. Verify that the test of 1.2 and `neoment-media-image-zoom` pass.
 - [x] 2.4 Reword the "header" wording in the docstrings of `neoment-media--start-above`, `neoment-media--show-image` and `neoment-media--reserved-lines` to "the line above the image (its attachment bubble line)", with no behavior change. Verify with `make compile` (no docstring warnings) and that `neoment-media-show-image` and the `neoment-media-start-above-*` tests still pass.
 
+- [x] 2.5 Add `neoment-media--image-start` (and `neoment-media--message-header-start`): `neoment-media--show-image` starts the window at the message header line when header through image fits between the scroll margins, else at the bubble line, or at point's line when point is above the bubble. Verify with `neoment-media-image-reply-start` (start choice for each line of a reply, fitting and not, and `z` on the header line keeps point and starts at the header) and the existing `neoment-media-show-image*` tests.
+
 ## 3. Integration checks
 
 - [x] 3.1 Run `make compile`, `make lint` and `make test`; verify all are clean, in particular the existing reply, attachment and inline image tests, and `openspec validate fix-reply-inline-image-position --strict`.

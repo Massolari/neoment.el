@@ -60,3 +60,45 @@ In GUI frames, image attachments (or thumbnails) SHALL render on their own line 
 #### Scenario: Zoomed image fits in the window body
 - **WHEN** an image taller than the window is zoomed in a window with a mode line and a header line
 - **THEN** the image's max height is less than the window body height, leaving room for the line above it (its attachment bubble line) and the line after it
+
+### Requirement: Focusable image line
+The inline image line SHALL be buffer text the cursor can move onto. It SHALL belong to its message, so message actions work from it, and it SHALL be a decoration left out of copied text.
+
+#### Scenario: Cursor moves onto the image
+- **WHEN** the cursor is on the line above an inline image (its attachment bubble line, which for a message without a reply quote is its header line) and the user presses `C-n`
+- **THEN** the cursor rests on the image line
+
+#### Scenario: Message actions from the image
+- **WHEN** the cursor is on an image line and the user presses `r`
+- **THEN** a reply to that image's message starts
+
+#### Scenario: Copy leaves out the image
+- **WHEN** the user copies a region that spans a message with an inline image
+- **THEN** the copied text contains the message text but nothing from the image line
+
+### Requirement: Resized image is shown whole
+After `z`, `+` or `-` changes an image's size, when that image is not fully visible in the selected window, the window SHALL scroll so the image's message header line is the first line below the effective scroll margin, which shows the whole image. If the header line through the image does not fit between the margins, the first line SHALL be the line above the image, or the cursor's line if above that. Point SHALL NOT move. A fully visible image SHALL NOT scroll the window.
+
+#### Scenario: Zoom an image near the bottom of the window
+- **WHEN** the cursor is on the header line of a message near the bottom of the window and the user presses `z`
+- **THEN** the header line moves to the top of the window, the whole zoomed image is visible below it, and the cursor stays on the header line
+
+#### Scenario: Zoom from the image line
+- **WHEN** the cursor is on the image line and the user presses `z`
+- **THEN** the header line is at the top of the window, the whole image is visible, and the cursor stays on the image line
+
+#### Scenario: Zoom a reply from its header line
+- **WHEN** the cursor is on the `┃ Alice:` header line of a reply that is an image near the bottom of the window, and the user presses `z`
+- **THEN** the header line moves to the top of the window, the quote, the bubble and the whole zoomed image are visible below it, and the cursor stays on the header line
+
+#### Scenario: Reply too tall for the window
+- **WHEN** the lines from a reply's header line through its zoomed image do not fit between the scroll margins
+- **THEN** with the cursor on the bubble or image line, the bubble line is the first line below the top scroll margin; with the cursor on the header or a quote line, the cursor's line is, and the cursor does not move
+
+#### Scenario: Image already visible
+- **WHEN** the user presses `-` on an image that is fully visible
+- **THEN** the window start does not change
+
+#### Scenario: Keyboard motion after zoom
+- **WHEN** the user zooms an image and then moves the cursor between the line above it (its attachment bubble line) and its image line with `next-line`/`previous-line`, and either `scroll-margin` is 0 or the line right above the first line shown is not an image partly hidden by the zoom
+- **THEN** the whole image stays visible

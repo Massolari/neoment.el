@@ -2568,14 +2568,15 @@ With HINT non-nil, add that the user can knock with `neoment-knock'."
    (format "Failed to join room %s: %s%s" target (neoment-http-error-message err)
            (if hint " (run M-x neoment-knock to knock)" ""))))
 
-(defun neoment-room--offer-knock (target err)
+(defun neoment-room--offer-knock (target err &optional via)
   "Offer to knock on TARGET after its join failed with M_FORBIDDEN ERR.
 The room summary tells whether the room accepts knocks and the
 user's membership in it.  A banned user gets the join error ERR; a
 user who already knocked is told so.  When the room does not accept
-knocks, or the summary is unavailable, show the join error ERR."
+knocks, or the summary is unavailable, show the join error ERR.
+The summary request and the knock go through the servers VIA."
   (neoment-api-room-summary
-   target nil
+   target via
    (lambda (result)
      (let* ((summary (plist-get result :ok))
             (membership (alist-get 'membership summary))
@@ -2590,26 +2591,26 @@ knocks, or the summary is unavailable, show the join error ERR."
                   target)))
         ((member (alist-get 'join_rule summary) '("knock" "knock_restricted"))
          ;; Ask from the command loop, not from the HTTP callback.
-         (neoment--defer (neoment-room--knock-prompt target err)))
+         (neoment--defer (neoment-room--knock-prompt target err via)))
         (t (neoment-room--join-failed target err)))))))
 
-(defun neoment-room--knock-prompt (target err)
+(defun neoment-room--knock-prompt (target err &optional via)
   "Return a function asking whether to knock on TARGET.
 ERR is the join error, shown when the user answers no.  When the
 question cannot be asked (for example, another minibuffer is
 active) or the user quits, the join error is shown with a hint to
-run `neoment-knock'."
+run `neoment-knock'.  The knock goes through the servers VIA."
   (lambda ()
     (condition-case nil
         (if (y-or-n-p (concat "This room requires knocking." " Knock? "))
-            (neoment-room--knock target (read-string "Reason (optional): "))
+            (neoment-room--knock target (read-string "Reason (optional): ") via)
           (neoment-room--join-failed target err))
       ((error quit) (neoment-room--join-failed target err t)))))
 
-(defun neoment-room--knock (target reason)
-  "Knock on TARGET with REASON and report the result."
+(defun neoment-room--knock (target reason &optional via)
+  "Knock on TARGET with REASON through the servers VIA and report the result."
   (neoment-api-knock
-   target reason nil
+   target reason via
    (lambda (result)
      (if (plist-get result :error)
          (neoment-notify--error

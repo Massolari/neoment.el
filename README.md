@@ -48,7 +48,7 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-menu` | Transient menu of the commands below |
 | `neoment-join` | Join a room id or alias, or open/create a DM with a user id; offers a knock when the room requires one |
 | `neoment-knock` | Knock on a room id or alias with an optional reason; a member accepts by inviting you |
-| `neoment-room-directory` | Browse and search the public room directory of your homeserver, and join rooms from it |
+| `neoment-room-directory` | Browse and search the public room directory of your homeserver (or of another server with `S`), and join rooms from it |
 | `neoment-logout` | Log out and delete the saved session |
 | `neoment-pick-room` | Pick a room and open it |
 | `neoment-pick-open-room` | Pick one of the rooms open in buffers |
@@ -292,6 +292,17 @@ invite of an `[invited]` room, offers to knock on a `[knock]` room (a `knock_res
 offers the join first and the knock when the join is forbidden), and otherwise asks whether to
 join, then opens the room.
 
+`S` shows the directory of another server, such as `matrix.org` or `gitter.im`. It offers your
+server, then `neoment-room-directory-servers`, then the servers added during this Emacs session,
+and accepts any other server name (`host` or `host:port`, without a scheme or a path); an
+empty answer picks the first offered server other than the current one. Each
+server has its own buffer, `*neoment: room directory <server>*`, with its own search and pages;
+picking a server whose buffer exists shows it as it is. After the first successful load from a
+server you typed, neoment asks once whether to save it to `neoment-room-directory-servers`.
+Joining or knocking from another server's directory goes through that server. Many servers do
+not share their directory with other servers; their buffer then shows `<server> does not share
+its room directory with other servers`, and `g` tries again.
+
 | Key | Command |
 | --- | --- |
 | `RET` | `neoment-room-directory-enter` (open, join, answer the invite or knock; load more on `Load more…`) |
@@ -299,10 +310,12 @@ join, then opens the room.
 | `s` | `neoment-room-directory-search` |
 | `+` | `neoment-room-directory-load-more` |
 | `g` | `neoment-room-directory-reload` |
+| `S` | `neoment-room-directory-select-server` |
 | `/` | `neoment-room-directory` |
 | `f` / `F` | `neoment-pick-room` / `neoment-pick-open-room` |
 | `l` | `neoment-toggle-rooms-list` |
 | `q` | `quit-window` |
+| `?` | `describe-mode` |
 
 ### Evil
 
@@ -341,6 +354,7 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-read-receipt-type` | `public` | Receipt sent when you read a room or thread: `public` (`m.read`) or `private` (`m.read.private`) |
 | `neoment-rooms-display-last-message` | `message` | `no`, `message`, `sender_message`, `sender_message_inline` |
 | `neoment-rooms-room-title-format` | `room_space` | `space_room`, `room` or `room_space` |
+| `neoment-room-directory-servers` | `("matrix.org")` | Servers offered by `S` in the room directory, after your own |
 | `neoment-icons` | Nerd Font glyphs | Alist of icons, see below |
 | `neoment-icon-font-family` | `"Symbols Nerd Font Mono"` | Font for icon glyphs in GUI frames, `nil` to disable |
 

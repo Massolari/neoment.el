@@ -344,6 +344,14 @@ unanswered.  Other requests are answered by OTHER, or kept pending."
 
 ;;;; Search and reload
 
+(ert-deftest neoment-room-directory-search-outside-buffer ()
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (error "Prompted"))))
+      (should (equal (cadr (should-error (call-interactively #'neoment-room-directory-search)
+                                         :type 'user-error))
+                     "Not in a room directory buffer")))))
+
 (ert-deftest neoment-room-directory-search-replaces ()
   (neoment-room-directory-test
     (neoment-test-with-http
@@ -598,6 +606,20 @@ first."
                      '("https://hs.example/_matrix/client/v3/join/%21i%3As")))
       (should (equal opened '((room "!i:s")))))))
 
+(ert-deftest neoment-room-directory-enter-invited-space ()
+  (neoment-room-directory-test
+    (neoment-get-invited-room "!isp:s")
+    (neoment-room-directory-test-enter
+        (list (neoment-room-directory-test-room "!isp:s" :name "S" :type "m.space"))
+        (lambda (args) (if (string-search "/join/" (plist-get args :url))
+                           '(:ok ((room_id . "!isp:s")))
+                         'pending))
+      (cl-letf (((symbol-function 'read-multiple-choice)
+                 (lambda (&rest _) '(?j "Join"))))
+        (neoment-room-directory-test-goto "!isp:s")
+        (neoment-room-directory-enter))
+      (should (equal opened '((space "!isp:s")))))))
+
 (ert-deftest neoment-room-directory-enter-knock ()
   (neoment-room-directory-test
     (neoment-room-directory-test-enter
@@ -658,6 +680,24 @@ first."
           (neoment-room-directory-enter)
           (should (equal opened '((room "!kr:s"))))
           (should (= (length offered) 1)))))))
+
+(ert-deftest neoment-room-directory-enter-knock-restricted-already-knocked ()
+  (neoment-room-directory-test
+    (neoment-client-set-knocked "!kr:s" "R")
+    (neoment-room-directory-test-enter
+        (list (neoment-room-directory-test-room "!kr:s" :name "R" :alias "#r:s"
+                                                :rule "knock_restricted"))
+        nil
+      (cl-letf (((symbol-function 'read-multiple-choice)
+                 (lambda (&rest _) (error "Asked to join")))
+                ((symbol-function 'neoment-room--offer-knock)
+                 (lambda (&rest _) (error "Offered knock"))))
+        (neoment-room-directory-test-goto "!kr:s")
+        (neoment-room-directory-enter))
+      (should (neoment-test-message-p
+               "You already knocked on #r:s; waiting for a member to accept"))
+      (should-not (neoment-room-directory-test-join-requests))
+      (should-not opened))))
 
 (ert-deftest neoment-room-directory-enter-join ()
   (neoment-room-directory-test

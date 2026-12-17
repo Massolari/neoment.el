@@ -233,11 +233,15 @@ When a current directory request fails, `Failed to load the room directory: <e>`
 - **THEN** the space buffer of that space opens
 
 ### Requirement: Answer an invite from the directory
-`RET` on an `[invited]` room the user is not a member of SHALL ask the room list's invite question (`You have been invited to join the room: <name>` with Join, Reject and Cancel) and act on the answer as the room list does.
+`RET` on an `[invited]` room the user is not a member of SHALL ask the room list's invite question (`You have been invited to join the room: <name>` with Join, Reject and Cancel) and act on the answer as the room list does. On Join, an invited room whose `room_type` is `m.space` SHALL open as a space buffer, even before sync has its state.
 
 #### Scenario: Accept invite
 - **WHEN** the user presses `RET` on an `[invited]` room and picks Join
 - **THEN** a join request for that room is sent and the room opens on success
+
+#### Scenario: Accept invite to a space
+- **WHEN** the user presses `RET` on an `[invited]` `[space]` line and picks Join
+- **THEN** the space buffer of that space opens on success
 
 ### Requirement: Knock from the directory
 `RET` on a `[knock]` room the user is neither a member of nor invited to SHALL show `You already knocked on <x>; waiting for a member to accept` when the user already knocked on it. Otherwise, for `join_rule` `knock`, it SHALL ask `This room requires knocking. Knock? ` and, on yes, `Reason (optional): `, then knock as `neoment-knock` does. `<x>` is the room's alias, else its id.
@@ -254,8 +258,12 @@ When a current directory request fails, `Failed to load the room directory: <e>`
 - **WHEN** the user already knocked on the room and presses `RET` on it
 - **THEN** `You already knocked on #club:s; waiting for a member to accept` is shown and nothing is asked
 
+#### Scenario: Already knocked on a restricted knock room
+- **WHEN** the user already knocked on a `knock_restricted` room and presses `RET` on it
+- **THEN** the already-knocked message is shown and no join is offered or requested
+
 ### Requirement: Restricted knock rooms are joined first from the directory
-For a `[knock]` room whose `join_rule` is `knock_restricted`, `RET` SHALL offer the join (Join/Cancel) first, so a member of an allowed room joins directly; when that join fails with `M_FORBIDDEN`, the knock SHALL be offered as `neoment-join` offers it after a forbidden join.
+For a `[knock]` room whose `join_rule` is `knock_restricted` and that the user has not already knocked on, `RET` SHALL offer the join (Join/Cancel) first, so a member of an allowed room joins directly; when that join fails with `M_FORBIDDEN`, the knock SHALL be offered as `neoment-join` offers it after a forbidden join.
 
 #### Scenario: Allowed member
 - **WHEN** the user presses `RET` on a `knock_restricted` room, picks Join and the join succeeds

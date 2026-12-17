@@ -619,7 +619,7 @@ opens, in the space buffer when IS-SPACE is non-nil (see
 `neoment-rooms-open-room').  A join error is passed to ON-ERROR when
 given, else shown as \"Error joining room: <e>\"."
   (if (neoment-room-is-member-p room-id)
-      (neoment-rooms--open-room room-id is-space)
+      (neoment-rooms-open-room room-id is-space)
     (when (eq (car (read-multiple-choice "Do you want to join this room?"
                                          '((?j "Join") (?c "Cancel"))))
               ?j)
@@ -629,17 +629,10 @@ given, else shown as \"Error joining room: <e>\"."
          (let ((err (plist-get result :error)))
            (cond
             ((null err)
-             (neoment-rooms--open-room (or (plist-get result :ok) room-id) is-space))
+             (neoment-rooms-open-room (or (plist-get result :ok) room-id) is-space))
             (on-error (funcall on-error err))
             (t (neoment-notify--error
                 (concat "Error joining room: " (neoment-http-error-message err)))))))))))
-
-(defun neoment-rooms--open-room (room-id is-space)
-  "Call `neoment-rooms-open-room' on ROOM-ID, passing IS-SPACE when non-nil.
-A room is opened with the one-argument call, as before IS-SPACE existed."
-  (if is-space
-      (neoment-rooms-open-room room-id t)
-    (neoment-rooms-open-room room-id)))
 
 ;;;; Actions
 
@@ -658,8 +651,10 @@ Show a message and return nil when there is none, unless SILENT."
   "Return non-nil when the line at point is an invited room."
   (get-text-property (line-beginning-position) 'neoment-invited))
 
-(defun neoment-rooms--handle-invite (room-id)
-  "Ask whether to join or reject the invite to ROOM-ID."
+(defun neoment-rooms--handle-invite (room-id &optional is-space)
+  "Ask whether to join or reject the invite to ROOM-ID.
+On join, the room opens as a space when IS-SPACE is non-nil (see
+`neoment-rooms-open-room')."
   (let* ((name (neoment-room-display-name room-id))
          (answer (car (read-multiple-choice
                        (concat "You have been invited to join the room: " name)
@@ -672,7 +667,7 @@ Show a message and return nil when there is none, unless SILENT."
                  (neoment-notify--error
                   (concat "Error joining room: "
                           (neoment-http-error-message (plist-get result :error))))
-               (neoment-rooms-open-room (or (plist-get result :ok) room-id))))))
+               (neoment-rooms-open-room (or (plist-get result :ok) room-id) is-space)))))
       (?r (neoment-api-leave
            room-id
            (lambda (result)

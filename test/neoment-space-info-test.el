@@ -94,7 +94,7 @@
                (t 'pending)))
           (let ((buffer (neoment-space-open "!sp:s")))
             (unwind-protect
-                (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id) (push id opened))))
+                (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id &optional _) (push id opened))))
                   (should (equal (buffer-name buffer) "*neoment-space: Neovim Brasil*"))
                   (should (string-search "sala-x" (buffer-string)))
                   ;; Not an item.

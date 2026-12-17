@@ -296,8 +296,9 @@ The rooms listed stay, with a Loading… line, until the response."
 
 (defun neoment-room-directory-search (term)
   "Search the directory for TERM; an empty TERM lists the popular rooms."
-  (interactive (list (read-string "Search rooms: " nil
-                                  'neoment-room-directory--search-history)))
+  (interactive (progn (neoment-room-directory--ensure-buffer)
+                      (list (read-string "Search rooms: " nil
+                                         'neoment-room-directory--search-history))))
   (neoment-room-directory--ensure-buffer)
   (let ((term (string-trim term)))
     (setq neoment-room-directory--search (and (not (string-empty-p term)) term)))
@@ -331,15 +332,23 @@ The rooms listed stay, with a Loading… line, until the response."
   "Return the directory entry on the current line, or nil."
   (get-text-property (line-beginning-position) 'neoment-room-directory-room))
 
+(defun neoment-room-directory--already-knocked (entry)
+  "Show that the user already knocked on the room of ENTRY, if so.
+Return non-nil when the message was shown."
+  (let ((id (alist-get 'room_id entry)))
+    (when (neoment-room-knocked-p id)
+      (neoment-notify--message
+       (format "You already knocked on %s; waiting for a member to accept"
+               (or (neoment-room-directory--alias entry) id)))
+      t)))
+
 (defun neoment-room-directory--knock (entry)
   "Offer to knock on the room of the directory ENTRY."
-  (let* ((id (alist-get 'room_id entry))
-         (target (or (neoment-room-directory--alias entry) id)))
-    (if (neoment-room-knocked-p id)
-        (neoment-notify--message
-         (format "You already knocked on %s; waiting for a member to accept" target))
-      (when (y-or-n-p (concat "This room requires knocking." " Knock? "))
-        (neoment-room--knock target (read-string "Reason (optional): "))))))
+  (unless (neoment-room-directory--already-knocked entry)
+    (when (y-or-n-p (concat "This room requires knocking." " Knock? "))
+      (neoment-room--knock (or (neoment-room-directory--alias entry)
+                               (alist-get 'room_id entry))
+                           (read-string "Reason (optional): ")))))
 
 (defun neoment-room-directory-enter ()
   "Open, join or knock on the room on the current line.
@@ -359,9 +368,11 @@ On the Load more… line, load the next page."
          ((neoment-room-is-member-p id)
           (neoment-rooms-open-room id is-space))
          ((neoment-has-invited-room id)
-          (neoment-rooms--handle-invite id))
+          (neoment-rooms--handle-invite id is-space))
          ((equal rule "knock")
           (neoment-room-directory--knock entry))
+         ((and (equal rule "knock_restricted")
+               (neoment-room-directory--already-knocked entry)))
          ((equal rule "knock_restricted")
           (let ((target (or (neoment-room-directory--alias entry) id)))
             (neoment-rooms-join-or-open

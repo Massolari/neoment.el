@@ -241,7 +241,7 @@ When converting HTML to markdown, for display and for editing, a `</p>` (of a `<
 - **THEN** the markdown is `_↪️ Forwarded:_\n\nText`
 
 ### Requirement: Fence language recognition when sending
-When sending, the language of a fenced block SHALL be the first word of its opening line after the ```` ``` ````: a run of characters that are neither whitespace nor backticks. Spaces or tabs MAY come before it only when the fence starts a line (after optional spaces or tabs); in a fence that starts mid-line the language SHALL follow the backticks directly. Recognition SHALL NOT depend on the current buffer's syntax table. The rest of the opening line SHALL be dropped, not sent as code. An opening line holding a backtick SHALL NOT give a language. The same SHALL hold for a fenced block inside a quote.
+When sending, the language of a fenced block SHALL be the first word of its opening line after the ```` ``` ````: a run of characters that are neither whitespace nor backticks. Recognition SHALL NOT depend on the current buffer's syntax table. The rest of the opening line SHALL be dropped, not sent as code. An opening line holding a backtick SHALL NOT give a language. The same SHALL hold for a fenced block inside a quote.
 
 #### Scenario: Language with plus signs
 - **WHEN** the input is ```` ```c++\nx\n``` ````
@@ -253,10 +253,6 @@ When sending, the language of a fenced block SHALL be the first word of its open
 
 #### Scenario: Extra words after the language
 - **WHEN** the input is ```` ```py title\nx\n``` ````
-- **THEN** the output is `<pre><code class="language-py">x</code></pre>`
-
-#### Scenario: Space between the fence and the language
-- **WHEN** the input is ```` ``` py\nx\n``` ````
 - **THEN** the output is `<pre><code class="language-py">x</code></pre>`
 
 #### Scenario: Quoted fence with a non-alphanumeric language
@@ -275,13 +271,20 @@ When sending, the language of a fenced block SHALL be the first word of its open
 - **WHEN** the input is ```` Use ```foo``` or\nmaybe\n```bar``` ````
 - **THEN** the output is `Use <pre><code>foo</code></pre> or<br />maybe<br /><pre><code>bar</code></pre>`
 
-#### Scenario: Mid-line fence with a language
-- **WHEN** the input is ```` a ```c++\nx\n``` b ````
-- **THEN** the output is `a <pre><code class="language-c++">x</code></pre> b`
-
 #### Scenario: Same result in an Emacs Lisp buffer
 - **WHEN** the input ```` ```py\nx\n```\n```\ny\n``` ```` is converted while the current buffer is in `emacs-lisp-mode`
 - **THEN** the output is `<pre><code class="language-py">x</code></pre><br /><pre><code>y</code></pre>`
+
+### Requirement: Fence language position when sending
+When sending, spaces or tabs MAY come before the fence language only when the fence starts a line (after optional spaces or tabs); in a fence that starts mid-line the language SHALL follow the backticks directly.
+
+#### Scenario: Space between the fence and the language
+- **WHEN** the input is ```` ``` py\nx\n``` ````
+- **THEN** the output is `<pre><code class="language-py">x</code></pre>`
+
+#### Scenario: Mid-line fence with a language
+- **WHEN** the input is ```` a ```c++\nx\n``` b ````
+- **THEN** the output is `a <pre><code class="language-c++">x</code></pre> b`
 
 ### Requirement: Fence language escaped when sending
 When sending, the fence language SHALL be HTML-escaped before it goes in the `class` attribute: `&`, `<`, `>`, `"` and `'` SHALL be written as entities, so no language can end the attribute or the tag.

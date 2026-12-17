@@ -41,8 +41,8 @@
      "<span data-mx-spoiler>This is a spoiler </span> <span data-mx-spoiler>Another spoiler </span>")
     ("This is a line.\n\nThis is another line." "This is a line.<br /><br />This is another line.")
     ("```\nThis is a line.\n\nThis is another line.\n```"
-     "<pre><code>\nThis is a line.\n\nThis is another line.\n</code></pre>")
-    ("```\nThis_is_a_test\n```" "<pre><code>\nThis_is_a_test\n</code></pre>")
+     "<pre><code>This is a line.\n\nThis is another line.</code></pre>")
+    ("```\nThis_is_a_test\n```" "<pre><code>This_is_a_test</code></pre>")
     ("this is_: `print('a_test')`" "this is_: <code>print('a_test')</code>")
     ("@user_name:server.com how are_you?" "@user_name:server.com how are_you?")
     ("```lua\n:luado return line:gsub(\"(%a+), (%a+)\", \"%2 %1\")\n```"
@@ -56,22 +56,22 @@
     ("[x](https://matrix.to/#/@bob:s)" "<a href=\"https://matrix.to/#/@bob:s\">x</a>")
     ("hi @foo_bar:s, *there*" "hi @foo_bar:s, <em>there</em>")
     ;; Quote and spoiler syntax is not converted inside code (#181)
-    ("```\n> x <- 1\n```" "<pre><code>\n&gt; x &lt;- 1\n</code></pre>")
+    ("```\n> x <- 1\n```" "<pre><code>&gt; x &lt;- 1</code></pre>")
     ("```r\n> x <- 1\n```" "<pre><code class=\"language-r\">&gt; x &lt;- 1</code></pre>")
     ("`>!x<!`" "<code>&gt;!x&lt;!</code>")
-    ("```\n>! s\n```" "<pre><code>\n&gt;! s\n</code></pre>")
+    ("```\n>! s\n```" "<pre><code>&gt;! s</code></pre>")
     ("> see `a<b`" "<blockquote>see <code>a&lt;b</code></blockquote>")
     (">!run `ls`<!" "<span data-mx-spoiler>run <code>ls</code></span>")
     (">!a `x\ny` b<!" "<span data-mx-spoiler>a <code>x\ny</code> b</span>")
     ;; A fence typed inside a quote is code inside the blockquote
     ("> ```py\n> code\n> ```"
      "<blockquote><pre><code class=\"language-py\">code</code></pre></blockquote>")
-    ("> ```\n> code\n> ```" "<blockquote><pre><code>\ncode\n</code></pre></blockquote>")
+    ("> ```\n> code\n> ```" "<blockquote><pre><code>code</code></pre></blockquote>")
     ("> hi\n> ```\n> a `b` >! c\n>   d\n> ```"
-     "<blockquote>hi<br /><pre><code>\na `b` &gt;! c\n  d\n</code></pre></blockquote>")
+     "<blockquote>hi<br /><pre><code>a `b` &gt;! c\n  d</code></pre></blockquote>")
     ;; Code contents are escaped exactly once
     ("`a & b`" "<code>a &amp; b</code>")
-    ("```\na & b\n```" "<pre><code>\na &amp; b\n</code></pre>")
+    ("```\na & b\n```" "<pre><code>a &amp; b</code></pre>")
     ;; Underscore emphasis only at word boundaries (#172)
     ("my_var_name here" "my_var_name here")
     ("an _italic_ word, (_this_)." "an <em>italic</em> word, (<em>this</em>).")
@@ -90,7 +90,14 @@
     ("```py\n\"\\n\".join(xs)\n```"
      "<pre><code class=\"language-py\">\"\\n\".join(xs)</code></pre>")
     ("```\nprintf(\"a\\n\");\n```"
-     "<pre><code>\nprintf(\"a\\n\");\n</code></pre>")
+     "<pre><code>printf(\"a\\n\");</code></pre>")
+    ;; A fence without a language drops the newlines around its content (#233)
+    ("```\nx\n```" "<pre><code>x</code></pre>")
+    ("```\na\n\nb\n```" "<pre><code>a\n\nb</code></pre>")
+    ("> ```\n> a\n>\n> b\n> ```"
+     "<blockquote><pre><code>a\n\nb</code></pre></blockquote>")
+    ;; Both newlines must be present to be stripped
+    ("```\n```" "<pre><code>\n</code></pre>")
     ("[x](C:\\new)" "<a href=\"C:\\new\">x</a>")
     ("a\nb" "a<br />b")
     ("" "")))
@@ -315,6 +322,8 @@
                   ;; Quote and spoiler syntax inside code survives (#181)
                   "<pre><code class=\"language-r\">&gt; x &lt;- 1</code></pre>"
                   "<code>&gt;!x&lt;!</code>"
+                  ;; A fence without a language keeps no extra newlines (#233)
+                  "<pre><code>x</code></pre>"
                   ;; Empty lines inside code survive (#230)
                   "<pre><code class=\"language-r\">a\n\nb</code></pre>"))
     ;; The compose buffer drops only the edge newlines, as the edit

@@ -240,9 +240,16 @@ order they appear.  Without it the id goes in as is."
                     (neoment-markdown--gsub
                      (concat "```\\(" any "\\)```") text
                      (lambda (g)
-                       (preserve "CODEBLOCK"
-                                 (format "<pre><code>%s</code></pre>"
-                                         (neoment-markdown--escape (nth 1 g))))))))
+                       ;; As with a language, the newlines right after
+                       ;; the opening fence and before the closing one
+                       ;; are not part of the content.
+                       (let ((content (nth 1 g)))
+                         (when (string-match-p
+                                (concat "\\`\n" any "\n\\'") content)
+                           (setq content (substring content 1 -1)))
+                         (preserve "CODEBLOCK"
+                                   (format "<pre><code>%s</code></pre>"
+                                           (neoment-markdown--escape content))))))))
         ;; A fence whose lines are all quoted is code inside the quote:
         ;; it is converted without its `> ' prefixes and put back as one
         ;; quote line holding its placeholder.

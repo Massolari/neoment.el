@@ -3155,6 +3155,38 @@ PROPS are added to the reply."
                          "┃ look at this"
                          "ok")))))
 
+;; The bubble line of a message's own attachment anchors its inline image.
+(ert-deftest neoment-room-image-anchor-line ()
+  (neoment-room-test
+    (let ((image '(:type image :filename "a.png" :mimetype "image/png")))
+      (neoment-room-test-attachment-reply room "a.png" image
+                                          :content "b.png"
+                                          :attachment '(:type image :filename "b.png"
+                                                              :mimetype "image/png"))
+      (neoment-room-test-msg room "$c" "@carol:s" "text" (neoment-room-test-ts 9 2 0))
+      (let* ((text (neoment-room-render "!r:s"))
+             (anchors nil)
+             (pos 0))
+        ;; Every line start with the anchor: its message and text.
+        (while pos
+          (when (get-text-property pos 'neoment-image-anchor text)
+            (push (cons (get-text-property pos 'neoment-message text)
+                        (neoment-test-display
+                         (substring text pos (string-search "\n" text pos))))
+                  anchors))
+          (setq pos (let ((nl (string-search "\n" text pos))) (and nl (1+ nl)))))
+        (setq anchors (nreverse anchors))
+        (should (equal (mapcar #'car anchors) '("$a" "$b")))
+        ;; The plain image's bubble is its header line.
+        (should (string-search "Image: a.png" (cdr (nth 0 anchors))))
+        (should (string-search "Alice" (cdr (nth 0 anchors))))
+        ;; The reply's own bubble, not its header or the quoted bubble.
+        (should (equal (cdr (nth 1 anchors))
+                       (neoment-room-test-bubble
+                        (concat (neoment-icon 'image) "  Image: b.png"))))
+        (let ((quoted (string-search "┃ " text (string-search "Bob" text))))
+          (should-not (get-text-property quoted 'neoment-image-anchor text)))))))
+
 (ert-deftest neoment-room-attachment-reply-quote-copy ()
   (neoment-room-test
     (neoment-room-test-attachment-reply room "" '(:type audio :duration 5000 :size 2048))

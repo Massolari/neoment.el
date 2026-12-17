@@ -957,7 +957,8 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
          (attachment (neoment-message-attachment message))
          (quote-lines nil)
          (body-lines nil)
-         (content-lines nil))
+         (content-lines nil)
+         (anchor nil))
     ;; Reply quote
     (let ((replied (neoment-room-replied-message room message))
           (bar (neoment-icon 'vertical_bar_thick)))
@@ -1002,6 +1003,8 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
                            (add-face-text-property 0 (length line) 'neoment-notice t line)
                            line))
                        body-lines)))))
+    ;; The bubble line, right after the quote, is where the inline image goes.
+    (setq anchor (and attachment (length quote-lines)))
     ;; Mark the quote's text, so its links aren't taken as this message's.
     (setq content-lines (append (mapcar (lambda (line)
                                           (let ((line (copy-sequence line)))
@@ -1011,6 +1014,7 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
                                         (nreverse quote-lines))
                                 body-lines))
     (let* ((first t)
+           (index 0)
            (lines
             (mapcar
              (lambda (line)
@@ -1024,8 +1028,11 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
                  (prog1 (cons text (append (and first (list 'neoment-header t
                                                             'neoment-state
                                                             (neoment-message-is-state message)))
+                                           (and (eql index anchor)
+                                                (list 'neoment-image-anchor t))
                                            props))
-                   (setq first nil))))
+                   (setq first nil)
+                   (cl-incf index))))
              content-lines)))
       ;; "(edited)" at the end of the last line
       (when (neoment-message-edit-data message)

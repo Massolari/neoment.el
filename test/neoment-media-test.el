@@ -544,9 +544,14 @@ at the bottom); otherwise they are fully visible."
                                       :content "one\ntwo\nthree\nfour\nfive")))))
           (unwind-protect
               (progn
-                ;; The image line is inside the quote, below its first line.
-                (forward-line 1)
+                ;; The image line is the reply's own bubble, after the quote.
+                (goto-char (neoment-room--image-position "$i"))
                 (should (neoment-media-test-on-image-p "$i"))
+                (save-excursion
+                  (forward-line -1)
+                  (should (string-search "Image: cat.png" (thing-at-point 'line t)))
+                  (forward-line -1)
+                  (should (string-search "┃ three…" (thing-at-point 'line t))))
                 (dolist (last-line '("┃ five" "┃ three…"))
                   (neoment-room-toggle-reply-quote)
                   (should (string-search last-line (buffer-string)))

@@ -3192,6 +3192,38 @@ PROPS are added to the reply."
           (should (eq (get-text-property bol 'neoment-reply-quote text) t))
           (should-not (get-text-property bol 'neoment-image-anchor text)))))))
 
+;; A truncated quote, cut or expanded, keeps the anchor on the reply's bubble.
+(ert-deftest neoment-room-image-anchor-truncated-quote ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "one\ntwo\nthree\nfour\nfive"
+                           (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$b" "@bob:s" "b.png" (neoment-room-test-ts 9 1 0)
+                           :replying-to (copy-neoment-message
+                                         (gethash "$a" (neoment-room-messages room)))
+                           :attachment '(:type image :filename "b.png" :mimetype "image/png"))
+    (dolist (expanded '(nil ("$b")))
+      (ert-info ((format "expanded: %S" expanded))
+        (let* ((neoment-room--expanded-quotes expanded)
+               (text (neoment-room-render "!r:s"))
+               (anchors nil)
+               (pos 0))
+          (while pos
+            (when (get-text-property pos 'neoment-image-anchor text)
+              (push (cons pos (neoment-test-display
+                               (substring text pos (string-search "\n" text pos))))
+                    anchors))
+            (setq pos (let ((nl (string-search "\n" text pos))) (and nl (1+ nl)))))
+          (should (= (length anchors) 1))
+          (should (equal (cdr (car anchors))
+                         (neoment-room-test-bubble
+                          (concat (neoment-icon 'image) "  Image: b.png"))))
+          (should (equal (get-text-property (car (car anchors)) 'neoment-message text) "$b"))
+          ;; The last quote line, just above, is cut or full.
+          (let* ((bol (car (car anchors)))
+                 (prev (1+ (or (cl-position ?\n text :end (1- bol) :from-end t) -1)))
+                 (line (neoment-test-display (substring text prev (1- bol)))))
+            (should (string-suffix-p (if expanded "five" "three…") line))))))))
+
 (ert-deftest neoment-room-attachment-reply-quote-copy ()
   (neoment-room-test
     (neoment-room-test-attachment-reply room "" '(:type audio :duration 5000 :size 2048))

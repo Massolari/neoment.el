@@ -1267,9 +1267,11 @@ BODY sees `room', `a', `c' and `messages' (the list of A and C)."
           (should (equal (get-text-property (point) 'neoment-message) "$2"))))
       (kill-buffer buffer))))
 
-(defun neoment-room-test-edit-under-point (edits &optional sender)
+(defun neoment-room-test-edit-under-point (edits &optional sender clamped)
   "Check that point stays on $a, from SENDER, after each edit of EDITS.
-Each edit is (ID BODY TS SENDER).  Return the final buffer text."
+Each edit is (ID BODY TS SENDER).  Point starts at \"first m|essage\";
+unless CLAMPED, also check that this offset is kept, so each BODY
+must start with \"first message\".  Return the final buffer text."
   (neoment-room-test
     (neoment-room-test-handle-msg room "$a" "first message" 1000 sender)
     (neoment-room-test-handle-msg room "$b" "second" 2000)
@@ -1278,13 +1280,15 @@ Each edit is (ID BODY TS SENDER).  Return the final buffer text."
           (with-current-buffer buffer
             (goto-char (point-min))
             (search-forward "first m")
-            (pcase-dolist (`(,id ,body ,ts ,sender) edits)
+            (pcase-dolist (`(,id ,body ,ts ,editor) edits)
               (neoment-events-handle
                room (neoment-room-test-edit-event
-                     id (copy-sequence "$a") "m.text" body ts sender))
+                     id (copy-sequence "$a") "m.text" body ts editor))
               (neoment-room-render-buffer)
               (should-not (= (point) (point-max)))
-              (should (equal (get-text-property (point) 'neoment-message) "$a")))
+              (should (equal (get-text-property (point) 'neoment-message) "$a"))
+              (unless clamped
+                (should (looking-at "essage"))))
             (buffer-substring-no-properties (point-min) (point-max)))
         (kill-buffer buffer)))))
 
@@ -1305,6 +1309,13 @@ Each edit is (ID BODY TS SENDER).  Return the final buffer text."
                          (neoment-room-test-edit-under-point
                           '(("$e1" "first message v1" 3000 "@bob:s")
                             ("$e2" "first message v2" 4000 "@bob:s"))))))
+
+(ert-deftest neoment-room-stable-rerender-edit-shorter ()
+  ;; An edit shorter than point's offset clamps point, still on $a.
+  (should (string-search "fi"
+                         (neoment-room-test-edit-under-point
+                          '(("$e" "fi" 3000 "@bob:s"))
+                          nil t))))
 
 ;;;; Hiding and copying markup
 

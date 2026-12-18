@@ -1266,14 +1266,11 @@ Return nil on success, or the error message."
 
 ;;;; Hover popups
 
-(defvar neoment-media-popup-delay 0.5
-  "Idle seconds before a popup is shown.")
-
-(defvar neoment-media--popup-timer nil
-  "Timer of the pending popup.")
-
 (defvar-local neoment-media--popup-pos nil
-  "Position the popup was shown for.")
+  "Position the popup or the link URL was shown for.")
+
+(defvar neoment-media--last-echo nil
+  "Text Neoment last showed in the echo area for a popup or link, or nil.")
 
 (defvar neoment-media--popup-image nil
   "The animated image shown in the popup, or nil.")
@@ -1320,11 +1317,9 @@ emoticons return nil because they have their own popup."
     (plist-get props 'neoment-link)))
 
 (defun neoment-media-shutdown ()
-  "Cancel the popup timer and delete the mpv process and the popup buffers.
+  "Delete the mpv process and the popup buffers.
 Failed reaction images are forgotten, so the next session tries again."
-  (when (timerp neoment-media--popup-timer)
-    (cancel-timer neoment-media--popup-timer))
-  (setq neoment-media--popup-timer nil)
+  (setq neoment-media--last-echo nil)
   (clrhash neoment-media--failed-reaction-images)
   (neoment-media--stop-popup-animation)
   (dolist (process (process-list))
@@ -1340,33 +1335,45 @@ Failed reaction images are forgotten, so the next session tries again."
   (when (and (featurep 'posframe) (get-buffer neoment-media--posframe-buffer))
     (posframe-hide neoment-media--posframe-buffer)))
 
+(defun neoment-media--echo (text)
+  "Show TEXT in the echo area unless that would hide another message.
+TEXT is not logged to *Messages*, and is not shown while the minibuffer
+is active or while the echo area holds a message that Neoment did not
+show, such as the message of the command that moved point."
+  (unless (active-minibuffer-window)
+    (let ((current (current-message)))
+      (when (or (null current) (equal current neoment-media--last-echo))
+        (let ((message-log-max nil))
+          (message "%s" text))
+        (setq neoment-media--last-echo text)))))
+
 (defun neoment-media--show-popup (buffer pos)
   "Show the popup for POS in BUFFER if point is still there.
 Reactions and emoticons get a posframe popup in GUI frames and the
-echo area otherwise.  On a link, the echo area shows its URL, not
-logged to *Messages* and not while the minibuffer is active; spoilers
-show nothing."
-  (setq neoment-media--popup-timer nil)
+echo area otherwise.  On a link, the echo area shows its URL; spoilers
+show nothing.  Echo-area text goes through `neoment-media--echo'."
   (when (and (buffer-live-p buffer) (eq buffer (current-buffer)) (= (point) pos))
     (let* ((props (text-properties-at pos))
            (text (neoment-media-popup-text props))
            (url (and (not text) (neoment-media-link-echo-text props))))
-      (when (and url (not (active-minibuffer-window)))
-        (let ((message-log-max nil))
-          (message "%s" url)))
+      (when url
+        (setq neoment-media--popup-pos pos)
+        (neoment-media--echo url))
       (when text
         (setq neoment-media--popup-pos pos)
         (if (and (display-graphic-p) (require 'posframe nil t))
             (let ((mxc (or (plist-get (plist-get props 'neoment-emoticon) :url)
                            (let ((key (plist-get (plist-get props 'neoment-reaction) :key)))
-                             (and (neoment-events-mxc-p key) key)))))
-              (posframe-show neoment-media--posframe-buffer :string text :position pos
-                             :border-width 1 :internal-border-width 1)
-              (when (neoment-events-mxc-p mxc)
+                             (and (neoment-events-mxc-p key) key))))
+                  (args (list :position pos :border-width 1 :internal-border-width 1)))
+              (apply #'posframe-show neoment-media--posframe-buffer :string text args)
+              (when (and (neoment-events-mxc-p mxc)
+                         (not (gethash mxc neoment-media--failed-reaction-images)))
                 (neoment-media-image-file
                  mxc (lambda (result)
                        (when (and (plist-get result :ok) (buffer-live-p buffer)
-                                  (eq buffer (current-buffer)) (= (point) pos))
+                                  (eq buffer (current-buffer)) (= (point) pos)
+                                  (equal neoment-media--popup-pos pos))
                          (let ((image (ignore-errors
                                         (create-image (plist-get result :ok) nil nil
                                                       :max-height (* 8 (frame-char-height))))))
@@ -1376,23 +1383,28 @@ show nothing."
                                         (image-multi-frame-p image))
                                (setq neoment-media--popup-image image)
                                (image-animate image 0 t))
-                             (posframe-show neoment-media--posframe-buffer
-                                            :string (concat text "\n"
-                                                            (propertize " " 'display image))
-                                            :position pos))))))))
-          (message "%s" text))))))
+                             (apply #'posframe-show neoment-media--posframe-buffer
+                                    :string (concat text "\n" (propertize " " 'display image))
+                                    args))))))))
+          (neoment-media--echo text))))))
 
 (defun neoment-media--post-command ()
-  "Hide the popup when point moved, and schedule a new one."
+  "Hide the popup when point moved, and show the one at point at once.
+Plain text costs only a few property lookups.  Nothing is shown while
+more input is pending or a keyboard macro runs, and an error while
+showing is reported instead of removing this function from the hook."
   (unless (equal neoment-media--popup-pos (point))
     (when neoment-media--popup-pos
       (setq neoment-media--popup-pos nil)
       (neoment-media--hide-popup))
-    (when (timerp neoment-media--popup-timer)
-      (cancel-timer neoment-media--popup-timer))
-    (setq neoment-media--popup-timer
-          (run-with-idle-timer neoment-media-popup-delay nil
-                               #'neoment-media--show-popup (current-buffer) (point)))))
+    (when (and (or (get-text-property (point) 'neoment-reaction)
+                   (get-text-property (point) 'neoment-emoticon)
+                   (get-text-property (point) 'neoment-link))
+               (not executing-kbd-macro)
+               (not (input-pending-p)))
+      (condition-case err
+          (neoment-media--show-popup (current-buffer) (point))
+        (error (message "neoment: popup failed: %s" (error-message-string err)))))))
 
 (defun neoment-media--setup-room-buffer ()
   "Enable hover popups in the current room buffer."

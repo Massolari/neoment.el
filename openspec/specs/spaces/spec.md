@@ -594,7 +594,7 @@ A tree line of a room (not a space) that the user has not joined and whose hiera
 - **THEN** `neoment-create-space` runs
 
 ### Requirement: Space creation prompts
-Creating a space SHALL ask, in order: `Space name: `, `Space topic (empty to skip): `, and `Space visibility:` with the choices `i` (invite only) and `p` (public). For public only, it SHALL then ask `Space address (e.g. my-space): `. Quitting any prompt SHALL send no request.
+Creating a space SHALL ask, in order: `Space name: `, `Space topic (empty to skip): `, and `Space visibility:` with the choices `i` (invite only) and `p` (public). When creating a subspace, the visibility prompt SHALL also offer, listed first, `s` (space members), described as `Members of <parent name> can join`; creating a top-level space SHALL NOT offer it. For public only, it SHALL then ask `Space address (e.g. my-space): `. Quitting any prompt SHALL send no request.
 
 #### Scenario: Private space prompts
 - **WHEN** the user answers `Emacs`, an empty topic, and `i`
@@ -603,6 +603,14 @@ Creating a space SHALL ask, in order: `Space name: `, `Space topic (empty to ski
 #### Scenario: Public space prompts
 - **WHEN** the user answers `Emacs`, `All about Emacs`, `p`, and `emacs-br`
 - **THEN** the space is created as public with the address localpart `emacs-br`
+
+#### Scenario: Top-level visibility choices
+- **WHEN** the user runs `neoment-create-space` and reaches `Space visibility:`
+- **THEN** the choices are `i` (invite only) and `p` (public) only
+
+#### Scenario: Subspace visibility choices
+- **WHEN** the user presses `C` in the buffer of `!sp:s` (`Neovim Brasil`) and reaches `Space visibility:`
+- **THEN** the choices are, in order, `s` (space members, `Members of Neovim Brasil can join`), `i` (invite only) and `p` (public), and answering `s` asks no address
 
 #### Scenario: Prompt quit
 - **WHEN** the user presses `C-g` at the visibility prompt
@@ -620,7 +628,7 @@ A name that is empty or only whitespace SHALL show `The space name cannot be emp
 - **THEN** `The space address must be a name like my-space, without # or :server` is shown and no request is sent
 
 ### Requirement: Space creation request
-The client SHALL send `POST /_matrix/client/v3/createRoom` with `name`, `topic` only when non-empty, `creation_content` `{"type":"m.space"}`, and `power_level_content_override` `{"events_default":100}`. A private space SHALL have `preset` `private_chat` and `visibility` `private`. A public space SHALL have `preset` `public_chat`, `visibility` `public` and `room_alias_name` set to the address.
+The client SHALL send `POST /_matrix/client/v3/createRoom` with `name`, `topic` only when non-empty, `creation_content` `{"type":"m.space"}`, and `power_level_content_override` `{"events_default":100}`. A private space SHALL have `preset` `private_chat` and `visibility` `private`. A public space SHALL have `preset` `public_chat`, `visibility` `public` and `room_alias_name` set to the address. For a space-members subspace see "Subspace join rule".
 
 #### Scenario: Private space body
 - **WHEN** the user creates the private space `Emacs` without topic
@@ -642,7 +650,7 @@ On success the client SHALL show `Created space <name>` and open the new space's
 - **THEN** `Error creating space: Room alias already taken` is shown and no space buffer opens
 
 ### Requirement: Create a subspace
-`C` in a space buffer SHALL create a subspace of the buffer's space with the same prompts, checks and request as "Create a space". Before any prompt it SHALL refuse with `Join this space to create a subspace in it` when the user is not a member of the space (see "Subspace membership"), and with `You do not have permission to manage rooms in this space` when the user may not manage its children (see "Space management permission").
+`C` in a space buffer SHALL create a subspace of the buffer's space with the same prompts, checks and request as "Create a space", plus the `s` (space members) choice. Before any prompt it SHALL refuse with `Join this space to create a subspace in it` when the user is not a member of the space (see "Subspace membership"), and with `You do not have permission to manage rooms in this space` when the user may not manage its children (see "Space management permission").
 
 #### Scenario: Not a member
 - **WHEN** the user presses `C` in the buffer of space `!sp:s`, which the user has not joined
@@ -669,6 +677,17 @@ The creation request of a subspace SHALL carry, in `initial_state`, the state ev
 #### Scenario: Parent in initial state
 - **WHEN** the user, on server `s`, creates a subspace in the buffer of `!sp:s`
 - **THEN** the body's `initial_state` holds `{"type":"m.space.parent","state_key":"!sp:s","content":{"via":["s"],"canonical":true}}`
+
+### Requirement: Subspace join rule
+A subspace created with `s` (space members) SHALL have `preset` `private_chat`, `visibility` `private`, no `room_alias_name` and no `room_version`. Its `initial_state` SHALL hold, after the `m.space.parent` event, `m.room.join_rules` with state key `""` and content `{"join_rule":"restricted","allow":[{"type":"m.room_membership","room_id":<parent id>}]}`, so members of the parent can join without an invite. For `i` and `p` no join rules event SHALL be sent.
+
+#### Scenario: Space-members subspace
+- **WHEN** the user, on server `s`, creates the subspace `Docs` in the buffer of `!sp:s` and answers `s` at `Space visibility:`
+- **THEN** the body has `preset` `private_chat`, `visibility` `private`, no `room_alias_name`, and `initial_state` is `[{"type":"m.space.parent","state_key":"!sp:s","content":{"via":["s"],"canonical":true}},{"type":"m.room.join_rules","state_key":"","content":{"join_rule":"restricted","allow":[{"type":"m.room_membership","room_id":"!sp:s"}]}}]`
+
+#### Scenario: Invite-only subspace
+- **WHEN** the user creates a subspace in `!sp:s` and answers `i`
+- **THEN** `initial_state` holds only the `m.space.parent` event
 
 ### Requirement: Subspace child link
 After the subspace is created, the client SHALL send `PUT /rooms/<parent>/state/m.space.child/<new>` with `{"via":[<user's server>]}`. On success it shows `Created space <name> in <parent name>`, reloads the parent's space buffer and opens the new space's buffer. On failure it shows `Created space <name>, but could not add it to <parent name>: <e>` and still opens the new space's buffer. A failed creation sends no child request.

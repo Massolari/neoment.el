@@ -16,8 +16,9 @@
 
 **Non-Goals:**
 - Inviting users, setting an avatar, or `history_visibility` / `guest_access` in `initial_state` for public spaces. The server preset defaults apply.
-- A restricted ("space members") join rule for subspaces.
 - Retrying or undoing a creation whose child link failed.
+
+A restricted ("space members") join rule for subspaces was first a non-goal; it was added in review: the subspace visibility prompt offers `?s` "space members" first, and that choice adds a restricted `m.room.join_rules` event allowing members of the parent to `initial_state` (see `openspec/specs/spaces/spec.md`, "Subspace join rule").
 
 ## Decisions
 

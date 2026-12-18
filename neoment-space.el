@@ -602,32 +602,44 @@ needs the permission to manage the rooms of the parent."
   "The space address must be a name like my-space, without # or :server"
   "Message shown when the address of a new public space is invalid.")
 
-(defun neoment-space--read-new-space ()
+(defun neoment-space--read-new-space (&optional parent-name)
   "Ask for the name, topic, visibility and address of a new space.
-Return the plist (:name :topic :public :alias); the name, topic and
-address are trimmed, and the address is asked, and non-nil, only for
-a public space.  Signal a user error, right after its prompt, when
-the name is empty or the address is empty or holds `#', `:' or
-whitespace."
+With PARENT-NAME, the name of the space the new one is created in,
+the visibility also offers \"space members\", listed first: members
+of that space can join without an invite.  Return the plist (:name
+:topic :public :restricted :alias); the name, topic and address are
+trimmed, and the address is asked, and non-nil, only for a public
+space.  Signal a user error, right after its prompt, when the name is
+empty or the address is empty or holds `#', `:' or whitespace."
   (let ((name (string-trim (read-string "Space name: "))))
     (when (string-empty-p name)
       (user-error "The space name cannot be empty"))
     (let* ((topic (string-trim (read-string "Space topic (empty to skip): ")))
-           (public (eq (car (read-multiple-choice "Space visibility:"
-                                                  '((?i "invite only") (?p "public"))))
-                       ?p))
+           (visibility
+            (car (read-multiple-choice
+                  "Space visibility:"
+                  (append
+                   (and parent-name
+                        `((?s "space members"
+                              ,(format "Members of %s can join" parent-name))))
+                   '((?i "invite only") (?p "public"))))))
+           (public (eq visibility ?p))
+           (restricted (eq visibility ?s))
            (alias (and public
                        (string-trim (read-string "Space address (e.g. my-space): ")))))
       (when (and public (or (string-empty-p alias)
                             (string-match-p "[#:[:space:]]" alias)))
         (user-error neoment-space--bad-address))
-      (list :name name :topic topic :public public :alias alias))))
+      (list :name name :topic topic :public public :restricted restricted
+            :alias alias))))
 
 (defun neoment-space--create-body (options &optional parent)
   "Return the `createRoom' body of a new space from the plist OPTIONS.
 OPTIONS is as returned by `neoment-space--read-new-space'.  With
 PARENT, a space id, the body's `initial_state' holds a canonical
-`m.space.parent' event pointing at PARENT through the user's server."
+`m.space.parent' event pointing at PARENT through the user's server,
+and, when OPTIONS is :restricted, a restricted `m.room.join_rules'
+event letting the members of PARENT join."
   (let ((public (plist-get options :public))
         (topic (plist-get options :topic)))
     (append
@@ -641,10 +653,17 @@ PARENT, a space id, the body's `initial_state' holds a canonical
        (power_level_content_override . ((events_default . 100))))
      (and parent
           `((initial_state
-             . [((type . "m.space.parent")
-                 (state_key . ,parent)
-                 (content . ((via . [,(neoment-api-server-name)])
-                             (canonical . t))))]))))))
+             . ,(vconcat
+                 `(((type . "m.space.parent")
+                    (state_key . ,parent)
+                    (content . ((via . [,(neoment-api-server-name)])
+                                (canonical . t)))))
+                 (and (plist-get options :restricted)
+                      `(((type . "m.room.join_rules")
+                         (state_key . "")
+                         (content . ((join_rule . "restricted")
+                                     (allow . [((type . "m.room_membership")
+                                                (room_id . ,parent))])))))))))))))
 
 (defun neoment-space--create (options parent callback)
   "Create the space described by the plist OPTIONS.
@@ -692,7 +711,9 @@ my-space, and is listed in the room directory of your server."
 
 (defun neoment-space-create-subspace ()
   "Create a new space inside the space of this buffer and open it.
-You are asked as by `neoment-create-space'.  This needs membership of
+You are asked as by `neoment-create-space', and the visibility also
+offers \"space members\": members of the space of this buffer can join
+without an invite.  This needs membership of
 the space, or to have created it in this session, and the permission
 to manage its rooms."
   (interactive)
@@ -706,7 +727,7 @@ to manage its rooms."
       (neoment-notify--error neoment-space--no-permission))
      (t
       (let* ((parent-name (neoment-space--name parent))
-             (options (neoment-space--read-new-space))
+             (options (neoment-space--read-new-space parent-name))
              (name (plist-get options :name)))
         (neoment-space--create
          options parent

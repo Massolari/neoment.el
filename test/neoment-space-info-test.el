@@ -2062,9 +2062,11 @@ are killed afterwards."
 (defmacro neoment-space-test-answers (answers &rest body)
   "Run BODY answering the creation prompts with ANSWERS, in order.
 A string answers `read-string', a character `read-multiple-choice',
-and `quit' quits the prompt.  The prompts shown are in `prompts'."
+and `quit' quits the prompt.  The prompts shown are in `prompts', and
+the choices offered by each `read-multiple-choice' are in `offered'."
   (declare (indent 1))
   `(let ((prompts nil)
+         (offered nil)
          (answers ,answers))
      (cl-letf (((symbol-function 'read-string)
                 (lambda (prompt &rest _)
@@ -2076,9 +2078,10 @@ and `quit' quits the prompt.  The prompts shown are in `prompts'."
                ((symbol-function 'read-multiple-choice)
                 (lambda (prompt choices &rest _)
                   (setq prompts (append prompts (list prompt)))
-                  (should (equal choices '((?i "invite only") (?p "public"))))
+                  (setq offered (append offered (list choices)))
                   (let ((answer (pop answers)))
                     (when (eq answer 'quit) (signal 'quit nil))
+                    (should (assq answer choices))
                     (assq answer choices)))))
        ,@body)))
 
@@ -2112,7 +2115,8 @@ CHILD defaults to success; other requests stay unanswered."
 
 (ert-deftest neoment-space-create-body-private ()
   (neoment-space-test
-    (let ((body (neoment-space--create-body '(:name "Emacs" :topic "" :public nil :alias nil))))
+    (let ((body (neoment-space--create-body
+                 '(:name "Emacs" :topic "" :public nil :restricted nil :alias nil))))
       (should (equal (neoment-json-encode body)
                      (concat "{\"name\":\"Emacs\",\"preset\":\"private_chat\","
                              "\"visibility\":\"private\","
@@ -2141,17 +2145,45 @@ CHILD defaults to success; other requests stay unanswered."
                      (concat "[{\"type\":\"m.space.parent\",\"state_key\":\"!sp:s\","
                              "\"content\":{\"via\":[\"s\"],\"canonical\":true}}]"))))))
 
+(ert-deftest neoment-space-create-body-restricted ()
+  (neoment-space-test
+    (let ((body (neoment-space--create-body
+                 '(:name "Docs" :topic "" :public nil :restricted t :alias nil) "!sp:s")))
+      (should (equal (neoment-json-encode body)
+                     (concat "{\"name\":\"Docs\",\"preset\":\"private_chat\","
+                             "\"visibility\":\"private\","
+                             "\"creation_content\":{\"type\":\"m.space\"},"
+                             "\"power_level_content_override\":{\"events_default\":100},"
+                             "\"initial_state\":["
+                             "{\"type\":\"m.space.parent\",\"state_key\":\"!sp:s\","
+                             "\"content\":{\"via\":[\"s\"],\"canonical\":true}},"
+                             "{\"type\":\"m.room.join_rules\",\"state_key\":\"\","
+                             "\"content\":{\"join_rule\":\"restricted\","
+                             "\"allow\":[{\"type\":\"m.room_membership\","
+                             "\"room_id\":\"!sp:s\"}]}}]}"))))))
+
 (ert-deftest neoment-space-read-new-space-private ()
   (neoment-space-test-answers '("  Emacs " "" ?i)
     (should (equal (neoment-space--read-new-space)
-                   '(:name "Emacs" :topic "" :public nil :alias nil)))
+                   '(:name "Emacs" :topic "" :public nil :restricted nil :alias nil)))
+    (should (equal prompts '("Space name: " "Space topic (empty to skip): "
+                             "Space visibility:")))
+    (should (equal offered '(((?i "invite only") (?p "public")))))))
+
+(ert-deftest neoment-space-read-new-space-space-members ()
+  (neoment-space-test-answers '("Docs" "" ?s)
+    (should (equal (neoment-space--read-new-space "Neovim Brasil")
+                   '(:name "Docs" :topic "" :public nil :restricted t :alias nil)))
+    (should (equal offered '(((?s "space members" "Members of Neovim Brasil can join")
+                              (?i "invite only") (?p "public")))))
     (should (equal prompts '("Space name: " "Space topic (empty to skip): "
                              "Space visibility:")))))
 
 (ert-deftest neoment-space-read-new-space-public ()
   (neoment-space-test-answers '("Emacs" " All about Emacs " ?p " emacs-br ")
     (should (equal (neoment-space--read-new-space)
-                   '(:name "Emacs" :topic "All about Emacs" :public t :alias "emacs-br")))
+                   '(:name "Emacs" :topic "All about Emacs" :public t :restricted nil
+                     :alias "emacs-br")))
     (should (equal (car (last prompts)) "Space address (e.g. my-space): "))))
 
 (ert-deftest neoment-space-read-new-space-empty-name ()
@@ -2183,7 +2215,8 @@ CHILD defaults to success; other requests stay unanswered."
       (neoment-test-with-http
           (neoment-space-test-create-handler '(:ok ((room_id . "!new:s"))))
         (neoment-space-test-answers '("Emacs" "" ?i)
-          (neoment-create-space))
+          (neoment-create-space)
+          (should (equal offered '(((?i "invite only") (?p "public"))))))
         (let ((request (car (neoment-space-test-create-requests))))
           (should (eq (plist-get request :method) 'post))
           (should (equal (alist-get 'preset (plist-get request :json)) "private_chat")))
@@ -2337,6 +2370,28 @@ CHILD defaults to success; other requests stay unanswered."
       (should (neoment-space-test-space-buffer "!new:s"))
       (should (seq-find (lambda (u) (string-search "/rooms/%21new%3As/hierarchy" u))
                         (neoment-test-request-urls))))))
+
+(ert-deftest neoment-space-create-subspace-space-members ()
+  (neoment-space-test-cleanup
+    (neoment-space-test-buffer
+        (neoment-space-test-create-handler '(:ok ((room_id . "!new:s"))))
+      (neoment-space-test-answers '("Docs" "" ?s)
+        (neoment-space-create-subspace)
+        (should (equal (mapcar #'car (car offered)) '(?s ?i ?p))))
+      (let ((json (plist-get (car (neoment-space-test-create-requests)) :json)))
+        (should (equal (alist-get 'preset json) "private_chat"))
+        (should (equal (alist-get 'visibility json) "private"))
+        (should-not (assq 'room_alias_name json))
+        (should (equal (neoment-json-encode (alist-get 'initial_state json))
+                       (concat "[{\"type\":\"m.space.parent\",\"state_key\":\"!sp:s\","
+                               "\"content\":{\"via\":[\"s\"],\"canonical\":true}},"
+                               "{\"type\":\"m.room.join_rules\",\"state_key\":\"\","
+                               "\"content\":{\"join_rule\":\"restricted\","
+                               "\"allow\":[{\"type\":\"m.room_membership\","
+                               "\"room_id\":\"!sp:s\"}]}}]"))))
+      (should (car (neoment-space-test-child-requests)))
+      (should (neoment-test-message-p "Created space Docs in Neovim Brasil"))
+      (should (neoment-space-test-space-buffer "!new:s")))))
 
 (ert-deftest neoment-space-create-subspace-child-refused ()
   (neoment-space-test-cleanup

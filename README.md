@@ -270,7 +270,8 @@ removing and toggling suggested need the permission to manage the rooms of that 
 topic and whether the space is invite only or public. A public space also needs an address such as
 `my-space` (it becomes `#my-space:<your server>`) and is listed in your server's room directory.
 In the space buffer, `C` creates a subspace the same way and adds it to the space of the buffer;
-this needs membership of that space (a space you just created counts) and the permission to
+for a subspace the visibility also offers "space members", listed first, which lets members of
+the parent space join without an invite (a restricted join rule). Creating a subspace needs membership of that space (a space you just created counts) and the permission to
 manage its rooms. The new space opens once it is created.
 
 Rooms you have not joined that anyone can read (world readable) show a `Preview` bubble, and `p`

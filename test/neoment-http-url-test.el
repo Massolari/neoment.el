@@ -577,5 +577,24 @@ END is called with a function returning the result of the request."
     (should (equal (neoment-url-test-request :url (format "http://127.0.0.1:%d/a" port))
                    '(:ok ((ok . 1)))))))
 
+(ert-deftest neoment-api-create-room-request ()
+  (neoment-test-with-temp-dir
+    (let ((neoment--client nil)
+          (body '((name . "Emacs") (creation_content . ((type . "m.space")))))
+          result)
+      (neoment-test-new-client)
+      (neoment-test-with-http (lambda (_) '(:ok ((room_id . "!new:s"))))
+        (neoment-api-create-room body (lambda (r) (setq result r)))
+        (let ((request (car neoment-test--requests)))
+          (should (eq (plist-get request :method) 'post))
+          (should (string-suffix-p "/_matrix/client/v3/createRoom" (plist-get request :url)))
+          (should (eq (plist-get request :json) body))
+          (should (equal (neoment-json-encode (plist-get request :json))
+                         "{\"name\":\"Emacs\",\"creation_content\":{\"type\":\"m.space\"}}"))))
+      (should (equal result '(:ok "!new:s")))
+      (neoment-test-with-http (lambda (_) '(:error (:status 400 :error "Room alias already taken")))
+        (neoment-api-create-room body (lambda (r) (setq result r))))
+      (should (equal result '(:error (:status 400 :error "Room alias already taken")))))))
+
 (provide 'neoment-http-url-test)
 ;;; neoment-http-url-test.el ends here

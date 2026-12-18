@@ -35,6 +35,14 @@
       (neoment-command "room_directory"))
     (should (eq called 'room-directory))))
 
+(ert-deftest neoment-command-dispatches-create-space ()
+  (let ((called nil))
+    (cl-letf (((symbol-function 'neoment-create-space)
+               (lambda () (interactive) (setq called 'create-space)))
+              ((symbol-function 'neoment--init) #'ignore))
+      (neoment-command "create_space"))
+    (should (eq called 'create-space))))
+
 (ert-deftest neoment-menu-room-directory-key ()
   (let ((suffix (transient-get-suffix 'neoment-menu "/")))
     (should suffix)
@@ -44,6 +52,15 @@
 
 (ert-deftest neoment-rooms-list-room-directory-key ()
   (should (eq (keymap-lookup neoment-rooms-mode-map "/") 'neoment-room-directory)))
+
+(ert-deftest neoment-rooms-list-create-space-key ()
+  (should (eq (keymap-lookup neoment-rooms-mode-map "C") 'neoment-create-space)))
+
+(ert-deftest neoment-menu-create-space-key ()
+  (let ((suffix (transient-get-suffix 'neoment-menu "C")))
+    (should suffix)
+    (should (eq (cadr (memq :command (flatten-tree suffix)))
+                'neoment-create-space))))
 
 (ert-deftest neoment-menu-knock-key ()
   (let ((suffix (transient-get-suffix 'neoment-menu "k")))
@@ -95,9 +112,9 @@
                                neoment-pick-room neoment-pick-open-room neoment-sync-start
                                neoment-sync-stop neoment-reload-config neoment-clear-cache
                                neoment-toggle-rooms-list neoment-notification-settings
-                               neoment-quit neoment-room-directory neoment-profile
-                               neoment-profile-set-display-name neoment-profile-set-avatar
-                               neoment-profile-remove-avatar))
+                               neoment-quit neoment-room-directory neoment-create-space
+                               neoment-profile neoment-profile-set-display-name
+                               neoment-profile-set-avatar neoment-profile-remove-avatar))
       (should (member (symbol-name command) symbols)))))
 
 (provide 'neoment-finishing-test)

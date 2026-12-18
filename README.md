@@ -49,6 +49,7 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-join` | Join a room id or alias, or open/create a DM with a user id; offers a knock when the room requires one |
 | `neoment-knock` | Knock on a room id or alias with an optional reason; a member accepts by inviting you |
 | `neoment-room-directory` | Browse and search the public room directory of your homeserver (or of another server with `S`), and join rooms from it |
+| `neoment-create-space` | Create a private (invite only) or public space; also `C` in the room list, `create_space` in `neoment-command` and "Create a space" in `neoment-menu` |
 | `neoment-preview-room` | Read the recent messages of a room id or alias without joining it, and join it from there |
 | `neoment-logout` | Log out and delete the saved session |
 | `neoment-pick-room` | Pick a room and open it |
@@ -89,6 +90,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `P` | `neoment-rooms-show-profile` (your profile, next to the room list) |
 | `f` / `F` | `neoment-pick-room` / `neoment-pick-open-room` |
 | `/` | `neoment-room-directory` |
+| `C` | `neoment-create-space` |
 | `q` | `neoment-toggle-rooms-list` |
 | `Q` | `neoment-rooms-quit` (asks, then runs `neoment-quit`) |
 
@@ -269,6 +271,14 @@ removes the room on the current line from the space it is listed under (after as
 toggles whether that room is suggested there; suggested rooms show a `Suggested` bubble. Adding,
 removing and toggling suggested need the permission to manage the rooms of that space.
 
+`neoment-create-space` (`C` in the room list) creates a space: it asks for a name, an optional
+topic and whether the space is invite only or public. A public space also needs an address such as
+`my-space` (it becomes `#my-space:<your server>`) and is listed in your server's room directory.
+In the space buffer, `C` creates a subspace the same way and adds it to the space of the buffer;
+for a subspace the visibility also offers "space members", listed first, which lets members of
+the parent space join without an invite (a restricted join rule). Creating a subspace needs membership of that space (a space you just created counts) and the permission to
+manage its rooms. The new space opens once it is created.
+
 Rooms you have not joined that anyone can read (world readable) show a `Preview` bubble, and `p`
 previews the room on the current line without joining it (see [Room
 preview](#room-preview-neoment-preview-mode-map)); on a joined room `p` opens it and on a space it
@@ -282,6 +292,7 @@ opens that space's buffer. On a room that cannot be previewed, `p` offers to joi
 | `a` | `neoment-space-add-room` | `neoment-room-info-toggle-favorite` |
 | `d` | `neoment-space-remove-room` | `neoment-room-info-toggle-direct` |
 | `s` | `neoment-space-toggle-suggested` | |
+| `C` | `neoment-space-create-subspace` | |
 | `l` | | `neoment-room-info-toggle-low-priority` |
 | `o` / `z` | `neoment-space-open-avatar` / `neoment-space-toggle-avatar-zoom` | `neoment-room-info-open-avatar` / `neoment-room-info-toggle-avatar-zoom` |
 | `q` | `neoment-space-quit` | `neoment-room-info-quit` |

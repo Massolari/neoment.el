@@ -175,6 +175,7 @@ In `neoment-rooms-mode`, these keys SHALL be bound:
 - `M-n` opens the global notification settings
 - `s` changes presence
 - `/` opens the room directory
+- `C` creates a space
 - `P` opens the logged-in user's profile in the window next to the rooms list
 
 #### Scenario: Close the rooms list
@@ -184,6 +185,10 @@ In `neoment-rooms-mode`, these keys SHALL be bound:
 #### Scenario: Open the room directory
 - **WHEN** the user presses `/` in the rooms list
 - **THEN** the room directory opens next to the rooms list
+
+#### Scenario: Create a space from the rooms list
+- **WHEN** the user presses `C` in the rooms list, on any line
+- **THEN** the space creation prompts start, whatever room is on the line
 
 #### Scenario: Open the profile
 - **WHEN** the user presses `P` in the rooms list, on any line

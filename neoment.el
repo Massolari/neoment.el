@@ -152,6 +152,7 @@ start again."
     ("notification_settings" . neoment-notification-settings)
     ("room_directory" . neoment-room-directory)
     ("preview_room" . neoment-preview-room)
+    ("create_space" . neoment-create-space)
     ("profile" . neoment-profile))
   "Subcommands offered by `neoment-command'.")
 
@@ -180,6 +181,7 @@ start again."
     ("F" "Pick an open room" neoment-pick-open-room)
     ("/" "Room directory" neoment-room-directory)
     ("p" "Preview a room" neoment-preview-room)
+    ("C" "Create a space" neoment-create-space)
     ("l" "Toggle room list" neoment-toggle-rooms-list)]
    ["Settings"
     ("N" "Notification settings" neoment-notification-settings)

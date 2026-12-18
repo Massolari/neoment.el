@@ -1,0 +1,56 @@
+name: Install dependencies
+description: >-
+  Restore .deps from the cache, or run `make deps` with IPv4 preferred and
+  time-limited retries on a cache miss.  On the Emacs snapshot the cache key
+  rotates every ISO week.
+
+inputs:
+  emacs-version:
+    description: Emacs version the job runs on (e.g. 29.1, 31.1, snapshot).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Compute cache-key suffix
+      id: key-suffix
+      shell: bash
+      env:
+        EMACS_VERSION: ${{ inputs.emacs-version }}
+      run: |
+        if [ "$EMACS_VERSION" = "snapshot" ]; then
+          suffix=$(date -u +%G-W%V)
+        else
+          suffix=
+        fi
+        echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
+
+    - name: Cache dependencies
+      id: deps-cache
+      uses: actions/cache@v6
+      with:
+        path: .deps
+        key: deps-${{ runner.os }}-emacs-${{ inputs.emacs-version }}-${{ hashFiles('Makefile') }}${{ steps.key-suffix.outputs.suffix && format('-{0}', steps.key-suffix.outputs.suffix) || '' }}
+
+    - name: Install dependencies
+      if: steps.deps-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # Prefer IPv4: GitHub runners sometimes cannot reach ELPA over IPv6.
+        echo 'precedence ::ffff:0:0/96 100' | sudo tee -a /etc/gai.conf > /dev/null
+
+        attempts=3
+        for attempt in $(seq 1 "$attempts"); do
+          if [ "$attempt" -gt 1 ]; then
+            sleep 10
+            rm -rf .deps
+          fi
+          status=0
+          timeout 120 make deps || status=$?
+          if [ "$status" -eq 0 ]; then
+            exit 0
+          fi
+          echo "::warning::make deps attempt $attempt/$attempts failed (exit status $status)"
+        done
+        echo "::error::make deps failed after $attempts attempts"
+        exit 1

@@ -76,6 +76,7 @@ The package SHALL provide autoloaded interactive commands:
 - `neoment-reload-config`, `neoment-clear-cache`
 - `neoment-toggle-rooms-list`
 - `neoment-notification-settings` (global notification settings)
+- `neoment-profile` (the logged-in user's profile)
 - the dispatcher `neoment-command`, which offers these as subcommands with completion
 
 #### Scenario: Dispatcher
@@ -85,6 +86,10 @@ The package SHALL provide autoloaded interactive commands:
 #### Scenario: Knock is autoloaded
 - **WHEN** Neoment is installed but not loaded and the user runs `M-x neoment-knock`
 - **THEN** the knock command runs
+
+#### Scenario: Profile is autoloaded
+- **WHEN** Neoment is installed but not loaded and the user runs `M-x neoment-profile`
+- **THEN** the profile command runs
 
 ### Requirement: Keymap conventions
 The read-only buffers (rooms list, room, space, info) SHALL use single-letter bindings in keymaps derived from `special-mode`. Every binding SHALL call a named interactive command. `?` SHALL show the mode's key help.

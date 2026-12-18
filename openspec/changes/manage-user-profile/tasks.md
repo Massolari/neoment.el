@@ -28,3 +28,11 @@
 
 - [x] 5.1 Add a test that a sync delivering own `m.room.member` rename events in several joined rooms produces no desktop notification, and at most one `changed display name` line per room.
 - [x] 5.2 Run `make compile lint test` and verify it finishes with no warnings or failures.
+
+## 6. Review fixes
+
+- [x] 6.1 Pass the loaded profile name as OLD to `neoment-apply-own-display-name` and compare room entries against it, falling back to the cached global name only when OLD is nil. Verify with tests where the cached global name is a room nickname.
+- [x] 6.2 Select `neoment-rooms-target-window` inside `neoment-profile` and reduce `neoment-rooms-show-profile` to calling it. Verify with a test running `neoment-profile` from the rooms list window.
+- [x] 6.3 Re-render the profile buffer on client reset to `Not logged in`, and make `g` show `Not logged in` without fetching when there is no session. Verify with a test.
+- [x] 6.4 Clear the failed flag and re-render `Loading profile…` before each new fetch (open and `g`). Verify with a test.
+- [x] 6.5 Skip a standalone command's deferred prompt when the client was reset meanwhile. Verify with a test.

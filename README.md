@@ -376,7 +376,8 @@ opens in the space buffer.
 
 `neoment-profile` (also `P` in the room list, `profile` in `neoment-command` and "Profile" in the
 Settings column of `neoment-menu`) shows your user id, display name and avatar in a
-`*neoment-profile*` buffer, fetched from the server each time it opens. A change is reported in
+`*neoment-profile*` buffer (next to the room list when run from it), fetched from the server
+each time it opens. A change is reported in
 the echo area; a refused one shows the server's error and keeps the old values. After a
 display name change, the room list header and the rooms where you used your global name show
 the new name at once; room-specific nicknames are kept. The commands `neoment-profile-set-display-name`,

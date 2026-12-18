@@ -7,11 +7,15 @@ Lets the logged-in user see and change their own global Matrix profile (display 
 ## ADDED Requirements
 
 ### Requirement: Open the profile buffer
-`neoment-profile` SHALL open a buffer named `*neoment-profile*` for the logged-in user, reusing the existing one if open, in the selected window. It SHALL then fetch the profile with `GET /_matrix/client/v3/profile/<user>` and render the result. When not logged in it SHALL show `Not logged in` and open nothing.
+`neoment-profile` SHALL open a buffer named `*neoment-profile*` for the logged-in user, reusing the existing one if open, in the selected window, or in the window next to the rooms list when the rooms list window is selected (however the command is invoked: `M-x`, `neoment-command`, the menu or `P`). It SHALL then fetch the profile with `GET /_matrix/client/v3/profile/<user>` and render the result. When not logged in it SHALL show `Not logged in` and open nothing.
 
 #### Scenario: Open the profile
 - **WHEN** the logged-in user `@me:s` runs `neoment-profile`
 - **THEN** the `*neoment-profile*` buffer is shown in the selected window and `GET /_matrix/client/v3/profile/%40me%3As` is requested
+
+#### Scenario: Open from the rooms list window
+- **WHEN** the rooms list side window is selected and the user runs `M-x neoment-profile`
+- **THEN** the profile buffer is shown in the window next to the rooms list, that window is selected, and the rooms list window still shows the rooms list
 
 #### Scenario: Not logged in
 - **WHEN** no session is active and the user runs `neoment-profile`
@@ -36,6 +40,13 @@ The buffer SHALL show, in this order: a `─`-framed centred title `Profile`; th
 - **WHEN** the profile buffer is opened and the fetch has not returned yet
 - **THEN** the buffer shows the title, `User ID: <user>` and `Loading profile…`
 
+### Requirement: Profile buffer without a session
+When no session is active (for example after a logout or a client reset), the profile buffer SHALL show only the title and `Not logged in`, nothing of the previous account.
+
+#### Scenario: Rendered with no session
+- **WHEN** the profile buffer is rendered and no session is active
+- **THEN** it shows the title and `Not logged in`, and no user id, display name or action hints
+
 ### Requirement: Profile buffer keys
 The profile buffer SHALL bind, each to a named interactive command acting on the logged-in user regardless of point: `n` set display name, `a` set avatar, `A` remove avatar, `o` open avatar, `z` zoom avatar, `g` refresh, `q` quit, `?` key help. Every action SHALL be usable with the keyboard alone.
 
@@ -47,8 +58,12 @@ The profile buffer SHALL bind, each to a named interactive command acting on the
 - **WHEN** the user presses `g` in the profile buffer
 - **THEN** the profile is fetched again and the buffer re-rendered with the result
 
+#### Scenario: Refresh when not logged in
+- **WHEN** no session is active and the user presses `g` in the profile buffer
+- **THEN** `Not logged in` is shown, no request is sent, and the buffer shows `Not logged in`
+
 ### Requirement: Profile fetch errors
-When the profile fetch fails, the user SHALL see `Error loading profile: <error>` with the server's error message, and the buffer SHALL keep the values it showed before. If nothing was loaded yet it SHALL show `Profile could not be loaded [g] retry` in place of the loading line.
+When the profile fetch fails, the user SHALL see `Error loading profile: <error>` with the server's error message, and the buffer SHALL keep the values it showed before. If nothing was loaded yet it SHALL show `Profile could not be loaded [g] retry` in place of the loading line. A new fetch (opening the profile again or `g`) SHALL forget that failure and show `Loading profile…` until it returns.
 
 #### Scenario: Refresh fails
 - **WHEN** the buffer shows `Display name: Me` and a refresh fails with a network error
@@ -57,6 +72,10 @@ When the profile fetch fails, the user SHALL see `Error loading profile: <error>
 #### Scenario: First fetch fails
 - **WHEN** the first profile fetch fails with HTTP 500
 - **THEN** `Error loading profile: HTTP 500` is shown and the buffer shows `Profile could not be loaded [g] retry`
+
+#### Scenario: Retry after a failed first fetch
+- **WHEN** the buffer shows `Profile could not be loaded [g] retry` and the user presses `g`
+- **THEN** the buffer shows `Loading profile…` until the new fetch returns
 
 ### Requirement: Set display name
 `n` in the profile buffer and the command `neoment-profile-set-display-name` SHALL read a new display name from the minibuffer, pre-filled with the current name, then `PUT /_matrix/client/v3/profile/<user>/displayname` with `{"displayname": <name>}`. Leading and trailing whitespace SHALL be trimmed. A name equal to the current one SHALL show `Display name unchanged` and send nothing.
@@ -118,11 +137,15 @@ A refused display name or avatar change SHALL show `Error setting display name: 
 - **THEN** `Error setting display name: Changing display name is disabled` is shown and the buffer still shows the old name
 
 ### Requirement: Local name update after a rename
-After a successful display name change, the user's global display name SHALL be the new name (or none) at once. In every joined room where the user's stored name equals the previous global name, it SHALL become the new name; other room names are kept. A later member event from sync SHALL still replace these names.
+After a successful display name change, the user's global display name SHALL be the new name (or none) at once. In every joined room where the user's stored name equals the previous profile display name (as loaded from the server before the change, or the cached global name when none was loaded), it SHALL become the new name; other room names, such as room nicknames, are kept, even when the cached global name is one of them. A later member event from sync SHALL still replace these names.
 
 #### Scenario: Rooms list header and rooms follow the rename
 - **WHEN** the global name and the name in `!a:s` are `Me`, the name in `!b:s` is `Captain`, and the user sets `New Me`
 - **THEN** before any sync, the rooms list header and `!a:s` show `New Me`, and `!b:s` still shows `Captain`
+
+#### Scenario: The cached global name is a room nickname
+- **WHEN** the loaded profile name is `Me`, the name in `!a:s` is `Me`, the name in `!nick:s` is the nickname `Captain`, the cached global name is `Captain` (from the newest live member event), and the user sets `New Me`
+- **THEN** `!a:s` shows `New Me` and `!nick:s` still shows `Captain`
 
 #### Scenario: Sync still wins
 - **WHEN** after the rename a sync delivers a member event for the user in `!a:s` with displayname `Other`
@@ -151,11 +174,15 @@ After a successful display name change, the user's global display name SHALL be 
 - **THEN** the profile buffer is killed
 
 ### Requirement: Profile responses after a reset
-A profile fetch or change response that arrives after the client was reset (logout, login, session expiry or quit) SHALL have no effect: it SHALL NOT render, change the local name caches, or show a message.
+A profile fetch or change response that arrives after the client was reset (logout, login, session expiry or quit) SHALL have no effect: it SHALL NOT render, change the local name caches, or show a message. A standalone command's prompt that was waiting for the profile fetch SHALL NOT appear when the client was reset before it runs. On a reset the fetched profile SHALL be forgotten and an open profile buffer re-rendered to show `Not logged in`.
 
 #### Scenario: Late response after logout
 - **WHEN** a displayname PUT is in flight, the user logs out, and the response then arrives
 - **THEN** no name cache is changed and no message is shown
+
+#### Scenario: Profile buffer after logout
+- **WHEN** the profile buffer shows `@me:s` and the client is reset
+- **THEN** the buffer shows `Not logged in` and no longer shows the user id or display name
 
 ### Requirement: Profile command access
 `neoment-profile` SHALL be autoloaded and reachable from the key `P` in the rooms list, from the `neoment-command` subcommand `profile`, and from an entry `P` labelled `Profile` in the Settings column of the Neoment menu.

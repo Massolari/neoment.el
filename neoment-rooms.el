@@ -981,7 +981,6 @@ the joined room id before the room opens."
 (defun neoment-rooms-show-profile ()
   "Show the logged-in user's profile next to the room list."
   (interactive)
-  (select-window (neoment-rooms-target-window))
   (neoment-profile))
 
 (defun neoment-rooms-room-notification-settings ()

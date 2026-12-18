@@ -111,6 +111,36 @@ RESPONSES is an alist of ((METHOD . URL-SUFFIX) . RESULT)."
     (should (equal (gethash "@me:s" (neoment-client-display-names neoment--client))
                    '("Me" . 0)))))
 
+(ert-deftest neoment-profile-apply-own-display-name-global-is-nickname ()
+  ;; Sync stored the newest live room name, a nickname, as the global name.
+  (neoment-profile-test nil
+    (neoment-test-set-member-name "!a:s" "@me:s" "Me" 10)
+    (neoment-test-set-member-name "!b:s" "@me:s" "Me" 11)
+    (neoment-test-set-member-name "!nick:s" "@me:s" "Captain" 12)
+    (neoment-set-display-name "@me:s" "Captain" 12)
+    (neoment-apply-own-display-name "New Me" "Me")
+    (should (equal (neoment-display-name "@me:s") "New Me"))
+    (should (equal (neoment-display-name "@me:s" "!a:s") "New Me"))
+    (should (equal (neoment-display-name "@me:s" "!b:s") "New Me"))
+    (should (equal (neoment-display-name "@me:s" "!nick:s") "Captain")))
+  ;; No global entry: rooms with the old profile name are still renamed.
+  (neoment-profile-test nil
+    (neoment-test-set-member-name "!a:s" "@me:s" "Me" 10)
+    (neoment-apply-own-display-name "New Me" "Me")
+    (should (equal (neoment-display-name "@me:s" "!a:s") "New Me"))))
+
+(ert-deftest neoment-profile-rename-uses-profile-name ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--put-name '(:ok nil)))
+    (neoment-profile-test--loaded "Me" nil)
+    (neoment-test-set-member-name "!a:s" "@me:s" "Me" 10)
+    (neoment-test-set-member-name "!nick:s" "@me:s" "Captain" 12)
+    (neoment-set-display-name "@me:s" "Captain" 12)
+    (neoment-profile-test-reading "New Me" nil
+      (neoment-profile-set-display-name))
+    (should (equal (neoment-display-name "@me:s" "!a:s") "New Me"))
+    (should (equal (neoment-display-name "@me:s" "!nick:s") "Captain"))))
+
 ;;;; 2.1 Fetch
 
 (ert-deftest neoment-profile-fetch ()
@@ -145,6 +175,26 @@ RESPONSES is an alist of ((METHOD . URL-SUFFIX) . RESULT)."
     (neoment-profile-test--loaded "Me" nil)
     (neoment-client-reset "https://hs.example")
     (should-not neoment-profile--state)))
+
+(ert-deftest neoment-profile-buffer-refreshed-on-reset ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--get '(:ok ((displayname . "Me")))))
+    (save-window-excursion
+      (let ((buffer (neoment-profile)))
+        (should (string-search "Display name: Me" (neoment-profile-test--text)))
+        (neoment-client-reset "https://hs.example")
+        (should (buffer-live-p buffer))
+        (let ((text (neoment-profile-test--text)))
+          (should (string-search "Not logged in" text))
+          (should-not (string-search "@me:s" text))
+          (should-not (string-search "Display name" text)))
+        ;; g does not fetch with no user.
+        (setq neoment-test--requests nil
+              neoment-test--messages nil)
+        (with-current-buffer buffer (revert-buffer))
+        (should-not neoment-test--requests)
+        (should (neoment-test-message-p "Not logged in"))
+        (should (string-search "Not logged in" (neoment-profile-test--text)))))))
 
 ;;;; 2.2 Display name
 
@@ -351,6 +401,22 @@ The prompts and the initial input are recorded in `prompts'."
     (should (neoment-test-message-p "Display name set to New Me"))
     (should-not (get-buffer neoment-profile-buffer-name))))
 
+(ert-deftest neoment-profile-standalone-prompt-deferred-across-reset ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--get '(:ok ((displayname . "Me")))))
+    (let ((deferred nil))
+      (cl-letf (((symbol-function 'neoment--defer)
+                 (lambda (function &rest args) (push (cons function args) deferred))))
+        (neoment-profile-test-reading "New Me" nil
+          (neoment-profile-set-display-name)
+          (should (= (length deferred) 1))
+          (neoment-client-reset "https://hs.example")
+          (setf (neoment-client-user-id neoment--client) "@me:s"
+                (neoment-client-access-token neoment--client) "TOKEN")
+          (apply (caar deferred) (cdar deferred))
+          (should-not prompts)))
+      (should-not (neoment-profile-test--requests 'put "/displayname")))))
+
 (ert-deftest neoment-profile-standalone-not-logged-in ()
   (neoment-profile-test nil
     (setq neoment--client nil)
@@ -411,6 +477,26 @@ The prompts and the initial input are recorded in `prompts'."
     (with-current-buffer neoment-profile-buffer-name (revert-buffer))
     (should (neoment-test-message-p "Error loading profile: Network down"))
     (should (string-search "Display name: Me" (neoment-profile-test--text)))))
+
+(ert-deftest neoment-profile-new-fetch-clears-failure ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--get '(:error (:status 500))))
+    (save-window-excursion
+      (neoment-profile)
+      (should (neoment-profile--get :failed))
+      ;; Opening again shows Loading while the new fetch is pending.
+      (setq neoment-profile-test--responses nil)
+      (neoment-profile)
+      (should-not (neoment-profile--get :failed))
+      (should (string-search "Loading profile…" (neoment-profile-test--text)))
+      (should-not (string-search "could not be loaded" (neoment-profile-test--text)))
+      ;; So does g after another failure.
+      (funcall (plist-get (car neoment-test--requests) :callback)
+               '(:error (:status 500)))
+      (should (string-search "could not be loaded" (neoment-profile-test--text)))
+      (with-current-buffer neoment-profile-buffer-name (revert-buffer))
+      (should-not (neoment-profile--get :failed))
+      (should (string-search "Loading profile…" (neoment-profile-test--text))))))
 
 ;;;; 3.3 Buffer
 
@@ -495,6 +581,23 @@ The prompts and the initial input are recorded in `prompts'."
               (should (eq (selected-window) list-window))
               (neoment-rooms-show-profile)
               (should (window-live-p list-window))
+              (should (eq (window-buffer list-window) (neoment-rooms--buffer)))
+              (should-not (eq (selected-window) list-window))
+              (should (equal (buffer-name (window-buffer (selected-window)))
+                             "*neoment-profile*")))
+          (when (window-live-p list-window) (delete-window list-window))
+          (kill-buffer (neoment-rooms--buffer)))))))
+
+(ert-deftest neoment-profile-command-from-room-list ()
+  ;; M-x neoment-profile (and the menu and subcommand) from the room list.
+  (neoment-profile-test nil
+    (save-window-excursion
+      (delete-other-windows)
+      (let ((list-window (neoment-rooms--show)))
+        (unwind-protect
+            (progn
+              (should (eq (selected-window) list-window))
+              (neoment-profile)
               (should (eq (window-buffer list-window) (neoment-rooms--buffer)))
               (should-not (eq (selected-window) list-window))
               (should (equal (buffer-name (window-buffer (selected-window)))

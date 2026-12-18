@@ -38,6 +38,7 @@
 (require 'neoment-events)
 (require 'neoment-notify)
 (require 'neoment-media)
+(require 'neoment-rooms)
 
 (defconst neoment-profile-buffer-name "*neoment-profile*"
   "Name of the profile buffer.")
@@ -51,8 +52,11 @@ once a fetch succeeded, :failed is non-nil when the last fetch failed
 before anything was loaded.  Nil when nothing was fetched.")
 
 (defun neoment-profile--clear-state ()
-  "Forget the fetched profile."
-  (setq neoment-profile--state nil))
+  "Forget the fetched profile and re-render the profile buffer, if open.
+After a client reset the buffer shows `Not logged in' instead of the
+previous account."
+  (setq neoment-profile--state nil)
+  (neoment-profile--refresh-buffer))
 
 (add-hook 'neoment-client-reset-hook #'neoment-profile--clear-state)
 
@@ -121,8 +125,9 @@ arrives after a client reset is ignored."
 
 (defun neoment-profile--set-display-name (input)
   "Set the display name to INPUT, trimmed; an empty INPUT removes it."
-  (let ((name (string-trim input))
-        (current (or (neoment-profile--get :displayname) "")))
+  (let* ((name (string-trim input))
+         (old (neoment-profile--get :displayname))
+         (current (or old "")))
     (cond
      ((equal name current)
       (neoment-notify--message "Display name unchanged"))
@@ -135,7 +140,7 @@ arrives after a client reset is ignored."
        (lambda ()
          (let ((new (neoment-profile--string name)))
            (neoment-profile--put :displayname new)
-           (neoment-apply-own-display-name new)
+           (neoment-apply-own-display-name new old)
            (neoment-notify--message (if new
                                         (concat "Display name set to " new)
                                       "Display name removed"))
@@ -193,11 +198,17 @@ arrives after a client reset is ignored."
   "Call FUNCTION once the profile is loaded.
 When not logged in, show `Not logged in' instead.  When the profile was
 not fetched yet, it is fetched first and FUNCTION runs from the command
-loop afterwards."
+loop afterwards, unless the client was reset meanwhile."
   (cond
    ((not (neoment-logged-in-p)) (neoment-notify--error "Not logged in"))
    ((neoment-profile--get :loaded) (funcall function))
-   (t (neoment-profile--fetch (lambda () (neoment--defer function))))))
+   (t (let ((client neoment--client))
+        (neoment-profile--fetch
+         (lambda ()
+           (neoment--defer
+            (lambda ()
+              (when (eq client neoment--client)
+                (funcall function))))))))))
 
 ;;;; Commands
 
@@ -249,25 +260,28 @@ WIDTH is the window width."
         (loaded (neoment-profile--get :loaded)))
     (cl-flet ((add (&rest strings) (dolist (s strings) (push s lines))))
       (add (neoment-profile--title "Profile" width))
-      (when loaded
+      (unless (neoment-logged-in-p)
+        (add "Not logged in"))
+      (when (and loaded (neoment-logged-in-p))
         (add (propertize (if (neoment-events-mxc-p (neoment-profile--get :avatar-url))
                              "Avatar [o] open with attachment handler"
                            "No image")
                          'face 'neoment-comment 'neoment-avatar t)))
-      (add (concat "User ID: " (or (neoment-user-id) "")))
-      (cond
-       (loaded
-        (add (concat "Display name: "
-                     (or (neoment-profile--get :displayname)
-                         (propertize "(none)" 'face 'neoment-comment)))))
-       ((neoment-profile--get :failed)
-        (add (concat "Profile could not be loaded "
-                     (propertize "[g] retry" 'face 'neoment-comment))))
-       (t (add "Loading profile…")))
-      (add ""
-           (neoment-profile--hint "n" "set display name")
-           (neoment-profile--hint "a" "set avatar")
-           (neoment-profile--hint "A" "remove avatar")))
+      (when (neoment-logged-in-p)
+        (add (concat "User ID: " (neoment-user-id)))
+        (cond
+         (loaded
+          (add (concat "Display name: "
+                       (or (neoment-profile--get :displayname)
+                           (propertize "(none)" 'face 'neoment-comment)))))
+         ((neoment-profile--get :failed)
+          (add (concat "Profile could not be loaded "
+                       (propertize "[g] retry" 'face 'neoment-comment))))
+         (t (add "Loading profile…")))
+        (add ""
+             (neoment-profile--hint "n" "set display name")
+             (neoment-profile--hint "a" "set avatar")
+             (neoment-profile--hint "A" "remove avatar"))))
     (string-join (nreverse lines) "\n")))
 
 ;;;; Buffer
@@ -295,7 +309,7 @@ WIDTH is the window width."
 
 \\{neoment-profile-mode-map}"
   (setq-local buffer-undo-list t
-              revert-buffer-function (lambda (&rest _) (neoment-profile--fetch)))
+              revert-buffer-function #'neoment-profile--revert)
   (visual-line-mode 1))
 
 (defun neoment-profile--show-avatar (file)
@@ -347,6 +361,22 @@ WIDTH is the window width."
          (eq (buffer-local-value 'major-mode buffer) 'neoment-profile-mode)
          buffer)))
 
+(defun neoment-profile--start-fetch ()
+  "Forget a failed fetch, re-render the profile buffer and fetch again.
+The buffer shows `Loading profile…' until the answer, unless a profile
+was already loaded."
+  (neoment-profile--put :failed nil)
+  (neoment-profile--refresh-buffer)
+  (neoment-profile--fetch))
+
+(defun neoment-profile--revert (&rest _)
+  "Fetch the profile again, the `revert-buffer-function' of the buffer.
+When not logged in, show `Not logged in' instead."
+  (if (neoment-logged-in-p)
+      (neoment-profile--start-fetch)
+    (neoment-notify--error "Not logged in")
+    (neoment-profile--refresh-buffer)))
+
 (defun neoment-profile--refresh-buffer ()
   "Re-render the profile buffer, if one is open."
   (when-let* ((buffer (neoment-profile--buffer)))
@@ -357,8 +387,9 @@ WIDTH is the window width."
 
 ;;;###autoload
 (defun neoment-profile ()
-  "Show the profile of the logged-in user in the selected window.
-The profile is fetched again each time."
+  "Show the profile of the logged-in user.
+It is shown in the selected window, or next to the room list when the
+room list is selected.  The profile is fetched again each time."
   (interactive)
   (if (not (neoment-logged-in-p))
       (neoment-notify--error "Not logged in")
@@ -366,9 +397,9 @@ The profile is fetched again each time."
                       (with-current-buffer (get-buffer-create neoment-profile-buffer-name)
                         (neoment-profile-mode)
                         (current-buffer)))))
+      (select-window (neoment-rooms-target-window))
       (switch-to-buffer buffer)
-      (neoment-profile-render-buffer)
-      (neoment-profile--fetch)
+      (neoment-profile--start-fetch)
       buffer)))
 
 (defun neoment-profile-open-avatar ()

@@ -498,19 +498,21 @@ The next lookup that needs it fetches it again."
   (when neoment--client
     (remhash user-id (neoment-client-display-names neoment--client))))
 
-(defun neoment-apply-own-display-name (name)
+(defun neoment-apply-own-display-name (name &optional old)
   "Apply NAME as the logged-in user's new display name, before sync does.
-NAME is a string, or nil for no name.  The global profile name becomes
-NAME, and so does the user's name in every joined room where it equals
-the previous global name; other room names are room-specific and kept.
+NAME is a string, or nil for no name.  OLD is the previous profile
+display name, as loaded from the server; when nil, the cached global
+name is used instead.  The global profile name becomes NAME, and so
+does the user's name in every joined room where it equals OLD; other
+room names are room-specific (room nicknames) and kept.
 The stored timestamps are kept, so a later member event from sync still
 replaces these names."
   (when-let* ((user (neoment-user-id)))
     (let* ((names (neoment-client-display-names neoment--client))
-           (old (gethash user names))
-           (old-name (car old))
+           (cached (gethash user names))
+           (old-name (or (and (stringp old) old) (car cached)))
            (name (and (stringp name) name)))
-      (puthash user (cons name (or (cdr old) 0)) names)
+      (puthash user (cons name (or (cdr cached) 0)) names)
       (dolist (room (hash-table-values (neoment-client-rooms neoment--client)))
         (let* ((members (neoment-room-member-names room))
                (entry (gethash user members)))

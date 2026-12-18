@@ -739,10 +739,15 @@ characters, or the image icon when it has none."
               (concat (substring label 0 (1- neoment-room--reaction-label-width)) "…")
             label))))))
 
+(defvar neoment-room--read-only-render nil
+  "Non-nil while rendering a timeline that cannot be written to.
+Reaction bubbles then carry no `neoment-room-reaction-map'.")
+
 (defun neoment-room--reaction-line (message)
   "Return the reaction bubbles of MESSAGE, or nil.
 The label of an mxc key carries the property `neoment-reaction-image',
-whose value is the key, so an image can be drawn over it."
+whose value is the key, so an image can be drawn over it.  While
+`neoment-room--read-only-render' is non-nil the bubbles have no keymap."
   (let ((user (neoment-user-id))
         (shortcodes (neoment-message-reaction-shortcodes message)))
     (when (neoment-message-reactions message)
@@ -761,16 +766,18 @@ whose value is the key, so an image can be drawn over it."
                                      (format " %d" (length entries))
                                    ""))
                          (member user senders))))
+           (setq bubble (propertize bubble 'neoment-decoration t
+                                    'neoment-reaction
+                                    (append (list :key key :senders senders)
+                                            (and shortcode (list :shortcode shortcode)))))
            ;; The keymap covers the bubble's own characters only:
            ;; front-sticky so RET works on its first character,
            ;; rear-nonsticky so it does not leak past its end.
-           (propertize bubble 'neoment-decoration t
-                       'keymap neoment-room-reaction-map
-                       'front-sticky '(keymap)
-                       'rear-nonsticky '(keymap)
-                       'neoment-reaction
-                       (append (list :key key :senders senders)
-                               (and shortcode (list :shortcode shortcode))))))
+           (if neoment-room--read-only-render
+               bubble
+             (propertize bubble 'keymap neoment-room-reaction-map
+                         'front-sticky '(keymap)
+                         'rear-nonsticky '(keymap)))))
        (neoment-message-reactions message) ""))))
 
 (defun neoment-room--thread-bubble (count)
@@ -1125,11 +1132,21 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
 (defun neoment-room-render (room-id &optional thread-root-id)
   "Return the timeline text of ROOM-ID.
 With THREAD-ROOT-ID, render that thread instead."
-  (let* ((room (neoment-get-room room-id))
+  (neoment-room-render-room (neoment-get-room room-id) thread-root-id))
+
+(defun neoment-room-render-room (room &optional thread-root-id read-only)
+  "Return the timeline text of the room struct ROOM.
+With THREAD-ROOT-ID, render that thread instead.  With READ-ONLY, for a
+room the user has not joined, leave out the unread marker, the read
+receipt lines, the typing line and the read-only notice, and give the
+reaction bubbles no keymap."
+  (let* ((neoment-room--read-only-render read-only)
          (messages (neoment-room--visible-messages room thread-root-id))
-         (anchor (neoment-room--unread-anchor room messages
-                                              (neoment-room-fully-read room)))
+         (anchor (and (not read-only)
+                      (neoment-room--unread-anchor room messages
+                                                   (neoment-room-fully-read room))))
          (placement (and neoment-show-read-receipts
+                         (not read-only)
                          (neoment-room--receipt-placement
                           room messages (neoment-room--receipt-thread thread-root-id))))
          (last-date nil)
@@ -1169,7 +1186,8 @@ With THREAD-ROOT-ID, render that thread instead."
                   lines)))))
     ;; Read-only notice, left out when the tombstone already tells the
     ;; user where to go.
-    (unless (or (neoment-room-tombstone room)
+    (unless (or read-only
+                (neoment-room-tombstone room)
                 (neoment-room-can-send-p room "m.room.message"))
       (push (cons "" '(neoment-decoration t)) lines)
       (push (cons (propertize neoment-no-post-permission-message
@@ -1177,7 +1195,7 @@ With THREAD-ROOT-ID, render that thread instead."
                   '(neoment-decoration t))
             lines))
     ;; Typing
-    (let ((typing (neoment-room-typing room)))
+    (let ((typing (and (not read-only) (neoment-room-typing room))))
       (when typing
         (push (cons (propertize (concat "Typing: "
                                         (mapconcat (lambda (id)
@@ -1347,15 +1365,12 @@ DELETE is passed on to `buffer-substring--filter'."
       (add-to-invisibility-spec 'neoment-markup)
     (remove-from-invisibility-spec 'neoment-markup)))
 
-(define-derived-mode neoment-room-mode special-mode "Neoment Room"
-  "Major mode for Neoment room and thread buffers.
-
-\\{neoment-room-mode-map}"
+(defun neoment-room--setup-display ()
+  "Set up the display of a buffer showing a room timeline.
+Shared by `neoment-room-mode' and `neoment-preview-mode'."
   (setq-local buffer-undo-list t
               truncate-lines nil
               filter-buffer-substring-function #'neoment-room--filter-substring
-              revert-buffer-function (lambda (&rest _) (neoment-room-render-buffer))
-              header-line-format '(:eval (neoment-room--header-line))
               left-margin-width neoment-room-margin-width
               left-fringe-width 1
               ;; Both fringes use the `fringe' face, which is remapped to
@@ -1379,7 +1394,15 @@ DELETE is passed on to `buffer-substring--filter'."
   (when (fboundp 'display-line-numbers-mode)
     (display-line-numbers-mode -1))
   (visual-line-mode 1)
-  (hl-line-mode 1)
+  (hl-line-mode 1))
+
+(define-derived-mode neoment-room-mode special-mode "Neoment Room"
+  "Major mode for Neoment room and thread buffers.
+
+\\{neoment-room-mode-map}"
+  (neoment-room--setup-display)
+  (setq-local revert-buffer-function (lambda (&rest _) (neoment-room-render-buffer))
+              header-line-format '(:eval (neoment-room--header-line)))
   (add-hook 'kill-buffer-hook #'neoment-room--on-kill nil t))
 
 (defun neoment-room--margin-columns (window)
@@ -1542,35 +1565,46 @@ still shown or not."
         (save-excursion (goto-char pos) (line-beginning-position))
       pos)))
 
+(defun neoment-room--rerender (text)
+  "Replace the current buffer's text with TEXT, keeping point and window starts.
+Point and the window starts stay on the same message text, and cached
+inline images are placed through `neoment-room-image-function'."
+  (let* ((windows (get-buffer-window-list (current-buffer) nil t))
+         (point-anchor (neoment-room--position-anchor (point)))
+         (window-anchors
+          (mapcar (lambda (w)
+                    (list w (neoment-room--position-anchor (window-point w))
+                          (neoment-room--position-anchor (window-start w))))
+                  windows))
+         (inhibit-read-only t))
+    (neoment-room--sync-invisibility)
+    (erase-buffer)
+    (insert text)
+    ;; Cached images are placed now, so anchors can land on them.
+    (when neoment-room-image-function
+      (with-demoted-errors "neoment: inline images failed: %S"
+        (funcall neoment-room-image-function)))
+    (goto-char (neoment-room--anchor-position point-anchor))
+    (pcase-dolist (`(,w ,pt ,start) window-anchors)
+      (set-window-start w (neoment-room--start-position start) t)
+      (set-window-point w (neoment-room--anchor-position pt)))))
+
+(defun neoment-room--bubble-edges ()
+  "Return the bubble edges for the frame showing the current buffer."
+  (let ((window (car (get-buffer-window-list (current-buffer) nil t))))
+    (neoment-faces-bubble-edges (and window (window-frame window)))))
+
 (defun neoment-room-render-buffer ()
   "Re-render the current room buffer, keeping point and window starts."
   (when (and neoment--room-id (neoment-has-room neoment--room-id))
-    (let* ((windows (get-buffer-window-list (current-buffer) nil t))
-           (point-anchor (neoment-room--position-anchor (point)))
-           (window-anchors
-            (mapcar (lambda (w)
-                      (list w (neoment-room--position-anchor (window-point w))
-                            (neoment-room--position-anchor (window-start w))))
-                    windows))
-           (inhibit-read-only t)
-           (neoment--bubble-edges (neoment-faces-bubble-edges
-                                   (and windows (window-frame (car windows))))))
+    (let ((neoment--bubble-edges (neoment-room--bubble-edges)))
       (when (and (eq (current-buffer) (window-buffer (selected-window)))
                  (not neoment-room--skip-mark-read))
         (if neoment--thread-root-id
             (neoment-room-mark-thread-read neoment--room-id neoment--thread-root-id)
           (neoment-room-mark-read neoment--room-id)))
-      (neoment-room--sync-invisibility)
-      (erase-buffer)
-      (insert (neoment-room-render neoment--room-id neoment--thread-root-id))
-      ;; Cached images are placed now, so anchors can land on them.
-      (when neoment-room-image-function
-        (with-demoted-errors "neoment: inline images failed: %S"
-          (funcall neoment-room-image-function)))
-      (goto-char (neoment-room--anchor-position point-anchor))
-      (pcase-dolist (`(,w ,pt ,start) window-anchors)
-        (set-window-start w (neoment-room--start-position start) t)
-        (set-window-point w (neoment-room--anchor-position pt))))))
+      (neoment-room--rerender
+       (neoment-room-render neoment--room-id neoment--thread-root-id)))))
 
 (defun neoment-room-refresh (room-id)
   "Schedule a re-render of every buffer of ROOM-ID."
@@ -1714,38 +1748,46 @@ change."
 (defun neoment-room-load-history (room-id &optional callback)
   "Load the previous page of ROOM-ID's history.
 CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
-  (let ((room (neoment-get-room room-id)))
-    (if (eq (neoment-room-prev-batch room) 'end)
-        (progn
-          (neoment-notify--message "No more messages to load")
-          (when callback (funcall callback (list :error (list :error "No more messages to load")))))
-      (let ((client neoment--client))
-        (neoment-api-request
-         'get (neoment-api-room-path room-id "messages")
-         :query `((limit . "20") (dir . "b")
-                  (from . ,(or (neoment-room-prev-batch room)
-                               (neoment-client-sync-token client))))
-         :callback
-         (lambda (result)
-           (let ((data (plist-get result :ok)))
-             (cond
-              ((plist-get result :error)
-               (when callback (funcall callback result)))
-              (t
-               (setf (neoment-room-prev-batch room) (or (alist-get 'end data) 'end))
-               (let ((chunk (alist-get 'chunk data))
-                     (state (let ((s (alist-get 'state data)))
-                              (if (and (consp s) (assq 'events s)) (alist-get 'events s) s))))
-                 (if (and (null chunk) (alist-get 'end data))
-                     (neoment-room-load-history room-id callback)
-                   (when chunk
-                     ;; The state of the page comes first: it adds no
-                     ;; timeline messages, but its member events name
-                     ;; the senders of the chunk's state messages.
-                     (let ((neoment-events--state-block t))
-                       (neoment-events-handle-multiple room state t))
-                     (neoment-events-handle-multiple room chunk t))
-                   (when callback (funcall callback (list :ok nil))))))))))))))
+  (neoment-room--fetch-history (neoment-get-room room-id) callback))
+
+(defun neoment-room--fetch-history (room callback &optional first-query)
+  "Load the previous page of the history of the room struct ROOM.
+ROOM need not be a joined room.  CALLBACK, if non-nil, is called with
+\(:ok nil) or (:error ERR).  FIRST-QUERY, an alist of query parameters,
+replaces the `from' parameter, for the first page of a room with no
+token yet."
+  (if (eq (neoment-room-prev-batch room) 'end)
+      (progn
+        (neoment-notify--message "No more messages to load")
+        (when callback (funcall callback (list :error (list :error "No more messages to load")))))
+    (let ((client neoment--client))
+      (neoment-api-request
+       'get (neoment-api-room-path (neoment-room-id room) "messages")
+       :query `((limit . "20") (dir . "b")
+                ,@(or first-query
+                      `((from . ,(or (neoment-room-prev-batch room)
+                                     (neoment-client-sync-token client))))))
+       :callback
+       (lambda (result)
+         (let ((data (plist-get result :ok)))
+           (cond
+            ((plist-get result :error)
+             (when callback (funcall callback result)))
+            (t
+             (setf (neoment-room-prev-batch room) (or (alist-get 'end data) 'end))
+             (let ((chunk (alist-get 'chunk data))
+                   (state (let ((s (alist-get 'state data)))
+                            (if (and (consp s) (assq 'events s)) (alist-get 'events s) s))))
+               (if (and (null chunk) (alist-get 'end data))
+                   (neoment-room--fetch-history room callback)
+                 (when chunk
+                   ;; The state of the page comes first: it adds no
+                   ;; timeline messages, but its member events name
+                   ;; the senders of the chunk's state messages.
+                   (let ((neoment-events--state-block t))
+                     (neoment-events-handle-multiple room state t))
+                   (neoment-events-handle-multiple room chunk t))
+                 (when callback (funcall callback (list :ok nil)))))))))))))
 
 (defun neoment-room-load-more (room-id &optional buffer)
   "Load more history for ROOM-ID, showing progress, and re-render BUFFER."
@@ -1925,12 +1967,31 @@ buffer."
 
 ;;;; Message actions
 
+(defvar-local neoment-preview--room nil
+  "The room struct shown by a preview buffer, see `neoment-preview-mode'.
+A preview room is not a joined room: it is never in the client's rooms.")
+
+(defvar-local neoment-room--render-function #'neoment-room-render-buffer
+  "Function re-rendering the current timeline buffer, keeping point.")
+
+(defun neoment-room--buffer-room ()
+  "Return the room struct shown by the current buffer, or nil.
+That is the previewed room in a preview buffer, else the joined room
+of `neoment--room-id'.  Unlike `neoment-get-room', never creates a
+room: code shared by room and preview buffers uses this."
+  (or neoment-preview--room
+      (and neoment--room-id (neoment-has-room neoment--room-id))))
+
+(defun neoment-room--render-current ()
+  "Re-render the current room or preview buffer, keeping point."
+  (funcall neoment-room--render-function))
+
 (defun neoment-room-message-at-point (&optional silent)
   "Return the message owning the current line.
 Show `No message under the cursor' and return nil when there is none,
 unless SILENT."
   (let* ((key (get-text-property (line-beginning-position) 'neoment-message))
-         (room (and neoment--room-id (neoment-has-room neoment--room-id)))
+         (room (neoment-room--buffer-room))
          (message (and key room (neoment-room-get-message room key))))
     (or message
         (progn (unless silent (neoment-notify--message "No message under the cursor"))
@@ -1967,6 +2028,13 @@ unless SILENT."
 
 (declare-function neoment-compose-open "neoment-compose")
 
+(defun neoment-room--ensure-room-buffer ()
+  "Signal a user error unless the current buffer is a room buffer.
+A room buffer is a `neoment-room-mode' buffer with a room id; preview
+buffers are not, so commands writing to a room stop here."
+  (unless (and (eq major-mode 'neoment-room-mode) neoment--room-id)
+    (user-error "Not in a room buffer")))
+
 (defun neoment-room--ensure-can-post (room-id)
   "Return non-nil when the user may send messages in ROOM-ID.
 Otherwise show an error and return nil."
@@ -1977,6 +2045,7 @@ Otherwise show an error and return nil."
 (defun neoment-room-compose ()
   "Write a new message (to the thread, in a thread buffer)."
   (interactive)
+  (neoment-room--ensure-room-buffer)
   (when (neoment-room--ensure-can-post neoment--room-id)
     (require 'neoment-compose)
     (neoment-compose-open neoment--room-id
@@ -1985,6 +2054,7 @@ Otherwise show an error and return nil."
 (defun neoment-room-reply ()
   "Reply to the message under the cursor."
   (interactive)
+  (neoment-room--ensure-room-buffer)
   (let ((message (neoment-room-message-at-point)))
     (when (and message (neoment-room--ensure-can-post neoment--room-id))
       (require 'neoment-compose)
@@ -1995,6 +2065,7 @@ Otherwise show an error and return nil."
 (defun neoment-room-edit ()
   "Edit the message under the cursor, which must be the user's own."
   (interactive)
+  (neoment-room--ensure-room-buffer)
   (let ((message (neoment-room-message-at-point)))
     (when message
       (cond
@@ -2043,6 +2114,7 @@ Otherwise show an error and return nil."
 (defun neoment-room-open-thread ()
   "Open the thread of the message under the cursor, or start one on it."
   (interactive)
+  (neoment-room--ensure-room-buffer)
   (let ((message (neoment-room-message-at-point)))
     (when message
       (let ((root-id (if (and (neoment-message-thread-replies-count message)
@@ -2115,6 +2187,7 @@ the user may want to remove."
   "Toggle the user's reaction with the key of the bubble under the cursor.
 With a mouse EVENT, act on the bubble that was clicked."
   (interactive (list last-nonmenu-event))
+  (neoment-room--ensure-room-buffer)
   (when (mouse-event-p event)
     (mouse-set-point event))
   (let ((reaction (get-text-property (point) 'neoment-reaction))
@@ -2125,6 +2198,7 @@ With a mouse EVENT, act on the bubble that was clicked."
 (defun neoment-room-react-emoji ()
   "React to the message under the cursor with an emoji."
   (interactive)
+  (neoment-room--ensure-room-buffer)
   (let ((message (neoment-room-message-at-point)))
     (when (and message (neoment-room--ensure-can-react message))
       (require 'neoment-emoji)
@@ -2137,6 +2211,7 @@ With a mouse EVENT, act on the bubble that was clicked."
 (defun neoment-room-react-text ()
   "React to the message under the cursor with free text."
   (interactive)
+  (neoment-room--ensure-room-buffer)
   (let ((message (neoment-room-message-at-point)))
     (when (and message (neoment-room--ensure-can-react message))
       (let ((text (read-string "Enter reaction: ")))
@@ -2146,6 +2221,7 @@ With a mouse EVENT, act on the bubble that was clicked."
 (defun neoment-room-redact ()
   "Redact the message under the cursor."
   (interactive)
+  (neoment-room--ensure-room-buffer)
   (let ((message (neoment-room-message-at-point))
         (room-id neoment--room-id))
     (when message
@@ -2169,6 +2245,7 @@ leaves the marker alone until a newer message arrives, see
 `neoment-room--read-held-p'.  The hold is removed when the request
 fails."
   (interactive)
+  (neoment-room--ensure-room-buffer)
   (let ((message (neoment-room-message-at-point))
         (room-id neoment--room-id)
         (root-id neoment--thread-root-id))
@@ -2341,7 +2418,7 @@ a non-empty string and BODY looks like a file name for the mimetype
   (interactive)
   (let ((message (neoment-room-message-at-point)))
     (when message
-      (let* ((room (neoment-get-room neoment--room-id))
+      (let* ((room (neoment-room--buffer-room))
              (id (neoment-message-effective-id message))
              (event (or (gethash id (neoment-room-events room))
                         (gethash (neoment-message-id message) (neoment-room-events room)))))
@@ -2369,7 +2446,7 @@ a non-empty string and BODY looks like a file name for the mimetype
     (unless pos
       ;; The property holds the message's effective id, which
       ;; `text-property-any' compares with `eq': find that string.
-      (let ((room (neoment-get-room neoment--room-id)))
+      (when-let* ((room (neoment-room--buffer-room)))
         (maphash (lambda (_key m)
                    (let ((key (neoment-message-effective-id m)))
                      (when (and (not pos)
@@ -2387,11 +2464,11 @@ a non-empty string and BODY looks like a file name for the mimetype
 (defun neoment-room--load-and-find (buffer id)
   "Load history in BUFFER until the message ID is found, asking each time."
   (with-current-buffer buffer
-    (let ((room-id neoment--room-id))
-      (if (eq (neoment-room-prev-batch (neoment-get-room room-id)) 'end)
+    (let ((room (neoment-room--buffer-room)))
+      (if (or (null room) (eq (neoment-room-prev-batch room) 'end))
           (neoment-notify--message "The replied message was not found in the room history" 'warn)
-        (neoment-room-load-history
-         room-id
+        (neoment-room--fetch-history
+         room
          (lambda (result)
            (when (buffer-live-p buffer)
              (with-current-buffer buffer
@@ -2399,9 +2476,9 @@ a non-empty string and BODY looks like a file name for the mimetype
                    (neoment-notify--error
                     (concat "Error loading more messages: "
                             (neoment-http-error-message (plist-get result :error))))
-                 (neoment-room-render-buffer)
+                 (neoment-room--render-current)
                  (unless (neoment-room--goto-message id)
-                   (if (eq (neoment-room-prev-batch (neoment-get-room room-id)) 'end)
+                   (if (eq (neoment-room-prev-batch room) 'end)
                        (neoment-notify--message
                         "The replied message was not found in the room history" 'warn)
                      (when (y-or-n-p (concat "The replied message was not found." " Load more messages? "))
@@ -2454,7 +2531,7 @@ text gets hidden."
           (if (member id neoment-room--expanded-quotes)
               (remove id neoment-room--expanded-quotes)
             (cons id neoment-room--expanded-quotes)))
-    (neoment-room-render-buffer)
+    (neoment-room--render-current)
     (let ((bounds (neoment-room--quote-bounds id)))
       (when (and bounds (not image))
         (goto-char (if quoted
@@ -2469,7 +2546,7 @@ is killed."
   (let ((message (neoment-room-message-at-point)))
     (when message
       (let ((replied (neoment-room-replied-message
-                      (neoment-get-room neoment--room-id) message)))
+                      (neoment-room--buffer-room) message)))
         (cond
          ((null replied)
           (neoment-notify--error "This message is not replying to another message"))
@@ -2484,6 +2561,7 @@ is killed."
 (defun neoment-room-leave ()
   "Leave the current room."
   (interactive)
+  (neoment-room--ensure-room-buffer)
   (let* ((room-id neoment--room-id)
          (name (neoment-room-display-name room-id)))
     (when (y-or-n-p (format "Are you sure you want to leave the room %s? " name))

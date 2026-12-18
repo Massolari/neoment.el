@@ -65,7 +65,8 @@
       (should (eq (get-text-property (string-search " - main" text) 'face text) 'neoment-comment))
       (should (equal (get-text-property (string-search "geral" text) 'neoment-space-item text)
                      '(:room-id "!geral:s" :via ("s") :is-space nil
-                       :parent "!sp:s" :content ((via "s"))))))))
+                       :parent "!sp:s" :content ((via "s"))
+                       :world-readable nil :join-rule nil :alias nil))))))
 
 (ert-deftest neoment-space-render-empty ()
   (neoment-space-test
@@ -1901,6 +1902,159 @@ Return the error COMMAND signals; it must be a `user-error'."
                              neoment-test--requests)))
       (should request)
       (should (string-search "/rooms/%21sp%3As/hierarchy" (plist-get request :url))))))
+
+;;;;; Preview (p)
+
+(defun neoment-space-test--with-props (hierarchy id &rest props)
+  "Add the alist PROPS (KEY VALUE ...) to the entry ID of HIERARCHY; return it."
+  (let ((entry (seq-find (lambda (r) (equal (alist-get 'room_id r) id))
+                         (alist-get 'rooms hierarchy))))
+    (cl-loop for (key value) on props by #'cddr
+             do (setf (alist-get key (cdr entry)) value))
+    hierarchy))
+
+(defun neoment-space-test--preview-buffers ()
+  "Return the live preview buffers."
+  (seq-filter (lambda (b) (eq (buffer-local-value 'major-mode b) 'neoment-preview-mode))
+              (buffer-list)))
+
+(defmacro neoment-space-test-preview (hierarchy handler &rest body)
+  "Open the space buffer of !sp:s with HIERARCHY and run BODY in it.
+HANDLER answers the requests other than /hierarchy.  Deferred
+functions are recorded in `deferred', newest first.  Preview buffers
+are killed afterwards."
+  (declare (indent 2))
+  `(let ((neoment-space-test--rooms-response ,hierarchy)
+         (deferred nil))
+     (cl-letf (((symbol-function 'neoment--defer)
+                (lambda (f &rest args) (push (cons f args) deferred))))
+       (unwind-protect
+           (neoment-space-test-buffer ,handler ,@body)
+         (mapc #'kill-buffer (neoment-space-test--preview-buffers))))))
+
+(ert-deftest neoment-space-preview-badge ()
+  (neoment-space-test
+    (let* ((room (neoment-icon 'room))
+           (joined (substring-no-properties (neoment-faces-bubble "Joined")))
+           (suggested (substring-no-properties (neoment-faces-bubble "Suggested")))
+           (preview (substring-no-properties (neoment-faces-bubble "Preview")))
+           (hierarchy (neoment-space-test--with-props
+                       (neoment-space-test--hierarchy-with
+                        "!geral:s" "{\"via\":[\"s\"],\"suggested\":true}")
+                       "!geral:s" 'world_readable t)))
+      (neoment-space-test--with-props hierarchy "!off:s" 'world_readable :false)
+      (neoment-space-test--with-props hierarchy "!sub:s" 'world_readable t)
+      (neoment-space-test--with-props hierarchy "!sp:s" 'world_readable t)
+      (let ((lines (neoment-space-test--lines-of hierarchy)))
+        ;; After Suggested, before the name.
+        (should (member (concat "  " room "  " suggested " " preview " geral (80 members)")
+                        lines))
+        ;; Not world readable, a space, the root: no bubble.
+        (should (member (concat "  " room "  (No Name) (40 members)") lines))
+        (should-not (seq-some (lambda (l) (and (string-search "Subespaco" l)
+                                               (string-search "Preview" l)))
+                              lines))
+        (should-not (string-search "Preview" (car lines))))
+      ;; Joined: no bubble.
+      (puthash "@me:s" t (neoment-room-members (neoment-get-room "!geral:s")))
+      (let ((line (seq-find (lambda (l) (string-search "geral" l))
+                            (neoment-space-test--lines-of hierarchy))))
+        (should (string-search joined line))
+        (should-not (string-search "Preview" line))))))
+
+(ert-deftest neoment-space-preview-item-fields ()
+  (neoment-space-test
+    (let* ((hierarchy (neoment-space-test--with-props
+                       (copy-tree neoment-space-test-hierarchy)
+                       "!geral:s" 'world_readable t 'join_rule "knock"
+                       'canonical_alias "#geral:s"))
+           (line (seq-find (lambda (l) (string-search "geral" l))
+                           (neoment-space--tree "!sp:s" (alist-get 'rooms hierarchy))))
+           (item (get-text-property 0 'neoment-space-item line)))
+      (should (eq (plist-get item :world-readable) t))
+      (should (equal (plist-get item :join-rule) "knock"))
+      (should (equal (plist-get item :alias) "#geral:s")))))
+
+(ert-deftest neoment-space-preview-child-and-join ()
+  (let (opened)
+    (neoment-space-test-preview
+        (neoment-space-test--with-props
+         (neoment-space-test--hierarchy-with "!geral:s" "{\"via\":[\"s2\"]}")
+         "!geral:s" 'world_readable t 'join_rule "public")
+        (lambda (args)
+          (let ((url (plist-get args :url)))
+            (cond
+             ((string-search "/room_summary/" url)
+              '(:ok ((room_id . "!geral:s") (name . "geral") (world_readable . t))))
+             ((string-search "/messages" url)
+              (list :ok `((chunk . (((type . "m.room.message") (event_id . "$1")
+                                     (sender . "@a:s") (origin_server_ts . 1000)
+                                     (content . ((msgtype . "m.text") (body . "oi"))))))
+                          (end . "t1"))))
+             ((string-search "/join/" url) '(:ok ((room_id . "!geral:s"))))
+             (t 'pending))))
+      (should (eq (keymap-lookup neoment-space-mode-map "p") 'neoment-space-preview))
+      (neoment-space-test-goto "geral (80")
+      (cl-letf (((symbol-function 'neoment-room-open) (lambda (id) (push id opened))))
+        (call-interactively (keymap-lookup neoment-space-mode-map "p"))
+        (let ((summary (seq-find (lambda (r) (string-search "/room_summary/"
+                                                             (plist-get r :url)))
+                                 neoment-test--requests)))
+          (should (string-suffix-p "/room_summary/%21geral%3As" (plist-get summary :url)))
+          (should (member "s2" (alist-get 'via (plist-get summary :query)))))
+        (let ((preview (car (neoment-space-test--preview-buffers))))
+          (should preview)
+          (should (equal (buffer-local-value 'neoment-preview--id preview) "!geral:s"))
+          (cl-letf (((symbol-function 'read-multiple-choice)
+                     (lambda (&rest _) '(?j "Join"))))
+            (with-current-buffer preview (neoment-preview-join)))
+          (let ((join (seq-find (lambda (r) (string-search "/join/" (plist-get r :url)))
+                                neoment-test--requests)))
+            (should (member "s2" (alist-get 'via (plist-get join :query)))))
+          (should-not (buffer-live-p preview))
+          (should (equal opened '("!geral:s"))))))))
+
+(ert-deftest neoment-space-preview-no-item ()
+  (neoment-space-test-preview nil (lambda (_) 'pending)
+    (neoment-space-test-goto "Topic:")
+    (setq neoment-test--requests nil)
+    (neoment-space-preview)
+    (should (neoment-test-message-p "No room or space under the cursor"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-space-preview-unreadable-joined-and-space ()
+  (let (opened)
+    (neoment-space-test-preview
+        (neoment-space-test--with-props (copy-tree neoment-space-test-hierarchy)
+                                        "!off:s" 'world_readable :false 'join_rule "public")
+        (lambda (_) 'pending)
+      (cl-letf (((symbol-function 'neoment-room-open) (lambda (id) (push (list 'room id) opened)))
+                ((symbol-function 'neoment-space-open)
+                 (lambda (id) (push (list 'space id) opened))))
+        ;; Not world readable: the question, no /messages.
+        (neoment-space-test-goto "(No Name) (40")
+        (setq neoment-test--requests nil)
+        (let (offered)
+          (cl-letf (((symbol-function 'read-multiple-choice)
+                     (lambda (prompt choices &rest _)
+                       (should (equal prompt
+                                      "This room can't be previewed; join it to read messages"))
+                       (setq offered (mapcar #'cadr choices))
+                       '(?c "Cancel"))))
+            (neoment-space-preview))
+          (should (equal offered '("Join" "Cancel"))))
+        (should-not neoment-test--requests)
+        ;; Joined child: opens.
+        (puthash "@me:s" t (neoment-room-members (neoment-get-room "!geral:s")))
+        (neoment-space-test-goto "geral (80")
+        (neoment-space-preview)
+        (should (equal (car opened) '(room "!geral:s")))
+        ;; Sub-space: its space buffer, no join.
+        (neoment-space-test-goto "Subespaco")
+        (neoment-space-preview)
+        (should (equal (car opened) '(space "!sub:s")))
+        (should-not (seq-some (lambda (u) (string-search "/join/" u))
+                              (neoment-test-request-urls)))))))
 
 (provide 'neoment-space-info-test)
 ;;; neoment-space-info-test.el ends here

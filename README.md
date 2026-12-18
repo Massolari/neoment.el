@@ -49,6 +49,7 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-join` | Join a room id or alias, or open/create a DM with a user id; offers a knock when the room requires one |
 | `neoment-knock` | Knock on a room id or alias with an optional reason; a member accepts by inviting you |
 | `neoment-room-directory` | Browse and search the public room directory of your homeserver (or of another server with `S`), and join rooms from it |
+| `neoment-preview-room` | Read the recent messages of a room id or alias without joining it, and join it from there |
 | `neoment-logout` | Log out and delete the saved session |
 | `neoment-pick-room` | Pick a room and open it |
 | `neoment-pick-open-room` | Pick one of the rooms open in buffers |
@@ -262,9 +263,15 @@ removes the room on the current line from the space it is listed under (after as
 toggles whether that room is suggested there; suggested rooms show a `Suggested` bubble. Adding,
 removing and toggling suggested need the permission to manage the rooms of that space.
 
+Rooms you have not joined that anyone can read (world readable) show a `Preview` bubble, and `p`
+previews the room on the current line without joining it (see [Room
+preview](#room-preview-neoment-preview-mode-map)); on a joined room `p` opens it and on a space it
+opens that space's buffer. On a room that cannot be previewed, `p` offers to join or knock.
+
 | Key | Space buffer | Room information |
 | --- | --- | --- |
 | `RET` | `neoment-space-enter` | |
+| `p` | `neoment-space-preview` | |
 | `TAB` | | `neoment-room-info-toggle-members` |
 | `a` | `neoment-space-add-room` | `neoment-room-info-toggle-favorite` |
 | `d` | `neoment-space-remove-room` | `neoment-room-info-toggle-direct` |
@@ -279,8 +286,8 @@ removing and toggling suggested need the permission to manage the rooms of that 
 `neoment-room-directory` (also `/` in the room list, `room_directory` in `neoment-command` and
 "Room directory" in `neoment-menu`) lists the public rooms of your homeserver, most popular
 first, next to the room list. Each line shows the room's alias and name, the markers `[joined]`,
-`[invited]`, `[space]` and `[knock]`, the member count (`1.2k`, `1.1M`) and the first line of its
-topic. Every command acts on the room on the current line.
+`[invited]`, `[space]`, `[knock]` and `[preview]`, the member count (`1.2k`, `1.1M`) and the first
+line of its topic. Every command acts on the room on the current line.
 
 Rooms come 30 at a time. When there are more, the last line is `Load more…`: `RET` on it, or `+`
 anywhere, adds the next page at the end; nothing is loaded by itself. `s` searches (an empty term
@@ -291,6 +298,13 @@ header line shows the server and the search.
 invite of an `[invited]` room, offers to knock on a `[knock]` room (a `knock_restricted` room
 offers the join first and the knock when the join is forbidden), and otherwise asks whether to
 join, then opens the room.
+
+`p` previews the room on the current line without joining it (see [Room
+preview](#room-preview-neoment-preview-mode-map)). `[preview]` marks the rooms anyone can read
+(world readable) that you have not joined. A server can only preview rooms it participates in,
+so a `[preview]` room from another server's directory may still answer that it can't be
+previewed. On a joined room `p` opens it, on a `[space]` it opens that space's buffer, and on a
+room that is not world readable it offers to join or knock.
 
 `S` shows the directory of another server, such as `matrix.org` or `gitter.im`. It offers your
 server, then `neoment-room-directory-servers`, then the servers added during this Emacs session,
@@ -307,6 +321,7 @@ its room directory with other servers`, and `g` tries again.
 | --- | --- |
 | `RET` | `neoment-room-directory-enter` (open, join, answer the invite or knock; load more on `Load more…`) |
 | `i` | `neoment-room-directory-details` (name, alias, id, members, join rule, access, type and topic; `q` closes it) |
+| `p` | `neoment-room-directory-preview` (preview without joining) |
 | `s` | `neoment-room-directory-search` |
 | `+` | `neoment-room-directory-load-more` |
 | `g` | `neoment-room-directory-reload` |
@@ -317,6 +332,38 @@ its room directory with other servers`, and `g` tries again.
 | `q` | `quit-window` |
 | `?` | `describe-mode` |
 
+### Room preview (`neoment-preview-mode-map`)
+
+`neoment-preview-room` (also `p` in the room directory and in the space buffer, `preview_room` in
+`neoment-command` and "Preview a room" in `neoment-menu`) shows the newest 20 messages of a room
+you have not joined in a `*neoment-preview: <name>*` buffer next to the room list, rendered as in
+a room buffer. The header line starts with `Preview — not joined`. Nothing is sent to the room
+from a preview (no messages, reactions, read receipts or read markers), and the room is not
+added to your rooms, the room list or the room cache; closing the preview forgets it. The
+preview does not update by itself: `g` reloads it.
+
+Only world-readable rooms can be previewed, and your server can only preview rooms it
+participates in. Otherwise neoment says `This room can't be previewed; join it to read
+messages` and offers to join (or knock). A room you are a member of opens as usual, and a space
+opens in the space buffer.
+
+| Key | Command |
+| --- | --- |
+| `n` / `p` | `neoment-room-next-message` / `neoment-room-previous-message` |
+| `P` | `neoment-preview-load-previous` (older messages) |
+| `R` | `neoment-room-goto-replied` |
+| `TAB` | `neoment-room-toggle-reply-quote` |
+| `o` / `O` | `neoment-room-open-attachment` / `neoment-room-open-attachment-with` |
+| `s` | `neoment-room-save-attachment` |
+| `z` | `neoment-room-toggle-image-zoom` |
+| `V` | `neoment-room-show-event` |
+| `j` | `neoment-preview-join` (join or knock, then open the room in place of the preview) |
+| `g` | `revert-buffer` (reload) |
+| `q` | `neoment-preview-quit` (close the preview) |
+| `f` / `F` | `neoment-pick-room` / `neoment-pick-open-room` |
+| `l` | `neoment-toggle-rooms-list` |
+| `?` | `describe-mode` |
+
 ### Evil
 
 No evil bindings are shipped. Configure the states yourself, for example:
@@ -324,7 +371,8 @@ No evil bindings are shipped. Configure the states yourself, for example:
 ```elisp
 (with-eval-after-load 'evil
   (dolist (mode '(neoment-rooms-mode neoment-room-mode neoment-space-mode
-                  neoment-room-info-mode neoment-room-directory-mode))
+                  neoment-room-info-mode neoment-room-directory-mode
+                  neoment-preview-mode))
     (evil-set-initial-state mode 'emacs)))
 ```
 

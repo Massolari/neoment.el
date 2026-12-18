@@ -193,7 +193,19 @@ unanswered.  Other requests are answered by OTHER, or kept pending."
       (should (string-search "[invited]" (line "!i:s" :name "I")))
       (should (string-search "[knock]" (line "!k:s" :name "K" :rule "knock")))
       (should (string-search "[knock]" (line "!k:s" :name "K" :rule "knock_restricted")))
-      (should-not (string-search "[" (line "!p:s" :name "P" :rule "public"))))))
+      (should-not (string-search "[" (line "!p:s" :name "P" :rule "public")))
+      (should-not (string-search "[" (line "!p:s" :name "P" :rule "public"
+                                           :world-readable :false)))
+      ;; World readable: [preview], unless joined or a space.
+      (should (string-search "[preview]" (line "!w:s" :name "W" :world-readable t)))
+      (should (string-search "[knock] [preview]"
+                             (line "!w:s" :name "W" :rule "knock" :world-readable t)))
+      (puthash "@me:s" t (neoment-room-members (neoment-get-room "!jw:s")))
+      (let ((joined (line "!jw:s" :name "JW" :world-readable t)))
+        (should (string-search "[joined]" joined))
+        (should-not (string-search "[preview]" joined)))
+      (should-not (string-search "[preview]" (line "!ws:s" :name "WS" :type "m.space"
+                                                   :world-readable t))))))
 
 (ert-deftest neoment-room-directory-format-count ()
   (should (equal (mapcar #'neoment-room-directory--format-count
@@ -255,6 +267,7 @@ unanswered.  Other requests are answered by OTHER, or kept pending."
                   ("F" . neoment-pick-open-room)
                   ("l" . neoment-toggle-rooms-list)
                   ("S" . neoment-room-directory-select-server)
+                  ("p" . neoment-room-directory-preview)
                   ("?" . describe-mode)))
     (should (eq (keymap-lookup neoment-room-directory-mode-map (car pair)) (cdr pair))))
   (should (eq (keymap-lookup neoment-room-directory-details-mode-map "q") 'quit-window)))
@@ -1346,6 +1359,107 @@ first."
       (neoment-room-directory-details)
       (should (neoment-test-message-p "No room under the cursor"))
       (should-not (get-buffer neoment-room-directory-details-buffer-name)))))
+
+;;;; Preview (p)
+
+(defun neoment-room-directory-test-preview-buffers ()
+  "Return the live preview buffers."
+  (seq-filter (lambda (b) (eq (buffer-local-value 'major-mode b) 'neoment-preview-mode))
+              (buffer-list)))
+
+(ert-deftest neoment-room-directory-preview-other-server ()
+  (neoment-room-directory-test
+    (let (opened)
+      (unwind-protect
+          (neoment-test-with-http
+              (neoment-room-directory-test-handler
+               (list (neoment-room-directory-test-page
+                      (list (neoment-room-directory-test-room
+                             "!w:other.org" :name "W" :alias "#w:other.org"
+                             :rule "public" :world-readable t))))
+               (lambda (args)
+                 (let ((url (plist-get args :url)))
+                   (cond
+                    ((string-search "/room_summary/" url)
+                     '(:ok ((room_id . "!w:other.org") (world_readable . t))))
+                    ((string-search "/messages" url)
+                     (list :ok `((chunk . (((type . "m.room.message") (event_id . "$1")
+                                            (sender . "@a:other.org")
+                                            (origin_server_ts . 1000)
+                                            (content . ((msgtype . "m.text")
+                                                        (body . "hello"))))))
+                                 (end . "t1"))))
+                    ((string-search "/join/" url) '(:ok ((room_id . "!w:other.org"))))
+                    (t 'pending)))))
+            (cl-letf (((symbol-function 'neoment-room-open)
+                       (lambda (id) (push id opened))))
+              (with-current-buffer (neoment-room-directory "other.org")
+                (neoment-room-directory-test-goto "!w:other.org")
+                (call-interactively (keymap-lookup neoment-room-directory-mode-map "p"))
+                (let ((summary (seq-find (lambda (r) (string-search "/room_summary/"
+                                                                     (plist-get r :url)))
+                                         neoment-test--requests)))
+                  (should (member "other.org" (alist-get 'via (plist-get summary :query)))))
+                (let ((preview (car (neoment-room-directory-test-preview-buffers))))
+                  (should preview)
+                  (with-current-buffer preview
+                    (should (equal neoment-preview--alias "#w:other.org"))
+                    (should (equal neoment-preview--join-rule "public"))
+                    (cl-letf (((symbol-function 'read-multiple-choice)
+                               (lambda (&rest _) '(?j "Join"))))
+                      (neoment-preview-join)))
+                  (let ((join (seq-find (lambda (r) (string-search "/join/"
+                                                                   (plist-get r :url)))
+                                        neoment-test--requests)))
+                    (should (member "other.org" (alist-get 'via (plist-get join :query)))))
+                  (should-not (buffer-live-p preview))
+                  (should (equal opened '("!w:other.org")))))))
+        (mapc #'kill-buffer (neoment-room-directory-test-preview-buffers))))))
+
+(ert-deftest neoment-room-directory-preview-no-room ()
+  (neoment-room-directory-test
+    (with-current-buffer (neoment-room-directory)
+      (goto-char (point-min))
+      (should (equal (neoment-room-directory-test-current-line) "Loading…"))
+      (setq neoment-test--requests nil)
+      (neoment-room-directory-preview)
+      (should (neoment-test-message-p "No room under the cursor"))
+      (should-not neoment-test--requests))))
+
+(ert-deftest neoment-room-directory-preview-joined-space-unreadable ()
+  (neoment-room-directory-test
+    (puthash "@me:s" t (neoment-room-members (neoment-get-room "!r:s")))
+    (neoment-room-directory-test-enter
+        (list "!r:s"
+              (neoment-room-directory-test-room "!sp:s" :name "S" :type "m.space"
+                                                :world-readable t)
+              (neoment-room-directory-test-room "!u:s" :name "U" :rule "public"
+                                                :world-readable :false))
+        nil
+      (setq neoment-test--requests nil)
+      ;; Joined room: opens, no preview request.
+      (neoment-room-directory-test-goto "!r:s")
+      (neoment-room-directory-preview)
+      (should (equal opened '((room "!r:s"))))
+      ;; Space: its space buffer, no join.
+      (neoment-room-directory-test-goto "!sp:s")
+      (neoment-room-directory-preview)
+      (should (equal (car opened) '(space "!sp:s")))
+      ;; Not world readable: the question, no /messages.
+      (neoment-room-directory-test-goto "!u:s")
+      (let (offered)
+        (cl-letf (((symbol-function 'read-multiple-choice)
+                   (lambda (prompt choices &rest _)
+                     (should (equal prompt
+                                    "This room can't be previewed; join it to read messages"))
+                     (setq offered (mapcar #'cadr choices))
+                     '(?c "Cancel"))))
+          (neoment-room-directory-preview))
+        (should (equal offered '("Join" "Cancel"))))
+      (should-not (seq-some (lambda (u) (or (string-search "/messages" u)
+                                            (string-search "/room_summary/" u)
+                                            (string-search "/join/" u)))
+                            (neoment-test-request-urls))))))
 
 (provide 'neoment-room-directory-test)
 ;;; neoment-room-directory-test.el ends here

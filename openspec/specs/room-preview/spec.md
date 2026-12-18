@@ -65,7 +65,7 @@ The preview SHALL request the room summary (`/_matrix/client/v1/room_summary/{ro
 - **THEN** `Loading preview of !r:s...` is shown and no preview buffer exists yet
 
 ### Requirement: Rooms that cannot be previewed
-When the summary has `world_readable` false, or `/messages` answers 403, `M_FORBIDDEN`, 404 or `M_NOT_FOUND`, no preview buffer SHALL be shown. Instead `This room can't be previewed; join it to read messages` SHALL be asked from the command loop with the choices Join and Cancel, or Knock and Cancel when the room's `join_rule` is `knock`. When `world_readable` is false, `/messages` SHALL NOT be requested.
+When the summary has `world_readable` false, or `/messages` answers 403, `M_FORBIDDEN`, 404 or `M_NOT_FOUND`, no preview buffer SHALL be shown. Instead a question SHALL be asked from the command loop: `This room can't be previewed; join it to read messages` when `world_readable` is false, and `Your homeserver isn't in this room yet, so it can't be previewed; join it to read messages` when `/messages` refused (a homeserver serves the messages of a world-readable room only when it already holds the room; Matrix has no preview over federation). The choices are Join and Cancel, or Knock and Cancel when the room's `join_rule` is `knock`. When `world_readable` is false, `/messages` SHALL NOT be requested.
 
 #### Scenario: Not world readable
 - **WHEN** the summary of `!r:s` has `world_readable` false and `join_rule` `public`
@@ -73,7 +73,7 @@ When the summary has `world_readable` false, or `/messages` answers 403, `M_FORB
 
 #### Scenario: Forbidden by the server
 - **WHEN** `/messages` answers 403 `M_FORBIDDEN`
-- **THEN** no preview buffer exists and the cannot-preview question is asked
+- **THEN** no preview buffer exists and `Your homeserver isn't in this room yet, so it can't be previewed; join it to read messages` is asked
 
 #### Scenario: Knock room
 - **WHEN** the room cannot be previewed and its `join_rule` is `knock`

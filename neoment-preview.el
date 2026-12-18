@@ -59,6 +59,13 @@ A load whose number differs from it was superseded and is dropped.")
   "This room can't be previewed; join it to read messages"
   "Question asked when a room cannot be previewed.")
 
+(defconst neoment-preview--not-on-server
+  "Your homeserver isn't in this room yet, so it can't be previewed; join it to read messages"
+  "Question asked when the homeserver refuses the messages of a room.
+A homeserver serves the messages of a world-readable room only when it
+already holds the room, that is when one of its users is or was in it:
+Matrix has no preview over federation.")
+
 (defconst neoment-preview--first-page-query
   '((filter . "{\"lazy_load_members\":true}"))
   "Query parameters of the first page of a preview, in place of `from'.")
@@ -167,14 +174,14 @@ exists, since they are keyed by room id and are that room's too."
   (or (memql (plist-get err :status) '(403 404))
       (member (plist-get err :errcode) '("M_FORBIDDEN" "M_NOT_FOUND"))))
 
-(defun neoment-preview-offer-join (room-id &optional via join-rule alias)
+(defun neoment-preview-offer-join (room-id &optional via join-rule alias question)
   "Say that ROOM-ID cannot be previewed and offer to join or knock.
 The choices are Join and Cancel, or Knock and Cancel when JOIN-RULE is
 `knock'.  Joins and knocks go through the servers VIA; ALIAS names the
-room."
+room.  QUESTION replaces the default `neoment-preview--cannot-preview'."
   (let* ((knock (equal join-rule "knock"))
          (answer (car (read-multiple-choice
-                       neoment-preview--cannot-preview
+                       (or question neoment-preview--cannot-preview)
                        (if knock
                            '((?k "Knock") (?c "Cancel"))
                          '((?j "Join") (?c "Cancel")))))))
@@ -260,7 +267,10 @@ room summary, or nil.  VIA, JOIN-RULE and ALIAS are kept for joining."
           ((and buffer (not (neoment-ui-load-current-p
                              buffer 'neoment-preview--load load))))
           ((and err (neoment-preview--cannot-preview-error-p err))
-           (neoment--defer #'neoment-preview-offer-join room-id via join-rule alias))
+           ;; The summary may call the room world readable, but the
+           ;; homeserver serves its messages only when it holds the room.
+           (neoment--defer #'neoment-preview-offer-join room-id via join-rule alias
+                           neoment-preview--not-on-server))
           (err (neoment-preview--failed (or alias room-id) err))
           (t (neoment-preview--show buffer room-id room via join-rule alias)))))
      neoment-preview--first-page-query)))

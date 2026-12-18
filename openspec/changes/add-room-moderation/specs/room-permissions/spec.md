@@ -25,7 +25,7 @@ A member's power level SHALL be `users[<id>]`, else `users_default`, else 0. In 
 - **THEN** the power level of `@a:s` is higher than 100
 
 ### Requirement: Moderation permission rule
-When the power levels are unknown, every moderation action SHALL be allowed (the server decides). Otherwise, with U the user's level and T the target's: invite needs U ≥ `invite`; kick needs U ≥ `kick` and T < U; ban needs U ≥ `ban` and T < U; unban needs U ≥ `ban`, U ≥ `kick` and T < U. The user's own id is never a kick or ban target.
+When the power levels are unknown, every moderation action SHALL be allowed (the server decides). Otherwise, with U the user's level and T the target's: invite needs U ≥ `invite`; kick needs U ≥ `kick` and T < U; ban needs U ≥ `ban` and T < U; unban needs U ≥ `ban`, U ≥ `kick` and T < U. The user's own id is never a kick or ban target, nor is a user whose known membership is `ban` (unban applies instead).
 
 #### Scenario: Moderator kicks a regular member
 - **WHEN** the user has level 50, `kick` is 50 and `@b:s` has level 0
@@ -38,6 +38,10 @@ When the power levels are unknown, every moderation action SHALL be allowed (the
 #### Scenario: Creator bans an admin
 - **WHEN** the user is a recorded creator and `@b:s` has level 100
 - **THEN** the user may ban `@b:s`
+
+#### Scenario: Banned user cannot be kicked
+- **WHEN** `@b:s` is banned from the room and the user has level 100
+- **THEN** the user may not kick or ban `@b:s`, and may unban them
 
 #### Scenario: Invite at default level
 - **WHEN** the power levels content is `{}` and the user has no entry in `users`

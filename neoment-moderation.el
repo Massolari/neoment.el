@@ -155,37 +155,68 @@ id is accepted.  Return the trimmed answer, or nil when empty."
   "Return non-nil when STRING looks like a Matrix user id."
   (and (stringp string) (string-match-p "\\`@[^:]+:.+\\'" string)))
 
+;;;; Prompts from callbacks
+
+(defun neoment-moderation--prompt-later (function)
+  "Call FUNCTION, which prompts, from the command loop.
+HTTP callbacks run outside the command loop, where prompting is
+unreliable, so the prompt waits for it.  Quitting (\\[keyboard-quit])
+cancels silently; any other error, such as another minibuffer being
+active, is shown and cancels too."
+  (neoment--defer
+   (lambda ()
+     (condition-case err
+         (funcall function)
+       (quit nil)
+       (error (neoment-notify--error (error-message-string err)))))))
+
 ;;;; Members fetch
 
 (defun neoment-moderation-fetch-members (room-id &optional callback)
-  "Fetch the members of ROOM-ID who did not leave, then call CALLBACK.
-The answer replaces the invited and banned users of the room and adds
-its joined users to the members.  Display names are stored at
-timestamp 0, without replacing a name set by a live event while the
-request was in flight.  CALLBACK, when non-nil, is called with the
-result, on success and on failure."
+  "Fetch the invited and banned users of ROOM-ID, then call CALLBACK.
+Only the `invite' and `ban' memberships are asked for, not the joined
+members.  The answer replaces the invited and banned users of the
+room, except users whose membership a live event changed after the
+request started: the snapshot is older than such a change and must
+not undo it.  Display names are stored at timestamp 0, without
+replacing a name set by a live event while the request was in flight.
+CALLBACK, when non-nil, is called once with the result, on success and
+on failure."
   (let ((started (neoment--now-ms)))
     (neoment-api-room-members
-     room-id
+     room-id '("invite" "ban")
      (lambda (result)
        (let ((room (neoment-has-room room-id)))
          (when (and room (not (plist-get result :error)))
-           (clrhash (neoment-room-invited room))
-           (clrhash (neoment-room-banned room))
-           (dolist (event (plist-get result :ok))
-             (let* ((user (alist-get 'state_key event))
-                    (content (alist-get 'content event))
-                    (content (and (consp content) content))
-                    (membership (alist-get 'membership content))
-                    (name (alist-get 'displayname content))
-                    (names (neoment-room-member-names room))
-                    (old (and (stringp user) (gethash user names))))
-               (when (and (stringp user) (member membership '("join" "invite" "ban")))
-                 (neoment-room-set-membership room user membership)
-                 (when (and (or (stringp name) (equal membership "join"))
-                            (not (and old (> (or (cdr old) 0) started))))
-                   (puthash user (cons (and (stringp name) name) 0) names)))))))
+           (neoment-moderation--apply-members room (plist-get result :ok) started)))
        (when callback (funcall callback result))))))
+
+(defun neoment-moderation--apply-members (room events started)
+  "Replace the invited and banned users of ROOM with those of EVENTS.
+EVENTS are the `m.room.member' events of a snapshot requested at
+STARTED, in ms.  A user whose membership changed live since STARTED
+keeps the membership the live event gave."
+  (let ((names (neoment-room-member-names room))
+        (live (lambda (user)
+                (neoment-room-membership-changed-since-p room user started))))
+    (dolist (user (append (neoment-room-invited-list room)
+                          (neoment-room-banned-list room)))
+      (unless (funcall live user)
+        (remhash user (neoment-room-invited room))
+        (remhash user (neoment-room-banned room))))
+    (dolist (event events)
+      (let* ((user (alist-get 'state_key event))
+             (content (alist-get 'content event))
+             (content (and (consp content) content))
+             (membership (alist-get 'membership content))
+             (name (alist-get 'displayname content))
+             (old (and (stringp user) (gethash user names))))
+        (when (and (stringp user) (member membership '("invite" "ban"))
+                   (not (funcall live user)))
+          (neoment-room-set-membership room user membership)
+          (when (and (stringp name)
+                     (not (and old (> (or (cdr old) 0) started))))
+            (puthash user (cons name 0) names)))))))
 
 ;;;; Membership actions
 
@@ -290,9 +321,10 @@ With USER-ID nil, read a member with `completing-read'."
 
 (defun neoment-moderation-unban (room-id &optional user-id)
   "Unban USER-ID in the joined room ROOM-ID.
-With USER-ID nil, fetch the members of the room, then read one of its
-banned users with `completing-read'.  When the fetch fails, the users
-already known as banned are offered."
+With USER-ID nil, fetch the invited and banned users of the room, then
+read one of its banned users with `completing-read', from the command
+loop.  When the fetch fails, the users already known as banned are
+offered."
   (when-let* ((room (neoment-moderation--ensure-joined room-id)))
     (when (neoment-moderation--allowed-p (neoment-room-can-unban-p room nil))
       (if user-id
@@ -300,7 +332,10 @@ already known as banned are offered."
         (neoment-moderation-fetch-members
          room-id
          (lambda (_result)
-           (neoment-moderation--read-banned room room-id)))))))
+           (neoment-moderation--prompt-later
+            (lambda ()
+              (when-let* ((room (neoment-has-room room-id)))
+                (neoment-moderation--read-banned room room-id))))))))))
 
 ;;;; Power levels
 
@@ -408,7 +443,8 @@ content fetched from the server."
 With USER-ID nil, read a member (the user included) with
 `completing-read'.  The current power levels content is fetched first;
 the checks use it, and only the member's `users' entry changes in the
-content sent back."
+content sent back.  The level is read from the command loop, once the
+content has arrived."
   (when-let* ((room (neoment-moderation--ensure-joined room-id)))
     (when (neoment-moderation--allowed-p (neoment-room-can-set-level-p room nil nil))
       (when-let* ((user (neoment-moderation--target
@@ -431,8 +467,11 @@ content sent back."
                 (neoment-moderation--member-label room-id user) room-id))
               (t
                (let ((content (plist-get result :ok)))
-                 (neoment-moderation--apply-level
-                  room room-id user (and (consp content) content))))))))))))
+                 (neoment-moderation--prompt-later
+                  (lambda ()
+                    (when-let* ((room (neoment-has-room room-id)))
+                      (neoment-moderation--apply-level
+                       room room-id user (and (consp content) content)))))))))))))))
 
 ;;;; Room settings
 

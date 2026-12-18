@@ -73,11 +73,22 @@ Unban SHALL read the user with `completing-read` (`Unban user: `) over the room'
 - **THEN** `No banned users in Dev` is shown and nothing is sent
 
 ### Requirement: Own account is not a moderation target
-Kick and ban SHALL refuse the user's own id with `You cannot kick yourself; use L to leave the room` or `You cannot ban yourself`, and send nothing.
+Kick and ban SHALL refuse the user's own id with `You cannot kick yourself; leave the room instead` or `You cannot ban yourself`, and send nothing. The wording names no key, as the room buffer and the room info buffer bind leaving differently.
 
 #### Scenario: Kick own message's sender
 - **WHEN** the user runs kick on their own message
-- **THEN** `You cannot kick yourself; use L to leave the room` is shown and nothing is asked
+- **THEN** `You cannot kick yourself; leave the room instead` is shown and nothing is asked
+
+### Requirement: Banned user is not a kick or ban target
+Kick and ban SHALL refuse a target whose known membership in the room is `ban` with `<member> is already banned from <room>; use unban`, before any prompt, and send nothing: a kick of a banned user would lift the ban, and banning again changes nothing.
+
+#### Scenario: Kick a banned sender
+- **WHEN** `@b:s` is banned from `Dev` and the user runs kick on a message of `@b:s`
+- **THEN** `@b:s is already banned from Dev; use unban` is shown, nothing is asked and nothing is sent
+
+#### Scenario: Ban a banned user
+- **WHEN** `@b:s` is banned from `Dev` and the user runs ban on `@b:s`
+- **THEN** `@b:s is already banned from Dev; use unban` is shown and nothing is sent
 
 ### Requirement: Permission refused before prompting
 Before any prompt or request, each command SHALL check the room-permissions rules. When the user's level is below the action's level it SHALL show `You need power level <n> to <action> in <room>`. When the target's level is not below the user's it SHALL show `You cannot <action> <member>: their power level is not lower than yours`. A creator target SHALL give `You cannot <action> <member>: room creators have unlimited power`.
@@ -104,6 +115,17 @@ When a moderation request fails with `M_FORBIDDEN`, the client SHALL show `Not a
 #### Scenario: Network error
 - **WHEN** the ban of `@b:s` fails without a status
 - **THEN** `Failed to ban @b:s: <error>` is shown as an error
+
+### Requirement: Prompts after a request wait for the command loop
+The unban prompt that follows the members fetch, and the power level prompts (choice, custom level and warnings) that follow the power levels fetch, SHALL run from the command loop, not from the HTTP callback. Quitting any of them with `C-g` SHALL cancel the action silently and send nothing. When a prompt cannot be shown, for example because another minibuffer is active, its error SHALL be shown and nothing sent.
+
+#### Scenario: Unban prompt after the fetch
+- **WHEN** the user runs unban without a user and the members answer arrives
+- **THEN** `Unban user: ` is asked from the command loop, not from the answer's callback
+
+#### Scenario: Quit the power level prompt
+- **WHEN** the power levels content has arrived and the user presses `C-g` at the power level choice
+- **THEN** nothing is sent and no error is shown
 
 ### Requirement: Power level choice
 Set power level SHALL read the new level with `completing-read` (`Power level for <member> (now <n>): `) offering `Admin (100)`, `Moderator (50)`, `Default (<d>)` and `Custom...`, `<d>` being `users_default` or 0. `Custom...` SHALL read an integer with `Power level: `. A level equal to the current one SHALL show `<member> already has power level <n>` and send nothing.
@@ -168,11 +190,22 @@ For each joined room the client SHALL keep, in memory only, the users whose memb
 - **THEN** `@c:s` is a joined member and no longer invited
 
 ### Requirement: Members fetch
-Opening the room info of a joined room, and running unban without a user at point, SHALL `GET /rooms/<r>/members?not_membership=leave`. The answer SHALL replace the room's invited and banned users and add its joined users to the members. Unban SHALL prompt once the answer arrives; when the fetch fails it SHALL prompt with the users already known as banned.
+Opening the room info of a joined room, and running unban without a user at point, SHALL fetch only the invited and banned users, with `GET /rooms/<r>/members?membership=invite` and `?membership=ban`, and continue once both have answered. The answers SHALL replace the room's invited and banned users and leave the joined members unchanged. Unban SHALL then prompt; when a request failed it SHALL offer the users already known as banned.
 
 #### Scenario: Banned list after a restart
 - **WHEN** the session was restored and the user runs unban in a room where `@b:s` is banned
 - **THEN** the members are fetched and `@b:s` is offered at the unban prompt
+
+#### Scenario: Joined members untouched
+- **WHEN** the members fetch answers
+- **THEN** no user is added to or removed from the room's joined members
+
+### Requirement: Live membership changes win over the members fetch
+A user whose membership a live member event changed after the members fetch started SHALL keep the membership of that event: the older answer SHALL neither add nor remove them from the invited and banned users.
+
+#### Scenario: Live ban during the fetch
+- **WHEN** the fetch started, a sync then delivers the ban of `@c:s`, and the answer, taken earlier, lists `@c:s` as invited
+- **THEN** `@c:s` stays banned
 
 ### Requirement: Moderation needs a joined room
 The moderation and room settings commands SHALL refuse with `Only available in joined rooms` when the room is not a joined room (an invite, a preview).

@@ -11,13 +11,13 @@ Run the checks with `make test`, `make compile` (warnings are errors) and `make 
 
 ## 2. Membership tracking and API
 
-- [x] 2.1 Add `neoment-api--membership` and `neoment-api-invite`, `neoment-api-kick`, `neoment-api-ban`, `neoment-api-unban` to `neoment-http.el` (reason only when non-empty, invite without reason), and `neoment-api-room-members` (`GET .../members?not_membership=leave`); add tests with `neoment-test-with-http` checking method, URL and JSON body for the `Membership requests` scenarios. Verify with `make test`.
+- [x] 2.1 Add `neoment-api--membership` and `neoment-api-invite`, `neoment-api-kick`, `neoment-api-ban`, `neoment-api-unban` to `neoment-http.el` (reason only when non-empty, invite without reason), and `neoment-api-room-members` (one `GET .../members?membership=<m>` per membership, one callback); add tests with `neoment-test-with-http` checking method, URL and JSON body for the `Membership requests` scenarios. Verify with `make test`.
 - [x] 2.2 Add the `invited` and `banned` hash slots to the `neoment-room` struct with `neoment-room-invited-list` / `neoment-room-banned-list`, and update the `m.room.member` branch of `neoment-events-handle` so live events move the target between members, invited and banned (history changes nothing); add tests for `Live ban`, `Invite accepted`, a history ban and a `leave` from invited. Confirm `neoment-storage` does not write the new slots. Verify with `make test`.
 
 ## 3. Shared moderation module
 
 - [x] 3.1 Create `neoment-moderation.el` (header, `lexical-binding`, requires `neoment-client`, `neoment-http`, `neoment-notify`) with `neoment-moderation--member-label`, `neoment-moderation--ensure-joined`, `neoment-moderation--report-error` (`M_FORBIDDEN` vs other), `neoment-moderation--read-member` (completing-read, user id candidates with display-name annotation) and `neoment-moderation--read-user` (known users minus joined members); add `(require 'neoment-moderation)` to `neoment.el`. Add tests for the label format, the forbidden/other error texts and the candidate lists. Verify with `make test` and `make compile`.
-- [x] 3.2 Write `neoment-moderation-fetch-members` (replaces invited/banned, adds joined, stores names at timestamp 0 without overriding newer ones, calls back on success and failure); test with a fake `/members` answer. Verify with `make test`.
+- [x] 3.2 Write `neoment-moderation-fetch-members` (asks for invited and banned only, replaces invited/banned except users changed live since the fetch started, leaves joined members alone, stores names at timestamp 0 without overriding newer ones, calls back on success and failure); test with a fake `/members` answer. Verify with `make test`.
 - [x] 3.3 Write `neoment-moderation-invite`, `neoment-moderation-kick`, `neoment-moderation-ban` and `neoment-moderation-unban` (permission refusal before prompts, self refusal, `y-or-n-p` confirmation with the revoke wording for invited targets, `Reason (optional): `, success messages, unban prompt over banned users after a members fetch, `No banned users in <room>`); test each scenario of `Invite a user`, `Kick a member`, `Ban a member`, `Unban a user`, `Own account is not a moderation target`, `Permission refused before prompting` and `Forbidden responses`, stubbing `y-or-n-p`, `read-string` and `completing-read` with `cl-letf`. Verify with `make test`.
 - [x] 3.4 Write `neoment-moderation-set-power-level` (fetch live content, 404 refusal, checks on the fetched levels, preset `completing-read` and `Custom...` `read-number`, unchanged level, `yes-or-no-p` warnings except for creators, `users` change or removal at `users_default`, `neoment-api-send-state`, store the new parsed levels on success); test the `Power level choice`, `Power level request keeps the other content` (encode the sent body and compare JSON), `Power level limits` and `Irreversible power level warnings` scenarios. Verify with `make test`.
 - [x] 3.5 Write `neoment-moderation-set-name` and `neoment-moderation-set-topic` (state permission check, `read-string` with current value as initial input, no request when unchanged, success messages); test the `Room name and topic` scenarios and the `Moderation needs a joined room` refusal. Verify with `make test`.
@@ -36,7 +36,14 @@ Run the checks with `make test`, `make compile` (warnings are errors) and `make 
 - [x] 5.3 Make `neoment-room-info-open` fetch the members of joined rooms and re-render when they arrive, and call `neoment-room-info-refresh` from `neoment--after-sync` in `neoment.el`; test that a sync kick re-renders the open info buffer without the member and that point stays on its line. Verify with `make test`.
 - [x] 5.4 Add the new room info keys to the room information column of the key table in `README.md`. Verify with `make test`.
 
-## 6. Integration checks
+## 6. Review fixes
 
-- [x] 6.1 Run `make compile`, `make lint` and `make test` together and verify all pass with no warnings.
-- [x] 6.2 Run `openspec validate add-room-moderation --strict` and verify it reports the change as valid.
+- [x] 6.1 Defer the unban prompt and the power level prompts to the command loop with `neoment--defer`, cancelling on `quit` and showing other errors (`neoment-moderation--prompt-later`); test that nothing is asked from the callback and that `C-g` sends nothing.
+- [x] 6.2 Refuse kick and ban on a banned target with `<member> is already banned from <room>; use unban`; make the self-kick refusal key-neutral; test both.
+- [x] 6.3 Keep point on the same logical line when the room info buffer re-renders with an avatar image line; test repeated refreshes.
+- [x] 6.4 Record live membership change times and skip them when applying a members snapshot; fetch only `membership=invite` and `membership=ban`; test the race, the requests and the single callback.
+
+## 7. Integration checks
+
+- [x] 7.1 Run `make compile`, `make lint` and `make test` together and verify all pass with no warnings.
+- [x] 7.2 Run `openspec validate add-room-moderation --strict` and verify it reports the change as valid.

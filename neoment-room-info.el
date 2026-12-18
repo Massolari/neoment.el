@@ -233,13 +233,32 @@ WIDTH is the window width.  EXPANDED shows the member list."
                                      :max-width (car size)
                                      :max-height (cdr size))))))
     (when image
-      (let ((pos (text-property-any (point-min) (point-max) 'neoment-avatar t))
-            (inhibit-read-only t))
-        (when pos
-          (save-excursion
-            (goto-char pos)
-            (insert (propertize " " 'display image) "\n"))
-          (setq neoment-room-info--avatar-shown t))))))
+      (neoment-room-info--insert-avatar-line image))))
+
+(defun neoment-room-info--insert-avatar-line (image)
+  "Insert a line showing IMAGE under the title of the current buffer.
+The line carries the `neoment-avatar-image' text property, so that
+re-rendering can leave it out of the line number of point."
+  (let ((pos (text-property-any (point-min) (point-max) 'neoment-avatar t))
+        (inhibit-read-only t))
+    (when pos
+      (save-excursion
+        (goto-char pos)
+        (insert (propertize " " 'display image 'neoment-avatar-image t)
+                (propertize "\n" 'neoment-avatar-image t)))
+      (setq neoment-room-info--avatar-shown t))))
+
+(defun neoment-room-info--logical-line ()
+  "Return the line number of point, not counting the avatar image line.
+The avatar line is inserted after rendering, when the image arrives, so
+a rendered buffer starts without it; counting it would move point one
+line down on every re-render."
+  (let ((line (line-number-at-pos))
+        (avatar (text-property-any (point-min) (point-max)
+                                   'neoment-avatar-image t)))
+    (if (and avatar (< avatar (line-beginning-position)))
+        (1- line)
+      line)))
 
 (defun neoment-room-info--goto-member (member)
   "Move to the line of MEMBER, (USER-ID . MEMBERSHIP), when it is shown.
@@ -260,9 +279,10 @@ Return non-nil when found."
 (defun neoment-room-info-render-buffer ()
   "Re-render the current room information buffer.
 Point stays on the line of the member it was on, when that member is
-still listed, and otherwise on the same line number."
+still listed, and otherwise on the same line number, the avatar image
+line left out; see `neoment-room-info--logical-line'."
   (let* ((window (get-buffer-window (current-buffer)))
-         (line (line-number-at-pos))
+         (line (neoment-room-info--logical-line))
          (member (neoment-room-info--line-member))
          (inhibit-read-only t)
          (neoment--bubble-edges (neoment-faces-bubble-edges)))

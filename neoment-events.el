@@ -1498,7 +1498,7 @@ when the room changed in a way that needs a re-render."
                             (neoment-room-id room) event)))
                 (membership (alist-get 'membership content)))
            (unless (or is-history (not (stringp membership)))
-             (neoment-room-set-membership room target membership))
+             (neoment-room-note-live-membership room target membership))
            (when message
              (neoment-events--add-state-message
               room event (neoment-message-content message)))

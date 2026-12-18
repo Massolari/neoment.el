@@ -75,6 +75,10 @@ insertion order, oldest first."
   ;; `neoment-room-set-membership'.
   (invited (make-hash-table :test 'equal))
   (banned (make-hash-table :test 'equal))
+  ;; User id -> time in ms (`neoment--now-ms') when a live member event
+  ;; last changed the user's membership.  In memory only; see
+  ;; `neoment-room-note-live-membership'.
+  (membership-times (make-hash-table :test 'equal))
   (member-names (make-hash-table :test 'equal)) ; user -> (NAME . TS), NAME nil = cleared
   (events (make-hash-table :test 'equal))
   (pending-events (make-hash-table :test 'equal))
@@ -615,6 +619,20 @@ it from all three."
           (puthash user-id t (cdr entry))
         (remhash user-id (cdr entry))))))
 
+(defun neoment-room-note-live-membership (room user-id membership)
+  "Record MEMBERSHIP for USER-ID in ROOM from a live member event.
+Like `neoment-room-set-membership', and also note when it happened,
+so that a members snapshot requested earlier does not undo it; see
+`neoment-room-membership-changed-since-p'."
+  (when (stringp user-id)
+    (neoment-room-set-membership room user-id membership)
+    (puthash user-id (neoment--now-ms) (neoment-room-membership-times room))))
+
+(defun neoment-room-membership-changed-since-p (room user-id time)
+  "Return non-nil when a live event changed USER-ID's membership in ROOM.
+Only changes at or after TIME, in ms (`neoment--now-ms'), count."
+  (>= (gethash user-id (neoment-room-membership-times room) -1) time))
+
 (defun neoment-room-membership (room user-id)
   "Return the known membership of USER-ID in ROOM, or nil.
 It is \"join\", \"invite\" or \"ban\"."
@@ -1070,8 +1088,18 @@ check the user's own level only.  Return t, or a refusal message."
   "Return the refusal message for ACTION on TARGET when it is the user."
   (when (and target (equal target (neoment-user-id)))
     (pcase action
-      ("kick" "You cannot kick yourself; use L to leave the room")
+      ("kick" "You cannot kick yourself; leave the room instead")
       (_ (format "You cannot %s yourself" action)))))
+
+(defun neoment--banned-target-refusal (room target)
+  "Return the refusal message for kicking or banning TARGET when banned.
+TARGET is a user id or nil; ROOM is a joined room.  Kicking a banned
+user would unban them, and banning them again does nothing."
+  (when (and target (equal (neoment-room-membership room target) "ban"))
+    (let ((room-id (neoment-room-id room)))
+      (format "%s is already banned from %s; use unban"
+              (neoment-member-label target room-id)
+              (neoment-room-display-name room-id)))))
 
 (defun neoment--levels-or-default (levels key default)
   "Return the level KEY of LEVELS, or DEFAULT when absent."
@@ -1089,8 +1117,10 @@ Inviting needs the `invite' level.  Unknown power levels allow it."
   "Return t when the user may kick TARGET from ROOM, or a refusal message.
 Kicking needs the `kick' level and a TARGET whose level is lower than
 the user's.  With TARGET nil, only the user's level is checked.  The
-user is never a target.  Unknown power levels allow it."
+user is never a target, nor is a banned user.  Unknown power levels
+allow it."
   (or (neoment--self-target-refusal target "kick")
+      (neoment--banned-target-refusal room target)
       (let ((levels (neoment-room-power-levels room)))
         (neoment--moderation-check room levels "kick"
                                    (neoment--levels-or-default levels :kick 50)
@@ -1100,8 +1130,10 @@ user is never a target.  Unknown power levels allow it."
   "Return t when the user may ban TARGET from ROOM, or a refusal message.
 Banning needs the `ban' level and a TARGET whose level is lower than
 the user's.  With TARGET nil, only the user's level is checked.  The
-user is never a target.  Unknown power levels allow it."
+user is never a target, nor is a banned user.  Unknown power levels
+allow it."
   (or (neoment--self-target-refusal target "ban")
+      (neoment--banned-target-refusal room target)
       (let ((levels (neoment-room-power-levels room)))
         (neoment--moderation-check room levels "ban"
                                    (neoment--levels-or-default levels :ban 50)

@@ -56,6 +56,10 @@ On a member, invited or banned line, `k` SHALL kick that user (revoking an invit
 - **WHEN** point is on the line of `@b:s` in the Banned section and the user presses `u`
 - **THEN** `@b:s` is unbanned without a prompt for the user
 
+#### Scenario: Kick on the banned section
+- **WHEN** point is on the line of `@b:s` in the Banned section and the user presses `k` or `b`
+- **THEN** `@b:s is already banned from Dev; use unban` is shown and nothing is sent
+
 ### Requirement: Member actions with RET
 `RET` on a member, invited or banned line SHALL read an action with `completing-read` (`Action for <member>: `), offering only the actions that apply to that user's membership, and run the chosen one on that user. Off such a line `RET` SHALL show `No member on this line`.
 
@@ -88,8 +92,12 @@ On a member, invited or banned line, `k` SHALL kick that user (revoking an invit
 - **THEN** `@b:s` is added to the kill ring and `Copied @b:s` is shown
 
 ### Requirement: Room info members fetch and refresh
-Opening the room info of a joined room SHALL fetch its members (see `room-moderation` Members fetch) and re-render when they arrive. The room info buffer SHALL also re-render after each sync that changed its room, keeping point on the same line.
+Opening the room info of a joined room SHALL fetch its members (see `room-moderation` Members fetch) and re-render when they arrive. The room info buffer SHALL also re-render after each sync that changed its room, keeping point on the same line: on the line of the same member when point was on a member line, and otherwise on the same line counted without the avatar image line, so that repeated re-renders never move point.
 
 #### Scenario: Kicked member disappears
 - **WHEN** the room info of `Dev` is open with `@b:s` listed and a sync delivers the kick of `@b:s`
 - **THEN** the buffer re-renders without `@b:s` among the members
+
+#### Scenario: Refreshes keep point with an avatar
+- **WHEN** the room has an avatar image shown, point is on the `Room ID:` line and the buffer re-renders several times
+- **THEN** point is still on the `Room ID:` line

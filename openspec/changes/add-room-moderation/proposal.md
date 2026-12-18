@@ -6,7 +6,7 @@ neoment has no room moderation or administration (issue #255). To invite, kick o
 
 ## What Changes
 
-- New HTTP functions in `neoment-http.el`: `neoment-api-invite`, `neoment-api-kick`, `neoment-api-ban`, `neoment-api-unban` (`POST /rooms/<r>/{invite,kick,ban,unban}` with `user_id` and an optional `reason`), and `neoment-api-room-members` (`GET /rooms/<r>/members`) to learn invited and banned users.
+- New HTTP functions in `neoment-http.el`: `neoment-api-invite`, `neoment-api-kick`, `neoment-api-ban`, `neoment-api-unban` (`POST /rooms/<r>/{invite,kick,ban,unban}` with `user_id` and an optional `reason`), and `neoment-api-room-members` (`GET /rooms/<r>/members?membership=invite` and `?membership=ban`) to learn invited and banned users.
 - `neoment-power-levels-from-content` also parses `invite` (default 0), `kick` (50), `ban` (50) and `redact` (50). The power-levels cache writes these keys; a cached room whose power levels lack them loads with unknown power levels, so they are fetched again on open.
 - Permission rules for invite, kick, ban, unban, redacting other people's messages and changing a member's power level. A member's level is `users[<id>]`, else `users_default`, else 0, and creators of a room version 12+ room have unlimited power. Kick, ban, unban and changing someone's level need the user's level to be higher than the target's.
 - New commands, each refusing up front with a message that names the level needed:

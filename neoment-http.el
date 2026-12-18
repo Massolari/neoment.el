@@ -32,6 +32,7 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'seq)
 (require 'url-util)
 (require 'url-parse)
 (require 'url)
@@ -911,19 +912,36 @@ An empty or nil REASON is not sent."
   "Unban USER-ID in ROOM-ID and call CALLBACK with the result."
   (neoment-api--membership room-id "unban" user-id nil callback))
 
-(defun neoment-api-room-members (room-id callback)
-  "Fetch the member events of ROOM-ID, except those who left.
-CALLBACK receives (:ok EVENTS), EVENTS being the list of
-`m.room.member' events, or (:error ERR)."
-  (neoment-api-request
-   'get (neoment-api-room-path room-id "members")
-   :query '((not_membership . "leave"))
-   :callback (lambda (result)
-               (funcall callback
-                        (if (plist-get result :error)
-                            result
-                          (let ((chunk (alist-get 'chunk (plist-get result :ok))))
-                            (list :ok (and (listp chunk) chunk))))))))
+(defun neoment-api-room-members (room-id memberships callback)
+  "Fetch the member events of ROOM-ID whose membership is in MEMBERSHIPS.
+MEMBERSHIPS is a list such as (\"invite\" \"ban\"); one request is sent
+for each.  CALLBACK is called once, when every request has answered:
+with (:ok EVENTS), EVENTS being the `m.room.member' events of all the
+answers in the order of MEMBERSHIPS, or with (:error ERR), ERR being
+the error of the first request that failed."
+  (let* ((pending (length memberships))
+         (answers (make-vector pending nil))
+         error)
+    (if (zerop pending)
+        (funcall callback (list :ok nil))
+      (seq-do-indexed
+       (lambda (membership index)
+         (neoment-api-request
+          'get (neoment-api-room-path room-id "members")
+          :query `((membership . ,membership))
+          :callback
+          (lambda (result)
+            (if-let* ((err (plist-get result :error)))
+                (unless error (setq error err))
+              (let ((chunk (alist-get 'chunk (plist-get result :ok))))
+                (aset answers index (and (listp chunk) chunk))))
+            (setq pending (1- pending))
+            (when (zerop pending)
+              (funcall callback
+                       (if error
+                           (list :error error)
+                         (list :ok (apply #'append (append answers nil)))))))))
+       memberships))))
 
 (provide 'neoment-http)
 ;;; neoment-http.el ends here

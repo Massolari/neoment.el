@@ -20,7 +20,8 @@
 (defmacro neoment-moderation-test (&rest body)
   "Run BODY with a fresh client and a joined room `room' named Dev.
 The user @me:s is a member of the room, and requests stay pending
-unless BODY installs its own handler."
+unless BODY installs its own handler.  Functions deferred with
+`neoment--defer' run at once."
   (declare (indent 0))
   `(let ((neoment--client nil)
          (neoment-client-room-changed-functions nil)
@@ -31,7 +32,9 @@ unless BODY installs its own handler."
        (puthash "@me:s" t (neoment-room-members room))
        (neoment-test-with-messages
          (neoment-test-with-http (lambda (_) 'pending)
-           ,@body)))))
+           (cl-letf (((symbol-function 'neoment--defer)
+                      (lambda (fn &rest args) (apply fn args))))
+             ,@body))))))
 
 (defun neoment-moderation-test-levels (room json)
   "Set the power levels of ROOM from the JSON string."
@@ -124,9 +127,20 @@ unless BODY installs its own handler."
 (ert-deftest neoment-moderation-self-is-not-a-target ()
   (neoment-moderation-test
     (should (equal (neoment-room-can-kick-p room "@me:s")
-                   "You cannot kick yourself; use L to leave the room"))
+                   "You cannot kick yourself; leave the room instead"))
     (should (equal (neoment-room-can-ban-p room "@me:s")
                    "You cannot ban yourself"))))
+
+(ert-deftest neoment-moderation-banned-is-not-a-target ()
+  (neoment-moderation-test
+    (neoment-room-set-membership room "@b:s" "ban")
+    (should (equal (neoment-room-can-kick-p room "@b:s")
+                   "@b:s is already banned from Dev; use unban"))
+    (should (equal (neoment-room-can-ban-p room "@b:s")
+                   "@b:s is already banned from Dev; use unban"))
+    ;; Unbanning and the level-only checks are unaffected.
+    (should (eq (neoment-room-can-unban-p room "@b:s") t))
+    (should (eq (neoment-room-can-kick-p room nil) t))))
 
 (ert-deftest neoment-moderation-member-label ()
   (neoment-moderation-test
@@ -277,15 +291,39 @@ unless BODY installs its own handler."
 
 (ert-deftest neoment-moderation-api-room-members ()
   (neoment-moderation-test
-    (let (got)
+    (let ((calls 0) got)
       (neoment-test-with-http
-          (lambda (_) (list :ok '((chunk . (((type . "m.room.member")))))))
-        (neoment-api-room-members "!r:s" (lambda (r) (setq got r)))
-        (let ((req (neoment-moderation-test-last-request)))
+          (lambda (req)
+            (let ((m (alist-get 'membership (plist-get req :query))))
+              (list :ok `((chunk . (((state_key . ,m))))))))
+        (neoment-api-room-members "!r:s" '("invite" "ban")
+                                  (lambda (r) (cl-incf calls) (setq got r)))
+        (should (equal (mapcar (lambda (r) (plist-get r :query)) neoment-test--requests)
+                       '(((membership . "invite")) ((membership . "ban")))))
+        (dolist (req neoment-test--requests)
           (should (eq (plist-get req :method) 'get))
-          (should (equal (plist-get req :url) (neoment-moderation-test-url "members")))
-          (should (equal (plist-get req :query) '((not_membership . "leave"))))))
-      (should (equal got '(:ok (((type . "m.room.member")))))))))
+          (should (equal (plist-get req :url) (neoment-moderation-test-url "members")))))
+      (should (= calls 1))
+      (should (equal got '(:ok (((state_key . "invite")) ((state_key . "ban")))))))))
+
+(ert-deftest neoment-moderation-api-room-members-waits-for-all ()
+  ;; The callback fires once, after the last answer, in request order.
+  (neoment-moderation-test
+    (let (callbacks got)
+      (neoment-test-with-http
+          (lambda (req) (push (plist-get req :callback) callbacks) 'pending)
+        (neoment-api-room-members "!r:s" '("invite" "ban") (lambda (r) (push r got))))
+      (funcall (car callbacks) '(:ok ((chunk . (((state_key . "@b:s")))))))
+      (should-not got)
+      (funcall (cadr callbacks) '(:ok ((chunk . (((state_key . "@c:s")))))))
+      (should (equal got '((:ok (((state_key . "@c:s")) ((state_key . "@b:s"))))))))))
+
+(ert-deftest neoment-moderation-api-room-members-error-once ()
+  (neoment-moderation-test
+    (let (got)
+      (neoment-test-with-http (lambda (_) '(:error (:status 500)))
+        (neoment-api-room-members "!r:s" '("invite" "ban") (lambda (r) (push r got))))
+      (should (equal got '((:error (:status 500))))))))
 
 ;;;; Membership tracking
 
@@ -452,29 +490,70 @@ collection), :number for `read-number'.  Prompts are recorded in
 
 ;;;; Members fetch
 
-(defconst neoment-moderation-test-members-answer
-  '(:ok ((chunk . (((type . "m.room.member") (state_key . "@b:s")
-                    (content . ((membership . "ban"))))
-                   ((type . "m.room.member") (state_key . "@c:s")
-                    (content . ((membership . "invite") (displayname . "Carol"))))
-                   ((type . "m.room.member") (state_key . "@j:s")
-                    (content . ((membership . "join") (displayname . "Jo"))))))))
-  "A `/members' answer with a banned, an invited and a joined user.")
+(defun neoment-moderation-test-members-answer (req)
+  "Answer the `/members' request REQ for its `membership' query.
+The room has the banned user @b:s and the invited user @c:s, Carol,
+whose name a newer live event may have changed."
+  (pcase (alist-get 'membership (plist-get req :query))
+    ("ban" '(:ok ((chunk . (((type . "m.room.member") (state_key . "@b:s")
+                             (content . ((membership . "ban")))))))))
+    ("invite" '(:ok ((chunk . (((type . "m.room.member") (state_key . "@c:s")
+                                (content . ((membership . "invite")
+                                            (displayname . "Carol")))))))))
+    (_ '(:ok ((chunk))))))
 
 (ert-deftest neoment-moderation-fetch-members-fills-sets ()
   (neoment-moderation-test
     (neoment-room-set-membership room "@old:s" "ban")
-    (neoment-room-set-member-name room "@j:s" "Live Jo" (+ (neoment--now-ms) 100000))
-    (let (called)
-      (neoment-test-with-http (lambda (_) neoment-moderation-test-members-answer)
-        (neoment-moderation-fetch-members "!r:s" (lambda (r) (setq called r))))
-      (should called))
+    (neoment-room-set-membership room "@gone:s" "invite")
+    (let ((calls 0))
+      (neoment-test-with-http #'neoment-moderation-test-members-answer
+        (neoment-moderation-fetch-members "!r:s" (lambda (_) (cl-incf calls)))
+        ;; Only the invited and banned users are asked for.
+        (should (equal (mapcar (lambda (r) (plist-get r :query)) neoment-test--requests)
+                       '(((membership . "invite")) ((membership . "ban"))))))
+      (should (= calls 1)))
     (should (equal (neoment-room-banned-list room) '("@b:s")))
     (should (equal (neoment-room-invited-list room) '("@c:s")))
-    (should (neoment-room-is-member-p "!r:s" "@j:s"))
-    (should (equal (neoment-display-name "@c:s" "!r:s") "Carol"))
-    ;; A newer live name is kept.
-    (should (equal (neoment-display-name "@j:s" "!r:s") "Live Jo"))))
+    (should (equal (neoment-display-name "@c:s" "!r:s") "Carol"))))
+
+(ert-deftest neoment-moderation-fetch-members-keeps-newer-name ()
+  (neoment-moderation-test
+    (neoment-room-set-member-name room "@c:s" "Live Carol" (+ (neoment--now-ms) 100000))
+    (neoment-test-with-http #'neoment-moderation-test-members-answer
+      (neoment-moderation-fetch-members "!r:s"))
+    (should (equal (neoment-display-name "@c:s" "!r:s") "Live Carol"))))
+
+(ert-deftest neoment-moderation-fetch-members-adds-no-joined-member ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (lambda (_) '(:ok ((chunk . (((state_key . "@j:s")
+                                      (content . ((membership . "join")))))))))
+      (neoment-moderation-fetch-members "!r:s"))
+    (should-not (neoment-room-is-member-p "!r:s" "@j:s"))))
+
+(ert-deftest neoment-moderation-fetch-members-keeps-live-changes ()
+  ;; Live events applied while the request was in flight win over the
+  ;; older snapshot: @b:s, banned in the snapshot, was unbanned, and
+  ;; @c:s, invited in the snapshot, banned.
+  (neoment-moderation-test
+    (let (callbacks)
+      (neoment-test-with-http
+          (lambda (req) (push (cons req (plist-get req :callback)) callbacks) 'pending)
+        (neoment-moderation-fetch-members "!r:s"))
+      (neoment-events-handle room (neoment-moderation-test-member "@b:s" "leave"))
+      (neoment-events-handle room (neoment-moderation-test-member "@c:s" "ban"))
+      (dolist (entry callbacks)
+        (funcall (cdr entry)
+                 (neoment-moderation-test-members-answer (car entry)))))
+    (should-not (neoment-room-membership room "@b:s"))
+    (should (equal (neoment-room-membership room "@c:s") "ban"))
+    ;; A live change before the request started does not shield a user.
+    (neoment-events-handle room (neoment-moderation-test-member "@c:s" "leave"))
+    (puthash "@c:s" 0 (neoment-room-membership-times room))
+    (neoment-test-with-http #'neoment-moderation-test-members-answer
+      (neoment-moderation-fetch-members "!r:s"))
+    (should (equal (neoment-room-membership room "@c:s") "invite"))))
 
 (ert-deftest neoment-moderation-fetch-members-failure-calls-back ()
   (neoment-moderation-test
@@ -574,7 +653,7 @@ collection), :number for `read-number'.  Prompts are recorded in
     (neoment-test-with-http
         (lambda (req)
           (if (eq (plist-get req :method) 'get)
-              neoment-moderation-test-members-answer
+              (neoment-moderation-test-members-answer req)
             '(:ok nil)))
       (neoment-moderation-test-answering
           (list :choice (lambda (_prompt collection)
@@ -613,11 +692,25 @@ collection), :number for `read-number'.  Prompts are recorded in
     (neoment-moderation-test-answering '(:yn t)
       (neoment-moderation-kick "!r:s" "@me:s")
       (should-not neoment-moderation-test--prompts))
-    (should (neoment-test-message-p "You cannot kick yourself; use L to leave the room"))
+    (should (neoment-test-message-p "You cannot kick yourself; leave the room instead"))
     (neoment-moderation-test-answering '(:yn t)
       (neoment-moderation-ban "!r:s" "@me:s")
       (should-not neoment-moderation-test--prompts))
     (should (neoment-test-message-p "You cannot ban yourself"))))
+
+(ert-deftest neoment-moderation-kick-and-ban-banned-user-refused ()
+  ;; Kicking a banned user would unban them; banning again does nothing.
+  (neoment-moderation-test
+    (neoment-room-set-membership room "@b:s" "ban")
+    (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
+    (dolist (fn '(neoment-moderation-kick neoment-moderation-ban))
+      (setq neoment-test--messages nil)
+      (neoment-moderation-test-answering '(:yn t)
+        (funcall fn "!r:s" "@b:s")
+        (should-not neoment-moderation-test--prompts))
+      (should (neoment-test-message-p
+               "Bob (@b:s) is already banned from Dev; use unban")))
+    (should-not neoment-test--requests)))
 
 (ert-deftest neoment-moderation-refused-before-prompting ()
   (neoment-moderation-test
@@ -804,6 +897,93 @@ Other requests get PUT-RESULT, or success."
         (should-not (neoment-moderation-test-prompted 'yes-or-no-p)))
       (should (neoment-moderation-test-posts)))))
 
+(defmacro neoment-moderation-test-deferring (&rest body)
+  "Run BODY collecting functions passed to `neoment--defer'.
+They are in `deferred', oldest first, and do not run on their own."
+  (declare (indent 0))
+  `(let (deferred)
+     (cl-letf (((symbol-function 'neoment--defer)
+                (lambda (fn &rest args)
+                  (setq deferred (append deferred
+                                         (list (lambda () (apply fn args))))))))
+       ,@body)))
+
+(ert-deftest neoment-moderation-unban-prompt-deferred ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (lambda (req)
+          (if (eq (plist-get req :method) 'get)
+              (neoment-moderation-test-members-answer req)
+            '(:ok nil)))
+      (neoment-moderation-test-answering '(:choice "@b:s")
+        (neoment-moderation-test-deferring
+          (neoment-moderation-unban "!r:s")
+          ;; Nothing is asked from the HTTP callback.
+          (should-not neoment-moderation-test--prompts)
+          (should (= (length deferred) 1))
+          (funcall (car deferred)))
+        (should (equal (neoment-moderation-test-prompted 'completing-read)
+                       '("Unban user: "))))
+      (should (equal (plist-get (car (neoment-moderation-test-posts)) :url)
+                     (neoment-moderation-test-url "unban"))))))
+
+(ert-deftest neoment-moderation-unban-prompt-quit-cancels ()
+  (neoment-moderation-test
+    (neoment-test-with-http #'neoment-moderation-test-members-answer
+      (neoment-moderation-test-deferring
+        (neoment-moderation-unban "!r:s")
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (&rest _) (signal 'quit nil))))
+          (funcall (car deferred))))
+      (should-not (neoment-moderation-test-posts)))
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-moderation-unban-prompt-error-shown ()
+  (neoment-moderation-test
+    (neoment-test-with-http #'neoment-moderation-test-members-answer
+      (neoment-moderation-test-deferring
+        (neoment-moderation-unban "!r:s")
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (&rest _) (error "Minibuffer busy"))))
+          (funcall (car deferred))))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "Minibuffer busy"))))
+
+(ert-deftest neoment-moderation-set-level-prompt-deferred ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)")
+        (neoment-moderation-test-deferring
+          (neoment-moderation-set-power-level "!r:s" "@b:s")
+          (should-not neoment-moderation-test--prompts)
+          (should (= (length deferred) 1))
+          (funcall (car deferred)))
+        (should (neoment-moderation-test-prompted 'completing-read)))
+      (should (neoment-moderation-test-posts)))))
+
+(ert-deftest neoment-moderation-set-level-prompt-quit-cancels ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-deferring
+        (neoment-moderation-set-power-level "!r:s" "@b:s")
+        (dolist (quit-in '(completing-read read-number yes-or-no-p))
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (prompt &rest _)
+                       (if (eq quit-in 'completing-read)
+                           (signal 'quit nil)
+                         (if (string-prefix-p "Power level for" prompt)
+                             (if (eq quit-in 'read-number) "Custom..." "Admin (100)")
+                           nil))))
+                    ((symbol-function 'read-number)
+                     (lambda (&rest _) (signal 'quit nil)))
+                    ((symbol-function 'yes-or-no-p)
+                     (lambda (&rest _) (signal 'quit nil))))
+            (funcall (car deferred)))))
+      (should-not (neoment-moderation-test-posts)))
+    (should-not neoment-test--messages)))
+
 ;;;; Room name and topic
 
 (ert-deftest neoment-moderation-rename-room ()
@@ -972,6 +1152,36 @@ Other requests get PUT-RESULT, or success."
         (should (equal (plist-get (car neoment-test--requests) :url)
                        (neoment-moderation-test-url "unban")))))))
 
+(ert-deftest neoment-moderation-info-kick-banned-line-refused ()
+  (neoment-moderation-test
+    (neoment-room-set-membership room "@b:s" "ban")
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "- @b:s")
+      (neoment-moderation-test-answering '(:yn t)
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "k"))
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "b"))
+        (should-not neoment-moderation-test--prompts))
+      (should (neoment-test-message-p "@b:s is already banned from Dev; use unban"))
+      (should-not (neoment-moderation-test-posts)))))
+
+(ert-deftest neoment-moderation-info-refresh-keeps-point-with-avatar ()
+  ;; The avatar line is inserted after each render; refreshing must not
+  ;; move point down by it.
+  (neoment-moderation-test
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "Room ID:")
+      (let ((text (buffer-substring-no-properties (line-beginning-position)
+                                                  (line-end-position))))
+        (dotimes (_ 3)
+          (neoment-room-info--insert-avatar-line "AVATAR")
+          (should (equal (buffer-substring-no-properties (line-beginning-position)
+                                                         (line-end-position))
+                         text))
+          (neoment-room-info-render-buffer)
+          (should (equal (buffer-substring-no-properties (line-beginning-position)
+                                                         (line-end-position))
+                         text)))))))
+
 (ert-deftest neoment-moderation-info-other-keys ()
   (should (eq (keymap-lookup neoment-room-info-mode-map "P")
               'neoment-room-info-set-power-level))
@@ -1042,7 +1252,7 @@ Other requests get PUT-RESULT, or success."
 
 (ert-deftest neoment-moderation-info-open-fetches-members ()
   (neoment-moderation-test
-    (neoment-test-with-http (lambda (_) neoment-moderation-test-members-answer)
+    (neoment-test-with-http #'neoment-moderation-test-members-answer
       (neoment-moderation-test-info-buffer
         (should (string-search "/members" (car (last (neoment-test-request-urls)))))
         (should (string-search "── Banned (1) ──" (buffer-string)))))))

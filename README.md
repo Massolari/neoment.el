@@ -108,6 +108,9 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `TAB` | `neoment-room-toggle-reply-quote` (expand or cut the reply quote of the message at point, from any line of it; lasts until the buffer is killed) |
 | `P` | `neoment-room-load-previous` |
 | `L` | `neoment-room-leave` |
+| `I` | `neoment-room-invite` (read a user id with completion over the users you know) |
+| `K` / `B` | `neoment-room-kick` / `neoment-room-ban` the sender of the message at point, after a confirmation and an optional reason; with `C-u`, or off a message, read the member with completion |
+| `+` | `neoment-room-set-power-level` of the sender of the message at point (`C-u`, or off a message, reads the member, you included): *Admin (100)*, *Moderator (50)*, *Default* or *Custom...* |
 | `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content; elsewhere on a message without an attachment, open its only link or ask which of its links to open) / `neoment-room-save-attachment` |
 | `u` / `U` | `neoment-room-upload` / `neoment-room-upload-clipboard-image` |
 | `z` | `neoment-room-toggle-image-zoom` (on the header line or attachment line of a message with an inline image) |
@@ -116,7 +119,12 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `N` | `neoment-room-notification-settings` |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`) and `T` (`neoment-room-set-topic`); entries your power level does not allow are greyed out |
+
+Moderation commands check your power level first and say which level they need, so `d`
+(`neoment-room-redact`) on someone else's message tells you when you may not redact it before
+asking for a reason. A server refusal (`M_FORBIDDEN`) is shown as `Not allowed to ...` with the
+server's message.
 
 As soon as the cursor lands on a reaction or an emoticon, a popup shows its name (and who
 reacted). The popup uses `posframe` in GUI frames and the echo area otherwise. On a link, the
@@ -279,9 +287,17 @@ previews the room on the current line without joining it (see [Room
 preview](#room-preview-neoment-preview-mode-map)); on a joined room `p` opens it and on a space it
 opens that space's buffer. On a room that cannot be previewed, `p` offers to join or knock.
 
+In the room information buffer the expanded member list shows each member's role (`Creator`,
+`Admin`, `Mod` or `Level N`) and is followed by the `Invited` and `Banned` users. On a member
+line, `k` kicks that member (or revokes the invitation, on an invited line), `b` bans them, `u`
+unbans them (on a banned line), `P` sets their power level, and `RET` offers the actions that apply
+to them with completion, including opening a direct message and copying the user id. Off a member
+line, `k`, `b` and `P` ask for the member and `u` for a banned user. `I` invites a user, `E` renames
+the room and `T` changes its topic. The buffer re-renders after each sync that changed the room.
+
 | Key | Space buffer | Room information |
 | --- | --- | --- |
-| `RET` | `neoment-space-enter` | |
+| `RET` | `neoment-space-enter` | `neoment-room-info-member-actions` (on a member line: choose an action for that member) |
 | `p` | `neoment-space-preview` | |
 | `TAB` | | `neoment-room-info-toggle-members` |
 | `a` | `neoment-space-add-room` | `neoment-room-info-toggle-favorite` |
@@ -289,6 +305,10 @@ opens that space's buffer. On a room that cannot be previewed, `p` offers to joi
 | `s` | `neoment-space-toggle-suggested` | |
 | `C` | `neoment-space-create-subspace` | |
 | `l` | | `neoment-room-info-toggle-low-priority` |
+| `k` / `b` / `u` | | `neoment-room-info-kick` / `neoment-room-info-ban` / `neoment-room-info-unban` |
+| `P` | | `neoment-room-info-set-power-level` |
+| `I` | | `neoment-room-info-invite` |
+| `E` / `T` | | `neoment-room-info-set-name` / `neoment-room-info-set-topic` |
 | `o` / `z` | `neoment-space-open-avatar` / `neoment-space-toggle-avatar-zoom` | `neoment-room-info-open-avatar` / `neoment-room-info-toggle-avatar-zoom` |
 | `q` | `neoment-space-quit` | `neoment-room-info-quit` |
 | `g` | `revert-buffer` | `revert-buffer` |
@@ -463,8 +483,8 @@ icons you set yourself are never replaced. To use plain icons everywhere:
 ## Not supported
 
 As in the original: end-to-end encryption (encrypted rooms are not readable), voice and video
-calls, profile editing, creating rooms other than direct messages, moderation (kick, ban) and
-editing room settings.
+calls, profile editing, creating rooms other than direct messages, server-wide moderation
+(policy lists, server ACLs, reporting), and room settings other than the name and the topic.
 
 ## Development
 

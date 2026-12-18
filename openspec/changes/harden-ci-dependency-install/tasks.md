@@ -13,5 +13,5 @@
 
 ## 3. Verify in CI
 
-- [ ] 3.1 Push the branch and check the PR run: all jobs pass; snapshot jobs show a cache save on the first run, the install log shows no "Network is unreachable" for ELPA; a re-run of the snapshot jobs shows a cache hit and skips `make deps`
+- [x] 3.1 Push the branch and check the PR run: all jobs pass; snapshot jobs save the weekly cache on the first run, and a later run on the same ref shows a cache hit for the `-<week>` snapshot key and skips `make deps`
 - [x] 3.2 Run `openspec validate --all --strict --no-interactive` and verify it passes

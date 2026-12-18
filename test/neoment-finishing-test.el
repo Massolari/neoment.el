@@ -112,7 +112,8 @@
                                neoment-pick-room neoment-pick-open-room neoment-sync-start
                                neoment-sync-stop neoment-reload-config neoment-clear-cache
                                neoment-toggle-rooms-list neoment-notification-settings
-                               neoment-quit neoment-room-directory neoment-create-space))
+                               neoment-quit neoment-room-directory neoment-create-space
+                               neoment-create-room))
       (should (member (symbol-name command) symbols)))))
 
 (provide 'neoment-finishing-test)

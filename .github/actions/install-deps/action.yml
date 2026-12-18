@@ -1,7 +1,7 @@
 name: Install dependencies
 description: >-
-  Restore .deps from the cache, or run `make deps` with IPv4 preferred and
-  time-limited retries on a cache miss.  On the Emacs snapshot the cache key
+  Restore .deps from the cache, or run `make deps` with time-limited
+  retries on a cache miss.  On the Emacs snapshot the cache key
   rotates every ISO week.
 
 inputs:
@@ -36,17 +36,16 @@ runs:
       if: steps.deps-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        # Prefer IPv4: GitHub runners sometimes cannot reach ELPA over IPv6.
-        echo 'precedence ::ffff:0:0/96 100' | sudo tee -a /etc/gai.conf > /dev/null
-
         attempts=3
         for attempt in $(seq 1 "$attempts"); do
           if [ "$attempt" -gt 1 ]; then
             sleep 10
-            rm -rf .deps
           fi
+          # Start every attempt from an empty .deps, so neither a failed
+          # attempt nor a partially extracted cache restore is built upon.
+          rm -rf .deps
           status=0
-          timeout 120 make deps || status=$?
+          timeout -k 10 120 make deps || status=$?
           if [ "$status" -eq 0 ]; then
             exit 0
           fi

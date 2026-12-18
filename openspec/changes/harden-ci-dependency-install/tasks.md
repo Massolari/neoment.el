@@ -4,7 +4,7 @@
 
 - [x] 1.1 Create `.github/actions/install-deps/action.yml` (composite, input `emacs-version`) with a step that writes the cache-key suffix to `$GITHUB_OUTPUT`: `date -u +%G-W%V` when the input is `snapshot`, empty otherwise; verify locally that the shell snippet prints e.g. `2026-W51` for `snapshot` and nothing for `31.1`
 - [x] 1.2 Add the `actions/cache@v6` step on `.deps` with key `deps-${{ runner.os }}-emacs-${{ inputs.emacs-version }}-${{ hashFiles('Makefile') }}` plus `-<suffix>` only when the suffix is non-empty, and no `restore-keys`; verify by reading that the stable key is byte-for-byte the key `test.yml` uses today
-- [x] 1.3 Add the install step (`shell: bash`, `if:` cache miss) that appends `precedence ::ffff:0:0/96 100` to `/etc/gai.conf` via `sudo tee -a`, then runs `make deps` up to 3 times, each under `timeout 120`, with `rm -rf .deps` and a 10 s pause before each retry and a `::warning::` line per failed attempt, exiting non-zero if all fail; verify the loop logic locally by running it with `make deps` replaced by `false` (3 warnings, non-zero exit, about 20 s) and by `true` (one attempt, exit 0)
+- [x] 1.3 Add the install step (`shell: bash`, `if:` cache miss) that runs `make deps` up to 3 times, each under `timeout -k 10 120`, with `rm -rf .deps` before every attempt (including the first), a 10 s pause before each retry only, and a `::warning::` line per failed attempt, exiting non-zero if all fail; verify the loop logic locally by running it with `make deps` replaced by `false` (3 warnings, non-zero exit, about 20 s) and by `true` (one attempt, exit 0)
 
 ## 2. Use the action in the workflow
 

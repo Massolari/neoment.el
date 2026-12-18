@@ -48,6 +48,7 @@
 (require 'neoment-media)
 (require 'neoment-player)
 (require 'neoment-space)
+(require 'neoment-create)
 (require 'neoment-room-directory)
 (require 'neoment-preview)
 (require 'neoment-room-info)
@@ -151,7 +152,8 @@ start again."
     ("notification_settings" . neoment-notification-settings)
     ("room_directory" . neoment-room-directory)
     ("preview_room" . neoment-preview-room)
-    ("create_space" . neoment-create-space))
+    ("create_space" . neoment-create-space)
+    ("create_room" . neoment-create-room))
   "Subcommands offered by `neoment-command'.")
 
 ;;;###autoload
@@ -180,6 +182,7 @@ start again."
     ("/" "Room directory" neoment-room-directory)
     ("p" "Preview a room" neoment-preview-room)
     ("C" "Create a space" neoment-create-space)
+    ("R" "Create a room" neoment-create-room)
     ("l" "Toggle room list" neoment-toggle-rooms-list)]
    ["Settings"
     ("N" "Notification settings" neoment-notification-settings)

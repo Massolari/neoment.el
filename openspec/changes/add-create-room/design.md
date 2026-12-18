@@ -14,7 +14,7 @@ See proposal.md for motivation and specs/room-creation for the behaviour. What t
 ## Goals / Non-Goals
 
 **Goals:**
-- One `createRoom` helper shared by DMs, rooms, and later spaces (#254), with a uniform `(:ok ROOM-ID)` / `(:error ERR)` answer.
+- One `createRoom` helper shared by DMs, rooms and spaces (#254), with a uniform `(:ok ROOM-ID)` / `(:error ERR)` answer.
 - One prompt flow shared by the plain command and the in-space command, so they cannot drift.
 - Everything from the keyboard and from point: no mouse, no buffer to fill in, the target space is the buffer's space regardless of the line.
 
@@ -30,11 +30,11 @@ See proposal.md for motivation and specs/room-creation for the behaviour. What t
 
 The helper posts OPTIONS unchanged as the JSON body and normalises the answer: a string `room_id` → `(:ok ID)`, a missing one → `(:error (:error "No room id in the answer"))` (same wording as `neoment-api-resolve-alias`), errors passed through. `neoment-api-create-dm` becomes `(neoment-api-create-room `((invite . [,user-id]) (is_direct . t) (preset . "trusted_private_chat")) callback)`.
 
-Why an alist rather than keyword arguments: the `createRoom` body has many optional keys (#254 needs `creation_content`, this change needs `initial_state` and `room_version`, follow-ups may add `power_level_content_override`), and the issue explicitly asks for an alist. Callers build only the keys they need, and nothing has to change in the helper for a new key.
+Why an alist rather than keyword arguments: the `createRoom` body has many optional keys (#254 uses `creation_content` and `power_level_content_override`, this change uses `initial_state` and `room_version`), and the issue explicitly asks for an alist. Callers build only the keys they need, and nothing has to change in the helper for a new key.
 
 ### 2. Body builder separate from the prompts
 
-A pure function `neoment-create--room-body (answers space-id room-version)` turns the collected answers (a plist: `:name :topic :join :alias :publish :invite`) into the body alist, leaving out empty keys. Keeping it pure makes every body scenario in the spec a direct unit test without stubbing the minibuffer, and #254 can reuse the answers → body step for spaces.
+A pure function `neoment-create--room-body (answers space-id room-version)` turns the collected answers (a plist: `:name :topic :join :alias :publish :invite`) into the body alist, leaving out empty keys. Keeping it pure makes every body scenario in the spec a direct unit test without stubbing the minibuffer. Spaces (#254) have their own pure builder, `neoment-space--create-body` in `neoment-space.el`, and share only `neoment-api-create-room`.
 
 `initial_state` is built only when non-empty: the `m.space.parent` event (state key = space, `{"via": [server], "canonical": true}`) for a room in a space, plus the `m.room.join_rules` restricted event for the `s` choice. `canonical: true` follows Element and the spec's recommendation that a room created in a space names it as its main parent.
 
@@ -50,7 +50,7 @@ Alternative considered: a transient with toggles for each option. Rejected for n
 
 ### 4. Where the code lives: a new `neoment-create.el`
 
-`neoment-create.el` requires `neoment-client`, `neoment-http`, `neoment-notify` and `neoment-rooms`, and holds the answers reader, the body builder, the room-version choice, `neoment-create-room` (autoloaded) and the shared runner `neoment-create--run (&key space-id space-name on-created)`. It does not require `neoment-space`; the in-space command `neoment-space-create-room` lives in `neoment-space.el` (which requires `neoment-create`) and does what is space specific: `neoment-space--ensure-buffer`, the permission check, the names, and an ON-CREATED callback that sends `m.space.child`, updates the local children and reloads the space buffer. `neoment-rooms.el` binds `c r` through `declare-function` plus the autoload cookie, as it does for `neoment-room-directory`. #254 adds its space creation command to the same file.
+`neoment-create.el` requires `neoment-client`, `neoment-http`, `neoment-notify` and `neoment-rooms`, and holds the answers reader, the body builder, the room-version choice, `neoment-create-room` (autoloaded) and the shared runner `neoment-create--run (&key space-id on-created)`. It does not require `neoment-space`; the in-space command `neoment-space-create-room` lives in `neoment-space.el` (which requires `neoment-create`) and does what is space specific: `neoment-space--ensure-buffer`, the membership check (`neoment-space--member-p`, shared with #254's subspace creation, so a previewed space whose power levels are unknown is refused before a room is created that could not be added to it), the permission check, the space name, and an ON-CREATED callback that sends `m.space.child`, updates the local children and reloads the space buffer. `neoment-rooms.el` binds `c r` through `declare-function` plus the autoload cookie, as it does for `neoment-room-directory`. #254's space creation commands (`neoment-create-space`, `neoment-space-create-subspace`) live in `neoment-space.el` and call `neoment-api-create-room` directly.
 
 Alternative: put everything in `neoment-room.el` next to `neoment-join`. Rejected: that file is already ~2600 lines and the flow has nothing to do with the timeline.
 
@@ -68,7 +68,7 @@ Alternative: always set `room_version` to a fixed value like `"10"`. Rejected: i
 
 ### 7. Keys: `c` prefix maps
 
-`neoment-rooms-create-map` (`r` → `neoment-create-room`) bound to `c` in `neoment-rooms-mode-map`, and `neoment-space-create-map` (`r` → `neoment-space-create-room`) bound to `c` in `neoment-space-mode-map`. Named prefix maps make `c C-h` list the options and leave room for more creation commands; #254 bound space creation to `C` in both maps, which this change leaves as is. `neoment-menu` gains `("R" "Create a room" neoment-create-room)` in the Rooms group (`C` there is "Create a space" and `c` is Clear cache) and `neoment-subcommands` gains `("create_room" . neoment-create-room)`.
+`neoment-rooms-create-map` (`r` → `neoment-create-room`) bound to `c` in `neoment-rooms-mode-map`, and `neoment-space-create-map` (`r` → `neoment-space-create-room`) bound to `c` in `neoment-space-mode-map`. Named prefix maps make `c C-h` list the options. Each map also binds `s` to space creation (`neoment-create-space` in the rooms list, `neoment-space-create-subspace` in the space buffer), so `c` lists every creation command; #254's `C` bindings stay as they are. `neoment-menu` gains `("R" "Create a room" neoment-create-room)` in the Rooms group (`C` there is "Create a space" and `c` is Clear cache) and `neoment-subcommands` gains `("create_room" . neoment-create-room)`.
 
 ## Risks / Trade-offs
 

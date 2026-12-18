@@ -263,7 +263,8 @@ in `neoment-space-mode' or the avatar is already shown."
 
 (defvar-keymap neoment-space-create-map
   :doc "Keymap of the creation commands of `neoment-space-mode'."
-  "r" #'neoment-space-create-room)
+  "r" #'neoment-space-create-room
+  "s" #'neoment-space-create-subspace)
 
 (defvar-keymap neoment-space-mode-map
   :doc "Keymap of `neoment-space-mode'."
@@ -513,15 +514,20 @@ permission to manage the rooms of the space."
   "Create a room in the space of this buffer.
 The questions are those of `neoment-create-room', and the room may
 also be restricted to the members of the space.  The room names the
-space as its parent and is added to its children.  This needs the
-permission to manage the rooms of the space."
+space as its parent and is added to its children.  This needs
+membership of the space, or to have created it in this session, and
+the permission to manage its rooms."
   (interactive)
   (neoment-space--ensure-buffer)
   (let ((space-id neoment-space--id)
         (space-name (neoment-space--name neoment-space--id))
         (buffer (current-buffer)))
-    (if (not (neoment-space--may-manage-p space-id))
-        (neoment-notify--error neoment-space--no-permission)
+    (cond
+     ((not (neoment-space--member-p space-id))
+      (neoment-notify--error "Join this space to create a room in it"))
+     ((not (neoment-space--may-manage-p space-id))
+      (neoment-notify--error neoment-space--no-permission))
+     (t
       (neoment-create--run
        :space-id space-id
        :on-created
@@ -542,7 +548,7 @@ permission to manage the rooms of the space."
                   (neoment-rooms-schedule-refresh)))
               (neoment-notify--message (format "Created %s in %s" name space-name))
               (neoment-rooms-open-room room-id)
-              (neoment-space--reload-buffer buffer)))))))))
+              (neoment-space--reload-buffer buffer))))))))))
 
 (defun neoment-space--child-item (root-message)
   "Return the tree item of the current line, when it may be managed.

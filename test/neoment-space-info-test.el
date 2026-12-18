@@ -1019,6 +1019,31 @@ CAPABILITIES the capabilities request; other requests stay unanswered."
     (should-not (neoment-space-test-create-requests))
     (should-not (neoment-space-test-child-requests))))
 
+(ert-deftest neoment-space-create-room-not-member ()
+  (neoment-space-test-buffer (neoment-space-test-create-handler '(:ok ((room_id . "!new:s"))))
+    (remhash "@me:s" (neoment-room-members (neoment-get-room "!sp:s")))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (ert-fail "Unexpected prompt"))))
+      (neoment-space-test-no-prompt
+        (neoment-space-create-room)))
+    (should (neoment-test-message-p "Join this space to create a room in it"))
+    (should-not (neoment-space-test-create-requests))
+    (should-not (neoment-space-test-child-requests))))
+
+(ert-deftest neoment-space-create-room-unjoined-preview ()
+  (neoment-space-test-unjoined '(:ok ((rooms . [])))
+    ;; Power levels are unknown here, so only membership stops it.
+    (should-not (neoment-has-room "!abc:s"))
+    (setq neoment-test--requests nil)
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (ert-fail "Unexpected prompt"))))
+      (neoment-space-test-no-prompt
+        (neoment-space-create-room)))
+    (should (neoment-test-message-p "Join this space to create a room in it"))
+    (should-not (neoment-test-message-p
+                 "You do not have permission to manage rooms in this space"))
+    (should-not neoment-test--requests)))
+
 (ert-deftest neoment-space-create-room-child-added ()
   (neoment-space-test-buffer (neoment-space-test-create-handler '(:ok ((room_id . "!new:s"))))
     (let ((refreshes 0))
@@ -2385,10 +2410,28 @@ the choices offered by each `read-multiple-choice' are in `offered'."
                   'quit)))
     (should-not neoment-test--requests)))
 
+(ert-deftest neoment-space-create-no-room-id ()
+  (neoment-space-test
+    (neoment-space-test-cleanup
+      (neoment-test-with-http (neoment-space-test-create-handler '(:ok nil))
+        (let ((opened nil))
+          (cl-letf (((symbol-function 'neoment-rooms-open-room)
+                     (lambda (id &rest _) (push id opened))))
+            (neoment-space-test-answers '("Emacs" "" ?i)
+              (neoment-create-space)))
+          (should-not opened))
+        (should (neoment-test-message-p "Error creating space: No room id in the answer"))
+        (should-not (neoment-test-message-p "Created space Emacs"))
+        (should-not neoment-space--created)
+        (should-not (seq-find (lambda (b) (eq (buffer-local-value 'major-mode b)
+                                              'neoment-space-mode))
+                              (buffer-list)))))))
+
 ;;;;; Create a subspace (C in a space buffer)
 
 (ert-deftest neoment-space-create-subspace-key ()
-  (should (eq (keymap-lookup neoment-space-mode-map "C") 'neoment-space-create-subspace)))
+  (should (eq (keymap-lookup neoment-space-mode-map "C") 'neoment-space-create-subspace))
+  (should (eq (keymap-lookup neoment-space-mode-map "c s") 'neoment-space-create-subspace)))
 
 (ert-deftest neoment-space-create-subspace-outside-space-buffer ()
   (neoment-space-test

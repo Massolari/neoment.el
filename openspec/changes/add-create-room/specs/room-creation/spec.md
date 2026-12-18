@@ -7,7 +7,7 @@ Lets the user create new Matrix rooms from Neoment, either on their own or as a 
 ## ADDED Requirements
 
 ### Requirement: Create room request
-Every room creation (rooms, direct messages, and spaces later) SHALL send `POST /_matrix/client/v3/createRoom` with the creation options as the JSON body. On success the result SHALL be the `room_id` of the answer. An answer without a string `room_id` SHALL be an error `No room id in the answer`. A server error SHALL be passed on unchanged.
+Every room creation (rooms, direct messages and spaces) SHALL send `POST /_matrix/client/v3/createRoom` with the creation options as the JSON body. On success the result SHALL be the `room_id` of the answer. An answer without a string `room_id` SHALL be an error `No room id in the answer`. A server error SHALL be passed on unchanged.
 
 #### Scenario: Room created
 - **WHEN** a room is created and the server answers `{"room_id": "!new:s"}`
@@ -124,11 +124,22 @@ Before the request the command SHALL show `Creating room <name>...`. On success 
 - **THEN** `Failed to create room: Room alias already taken` is shown and no room opens
 
 ### Requirement: Create a room in a space
-Creating a room in a space SHALL first check that the user may manage the children of the space; without that permission it SHALL show `You do not have permission to manage rooms in this space`, ask nothing and send no request. Otherwise it SHALL ask the same questions as the create room command, with the `s` join choice added.
+Before any prompt or request, creating a room in a space SHALL refuse with `Join this space to create a room in it` when the user is not a member of the space (see "Room in a space membership"), and with `You do not have permission to manage rooms in this space` when the user may not manage its children. Otherwise it SHALL ask the questions of the create room command, with the `s` join choice added.
+
+#### Scenario: Not a member
+- **WHEN** the user has not joined the space `!sp:s` and creates a room in it
+- **THEN** `Join this space to create a room in it` is shown, no prompt is shown and no request is sent
 
 #### Scenario: No permission
 - **WHEN** the user may not manage the children of the space `!sp:s` and creates a room in it
 - **THEN** `You do not have permission to manage rooms in this space` is shown, no prompt is shown and no request is sent
+
+### Requirement: Room in a space membership
+For "Create a room in a space", a space the same user created in this session SHALL count as joined while sync has not delivered it yet. Any other space not known locally, such as an unjoined space previewed in a space buffer, SHALL NOT count as joined, even though its power levels are unknown.
+
+#### Scenario: Previewed space
+- **WHEN** the user creates a room in the buffer of `!abc:s`, an unjoined space that is not known locally
+- **THEN** `Join this space to create a room in it` is shown, no prompt is shown and no request is sent, so no room is created that could not be added to the space
 
 ### Requirement: Space parent of a room created in a space
 A room created in the space `<space>` SHALL be created with an `initial_state` event of type `m.space.parent`, state key `<space>` and content `{"via": [<user's server>], "canonical": true}`.

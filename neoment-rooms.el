@@ -524,7 +524,8 @@ Return nil when there is no header line at or before POS."
 
 (defvar-keymap neoment-rooms-create-map
   :doc "Keymap of the creation commands of `neoment-rooms-mode'."
-  "r" #'neoment-create-room)
+  "r" #'neoment-create-room
+  "s" #'neoment-create-space)
 
 (defvar-keymap neoment-rooms-mode-map
   :doc "Keymap of `neoment-rooms-mode'."

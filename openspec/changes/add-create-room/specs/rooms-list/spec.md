@@ -11,7 +11,7 @@ In `neoment-rooms-mode`, these keys SHALL be bound:
 - `s` changes presence
 - `/` opens the room directory
 - `C` creates a space
-- `c r` creates a room (see room-creation); `c` is a prefix key for creation commands
+- `c r` creates a room (see room-creation) and `c s` creates a space, like `C`; `c` is a prefix key for creation commands
 
 #### Scenario: Close the rooms list
 - **WHEN** the user presses `q` in the rooms list
@@ -28,3 +28,7 @@ In `neoment-rooms-mode`, these keys SHALL be bound:
 #### Scenario: Create a room from the rooms list
 - **WHEN** the user presses `c r` in the rooms list, with point on any line
 - **THEN** the create room command starts with the prompt `Room name: `, and the room it creates is not a child of any space
+
+#### Scenario: Create a space with the creation prefix
+- **WHEN** the user presses `c s` in the rooms list, on any line
+- **THEN** the space creation prompts start, as with `C`

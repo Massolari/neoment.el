@@ -55,6 +55,7 @@
 (declare-function neoment-room-info-refresh "neoment-room-info")
 (declare-function neoment-notification-settings "neoment-notification-settings")
 (declare-function neoment-notification-settings-room "neoment-notification-settings")
+(declare-function neoment-profile "neoment-profile")
 
 (defconst neoment-rooms-buffer-name " *neoment-rooms*"
   "Name of the room list buffer.
@@ -539,6 +540,7 @@ Return nil when there is no header line at or before POS."
   "n" #'neoment-rooms-next
   "p" #'neoment-rooms-previous
   "N" #'neoment-rooms-room-notification-settings
+  "P" #'neoment-rooms-show-profile
   "M-n" #'neoment-notification-settings
   "r" #'neoment-rooms-toggle-read
   "s" #'neoment-rooms-change-status
@@ -977,6 +979,11 @@ the joined room id before the room opens."
     (when room-id
       (select-window (neoment-rooms-target-window))
       (neoment-room-info-open room-id))))
+
+(defun neoment-rooms-show-profile ()
+  "Show the logged-in user's profile next to the room list."
+  (interactive)
+  (neoment-profile))
 
 (defun neoment-rooms-room-notification-settings ()
   "Open the notification settings of the room at point."

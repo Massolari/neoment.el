@@ -1963,6 +1963,7 @@ buffer."
 (defun neoment-room-load-previous ()
   "Load more history in the current room."
   (interactive)
+  (neoment-room--ensure-room-buffer)
   (neoment-room-load-more neoment--room-id))
 
 ;;;; Message actions
@@ -2313,9 +2314,11 @@ newest receipt first."
 List the other members whose latest receipt is on that message or a
 later one, newest first, with the time of that receipt."
   (interactive)
+  ;; A preview has no read receipts: the user is not in the room.
+  (neoment-room--ensure-room-buffer)
   (let ((message (neoment-room-message-at-point)))
     (when message
-      (let* ((room (neoment-get-room neoment--room-id))
+      (let* ((room (neoment-room--buffer-room))
              (readers (neoment-room--readers-from room message neoment--thread-root-id)))
         (if (not readers)
             (neoment-notify--message "Nobody else has read this message yet")

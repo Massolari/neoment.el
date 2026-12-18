@@ -913,5 +913,102 @@ Each must signal `Not in a room buffer' before asking anything."
       (should-not (neoment-preview-test-requests "/join/"))
       (should-not (buffer-live-p buffer)))))
 
+;;;; Review fixes
+
+(ert-deftest neoment-preview-reload-keeps-new-reply-quotes ()
+  (neoment-preview-test
+    (let ((buffer (neoment-preview-test-open))
+          (forgotten nil))
+      (neoment-preview-test-route
+       "/room_summary/" (neoment-preview-test-summary :name "Emacs" :world-readable t)
+       "/messages" (neoment-preview-test-page "t9"))
+      (cl-letf* ((forget (symbol-function 'neoment-events-forget-room-replies))
+                 ((symbol-function 'neoment-events-forget-room-replies)
+                  (lambda (room)
+                    (push room forgotten)
+                    (funcall forget room))))
+        (with-current-buffer buffer (neoment-preview-reload)))
+      ;; Only the old struct, before the fetch; never the new page's.
+      (should (equal (length forgotten) 1))
+      (should-not (memq (buffer-local-value 'neoment-preview--room buffer) forgotten))
+      ;; A quote cached by the new page survives the replacement.
+      (puthash "!r:s $q" (list :message 'quote) neoment-events--reply-cache)
+      (neoment-preview-test-route
+       "/room_summary/" (neoment-preview-test-summary :name "Emacs" :world-readable t)
+       "/messages" (lambda (_)
+                     (puthash "!r:s $q2" (list :message 'quote2)
+                              neoment-events--reply-cache)
+                     (neoment-preview-test-page "t10")))
+      (with-current-buffer buffer (neoment-preview-reload))
+      (should (gethash "!r:s $q2" neoment-events--reply-cache)))))
+
+(ert-deftest neoment-preview-read-receipts-in-preview ()
+  (neoment-preview-test
+    (let ((buffer (neoment-preview-test-open)))
+      (with-current-buffer buffer
+        (goto-char (neoment-room--message-position "$2"))
+        (let ((err (should-error (neoment-room-show-read-receipts) :type 'user-error)))
+          (should (equal (cadr err) "Not in a room buffer"))))
+      (should (zerop (hash-table-count (neoment-client-rooms neoment--client))))
+      (should-not (get-buffer "*neoment-read-receipts*")))))
+
+(ert-deftest neoment-preview-room-load-previous-outside-room-buffer ()
+  (neoment-preview-test
+    (let ((buffer (neoment-preview-test-open)))
+      (setq neoment-test--requests nil)
+      (with-current-buffer buffer
+        (let ((err (should-error (call-interactively #'neoment-room-load-previous)
+                                 :type 'user-error)))
+          (should (equal (cadr err) "Not in a room buffer"))))
+      (should-not neoment-test--requests)
+      (should (zerop (hash-table-count (neoment-client-rooms neoment--client))))
+      ;; The preview's own P still loads.
+      (neoment-preview-test-route "/messages" (neoment-preview-test-page nil))
+      (with-current-buffer buffer
+        (call-interactively (keymap-lookup neoment-preview-mode-map "P")))
+      (should (neoment-preview-test-requests "/messages")))))
+
+(ert-deftest neoment-preview-concurrent-previews-share-buffer ()
+  (neoment-preview-test
+    (let ((pending nil))
+      (neoment-preview-test-route
+       "/room_summary/" (neoment-preview-test-summary :name "Emacs" :world-readable t)
+       "/messages" (lambda (args) (push args pending) 'pending))
+      ;; Twice before any page arrives: no buffer yet to reuse.
+      (neoment-preview-room "!r:s")
+      (neoment-preview-room "!r:s")
+      (should (= (length pending) 2))
+      (dolist (args pending)
+        (funcall (plist-get args :callback) (neoment-preview-test-page "t1")))
+      (let ((buffers (neoment-preview--buffers "!r:s")))
+        (should (= (length buffers) 1))
+        (should (eq (neoment-preview-room-get "!r:s")
+                    (buffer-local-value 'neoment-preview--room (car buffers))))))))
+
+(ert-deftest neoment-preview-member-name-falls-through-joined-room ()
+  (neoment-preview-test
+    (let ((room (neoment-room--create :id "!p:s" :name "P" :is-tracked t)))
+      (neoment-room-set-member-name room "@a:s" "Alice" 1)
+      (neoment-client-add-preview-room room)
+      ;; A joined room of the same id that does not name @a:s.
+      (neoment-get-room "!p:s")
+      (should (equal (neoment--room-member-name "@a:s" "!p:s") "Alice"))
+      (should (equal (neoment-display-name "@a:s" "!p:s") "Alice")))))
+
+(ert-deftest neoment-preview-cannot-preview-join-invited ()
+  (neoment-preview-test
+    (let (opened)
+      (puthash "!r:s" (neoment-invited-room--create :id "!r:s")
+               (neoment-client-invited-rooms neoment--client))
+      (cl-letf (((symbol-function 'neoment-room-open) (lambda (id) (push id opened))))
+        (neoment-preview-test-route
+         "/room_summary/" (neoment-preview-test-summary :world-readable :false :rule "invite")
+         "/join/" '(:ok ((room_id . "!r:s"))))
+        (neoment-preview-room "!r:s" '("other.org"))
+        ;; Join is answered once: the invite is not asked about again.
+        (should (equal (neoment-preview-test-answer-question ?j) '("Join" "Cancel"))))
+      (should (neoment-preview-test-requests "/join/"))
+      (should (equal opened '("!r:s"))))))
+
 (provide 'neoment-preview-test)
 ;;; neoment-preview-test.el ends here

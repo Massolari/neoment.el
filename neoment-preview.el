@@ -198,18 +198,26 @@ room."
   (and (stringp value) (not (string-empty-p value)) value))
 
 (defun neoment-preview--show (buffer room-id room via join-rule alias)
-  "Show the preview ROOM of ROOM-ID in BUFFER, creating it when nil.
-VIA, JOIN-RULE and ALIAS are kept for joining.  Return the buffer."
-  (let ((buffer (or buffer
-                    (generate-new-buffer
-                     (format "*neoment-preview: %s*" (neoment-room-name room)))))
-        (new (null buffer)))
+  "Show the preview ROOM of ROOM-ID in BUFFER.
+When BUFFER is nil, a live preview buffer of ROOM-ID is reused, or a
+new one created.  VIA, JOIN-RULE and ALIAS are kept for joining.
+Return the buffer."
+  ;; Another load of the same room may have created its preview while
+  ;; this one was in flight: reuse that buffer.
+  (let* ((buffer (or buffer (car (neoment-preview--buffers room-id))))
+         (new (null buffer))
+         (buffer (or buffer
+                     (generate-new-buffer
+                      (format "*neoment-preview: %s*" (neoment-room-name room))))))
     (with-current-buffer buffer
       (unless (eq major-mode 'neoment-preview-mode)
         (neoment-preview-mode))
+      ;; Only the registry entry of the replaced struct goes: the reply
+      ;; quotes are keyed by room id, so forgetting them would drop the
+      ;; new page's too.  A reload forgets the old ones before fetching.
       (let ((old neoment-preview--room))
         (unless (or (null old) (eq old room))
-          (neoment-preview--drop-room old)))
+          (neoment-client-remove-preview-room old)))
       (setq neoment-preview--id room-id
             neoment-preview--room room
             neoment-preview--via via

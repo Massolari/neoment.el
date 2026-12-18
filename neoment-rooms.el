@@ -666,12 +666,15 @@ messages.  Joins and knocks go through the servers VIA.  The room
 opens in the space buffer when IS-SPACE is non-nil.  ON-JOINED, when
 non-nil, is called with the joined room id before the room opens.
 With CONFIRMED non-nil, the user already chose to join or knock, so
-the join or knock is not asked again; a knock still asks its reason."
+the join or knock is not asked again, and an invite is accepted by
+joining; a knock still asks its reason."
   (let ((target (or alias room-id))
         (join (if confirmed #'neoment-rooms--join #'neoment-rooms-join-or-open)))
     (cond
      ((neoment-room-is-member-p room-id)
       (neoment-rooms-join-or-open room-id via is-space nil on-joined))
+     ((and confirmed (neoment-has-invited-room room-id))
+      (neoment-rooms--join room-id via is-space nil on-joined))
      ((neoment-has-invited-room room-id)
       (neoment-rooms--handle-invite room-id is-space on-joined))
      ((equal join-rule "knock")

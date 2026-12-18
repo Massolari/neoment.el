@@ -521,22 +521,21 @@ older member event.  An entry stored with timestamp 0 came from
 (defun neoment--room-member-name (user-id room-id)
   "Return the display name string of USER-ID in ROOM-ID, or nil.
 ROOM-ID may be a joined, an invited or a previewed room, looked up in
-that order."
+that order: a room that does not name USER-ID falls through to the next."
   (when (and neoment--client user-id room-id)
     (let ((room (neoment-has-room room-id))
-          (invited (neoment-has-invited-room room-id)))
-      (cond
-       (room
-        (let ((name (car (gethash user-id (neoment-room-member-names room)))))
-          (and (stringp name) name)))
-       (invited
-        (let ((name (cdr (assoc user-id (neoment-invited-room-members invited)))))
-          ;; Invited members without a name are stored under their id.
-          (and (stringp name) (not (equal name user-id)) name)))
-       ((neoment-preview-room-get room-id)
-        (let ((name (car (gethash user-id (neoment-room-member-names
-                                           (neoment-preview-room-get room-id))))))
-          (and (stringp name) name)))))))
+          (invited (neoment-has-invited-room room-id))
+          (preview (neoment-preview-room-get room-id)))
+      (or (and room
+               (let ((name (car (gethash user-id (neoment-room-member-names room)))))
+                 (and (stringp name) name)))
+          (and invited
+               (let ((name (cdr (assoc user-id (neoment-invited-room-members invited)))))
+                 ;; Invited members without a name are stored under their id.
+                 (and (stringp name) (not (equal name user-id)) name)))
+          (and preview
+               (let ((name (car (gethash user-id (neoment-room-member-names preview)))))
+                 (and (stringp name) name)))))))
 
 (defun neoment-has-display-name (user-id &optional room-id)
   "Return non-nil when the display name of USER-ID is known.

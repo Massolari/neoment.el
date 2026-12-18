@@ -76,7 +76,7 @@ History is generalized by extracting `neoment-room--fetch-history (room callback
 ### 5. Refresh, re-render and lifetime
 
 - Re-render: a function on `neoment-client-room-changed-functions` schedules (`neoment-ui-schedule`) a re-render of the preview buffers of that room id (all previews when nil). That covers fetched reply quotes and profile names. Sync never touches the preview struct, so there are no other triggers.
-- `g`: a fresh struct replaces the old one (registry and buffer-local), then the fetch runs again; the old struct's reply-cache entries are dropped.
+- `g`: the old struct's reply-cache entries are dropped before the fetch runs again (they are keyed by room id, so dropping them later would drop the new page's too); then a fresh struct replaces the old one (registry and buffer-local).
 - Kill (`q`, `kill-buffer`, `neoment-quit`): a buffer-local `kill-buffer-hook` removes the registry entry and calls `neoment-events-forget-room-replies` on the struct (the global reply cache is keyed by `"<room-id> <event-id>"`), unless a tracked joined room with that id now exists, whose entries must stay.
 - One preview buffer per room id; previewing again shows and reloads it.
 - `neoment-preview-mode` is added to `neoment--buffer-modes`.

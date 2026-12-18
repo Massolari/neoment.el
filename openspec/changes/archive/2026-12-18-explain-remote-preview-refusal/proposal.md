@@ -6,8 +6,8 @@ Rooms in the directory and in spaces are marked Preview when their room summary 
 
 ## What Changes
 
-- When `/messages` refuses the preview (403, `M_FORBIDDEN`, 404 or `M_NOT_FOUND`), the question becomes `Your homeserver isn't in this room yet, so it can't be previewed; join it to read messages`. The choices are unchanged.
-- A summary with `world_readable` false keeps `This room can't be previewed; join it to read messages`.
+- When `/messages` refuses the preview of a room whose summary has `world_readable` true (403, `M_FORBIDDEN`, 404 or `M_NOT_FOUND`), the question becomes `Your homeserver isn't in this room yet, so it can't be previewed; join it to read messages`. The choices are unchanged.
+- A summary with `world_readable` false, or one that is unavailable or lacks `world_readable`, keeps `This room can't be previewed; join it to read messages`.
 - `neoment-preview-offer-join` takes an optional QUESTION argument; its directory and space callers are unchanged.
 
 ## Capabilities

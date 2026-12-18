@@ -625,7 +625,23 @@ QUESTION is the expected question, the default cannot-preview one when nil."
      '(:error (:status 404 :errcode "M_UNRECOGNIZED" :error "x"))
      '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Unknown room")))
     (should-not (neoment-preview-test-buffer))
+    (should (equal (neoment-preview-test-answer-question ?c) '("Join" "Cancel")))))
+
+(ert-deftest neoment-preview-cannot-preview-not-found-world-readable ()
+  (neoment-preview-test
+    (neoment-preview-test-open
+     (neoment-preview-test-summary :world-readable t)
+     '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Unknown room")))
+    (should-not (neoment-preview-test-buffer))
     (should (equal (neoment-preview-test-answer-question ?c neoment-preview-test--not-on-server) '("Join" "Cancel")))))
+
+(ert-deftest neoment-preview-cannot-preview-forbidden-without-world-readable ()
+  (neoment-preview-test
+    (neoment-preview-test-open
+     (neoment-preview-test-summary :rule "public")
+     '(:error (:status 403 :errcode "M_FORBIDDEN" :error "Forbidden")))
+    (should-not (neoment-preview-test-buffer))
+    (should (equal (neoment-preview-test-answer-question ?c) '("Join" "Cancel")))))
 
 (ert-deftest neoment-preview-cannot-preview-knock ()
   (neoment-preview-test

@@ -267,10 +267,12 @@ room summary, or nil.  VIA, JOIN-RULE and ALIAS are kept for joining."
           ((and buffer (not (neoment-ui-load-current-p
                              buffer 'neoment-preview--load load))))
           ((and err (neoment-preview--cannot-preview-error-p err))
-           ;; The summary may call the room world readable, but the
-           ;; homeserver serves its messages only when it holds the room.
+           ;; A room the summary calls world readable is refused only
+           ;; when the homeserver doesn't hold it; without that word the
+           ;; refusal may have other causes, so the question stays general.
            (neoment--defer #'neoment-preview-offer-join room-id via join-rule alias
-                           neoment-preview--not-on-server))
+                           (and (eq (alist-get 'world_readable summary) t)
+                                neoment-preview--not-on-server)))
           (err (neoment-preview--failed (or alias room-id) err))
           (t (neoment-preview--show buffer room-id room via join-rule alias)))))
      neoment-preview--first-page-query)))

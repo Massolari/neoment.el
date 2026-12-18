@@ -2056,5 +2056,252 @@ are killed afterwards."
         (should-not (seq-some (lambda (u) (string-search "/join/" u))
                               (neoment-test-request-urls)))))))
 
+;;;;; Create a space (C)
+
+(defmacro neoment-space-test-answers (answers &rest body)
+  "Run BODY answering the creation prompts with ANSWERS, in order.
+A string answers `read-string', a character `read-multiple-choice',
+and `quit' quits the prompt.  The prompts shown are in `prompts'."
+  (declare (indent 1))
+  `(let ((prompts nil)
+         (answers ,answers))
+     (cl-letf (((symbol-function 'read-string)
+                (lambda (prompt &rest _)
+                  (setq prompts (append prompts (list prompt)))
+                  (let ((answer (pop answers)))
+                    (when (eq answer 'quit) (signal 'quit nil))
+                    (should (stringp answer))
+                    answer)))
+               ((symbol-function 'read-multiple-choice)
+                (lambda (prompt choices &rest _)
+                  (setq prompts (append prompts (list prompt)))
+                  (should (equal choices '((?i "invite only") (?p "public"))))
+                  (let ((answer (pop answers)))
+                    (when (eq answer 'quit) (signal 'quit nil))
+                    (assq answer choices)))))
+       ,@body)))
+
+(defun neoment-space-test-create-requests ()
+  "Return the captured createRoom requests."
+  (seq-filter (lambda (r) (string-search "/createRoom" (plist-get r :url)))
+              neoment-test--requests))
+
+(defun neoment-space-test-space-buffer (id)
+  "Return the space buffer of ID, or nil."
+  (seq-find (lambda (b) (and (eq (buffer-local-value 'major-mode b) 'neoment-space-mode)
+                             (equal (buffer-local-value 'neoment-space--id b) id)))
+            (buffer-list)))
+
+(defun neoment-space-test-create-handler (create &optional child)
+  "Return a handler answering createRoom with CREATE and child links with CHILD.
+CHILD defaults to success; other requests stay unanswered."
+  (lambda (args)
+    (let ((url (plist-get args :url)))
+      (cond ((string-search "/createRoom" url) create)
+            ((string-search "/state/m.space.child/" url)
+             (or child '(:ok ((event_id . "$e")))))
+            (t 'pending)))))
+
+(defmacro neoment-space-test-cleanup (&rest body)
+  "Run BODY, then kill the space buffer of !new:s."
+  (declare (indent 0))
+  `(unwind-protect (save-window-excursion ,@body)
+     (let ((buffer (neoment-space-test-space-buffer "!new:s")))
+       (when buffer (kill-buffer buffer)))))
+
+(ert-deftest neoment-space-create-body-private ()
+  (neoment-space-test
+    (let ((body (neoment-space--create-body '(:name "Emacs" :topic "" :public nil :alias nil))))
+      (should (equal (neoment-json-encode body)
+                     (concat "{\"name\":\"Emacs\",\"preset\":\"private_chat\","
+                             "\"visibility\":\"private\","
+                             "\"creation_content\":{\"type\":\"m.space\"},"
+                             "\"power_level_content_override\":{\"events_default\":100}}")))
+      (should-not (assq 'topic body))
+      (should-not (assq 'room_alias_name body))
+      (should-not (assq 'initial_state body)))))
+
+(ert-deftest neoment-space-create-body-public ()
+  (neoment-space-test
+    (let ((body (neoment-space--create-body
+                 '(:name "Emacs" :topic "All about Emacs" :public t :alias "emacs-br"))))
+      (should (equal (alist-get 'topic body) "All about Emacs"))
+      (should (equal (alist-get 'preset body) "public_chat"))
+      (should (equal (alist-get 'visibility body) "public"))
+      (should (equal (alist-get 'room_alias_name body) "emacs-br"))
+      (should (equal (neoment-json-get body 'creation_content 'type) "m.space"))
+      (should (equal (neoment-json-get body 'power_level_content_override 'events_default)
+                     100)))))
+
+(ert-deftest neoment-space-create-body-parent ()
+  (neoment-space-test
+    (let ((body (neoment-space--create-body '(:name "Docs" :topic "" :public nil) "!sp:s")))
+      (should (equal (neoment-json-encode (alist-get 'initial_state body))
+                     (concat "[{\"type\":\"m.space.parent\",\"state_key\":\"!sp:s\","
+                             "\"content\":{\"via\":[\"s\"],\"canonical\":true}}]"))))))
+
+(ert-deftest neoment-space-read-new-space-private ()
+  (neoment-space-test-answers '("  Emacs " "" ?i)
+    (should (equal (neoment-space--read-new-space)
+                   '(:name "Emacs" :topic "" :public nil :alias nil)))
+    (should (equal prompts '("Space name: " "Space topic (empty to skip): "
+                             "Space visibility:")))))
+
+(ert-deftest neoment-space-read-new-space-public ()
+  (neoment-space-test-answers '("Emacs" " All about Emacs " ?p " emacs-br ")
+    (should (equal (neoment-space--read-new-space)
+                   '(:name "Emacs" :topic "All about Emacs" :public t :alias "emacs-br")))
+    (should (equal (car (last prompts)) "Space address (e.g. my-space): "))))
+
+(ert-deftest neoment-space-read-new-space-empty-name ()
+  (neoment-space-test-answers '("   ")
+    (let ((err (should-error (neoment-space--read-new-space) :type 'user-error)))
+      (should (equal (cadr err) "The space name cannot be empty")))
+    (should (equal prompts '("Space name: ")))))
+
+(ert-deftest neoment-space-read-new-space-bad-address ()
+  (dolist (address '("#emacs:s" "my space" "" "   " "emacs:s"))
+    (neoment-space-test-answers (list "Emacs" "" ?p address)
+      (let ((err (should-error (neoment-space--read-new-space) :type 'user-error)))
+        (should (equal (cadr err)
+                       "The space address must be a name like my-space, without # or :server"))))))
+
+(ert-deftest neoment-space-create-logged-out ()
+  (neoment-space-test
+    (setq neoment--client nil)
+    (neoment-space-test-no-prompt
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _) (ert-fail "Unexpected prompt"))))
+        (neoment-create-space)))
+    (should (neoment-test-message-p "Not logged in"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-space-create-success ()
+  (neoment-space-test
+    (neoment-space-test-cleanup
+      (neoment-test-with-http
+          (neoment-space-test-create-handler '(:ok ((room_id . "!new:s"))))
+        (neoment-space-test-answers '("Emacs" "" ?i)
+          (neoment-create-space))
+        (let ((request (car (neoment-space-test-create-requests))))
+          (should (eq (plist-get request :method) 'post))
+          (should (equal (alist-get 'preset (plist-get request :json)) "private_chat")))
+        (should (neoment-test-message-p "Creating space Emacs..."))
+        (should (neoment-test-message-p "Created space Emacs"))
+        (should (neoment-space-test-space-buffer "!new:s"))
+        (should (seq-find (lambda (u) (string-search "/rooms/%21new%3As/hierarchy" u))
+                          (neoment-test-request-urls)))))))
+
+(ert-deftest neoment-space-create-from-rooms-list-key ()
+  (should (eq (keymap-lookup neoment-rooms-mode-map "C") 'neoment-create-space)))
+
+(ert-deftest neoment-space-create-alias-taken ()
+  (neoment-space-test
+    (neoment-space-test-cleanup
+      (neoment-test-with-http
+          (neoment-space-test-create-handler
+           '(:error (:status 400 :errcode "M_ROOM_IN_USE" :error "Room alias already taken")))
+        (neoment-space-test-answers '("Emacs" "All about Emacs" ?p "emacs-br")
+          (neoment-create-space))
+        (should (equal (alist-get 'room_alias_name
+                                  (plist-get (car (neoment-space-test-create-requests)) :json))
+                       "emacs-br"))
+        (should (neoment-test-message-p "Error creating space: Room alias already taken"))
+        (should-not (neoment-test-message-p "Created space Emacs"))
+        (should-not (neoment-space-test-space-buffer "!new:s"))))))
+
+(ert-deftest neoment-space-create-quit-at-visibility ()
+  (neoment-space-test
+    (neoment-space-test-answers '("Emacs" "" quit)
+      (should (eq (condition-case nil (progn (neoment-create-space) 'done) (quit 'quit))
+                  'quit)))
+    (should-not neoment-test--requests)))
+
+;;;;; Create a subspace (C in a space buffer)
+
+(ert-deftest neoment-space-create-subspace-key ()
+  (should (eq (keymap-lookup neoment-space-mode-map "C") 'neoment-space-create-subspace)))
+
+(ert-deftest neoment-space-create-subspace-outside-space-buffer ()
+  (neoment-space-test
+    (with-temp-buffer
+      (neoment-space-test-answers '()
+        (let ((err (should-error (neoment-space-create-subspace) :type 'user-error)))
+          (should (equal (cadr err) "Not in a space buffer")))
+        (should-not prompts)))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-space-create-subspace-not-member ()
+  (neoment-space-test-buffer (lambda (_) 'pending)
+    (remhash "@me:s" (neoment-room-members (neoment-get-room "!sp:s")))
+    (setq neoment-test--requests nil)
+    (neoment-space-test-answers '()
+      (neoment-space-create-subspace)
+      (should-not prompts))
+    (should (neoment-test-message-p "Join this space to create a subspace in it"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-space-create-subspace-no-permission ()
+  (neoment-space-test-buffer (lambda (_) 'pending)
+    (neoment-space-test-deny)
+    (setq neoment-test--requests nil)
+    (neoment-space-test-answers '()
+      (neoment-space-create-subspace)
+      (should-not prompts))
+    (should (neoment-test-message-p
+             "You do not have permission to manage rooms in this space"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-space-create-subspace-added ()
+  (neoment-space-test-cleanup
+    (neoment-space-test-buffer
+        (neoment-space-test-create-handler '(:ok ((room_id . "!new:s"))))
+      (let ((refreshes 0))
+        (cl-letf (((symbol-function 'neoment-rooms-schedule-refresh)
+                   (lambda () (cl-incf refreshes))))
+          (neoment-space-test-answers '("Docs" "" ?i)
+            (neoment-space-create-subspace)))
+        (should (= refreshes 1)))
+      (let ((create (car (neoment-space-test-create-requests))))
+        (should (equal (neoment-json-encode
+                        (alist-get 'initial_state (plist-get create :json)))
+                       (concat "[{\"type\":\"m.space.parent\",\"state_key\":\"!sp:s\","
+                               "\"content\":{\"via\":[\"s\"],\"canonical\":true}}]"))))
+      (let ((request (car (neoment-space-test-child-requests))))
+        (should (eq (plist-get request :method) 'put))
+        (should (string-suffix-p "/rooms/%21sp%3As/state/m.space.child/%21new%3As"
+                                 (plist-get request :url)))
+        (should (equal (neoment-space-test-body request) "{\"via\":[\"s\"]}")))
+      (should (member "!new:s" (neoment-room-space-rooms (neoment-get-room "!sp:s"))))
+      (should (neoment-test-message-p "Created space Docs in Neovim Brasil"))
+      (should (= (seq-count (lambda (u) (string-search "/rooms/%21sp%3As/hierarchy" u))
+                            (neoment-test-request-urls))
+                 2))
+      (should (neoment-space-test-space-buffer "!new:s"))
+      (should (seq-find (lambda (u) (string-search "/rooms/%21new%3As/hierarchy" u))
+                        (neoment-test-request-urls))))))
+
+(ert-deftest neoment-space-create-subspace-child-refused ()
+  (neoment-space-test-cleanup
+    (neoment-space-test-buffer
+        (neoment-space-test-create-handler '(:ok ((room_id . "!new:s")))
+                                           '(:error (:status 403 :error "Forbidden")))
+      (neoment-space-test-answers '("Docs" "" ?i)
+        (neoment-space-create-subspace))
+      (should (neoment-test-message-p
+               "Created space Docs, but could not add it to Neovim Brasil: Forbidden"))
+      (should-not (member "!new:s" (neoment-room-space-rooms (neoment-get-room "!sp:s"))))
+      (should (neoment-space-test-space-buffer "!new:s")))))
+
+(ert-deftest neoment-space-create-subspace-creation-fails ()
+  (neoment-space-test-cleanup
+    (neoment-space-test-buffer
+        (neoment-space-test-create-handler '(:error (:status 400 :error "Bad request")))
+      (neoment-space-test-answers '("Docs" "" ?i)
+        (neoment-space-create-subspace))
+      (should (neoment-test-message-p "Error creating space: Bad request"))
+      (should-not (neoment-space-test-child-requests))
+      (should-not (neoment-space-test-space-buffer "!new:s")))))
+
 (provide 'neoment-space-info-test)
 ;;; neoment-space-info-test.el ends here

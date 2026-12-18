@@ -178,6 +178,7 @@ start again."
     ("F" "Pick an open room" neoment-pick-open-room)
     ("/" "Room directory" neoment-room-directory)
     ("p" "Preview a room" neoment-preview-room)
+    ("C" "Create a space" neoment-create-space)
     ("l" "Toggle room list" neoment-toggle-rooms-list)]
    ["Settings"
     ("N" "Notification settings" neoment-notification-settings)

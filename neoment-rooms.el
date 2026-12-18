@@ -49,6 +49,7 @@
 (declare-function neoment-room--knock "neoment-room" (target reason &optional via))
 (declare-function neoment-room--offer-knock "neoment-room" (target err &optional via))
 (declare-function neoment-space-open "neoment-space")
+(declare-function neoment-create-space "neoment-space")
 (declare-function neoment-room-directory "neoment-room-directory")
 (declare-function neoment-room-info-open "neoment-room-info")
 (declare-function neoment-room-info-refresh "neoment-room-info")
@@ -543,6 +544,7 @@ Return nil when there is no header line at or before POS."
   "s" #'neoment-rooms-change-status
   "u" #'neoment-rooms-refresh-room-state
   "/" #'neoment-room-directory
+  "C" #'neoment-create-space
   "?" #'describe-mode)
 
 (define-derived-mode neoment-rooms-mode special-mode "Neoment Rooms"

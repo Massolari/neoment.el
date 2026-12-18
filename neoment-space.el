@@ -264,6 +264,7 @@ in `neoment-space-mode' or the avatar is already shown."
   "a" #'neoment-space-add-room
   "d" #'neoment-space-remove-room
   "s" #'neoment-space-toggle-suggested
+  "C" #'neoment-space-create-subspace
   "q" #'neoment-space-quit
   "g" #'revert-buffer
   "o" #'neoment-space-open-avatar
@@ -590,6 +591,126 @@ needs the permission to manage the rooms of the parent."
                   (format "Marked %s as suggested in %s" name parent-name)
                 (format "%s is no longer suggested in %s" name parent-name)))
              (neoment-space--reload-buffer buffer))))))))
+
+;;;; Creating spaces
+
+(defconst neoment-space--bad-address
+  "The space address must be a name like my-space, without # or :server"
+  "Message shown when the address of a new public space is invalid.")
+
+(defun neoment-space--read-new-space ()
+  "Ask for the name, topic, visibility and address of a new space.
+Return the plist (:name :topic :public :alias); the name, topic and
+address are trimmed, and the address is asked, and non-nil, only for
+a public space.  Signal a user error, right after its prompt, when
+the name is empty or the address is empty or holds `#', `:' or
+whitespace."
+  (let ((name (string-trim (read-string "Space name: "))))
+    (when (string-empty-p name)
+      (user-error "The space name cannot be empty"))
+    (let* ((topic (string-trim (read-string "Space topic (empty to skip): ")))
+           (public (eq (car (read-multiple-choice "Space visibility:"
+                                                  '((?i "invite only") (?p "public"))))
+                       ?p))
+           (alias (and public
+                       (string-trim (read-string "Space address (e.g. my-space): ")))))
+      (when (and public (or (string-empty-p alias)
+                            (string-match-p "[#:[:space:]]" alias)))
+        (user-error neoment-space--bad-address))
+      (list :name name :topic topic :public public :alias alias))))
+
+(defun neoment-space--create-body (options &optional parent)
+  "Return the `createRoom' body of a new space from the plist OPTIONS.
+OPTIONS is as returned by `neoment-space--read-new-space'.  With
+PARENT, a space id, the body's `initial_state' holds a canonical
+`m.space.parent' event pointing at PARENT through the user's server."
+  (let ((public (plist-get options :public))
+        (topic (plist-get options :topic)))
+    (append
+     `((name . ,(plist-get options :name)))
+     (and (stringp topic) (not (string-empty-p topic))
+          `((topic . ,topic)))
+     `((preset . ,(if public "public_chat" "private_chat"))
+       (visibility . ,(if public "public" "private")))
+     (and public `((room_alias_name . ,(plist-get options :alias))))
+     '((creation_content . ((type . "m.space")))
+       (power_level_content_override . ((events_default . 100))))
+     (and parent
+          `((initial_state
+             . [((type . "m.space.parent")
+                 (state_key . ,parent)
+                 (content . ((via . [,(neoment-api-server-name)])
+                             (canonical . t))))]))))))
+
+(defun neoment-space--create (options parent callback)
+  "Create the space described by the plist OPTIONS.
+PARENT, when non-nil, is the id of the space it is created in (see
+`neoment-space--create-body').  On success CALLBACK is called with the
+id of the new space; on failure the error is shown."
+  (neoment-notify--message (format "Creating space %s..." (plist-get options :name)))
+  (neoment-api-create-room
+   (neoment-space--create-body options parent)
+   (lambda (result)
+     (if (plist-get result :error)
+         (neoment-notify--error
+          (concat "Error creating space: "
+                  (neoment-http-error-message (plist-get result :error))))
+       (funcall callback (plist-get result :ok))))))
+
+;;;###autoload
+(defun neoment-create-space ()
+  "Create a new space and open it.
+You are asked for its name, an optional topic and whether it is
+invite only or public; a public space also needs an address, such as
+my-space, and is listed in the room directory of your server."
+  (interactive)
+  (if (not (neoment-logged-in-p))
+      (neoment-notify--error "Not logged in")
+    (let* ((options (neoment-space--read-new-space))
+           (name (plist-get options :name)))
+      (neoment-space--create
+       options nil
+       (lambda (id)
+         (neoment-notify--message (format "Created space %s" name))
+         (neoment-rooms-open-room id t))))))
+
+(defun neoment-space-create-subspace ()
+  "Create a new space inside the space of this buffer and open it.
+You are asked as by `neoment-create-space'.  This needs membership of
+the space and the permission to manage its rooms."
+  (interactive)
+  (neoment-space--ensure-buffer)
+  (let ((parent neoment-space--id)
+        (buffer (current-buffer)))
+    (cond
+     ((not (neoment-room-is-member-p parent))
+      (neoment-notify--error "Join this space to create a subspace in it"))
+     ((not (neoment-space--may-manage-p parent))
+      (neoment-notify--error neoment-space--no-permission))
+     (t
+      (let* ((parent-name (neoment-space--name parent))
+             (options (neoment-space--read-new-space))
+             (name (plist-get options :name)))
+        (neoment-space--create
+         options parent
+         (lambda (id)
+           (neoment-api-send-state
+            parent "m.space.child" id
+            `((via . (,(neoment-api-server-name))))
+            (lambda (result)
+              (if (plist-get result :error)
+                  (neoment-notify--error
+                   (format "Created space %s, but could not add it to %s: %s"
+                           name parent-name
+                           (neoment-http-error-message (plist-get result :error))))
+                ;; Before the sync echo, so the room list nests it once
+                ;; sync delivers the new space.
+                (let ((space (neoment-has-room parent)))
+                  (when (and space (neoment-room-add-space-child space id))
+                    (neoment-rooms-schedule-refresh)))
+                (neoment-notify--message (format "Created space %s in %s" name parent-name))
+                (neoment-space--reload-buffer buffer))
+              (neoment-rooms-open-room id t))))))))))
 
 (defun neoment-space-open-avatar ()
   "Open the space avatar with the attachment handler."

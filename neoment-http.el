@@ -869,17 +869,24 @@ result, (:ok ...) or (:error ERR)."
    :json content
    :callback callback))
 
-(defun neoment-api-create-dm (user-id callback)
-  "Create a direct message room with USER-ID.
+(defun neoment-api-create-room (body callback)
+  "Create a room with the `createRoom' BODY, an alist sent as JSON.
 CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
   (neoment-api-request
    'post "/_matrix/client/v3/createRoom"
-   :json `((invite . [,user-id]) (is_direct . t) (preset . "trusted_private_chat"))
+   :json body
    :callback (lambda (result)
                (funcall callback
                         (if (plist-get result :error)
                             result
                           (list :ok (alist-get 'room_id (plist-get result :ok))))))))
+
+(defun neoment-api-create-dm (user-id callback)
+  "Create a direct message room with USER-ID.
+CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
+  (neoment-api-create-room
+   `((invite . [,user-id]) (is_direct . t) (preset . "trusted_private_chat"))
+   callback))
 
 (provide 'neoment-http)
 ;;; neoment-http.el ends here

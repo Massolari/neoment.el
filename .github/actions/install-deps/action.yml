@@ -1,0 +1,55 @@
+name: Install dependencies
+description: >-
+  Restore .deps from the cache, or run `make deps` with time-limited
+  retries on a cache miss.  On the Emacs snapshot the cache key
+  rotates every ISO week.
+
+inputs:
+  emacs-version:
+    description: Emacs version the job runs on (e.g. 29.1, 31.1, snapshot).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Compute cache-key suffix
+      id: key-suffix
+      shell: bash
+      env:
+        EMACS_VERSION: ${{ inputs.emacs-version }}
+      run: |
+        if [ "$EMACS_VERSION" = "snapshot" ]; then
+          suffix=$(date -u +%G-W%V)
+        else
+          suffix=
+        fi
+        echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
+
+    - name: Cache dependencies
+      id: deps-cache
+      uses: actions/cache@v6
+      with:
+        path: .deps
+        key: deps-${{ runner.os }}-emacs-${{ inputs.emacs-version }}-${{ hashFiles('Makefile') }}${{ steps.key-suffix.outputs.suffix && format('-{0}', steps.key-suffix.outputs.suffix) || '' }}
+
+    - name: Install dependencies
+      if: steps.deps-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        attempts=3
+        for attempt in $(seq 1 "$attempts"); do
+          if [ "$attempt" -gt 1 ]; then
+            sleep 10
+          fi
+          # Start every attempt from an empty .deps, so neither a failed
+          # attempt nor a partially extracted cache restore is built upon.
+          rm -rf .deps
+          status=0
+          timeout -k 10 120 make deps || status=$?
+          if [ "$status" -eq 0 ]; then
+            exit 0
+          fi
+          echo "::warning::make deps attempt $attempt/$attempts failed (exit status $status)"
+        done
+        echo "::error::make deps failed after $attempts attempts"
+        exit 1

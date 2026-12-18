@@ -2541,6 +2541,7 @@ The result is remembered, so later renders do not load it again."
   (dolist (stop (list #'neoment-media--hide-popup #'neoment-media-shutdown))
     (let ((neoment--client nil)
           (neoment--room-id "!r:s")
+          (neoment-media--popup nil)
           (neoment-media--popup-image nil)
           (had-posframe (featurep 'posframe))
           (animated nil)
@@ -2562,6 +2563,7 @@ The result is remembered, so later renders do not load it again."
                 (insert "x")
                 (put-text-property 1 2 'neoment-reaction
                                    '(:key "mxc://s/a" :senders ("@a:s") :shortcode "party"))
+                (set-window-buffer nil (current-buffer))
                 (goto-char 1)
                 (neoment-media--show-popup (current-buffer) 1)
                 (should (= (length animated) 1))
@@ -2686,6 +2688,7 @@ push (NAME . ARGS) to `neoment-media-test--log'.  The variables
   `(let ((neoment--client nil)
          (neoment--room-id "!r:s")
          (neoment-media--last-echo nil)
+         (neoment-media--popup nil)
          (neoment-media--popup-image nil)
          (neoment-media-test--log nil)
          (pending nil)
@@ -2720,6 +2723,7 @@ push (NAME . ARGS) to `neoment-media-test--log'.  The variables
              (put-text-property 11 12 'neoment-reaction
                                 '(:key "mxc://s/a" :senders ("@a:s") :shortcode "party"))
              (get-buffer-create neoment-media--posframe-buffer)
+             (set-window-buffer nil (current-buffer))
              (goto-char 1)
              ,@body))
        (when (get-buffer neoment-media--posframe-buffer)
@@ -2778,14 +2782,14 @@ push (NAME . ARGS) to `neoment-media-test--log'.  The variables
     (neoment-media-test-land 2)
     (neoment-media-test-land 4)
     (should-not neoment-media-test--log)
-    (should-not neoment-media--popup-pos)))
+    (should-not neoment-media--popup)))
 
 (ert-deftest neoment-media-post-command-skips-while-input-pending ()
   (neoment-media-test-hook t
     (setq pending t)
     (neoment-media-test-land 7)
     (should-not (neoment-media-test-calls 'show))
-    (should-not neoment-media--popup-pos)
+    (should-not neoment-media--popup)
     (setq pending nil)
     (neoment-media--post-command)
     (should (= (length (neoment-media-test-calls 'show)) 1))))
@@ -2870,6 +2874,80 @@ push (NAME . ARGS) to `neoment-media-test--log'.  The variables
           (should (eql (plist-get args :internal-border-width) 1))
           (should (eql (plist-get args :position) 11))))
       (should (string-search "\n" (plist-get (cddr (cadr shows)) :string))))))
+
+;; plz calls back in the curl process buffer, not the room buffer.
+(ert-deftest neoment-media-popup-image-callback-from-other-buffer ()
+  (neoment-media-test-hook t
+    (let ((callback nil))
+      (cl-letf (((symbol-function 'neoment-media-image-file)
+                 (lambda (_mxc cb) (setq callback cb)))
+                ((symbol-function 'image-multi-frame-p) #'ignore))
+        (neoment-media-test-land 11)
+        (neoment-media-test-gui
+          (with-temp-buffer (funcall callback '(:ok "/cache/image-x")))))
+      (let ((shows (neoment-media-test-calls 'show)))
+        (should (= (length shows) 2))
+        (should (string-search "\n" (plist-get (cddr (cadr shows)) :string)))))))
+
+(ert-deftest neoment-media-popup-image-callback-after-move ()
+  ;; Point moved off, or the selected window shows another buffer.
+  (dolist (move (list (lambda () (goto-char 2))
+                      (lambda () (set-window-buffer nil (get-buffer-create " *neoment-other*")))))
+    (neoment-media-test-hook t
+      (let ((callback nil))
+        (cl-letf (((symbol-function 'neoment-media-image-file)
+                   (lambda (_mxc cb) (setq callback cb)))
+                  ((symbol-function 'image-multi-frame-p) #'ignore))
+          (neoment-media-test-land 11)
+          (funcall move)
+          (neoment-media-test-gui
+            (with-temp-buffer (funcall callback '(:ok "/cache/image-x")))))
+        (should (= (length (neoment-media-test-calls 'show)) 1)))))
+  (kill-buffer " *neoment-other*"))
+
+(ert-deftest neoment-media-popup-stays-within-one-reaction ()
+  (neoment-media-test-hook t
+    (goto-char (point-max))
+    (insert " " (propertize "👍 2" 'neoment-reaction '(:key "👍" :senders ("@a:s"))))
+    (let ((start (- (point-max) 3)))
+      (neoment-media-test-land start)
+      (neoment-media-test-land (1+ start))
+      (neoment-media-test-land (+ 2 start))
+      (should (= (length (neoment-media-test-calls 'show)) 1))
+      (should-not (neoment-media-test-calls 'hide))
+      ;; Another reaction hides it and shows the new one at once.
+      (neoment-media-test-land 7)
+      (should (= (length (neoment-media-test-calls 'hide)) 1))
+      (should (= (length (neoment-media-test-calls 'show)) 2))
+      ;; The same holds for a link.
+      (put-text-property 9 11 'neoment-link "https://example.org")
+      (neoment-media-test-land 9)
+      (neoment-media-test-land 10)
+      (should (= (length (neoment-media-test-calls 'message)) 1)))))
+
+(ert-deftest neoment-media-popup-hides-in-other-buffer ()
+  (neoment-media-test-hook t
+    (let ((room (current-buffer)))
+      (neoment-media-test-land 7)
+      (let ((hidehandler (plist-get (cddr (car (neoment-media-test-calls 'show)))
+                                    :hidehandler)))
+        ;; Still in the room: kept.
+        (should-not (funcall hidehandler nil))
+        ;; Another room buffer at the same position counts as a move.
+        (with-temp-buffer
+          (insert-buffer-substring room)
+          (neoment-media-test-land 7)
+          (should (= (length (neoment-media-test-calls 'hide)) 1))
+          (should (= (length (neoment-media-test-calls 'show)) 2))
+          (should (eq (car neoment-media--popup) (current-buffer))))
+        ;; A buffer without the hook: the posframe hides itself.
+        (should neoment-media--popup)
+        (with-temp-buffer
+          (should (funcall hidehandler nil)))
+        (should-not neoment-media--popup)
+        ;; Back in the room, the popup is shown again.
+        (neoment-media-test-land 7)
+        (should (= (length (neoment-media-test-calls 'show)) 3))))))
 
 ;;;; Send permission
 

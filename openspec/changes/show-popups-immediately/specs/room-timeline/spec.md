@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Hover popups
-When a command leaves the cursor on a reaction, the client SHALL at once show a popup near the cursor. It has the reaction label (emoji name from the emoji table, or the key) in bold, an empty line, and the display names of the reactors. For `mxc://` keys in GUI frames, it also shows the image (8 lines). On an `mxc://` emoticon in a GUI frame, it SHALL show the bold title and the image. Moving the cursor SHALL close it at once. Without popup support the text goes to the echo area.
+When a command leaves the cursor on a reaction, the client SHALL at once show a popup near the cursor. It has the reaction label (emoji name from the emoji table, or the key) in bold, an empty line, and the display names of the reactors. For `mxc://` keys in GUI frames, it also shows the image (8 lines). On an `mxc://` emoticon in a GUI frame, it SHALL show the bold title and the image. Leaving it or the buffer SHALL close it at once. Without popup support the text goes to the echo area.
 
 #### Scenario: Terminal frame
 - **WHEN** the cursor rests on a 👍 reaction in `emacs -nw`
@@ -28,6 +28,18 @@ When a command leaves the cursor on a reaction, the client SHALL at once show a 
 #### Scenario: Late image after moving away
 - **WHEN** the cursor leaves an `mxc://` reaction before its image finishes loading
 - **THEN** the popup stays hidden when the image arrives
+
+#### Scenario: Image downloaded while the cursor stays
+- **WHEN** the popup for an `mxc://` reaction is shown in a GUI frame, its image is not cached, and the download finishes while the cursor is still on the reaction in the selected window
+- **THEN** the popup is shown again with the image
+
+#### Scenario: Moving within one reaction
+- **WHEN** a popup is shown for the reaction `👍 2` and the next command moves the cursor to another character of `👍 2`
+- **THEN** the popup is neither hidden nor shown again
+
+#### Scenario: Switching to another buffer
+- **WHEN** a popup is shown for a reaction in a room buffer and the user selects a window showing a thread buffer, or any other buffer
+- **THEN** the popup of the room buffer is hidden; in the thread buffer the popup for the reaction at its cursor, if any, is shown instead
 
 ### Requirement: Link URL at point
 As soon as a command leaves the cursor on a link's visible text in a room or thread buffer, with no idle delay, the echo area SHALL show the link's URL, in GUI and terminal frames, without adding it to `*Messages*`. Moving the cursor onto another link SHALL show that link's URL. A spoiler SHALL show nothing. An `mxc://` emoticon SHALL keep its hover popup instead. The mouse tooltip on link text SHALL still show the URL.

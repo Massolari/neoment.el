@@ -582,18 +582,23 @@ Each must signal `Not in a room buffer' before asking anything."
 
 ;;;; Rooms that cannot be previewed
 
-(defun neoment-preview-test-answer-question (choice)
-  "Run the deferred question, answering CHOICE; return the choices offered."
+(defun neoment-preview-test-answer-question (choice &optional question)
+  "Run the deferred question, answering CHOICE; return the choices offered.
+QUESTION is the expected question, the default cannot-preview one when nil."
   (let (offered)
     (cl-letf (((symbol-function 'read-multiple-choice)
                (lambda (prompt choices &rest _)
-                 (should (equal prompt "This room can't be previewed; join it to read messages"))
+                 (should (equal prompt (or question "This room can't be previewed; join it to read messages")))
                  (setq offered (mapcar #'cadr choices))
                  (assq choice choices))))
       (should (= (length neoment-preview-test--deferred) 1))
       (let ((deferred (pop neoment-preview-test--deferred)))
         (apply (car deferred) (cdr deferred))))
     offered))
+
+(defconst neoment-preview-test--not-on-server
+  "Your homeserver isn't in this room yet, so it can't be previewed; join it to read messages"
+  "Question asked when the homeserver refuses the messages of a room.")
 
 (ert-deftest neoment-preview-cannot-preview-not-world-readable ()
   (neoment-preview-test
@@ -612,13 +617,29 @@ Each must signal `Not in a room buffer' before asking anything."
      '(:error (:status 403 :errcode "M_FORBIDDEN" :error "Forbidden")))
     (should-not (neoment-preview-test-buffer))
     (should-not (neoment-preview-room-get "!r:s"))
-    (should (equal (neoment-preview-test-answer-question ?c) '("Join" "Cancel")))))
+    (should (equal (neoment-preview-test-answer-question ?c neoment-preview-test--not-on-server) '("Join" "Cancel")))))
 
 (ert-deftest neoment-preview-cannot-preview-not-found ()
   (neoment-preview-test
     (neoment-preview-test-open
      '(:error (:status 404 :errcode "M_UNRECOGNIZED" :error "x"))
      '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Unknown room")))
+    (should-not (neoment-preview-test-buffer))
+    (should (equal (neoment-preview-test-answer-question ?c) '("Join" "Cancel")))))
+
+(ert-deftest neoment-preview-cannot-preview-not-found-world-readable ()
+  (neoment-preview-test
+    (neoment-preview-test-open
+     (neoment-preview-test-summary :world-readable t)
+     '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Unknown room")))
+    (should-not (neoment-preview-test-buffer))
+    (should (equal (neoment-preview-test-answer-question ?c neoment-preview-test--not-on-server) '("Join" "Cancel")))))
+
+(ert-deftest neoment-preview-cannot-preview-forbidden-without-world-readable ()
+  (neoment-preview-test
+    (neoment-preview-test-open
+     (neoment-preview-test-summary :rule "public")
+     '(:error (:status 403 :errcode "M_FORBIDDEN" :error "Forbidden")))
     (should-not (neoment-preview-test-buffer))
     (should (equal (neoment-preview-test-answer-question ?c) '("Join" "Cancel")))))
 

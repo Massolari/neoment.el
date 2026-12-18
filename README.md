@@ -344,8 +344,10 @@ added to your rooms, the room list or the room cache; closing the preview forget
 preview does not update by itself: `g` reloads it.
 
 Only world-readable rooms can be previewed, and your server can only preview rooms it
-participates in. Otherwise neoment says `This room can't be previewed; join it to read
-messages` and offers to join (or knock). A room you are a member of opens as usual, and a space
+participates in. When a world-readable room is refused because your server isn't in it,
+neoment says `Your homeserver isn't in this room yet, so it can't be previewed; join it to
+read messages`; otherwise it says `This room can't be previewed; join it to read messages`.
+Either way it offers to join (or knock). A room you are a member of opens as usual, and a space
 opens in the space buffer.
 
 | Key | Command |

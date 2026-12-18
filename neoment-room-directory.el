@@ -37,6 +37,7 @@
 (require 'neoment-rooms)
 (require 'neoment-room)
 (require 'neoment-space)
+(require 'neoment-preview)
 
 (defcustom neoment-room-directory-servers '("matrix.org")
   "Servers offered by `S' in the room directory, after the user's own."
@@ -137,8 +138,10 @@ The alias, when there is one different from the name, comes first."
 
 (defun neoment-room-directory--markers (entry)
   "Return the markers of the directory ENTRY, a string.
-They are [joined], [invited], [space] and [knock], in that order,
-separated by spaces; the empty string when none applies."
+They are [joined], [invited], [space], [knock] and [preview], in that
+order, separated by spaces; the empty string when none applies.
+\[preview] marks a world-readable room, not a space, that the user is
+not a member of."
   (let ((id (alist-get 'room_id entry)))
     (string-join
      (mapcar (lambda (marker) (propertize marker 'face 'neoment-room-space))
@@ -148,7 +151,11 @@ separated by spaces; the empty string when none applies."
                          (and (neoment-room-directory--space-p entry) "[space]")
                          (and (member (alist-get 'join_rule entry)
                                       '("knock" "knock_restricted"))
-                              "[knock]"))))
+                              "[knock]")
+                         (and (eq (alist-get 'world_readable entry) t)
+                              (not (neoment-room-directory--space-p entry))
+                              (not (neoment-room-is-member-p id))
+                              "[preview]"))))
      " ")))
 
 (defun neoment-room-directory--room-line (entry label-width markers-width width)
@@ -408,29 +415,10 @@ The rooms listed stay, with a Loading… line, until the response."
   "Return the directory entry on the current line, or nil."
   (get-text-property (line-beginning-position) 'neoment-room-directory-room))
 
-(defun neoment-room-directory--already-knocked (entry)
-  "Show that the user already knocked on the room of ENTRY, if so.
-Return non-nil when the message was shown."
-  (let ((id (alist-get 'room_id entry)))
-    (when (neoment-room-knocked-p id)
-      (neoment-notify--message
-       (format "You already knocked on %s; waiting for a member to accept"
-               (or (neoment-room-directory--alias entry) id)))
-      t)))
-
 (defun neoment-room-directory--via ()
   "Return the servers to join or knock through from the current buffer.
 It is the directory's server for another server's directory, else nil."
   (and neoment-room-directory--server (list neoment-room-directory--server)))
-
-(defun neoment-room-directory--knock (entry &optional via)
-  "Offer to knock on the room of the directory ENTRY through the servers VIA."
-  (unless (neoment-room-directory--already-knocked entry)
-    (when (y-or-n-p (concat "This room requires knocking." " Knock? "))
-      (neoment-room--knock (or (neoment-room-directory--alias entry)
-                               (alist-get 'room_id entry))
-                           (read-string "Reason (optional): ")
-                           via))))
 
 (defun neoment-room-directory-enter ()
   "Open, join or knock on the room on the current line.
@@ -443,29 +431,34 @@ On the Load more… line, load the next page."
      ((null entry)
       (neoment-notify--error neoment-room-directory--no-room))
      (t
-      (let* ((id (alist-get 'room_id entry))
-             (is-space (neoment-room-directory--space-p entry))
-             (rule (alist-get 'join_rule entry))
-             (via (neoment-room-directory--via)))
+      (neoment-rooms-join-or-knock
+       (alist-get 'room_id entry)
+       :alias (neoment-room-directory--alias entry)
+       :join-rule (alist-get 'join_rule entry)
+       :via (neoment-room-directory--via)
+       :is-space (neoment-room-directory--space-p entry))))))
+
+(defun neoment-room-directory-preview ()
+  "Preview the room on the current line without joining it.
+A room the user is a member of opens, and a space opens in the space
+buffer.  A room that is not world readable cannot be previewed: the
+user is offered to join or knock instead."
+  (interactive)
+  (let ((entry (neoment-room-directory--entry-at-point)))
+    (if (null entry)
+        (neoment-notify--error neoment-room-directory--no-room)
+      (let ((id (alist-get 'room_id entry))
+            (via (neoment-room-directory--via))
+            (rule (alist-get 'join_rule entry))
+            (alias (neoment-room-directory--alias entry)))
         (cond
          ((neoment-room-is-member-p id)
-          (neoment-rooms-open-room id is-space))
-         ((neoment-has-invited-room id)
-          (neoment-rooms--handle-invite id is-space))
-         ((equal rule "knock")
-          (neoment-room-directory--knock entry via))
-         ((and (equal rule "knock_restricted")
-               (neoment-room-directory--already-knocked entry)))
-         ((equal rule "knock_restricted")
-          (let ((target (or (neoment-room-directory--alias entry) id)))
-            (neoment-rooms-join-or-open
-             id via is-space
-             (lambda (err)
-               (if (equal (plist-get err :errcode) "M_FORBIDDEN")
-                   (neoment-room--offer-knock target err via)
-                 (neoment-notify--error
-                  (concat "Error joining room: " (neoment-http-error-message err))))))))
-         (t (neoment-rooms-join-or-open id via is-space))))))))
+          (neoment-rooms-open-room id (neoment-room-directory--space-p entry)))
+         ((neoment-room-directory--space-p entry)
+          (neoment-rooms-open-room id t))
+         ((eq (alist-get 'world_readable entry) :false)
+          (neoment-preview-offer-join id via rule alias))
+         (t (neoment-preview-room id via rule alias)))))))
 
 ;;;; Servers
 
@@ -580,6 +573,7 @@ the current buffer."
   :parent special-mode-map
   "RET" #'neoment-room-directory-enter
   "i" #'neoment-room-directory-details
+  "p" #'neoment-room-directory-preview
   "s" #'neoment-room-directory-search
   "+" #'neoment-room-directory-load-more
   "g" #'neoment-room-directory-reload

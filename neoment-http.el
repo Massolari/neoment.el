@@ -815,6 +815,26 @@ CALLBACK receives (:ok SUMMARY), SUMMARY being the parsed object, or
    :query (neoment-api--via via)
    :callback callback))
 
+(defun neoment-api-resolve-alias (alias callback)
+  "Resolve the room ALIAS to its room id.
+CALLBACK receives (:ok (ROOM-ID . SERVERS)), SERVERS being the list of
+servers aware of the room, or (:error ERR)."
+  (neoment-api-request
+   'get (concat "/_matrix/client/v3/directory/room/" (neoment-api-encode alias))
+   :callback (lambda (result)
+               (if (plist-get result :error)
+                   (funcall callback result)
+                 (let* ((data (plist-get result :ok))
+                        (room-id (alist-get 'room_id data))
+                        (servers (alist-get 'servers data)))
+                   (if (stringp room-id)
+                       (funcall callback
+                                (list :ok (cons room-id
+                                                (seq-filter #'stringp
+                                                            (append servers nil)))))
+                     (funcall callback
+                              (list :error (list :error "No room id in the answer")))))))))
+
 (defun neoment-api-leave (room-id callback)
   "Leave ROOM-ID and call CALLBACK.
 M_FORBIDDEN counts as success.  On success the room is forgotten."

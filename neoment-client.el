@@ -60,7 +60,10 @@ insertion order, oldest first."
   (presence (make-hash-table :test 'equal))      ; user -> plist
   desired-presence
   push-rules
-  (space-cache (make-hash-table :test 'equal)))
+  (space-cache (make-hash-table :test 'equal))
+  ;; Room id -> room struct of a room previewed without joining.  Never
+  ;; saved and never one of the joined rooms, see `neoment-preview-room-get'.
+  (preview-rooms (make-hash-table :test 'equal)))
 
 (cl-defstruct (neoment-room (:constructor neoment-room--create)
                             (:copier nil))
@@ -225,6 +228,24 @@ Run `neoment-client-reset-hook' and return the new client."
   "Return the invited room ROOM-ID, or nil."
   (and neoment--client
        (gethash room-id (neoment-client-invited-rooms neoment--client))))
+
+(defun neoment-preview-room-get (room-id)
+  "Return the room struct of ROOM-ID previewed without joining, or nil.
+Only the room and member name lookups consult preview rooms; they are
+never joined rooms, listed or saved."
+  (and neoment--client room-id
+       (gethash room-id (neoment-client-preview-rooms neoment--client))))
+
+(defun neoment-client-add-preview-room (room)
+  "Register the preview room struct ROOM under its id."
+  (puthash (neoment-room-id room) room (neoment-client-preview-rooms neoment--client)))
+
+(defun neoment-client-remove-preview-room (room)
+  "Forget the preview room struct ROOM, unless another struct replaced it."
+  (when neoment--client
+    (let ((rooms (neoment-client-preview-rooms neoment--client)))
+      (when (eq (gethash (neoment-room-id room) rooms) room)
+        (remhash (neoment-room-id room) rooms)))))
 
 (defun neoment-remove-room (room-id)
   "Forget the joined, invited or knocked room ROOM-ID."
@@ -499,17 +520,22 @@ older member event.  An entry stored with timestamp 0 came from
 
 (defun neoment--room-member-name (user-id room-id)
   "Return the display name string of USER-ID in ROOM-ID, or nil.
-ROOM-ID may be a joined or an invited room."
+ROOM-ID may be a joined, an invited or a previewed room, looked up in
+that order: a room that does not name USER-ID falls through to the next."
   (when (and neoment--client user-id room-id)
-    (let ((room (neoment-has-room room-id)))
-      (if room
-          (let ((name (car (gethash user-id (neoment-room-member-names room)))))
-            (and (stringp name) name))
-        (when-let* ((invited (neoment-has-invited-room room-id))
-                    (name (cdr (assoc user-id
-                                      (neoment-invited-room-members invited)))))
-          ;; Invited members without a name are stored under their id.
-          (and (stringp name) (not (equal name user-id)) name))))))
+    (let ((room (neoment-has-room room-id))
+          (invited (neoment-has-invited-room room-id))
+          (preview (neoment-preview-room-get room-id)))
+      (or (and room
+               (let ((name (car (gethash user-id (neoment-room-member-names room)))))
+                 (and (stringp name) name)))
+          (and invited
+               (let ((name (cdr (assoc user-id (neoment-invited-room-members invited)))))
+                 ;; Invited members without a name are stored under their id.
+                 (and (stringp name) (not (equal name user-id)) name)))
+          (and preview
+               (let ((name (car (gethash user-id (neoment-room-member-names preview)))))
+                 (and (stringp name) name)))))))
 
 (defun neoment-has-display-name (user-id &optional room-id)
   "Return non-nil when the display name of USER-ID is known.
@@ -589,8 +615,9 @@ Hero names are looked up in ROOM-ID."
               (- total (length (seq-take names 2))))))))
 
 (defun neoment-room-display-name (room-id)
-  "Return the display name of the joined or invited room ROOM-ID."
-  (let ((room (neoment--any-room room-id))
+  "Return the display name of the joined or invited room ROOM-ID.
+A room previewed without joining comes after those."
+  (let ((room (or (neoment--any-room room-id) (neoment-preview-room-get room-id)))
         (user (neoment-user-id)))
     (cond
      ((null room) room-id)

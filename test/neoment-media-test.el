@@ -2959,7 +2959,8 @@ push (NAME . ARGS) to `neoment-media-test--log'.  The variables
     (setf (neoment-room-power-levels room)
           '(:users nil :users-default nil :events nil :events-default 50))
     (with-temp-buffer
-      (setq neoment--room-id "!r:s")
+      (setq major-mode 'neoment-room-mode
+            neoment--room-id "!r:s")
       (let ((asked nil) (uploaded nil) (clipboard nil))
         (cl-letf (((symbol-function 'read-file-name)
                    (lambda (&rest _) (setq asked t) "/tmp/x"))

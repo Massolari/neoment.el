@@ -270,7 +270,8 @@ A window on a graphical frame is preferred, from any frame."
 
 (defun neoment-media--create-image (file key window)
   "Return the image of FILE for message KEY sized for WINDOW, or nil."
-  (let* ((message (neoment-room-get-message (neoment-get-room neoment--room-id) key))
+  (let* ((room (neoment-room--buffer-room))
+         (message (and room (neoment-room-get-message room key)))
          (attachment (and message (neoment-media--image-attachment message)))
          (size (and window (neoment-media-image-size
                             window (plist-get attachment :width)
@@ -436,13 +437,13 @@ is non-nil."
         (neoment-media--add-reaction-images (current-buffer) neoment-media--render-tick))
       (let ((buffer (current-buffer))
             (tick neoment-media--render-tick)
-            (room (neoment-get-room neoment--room-id))
+            (room (neoment-room--buffer-room))
             (pos (point-min))
             (pending nil))
         ;; Collect every bubble line first: placing an image shifts the text.
         (while (setq pos (text-property-any pos (point-max) 'neoment-image-anchor t))
           (let* ((key (get-text-property pos 'neoment-message))
-                 (message (and key (neoment-room-get-message room key)))
+                 (message (and key room (neoment-room-get-message room key)))
                  (mxc (and message (plist-get (neoment-media--image-attachment message)
                                               :mxc-url))))
             (when (neoment-events-mxc-p mxc)
@@ -1172,6 +1173,7 @@ THREAD-ROOT-ID is the thread; WINDOW is the room window."
 (defun neoment-room-upload ()
   "Upload a file and compose a message with it."
   (interactive)
+  (neoment-room--ensure-room-buffer)
   (when (neoment-room--ensure-can-post neoment--room-id)
     (let ((file (expand-file-name (read-file-name "Enter file path: " nil nil t))))
       (if (not (file-regular-p file))
@@ -1255,6 +1257,7 @@ Return nil on success, or the error message."
 (defun neoment-room-upload-clipboard-image ()
   "Upload the clipboard image and compose a message with it."
   (interactive)
+  (neoment-room--ensure-room-buffer)
   (when (neoment-room--ensure-can-post neoment--room-id)
     (let* ((file (make-temp-file "neoment-clipboard-" nil ".png"))
            (error-message (neoment-media-clipboard-png file)))
@@ -1303,7 +1306,8 @@ Reaction senders are named as in the current buffer's room."
                      (t "Custom emoji"))))
         (concat (propertize title 'face 'bold)
                 "\n\n"
-                (let ((room-id neoment--room-id))
+                (let ((room-id (let ((room (neoment-room--buffer-room)))
+                                 (and room (neoment-room-id room)))))
                   (mapconcat (lambda (id) (neoment-display-name id room-id))
                              (plist-get reaction :senders) "\n")))))
      (emoticon

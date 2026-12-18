@@ -36,6 +36,7 @@
 (require 'neoment-notify)
 (require 'neoment-rooms)
 (require 'neoment-room)
+(require 'neoment-preview)
 
 (defvar-local neoment-space--id nil
   "Id of the space shown in the current buffer.")
@@ -61,7 +62,9 @@ A load whose number differs from it was superseded and is dropped.")
 (defun neoment-space--room-line (room level &optional content)
   "Return the line of the hierarchy ROOM at indentation LEVEL.
 CONTENT is the `children_state' content that placed ROOM in the tree,
-nil for the root; a `suggested' child gets a Suggested bubble."
+nil for the root; a `suggested' child gets a Suggested bubble.  A
+world-readable room, not a space, that the user has not joined gets a
+Preview bubble, except on the root line."
   (let* ((id (alist-get 'room_id room))
          (is-space (equal (alist-get 'room_type room) "m.space"))
          (icon (neoment-icon (if is-space 'space 'room)))
@@ -75,22 +78,31 @@ nil for the root; a `suggested' child gets a Suggested bubble."
          (joined (and (neoment-room-is-member-p id)
                       (concat (neoment-faces-bubble "Joined") " ")))
          (suggested (and (consp content) (eq (alist-get 'suggested content) t)
-                         (concat (neoment-faces-bubble "Suggested") " "))))
+                         (concat (neoment-faces-bubble "Suggested") " ")))
+         (preview (and (> level 0) (not is-space) (not joined)
+                       (eq (alist-get 'world_readable room) t)
+                       (concat (neoment-faces-bubble "Preview") " "))))
     (when is-space
       (setq head (propertize head 'face 'neoment-section-title)
             title (propertize title 'face 'neoment-section-title)))
-    (concat head (or joined "") (or suggested "") title
+    (concat head (or joined "") (or suggested "") (or preview "") title
             (if (and (stringp topic) (not (string-empty-p topic)))
                 (propertize (concat " - " (replace-regexp-in-string "\n\\(?:.\\|\n\\)*" "..." topic))
                             'face 'neoment-comment)
               ""))))
 
+(defun neoment-space--string (value)
+  "Return VALUE when it is a non-empty string, else nil."
+  (and (stringp value) (not (string-empty-p value)) value))
+
 (defun neoment-space--tree (space-id rooms)
   "Return the tree lines of SPACE-ID from the hierarchy ROOMS.
 Each line carries the `neoment-space-item' property, a plist
-\(:room-id :via :is-space :parent :content).  `:parent' is the space
-whose `children_state' placed the line and `:content' the content of
-that entry; both are nil for the root."
+\(:room-id :via :is-space :parent :content :world-readable :join-rule
+:alias).  `:parent' is the space whose `children_state' placed the line
+and `:content' the content of that entry; both are nil for the root.
+`:world-readable' is t, `:false' or nil (unknown), and `:join-rule' and
+`:alias' are the entry's join rule and canonical alias, or nil."
   (let ((seen (make-hash-table :test 'equal))
         (by-id (make-hash-table :test 'equal))
         (lines nil))
@@ -109,7 +121,12 @@ that entry; both are nil for the root."
                                  'neoment-space-item
                                  (list :room-id id :via via
                                        :is-space (equal (alist-get 'room_type room) "m.space")
-                                       :parent parent :content content))
+                                       :parent parent :content content
+                                       :world-readable (alist-get 'world_readable room)
+                                       :join-rule (neoment-space--string
+                                                   (alist-get 'join_rule room))
+                                       :alias (neoment-space--string
+                                               (alist-get 'canonical_alias room))))
                      lines)
                (dolist (child (alist-get 'children_state room))
                  (let ((child-room (find (alist-get 'state_key child))))
@@ -243,6 +260,7 @@ in `neoment-space-mode' or the avatar is already shown."
   :doc "Keymap of `neoment-space-mode'."
   :parent special-mode-map
   "RET" #'neoment-space-enter
+  "p" #'neoment-space-preview
   "a" #'neoment-space-add-room
   "d" #'neoment-space-remove-room
   "s" #'neoment-space-toggle-suggested
@@ -368,6 +386,28 @@ The name is from `neoment-space--display-name'."
         (neoment-notify--error "No room or space under the cursor")
       (neoment-rooms-join-or-open (plist-get item :room-id) (plist-get item :via)
                                   (plist-get item :is-space)))))
+
+(defun neoment-space-preview ()
+  "Preview the room on the current line without joining it.
+A room the user joined opens, and a space opens in its space buffer.
+A room that is not world readable cannot be previewed: the user is
+offered to join or knock instead."
+  (interactive)
+  (let ((item (get-text-property (line-beginning-position) 'neoment-space-item)))
+    (if (null item)
+        (neoment-notify--error "No room or space under the cursor")
+      (let ((id (plist-get item :room-id))
+            (via (plist-get item :via))
+            (rule (plist-get item :join-rule))
+            (alias (plist-get item :alias)))
+        (cond
+         ((neoment-room-is-member-p id)
+          (neoment-rooms-open-room id (plist-get item :is-space)))
+         ((plist-get item :is-space)
+          (neoment-rooms-open-room id t))
+         ((eq (plist-get item :world-readable) :false)
+          (neoment-preview-offer-join id via rule alias))
+         (t (neoment-preview-room id via rule alias)))))))
 
 ;;;; Managing rooms
 

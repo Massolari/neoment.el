@@ -2803,8 +2803,11 @@ push (NAME . ARGS) to `neoment-media-test--log'.  The variables
 
 (ert-deftest neoment-media-post-command-reports-errors ()
   (neoment-media-test-hook t
-    (cl-letf (((symbol-function 'posframe-show) (lambda (&rest _) (error "Boom"))))
-      (neoment-media-test-land 7))
+    ;; ERT on Emacs 29 binds `debug-on-error', which
+    ;; `condition-case-unless-debug' would let through.
+    (let ((debug-on-error nil))
+      (cl-letf (((symbol-function 'posframe-show) (lambda (&rest _) (error "Boom"))))
+        (neoment-media-test-land 7)))
     (should (equal (mapcar #'cadr (neoment-media-test-calls 'message))
                    '("neoment: popup failed: Boom")))))
 

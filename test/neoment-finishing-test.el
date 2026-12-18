@@ -57,7 +57,7 @@
 (ert-deftest neoment-help-key-in-every-mode ()
   (dolist (map (list neoment-rooms-mode-map neoment-room-mode-map neoment-space-mode-map
                      neoment-room-info-mode-map neoment-notification-settings-mode-map
-                     neoment-room-directory-mode-map))
+                     neoment-room-directory-mode-map neoment-profile-mode-map))
     (should (eq (keymap-lookup map "?") 'describe-mode))))
 
 (ert-deftest neoment-menu-defined ()
@@ -95,7 +95,9 @@
                                neoment-pick-room neoment-pick-open-room neoment-sync-start
                                neoment-sync-stop neoment-reload-config neoment-clear-cache
                                neoment-toggle-rooms-list neoment-notification-settings
-                               neoment-quit neoment-room-directory))
+                               neoment-quit neoment-room-directory neoment-profile
+                               neoment-profile-set-display-name neoment-profile-set-avatar
+                               neoment-profile-remove-avatar))
       (should (member (symbol-name command) symbols)))))
 
 (provide 'neoment-finishing-test)

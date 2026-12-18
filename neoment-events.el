@@ -1497,10 +1497,8 @@ when the room changed in a way that needs a re-render."
                            (neoment-events-member-message
                             (neoment-room-id room) event)))
                 (membership (alist-get 'membership content)))
-           (unless is-history
-             (pcase membership
-               ("join" (puthash target t (neoment-room-members room)))
-               ((or "leave" "ban") (remhash target (neoment-room-members room)))))
+           (unless (or is-history (not (stringp membership)))
+             (neoment-room-set-membership room target membership))
            (when message
              (neoment-events--add-state-message
               room event (neoment-message-content message)))

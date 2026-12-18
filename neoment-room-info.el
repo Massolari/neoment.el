@@ -33,6 +33,9 @@
 (require 'neoment-notify)
 (require 'neoment-rooms)
 (require 'neoment-media)
+(require 'neoment-moderation)
+
+(declare-function neoment-join "neoment-room" (target))
 
 (defvar-local neoment-room-info--members-expanded nil
   "Non-nil when the member list is expanded.")
@@ -65,17 +68,62 @@
               (propertize (format "  %s %s " icon label) 'face 'neoment-comment))
             hint)))
 
-(defun neoment-room-info--members (room)
-  "Return (ID . NAME-OR-NIL) for the members of ROOM, sorted by name.
+(defun neoment-room-info--named (room ids)
+  "Return (ID . NAME-OR-NIL) for the user IDS of ROOM, sorted by name.
 Names are the display names in ROOM."
   (let* ((room-id (and (neoment-room-p room) (neoment-room-id room)))
          (members (mapcar (lambda (id)
                             (cons id (and (neoment-has-display-name id room-id)
                                           (neoment-display-name id room-id))))
-                          (if (neoment-room-p room) (neoment-room-members-list room) nil))))
+                          ids)))
     (sort members (lambda (a b)
                     (string< (downcase (or (cdr a) (car a)))
                              (downcase (or (cdr b) (car b))))))))
+
+(defun neoment-room-info--members (room)
+  "Return (ID . NAME-OR-NIL) for the members of ROOM, sorted by name.
+Names are the display names in ROOM."
+  (neoment-room-info--named
+   room (and (neoment-room-p room) (neoment-room-members-list room))))
+
+(defun neoment-room-info--role-label (room user-id)
+  "Return the role label of USER-ID in the joined ROOM, or nil.
+It is \"Creator\" for a recorded creator, \"Admin\" for level 100 or
+more, \"Mod\" for 50 to 99, and \"Level N\" for another level that
+differs from `users_default' (or 0).  Unknown power levels give none."
+  (let ((levels (neoment-room-power-levels room)))
+    (when levels
+      (let ((level (neoment-room-member-level room user-id)))
+        (cond
+         ((eq level 'creator) "Creator")
+         ((>= level 100) "Admin")
+         ((>= level 50) "Mod")
+         ((/= level (or (plist-get levels :users-default) 0))
+          (format "Level %d" level)))))))
+
+(defun neoment-room-info--member-line (room member membership)
+  "Return the line of MEMBER, (ID . NAME-OR-NIL), in ROOM.
+MEMBERSHIP is \"join\", \"invite\" or \"ban\".  The line carries
+the `neoment-member' (the user id) and `neoment-membership' text
+properties, and ends with the member's role label, if any."
+  (let* ((id (car member))
+         (label (and (neoment-room-p room) (neoment-room-info--role-label room id)))
+         (line (concat (if (cdr member)
+                           (concat "  - " (cdr member) " "
+                                   (propertize (format "(%s)" id) 'face 'neoment-comment))
+                         (concat "  - " id))
+                       (if label
+                           (concat " " (propertize (format "[%s]" label)
+                                                   'face 'neoment-room-info-role))
+                         ""))))
+    (add-text-properties 0 (length line)
+                         (list 'neoment-member id 'neoment-membership membership)
+                         line)
+    line))
+
+(defconst neoment-room-info--members-hint
+  "[RET] actions [k] kick [b] ban [u] unban [P] power level [I] invite"
+  "Hint line shown under the expanded members header.")
 
 (cl-defun neoment-room-info-render (room-id &key (width 50) expanded)
   "Return the room information text of ROOM-ID.
@@ -125,12 +173,19 @@ WIDTH is the window width.  EXPANDED shows the member list."
           (add (propertize (format "── Members (%d) ── [Tab to expand]" (length members))
                            'face 'neoment-section-title))
         (add (propertize (format "── Members (%d) ──" (length members))
-                         'face 'neoment-section-title))
+                         'face 'neoment-section-title)
+             (propertize neoment-room-info--members-hint 'face 'neoment-comment))
         (dolist (member members)
-          (add (if (cdr member)
-                   (concat "  - " (cdr member) " "
-                           (propertize (format "(%s)" (car member)) 'face 'neoment-comment))
-                 (concat "  - " (car member)))))))
+          (add (neoment-room-info--member-line room member "join")))
+        (unless invited
+          (pcase-dolist (`(,title ,membership ,ids)
+                         `(("Invited" "invite" ,(neoment-room-invited-list room))
+                           ("Banned" "ban" ,(neoment-room-banned-list room))))
+            (when ids
+              (add (propertize (format "── %s (%d) ──" title (length ids))
+                               'face 'neoment-section-title))
+              (dolist (member (neoment-room-info--named room ids))
+                (add (neoment-room-info--member-line room member membership))))))))
     (string-join (nreverse lines) "\n")))
 
 ;;;; Buffer
@@ -145,6 +200,14 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "d" #'neoment-room-info-toggle-direct
   "o" #'neoment-room-info-open-avatar
   "z" #'neoment-room-info-toggle-avatar-zoom
+  "RET" #'neoment-room-info-member-actions
+  "k" #'neoment-room-info-kick
+  "b" #'neoment-room-info-ban
+  "u" #'neoment-room-info-unban
+  "P" #'neoment-room-info-set-power-level
+  "I" #'neoment-room-info-invite
+  "E" #'neoment-room-info-set-name
+  "T" #'neoment-room-info-set-topic
   "q" #'neoment-room-info-quit
   "g" #'revert-buffer
   "f" #'neoment-pick-room
@@ -178,10 +241,29 @@ WIDTH is the window width.  EXPANDED shows the member list."
             (insert (propertize " " 'display image) "\n"))
           (setq neoment-room-info--avatar-shown t))))))
 
+(defun neoment-room-info--goto-member (member)
+  "Move to the line of MEMBER, (USER-ID . MEMBERSHIP), when it is shown.
+Return non-nil when found."
+  (let ((pos (point-min))
+        found)
+    (while (and (not found) pos (< pos (point-max)))
+      (if (equal (cons (get-text-property pos 'neoment-member)
+                       (get-text-property pos 'neoment-membership))
+                 member)
+          (setq found pos)
+        (setq pos (next-single-property-change pos 'neoment-member))))
+    (when found
+      (goto-char found)
+      (forward-line 0)
+      t)))
+
 (defun neoment-room-info-render-buffer ()
-  "Re-render the current room information buffer."
+  "Re-render the current room information buffer.
+Point stays on the line of the member it was on, when that member is
+still listed, and otherwise on the same line number."
   (let* ((window (get-buffer-window (current-buffer)))
          (line (line-number-at-pos))
+         (member (neoment-room-info--line-member))
          (inhibit-read-only t)
          (neoment--bubble-edges (neoment-faces-bubble-edges)))
     (when (neoment-room-info--room neoment--room-id)
@@ -190,7 +272,8 @@ WIDTH is the window width.  EXPANDED shows the member list."
                                         :width (if window (window-width window) 50)
                                         :expanded neoment-room-info--members-expanded))
       (goto-char (point-min))
-      (forward-line (1- line))
+      (unless (and member (neoment-room-info--goto-member member))
+        (forward-line (1- line)))
       (setq neoment-room-info--avatar-shown nil)
       (let ((avatar (let ((room (neoment-room-info--room neoment--room-id)))
                       (if (neoment-invited-room-p room)
@@ -242,6 +325,11 @@ With BESIDE, use a 50-column window to the right."
           (when window (select-window window)))
       (switch-to-buffer buffer))
     (with-current-buffer buffer (neoment-room-info-render-buffer))
+    (when (neoment-has-room room-id)
+      (neoment-moderation-fetch-members
+       room-id (lambda (result)
+                 (unless (plist-get result :error)
+                   (neoment-room-info-refresh room-id)))))
     buffer))
 
 ;;;; Actions
@@ -302,6 +390,108 @@ With BESIDE, use a 50-column window to the right."
       (neoment-notify--message "No avatar image to zoom")
     (setq neoment-room-info--avatar-zoomed (not neoment-room-info--avatar-zoomed))
     (neoment-room-info-render-buffer)))
+
+;;;; Moderation
+
+(defun neoment-room-info--line-member ()
+  "Return (USER-ID . MEMBERSHIP) of the member on the current line, or nil.
+MEMBERSHIP is \"join\", \"invite\" or \"ban\"."
+  (let ((id (get-text-property (line-beginning-position) 'neoment-member)))
+    (and id (cons id (get-text-property (line-beginning-position)
+                                        'neoment-membership)))))
+
+(defun neoment-room-info--line-user ()
+  "Return the user id of the member on the current line, or nil."
+  (car (neoment-room-info--line-member)))
+
+(defun neoment-room-info-kick ()
+  "Kick the member on the current line, or revoke their invitation.
+Off a member line, read the member with `completing-read'."
+  (interactive)
+  (neoment-moderation-kick neoment--room-id (neoment-room-info--line-user)))
+
+(defun neoment-room-info-ban ()
+  "Ban the member on the current line.
+Off a member line, read the member with `completing-read'."
+  (interactive)
+  (neoment-moderation-ban neoment--room-id (neoment-room-info--line-user)))
+
+(defun neoment-room-info-unban ()
+  "Unban the user on the current line of the Banned section.
+Elsewhere, read one of the banned users with `completing-read'."
+  (interactive)
+  (let ((member (neoment-room-info--line-member)))
+    (neoment-moderation-unban neoment--room-id
+                              (and (equal (cdr member) "ban") (car member)))))
+
+(defun neoment-room-info-set-power-level ()
+  "Set the power level of the member on the current line.
+Off a member line, read the member with `completing-read'."
+  (interactive)
+  (neoment-moderation-set-power-level neoment--room-id
+                                      (neoment-room-info--line-user)))
+
+(defun neoment-room-info-invite ()
+  "Invite a user to the room, read with `completing-read'."
+  (interactive)
+  (neoment-moderation-invite neoment--room-id))
+
+(defun neoment-room-info-set-name ()
+  "Change the name of the room."
+  (interactive)
+  (neoment-moderation-set-name neoment--room-id))
+
+(defun neoment-room-info-set-topic ()
+  "Change the topic of the room."
+  (interactive)
+  (neoment-moderation-set-topic neoment--room-id))
+
+(defun neoment-room-info--open-direct-message (user-id)
+  "Open the direct message with USER-ID, creating it when there is none."
+  (require 'neoment-room)
+  (neoment-join user-id))
+
+(defun neoment-room-info--copy-user-id (user-id)
+  "Add USER-ID to the kill ring."
+  (kill-new user-id)
+  (neoment-notify--message (format "Copied %s" user-id)))
+
+(defun neoment-room-info--member-actions (user-id membership)
+  "Return the actions for USER-ID, whose membership is MEMBERSHIP.
+The result is an alist (LABEL . FUNCTION), each FUNCTION taking the
+room id and USER-ID."
+  (let ((copy (cons "Copy user id"
+                    (lambda (_room-id user) (neoment-room-info--copy-user-id user))))
+        (level (cons "Set power level" #'neoment-moderation-set-power-level))
+        (dm (cons "Open direct message"
+                  (lambda (_room-id user) (neoment-room-info--open-direct-message user))))
+        (ban (cons "Ban" #'neoment-moderation-ban)))
+    (cond
+     ((equal user-id (neoment-user-id)) (list level copy))
+     ((equal membership "ban")
+      (list (cons "Unban" #'neoment-moderation-unban) copy))
+     ((equal membership "invite")
+      (list dm (cons "Revoke invitation" #'neoment-moderation-kick) ban level copy))
+     (t (list dm (cons "Kick" #'neoment-moderation-kick) ban level copy)))))
+
+(defun neoment-room-info-member-actions ()
+  "Choose an action for the member on the current line and run it.
+The actions offered depend on the member's membership; they are read
+with `completing-read'."
+  (interactive)
+  (let ((member (neoment-room-info--line-member))
+        (room-id neoment--room-id))
+    (if (null member)
+        (neoment-notify--message "No member on this line")
+      (let* ((user (car member))
+             (actions (neoment-room-info--member-actions user (cdr member)))
+             (choice (completing-read
+                      (format "Action for %s: "
+                              (neoment-moderation--member-label room-id user))
+                      (mapcar #'car actions) nil t))
+             (action (cdr (assoc choice actions))))
+        (when action
+          (funcall action room-id user))))))
 
 (defun neoment-room-info-quit ()
   "Kill the room information buffer and close its window.

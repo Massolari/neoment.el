@@ -1,0 +1,488 @@
+;;; neoment-moderation.el --- Room moderation for Neoment  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Douglas M.
+
+;; This file is not part of GNU Emacs.
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;; Moderation and administration of a joined room: invite, kick, ban
+;; and unban users, change a member's power level, and change the
+;; room's name and topic.  Each action checks the user's power level
+;; first, then prompts, sends the request and reports the result.  The
+;; room buffer and the room info buffer call these functions.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 'neoment-client)
+(require 'neoment-http)
+(require 'neoment-notify)
+
+;;;; Helpers
+
+(defun neoment-moderation--member-label (room-id user-id)
+  "Return USER-ID as prompts and messages name it in ROOM-ID.
+See `neoment-member-label'."
+  (neoment-member-label user-id room-id))
+
+(defun neoment-moderation--room-name (room-id)
+  "Return the display name of ROOM-ID."
+  (neoment-room-display-name room-id))
+
+(defun neoment-moderation--ensure-joined (room-id)
+  "Return the joined room ROOM-ID.
+When ROOM-ID is not a joined room, such as an invite or a preview, show
+`Only available in joined rooms' and return nil."
+  (or (and (stringp room-id) neoment--client (neoment-has-room room-id))
+      (progn (neoment-notify--error "Only available in joined rooms")
+             nil)))
+
+(defun neoment-moderation--allowed-p (check)
+  "Return non-nil when CHECK is t; otherwise show CHECK as an error.
+CHECK is the result of a permission function: t or a refusal message."
+  (or (eq check t)
+      (progn (neoment-notify--error check) nil)))
+
+(defun neoment-moderation--report-error (err action member room-id)
+  "Show the error ERR of a moderation request.
+ACTION names what failed, such as \"kick\".  MEMBER is the label of
+the target, or nil for room settings.  ROOM-ID is the room.
+`M_FORBIDDEN' gives \"Not allowed to ACTION MEMBER in ROOM: MESSAGE\";
+other errors give \"Failed to ACTION MEMBER: ERROR\"."
+  (let ((what (if member (format "%s %s" action member) action)))
+    (neoment-notify--error
+     (if (equal (plist-get err :errcode) "M_FORBIDDEN")
+         (format "Not allowed to %s in %s: %s"
+                 what (neoment-moderation--room-name room-id)
+                 (neoment-http-error-message err))
+       (format "Failed to %s: %s" what (neoment-http-error-message err))))))
+
+(defun neoment-moderation--user-table (room-id ids)
+  "Return a completion table over the user IDS of ROOM-ID.
+Candidates are the user ids; each is annotated with its display name
+in ROOM-ID when it has one."
+  (let ((annotate (lambda (id)
+                    (let ((name (neoment-display-name id room-id)))
+                      (if (and (stringp name) (not (equal name id)))
+                          (concat "  " name)
+                        "")))))
+    (lambda (string pred action)
+      (if (eq action 'metadata)
+          `(metadata (category . neoment-user)
+                     (annotation-function . ,annotate))
+        (complete-with-action action ids string pred)))))
+
+(defun neoment-moderation--read-from (room-id prompt ids &optional require-match)
+  "Read one of the user IDS of ROOM-ID with PROMPT.
+REQUIRE-MATCH is passed to `completing-read'.  Return the trimmed
+answer, or nil when it is empty."
+  (let ((answer (string-trim
+                 (completing-read prompt
+                                  (neoment-moderation--user-table room-id ids)
+                                  nil require-match))))
+    (and (not (string-empty-p answer)) answer)))
+
+(defun neoment-moderation--member-candidates (room-id &optional include-self)
+  "Return the joined member ids of ROOM-ID, sorted by display name.
+The user is left out unless INCLUDE-SELF."
+  (let* ((room (neoment-has-room room-id))
+         (user (neoment-user-id))
+         (ids (and room (neoment-room-members-list room))))
+    (neoment-moderation--sort
+     room-id (if include-self ids (remove user ids)))))
+
+(defun neoment-moderation--sort (room-id ids)
+  "Return IDS sorted case-insensitively by their display name in ROOM-ID."
+  (sort (copy-sequence ids)
+        (lambda (a b)
+          (string-lessp (downcase (neoment-display-name a room-id))
+                        (downcase (neoment-display-name b room-id))))))
+
+(defun neoment-moderation--read-member (room-id prompt &optional include-self)
+  "Read a joined member of ROOM-ID with `completing-read' and PROMPT.
+The user is offered only with INCLUDE-SELF.  Return the user id, or
+nil when the room has no member to offer."
+  (let ((ids (neoment-moderation--member-candidates room-id include-self)))
+    (if (null ids)
+        (progn (neoment-notify--message
+                (format "No other members in %s"
+                        (neoment-moderation--room-name room-id)))
+               nil)
+      (neoment-moderation--read-from room-id prompt ids t))))
+
+(defun neoment-moderation--invite-candidates (room-id)
+  "Return the user ids to offer when inviting to ROOM-ID.
+They are the members of every joined room and the users with a known
+profile name, except the joined members of ROOM-ID."
+  (let ((room (neoment-has-room room-id))
+        (seen (make-hash-table :test 'equal))
+        ids)
+    (dolist (r (neoment-rooms))
+      (dolist (id (neoment-room-members-list r))
+        (puthash id t seen)))
+    (maphash (lambda (id _) (puthash id t seen))
+             (neoment-client-display-names neoment--client))
+    (maphash (lambda (id _)
+               (unless (and room (gethash id (neoment-room-members room)))
+                 (push id ids)))
+             seen)
+    (neoment-moderation--sort room-id ids)))
+
+(defun neoment-moderation--read-user (room-id)
+  "Read a user id to invite to ROOM-ID with `completing-read'.
+Known users other than the joined members are offered, and any typed
+id is accepted.  Return the trimmed answer, or nil when empty."
+  (neoment-moderation--read-from room-id "Invite user: "
+                                 (neoment-moderation--invite-candidates room-id)))
+
+(defun neoment-moderation--user-id-p (string)
+  "Return non-nil when STRING looks like a Matrix user id."
+  (and (stringp string) (string-match-p "\\`@[^:]+:.+\\'" string)))
+
+;;;; Members fetch
+
+(defun neoment-moderation-fetch-members (room-id &optional callback)
+  "Fetch the members of ROOM-ID who did not leave, then call CALLBACK.
+The answer replaces the invited and banned users of the room and adds
+its joined users to the members.  Display names are stored at
+timestamp 0, without replacing a name set by a live event while the
+request was in flight.  CALLBACK, when non-nil, is called with the
+result, on success and on failure."
+  (let ((started (neoment--now-ms)))
+    (neoment-api-room-members
+     room-id
+     (lambda (result)
+       (let ((room (neoment-has-room room-id)))
+         (when (and room (not (plist-get result :error)))
+           (clrhash (neoment-room-invited room))
+           (clrhash (neoment-room-banned room))
+           (dolist (event (plist-get result :ok))
+             (let* ((user (alist-get 'state_key event))
+                    (content (alist-get 'content event))
+                    (content (and (consp content) content))
+                    (membership (alist-get 'membership content))
+                    (name (alist-get 'displayname content))
+                    (names (neoment-room-member-names room))
+                    (old (and (stringp user) (gethash user names))))
+               (when (and (stringp user) (member membership '("join" "invite" "ban")))
+                 (neoment-room-set-membership room user membership)
+                 (when (and (or (stringp name) (equal membership "join"))
+                            (not (and old (> (or (cdr old) 0) started))))
+                   (puthash user (cons (and (stringp name) name) 0) names)))))))
+       (when callback (funcall callback result))))))
+
+;;;; Membership actions
+
+(defun neoment-moderation--target (room-id user-id prompt &optional include-self)
+  "Return USER-ID, or read a member of ROOM-ID with PROMPT when nil.
+INCLUDE-SELF offers the user too."
+  (or user-id (neoment-moderation--read-member room-id prompt include-self)))
+
+(defun neoment-moderation-invite (room-id &optional user-id)
+  "Invite USER-ID to the joined room ROOM-ID.
+With USER-ID nil, read it with `completing-read'."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (when (neoment-moderation--allowed-p (neoment-room-can-invite-p room))
+      (let ((user (or user-id (neoment-moderation--read-user room-id)))
+            (room-name (neoment-moderation--room-name room-id)))
+        (cond
+         ((null user) nil)
+         ((not (neoment-moderation--user-id-p user))
+          (neoment-notify--error (format "Not a user id: %s" user)))
+         ((neoment-room-is-member-p room-id user)
+          (neoment-notify--error
+           (format "%s is already in %s"
+                   (neoment-moderation--member-label room-id user) room-name)))
+         (t
+          (let ((label (neoment-moderation--member-label room-id user)))
+            (neoment-api-invite
+             room-id user
+             (lambda (result)
+               (if-let* ((err (plist-get result :error)))
+                   (neoment-moderation--report-error err "invite" label room-id)
+                 (neoment-notify--message
+                  (format "Invited %s to %s" label room-name))))))))))))
+
+(defun neoment-moderation-kick (room-id &optional user-id)
+  "Kick USER-ID from the joined room ROOM-ID, after a confirmation.
+For an invited USER-ID, revoke the invitation.  With USER-ID nil, read
+a member with `completing-read'."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (when (neoment-moderation--allowed-p (neoment-room-can-kick-p room nil))
+      (when-let* ((user (neoment-moderation--target room-id user-id "Kick member: ")))
+        (when (neoment-moderation--allowed-p (neoment-room-can-kick-p room user))
+          (let* ((label (neoment-moderation--member-label room-id user))
+                 (room-name (neoment-moderation--room-name room-id))
+                 (invited (equal (neoment-room-membership room user) "invite")))
+            (when (y-or-n-p (if invited
+                                (format "Revoke the invitation of %s to %s? "
+                                        label room-name)
+                              (format "Kick %s from %s? " label room-name)))
+              (let ((reason (read-string "Reason (optional): ")))
+                (neoment-api-kick
+                 room-id user reason
+                 (lambda (result)
+                   (if-let* ((err (plist-get result :error)))
+                       (neoment-moderation--report-error err "kick" label room-id)
+                     (neoment-notify--message
+                      (if invited
+                          (format "Revoked the invitation of %s" label)
+                        (format "Kicked %s from %s" label room-name))))))))))))))
+
+(defun neoment-moderation-ban (room-id &optional user-id)
+  "Ban USER-ID from the joined room ROOM-ID, after a confirmation.
+With USER-ID nil, read a member with `completing-read'."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (when (neoment-moderation--allowed-p (neoment-room-can-ban-p room nil))
+      (when-let* ((user (neoment-moderation--target room-id user-id "Ban member: ")))
+        (when (neoment-moderation--allowed-p (neoment-room-can-ban-p room user))
+          (let ((label (neoment-moderation--member-label room-id user))
+                (room-name (neoment-moderation--room-name room-id)))
+            (when (y-or-n-p (format "Ban %s from %s? " label room-name))
+              (let ((reason (read-string "Reason (optional): ")))
+                (neoment-api-ban
+                 room-id user reason
+                 (lambda (result)
+                   (if-let* ((err (plist-get result :error)))
+                       (neoment-moderation--report-error err "ban" label room-id)
+                     (neoment-notify--message
+                      (format "Banned %s from %s" label room-name)))))))))))))
+
+(defun neoment-moderation--send-unban (room room-id user)
+  "Unban USER in ROOM, whose id is ROOM-ID, after the permission check."
+  (when (neoment-moderation--allowed-p (neoment-room-can-unban-p room user))
+    (let ((label (neoment-moderation--member-label room-id user))
+          (room-name (neoment-moderation--room-name room-id)))
+      (neoment-api-unban
+       room-id user
+       (lambda (result)
+         (if-let* ((err (plist-get result :error)))
+             (neoment-moderation--report-error err "unban" label room-id)
+           (neoment-notify--message
+            (format "Unbanned %s in %s" label room-name))))))))
+
+(defun neoment-moderation--read-banned (room room-id)
+  "Read one of the banned users of ROOM, whose id is ROOM-ID, and unban it."
+  (let ((banned (neoment-room-banned-list (or (neoment-has-room room-id) room))))
+    (if (null banned)
+        (neoment-notify--message
+         (format "No banned users in %s" (neoment-moderation--room-name room-id)))
+      (when-let* ((user (neoment-moderation--read-from
+                         room-id "Unban user: "
+                         (neoment-moderation--sort room-id banned) t)))
+        (neoment-moderation--send-unban room room-id user)))))
+
+(defun neoment-moderation-unban (room-id &optional user-id)
+  "Unban USER-ID in the joined room ROOM-ID.
+With USER-ID nil, fetch the members of the room, then read one of its
+banned users with `completing-read'.  When the fetch fails, the users
+already known as banned are offered."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (when (neoment-moderation--allowed-p (neoment-room-can-unban-p room nil))
+      (if user-id
+          (neoment-moderation--send-unban room room-id user-id)
+        (neoment-moderation-fetch-members
+         room-id
+         (lambda (_result)
+           (neoment-moderation--read-banned room room-id)))))))
+
+;;;; Power levels
+
+(defun neoment-moderation--read-level (label current default)
+  "Read the new power level of the member LABEL, now at CURRENT.
+DEFAULT is the room's `users_default'.  Return an integer, or nil."
+  (let* ((choices `(("Admin (100)" . 100)
+                    ("Moderator (50)" . 50)
+                    (,(format "Default (%d)" default) . ,default)
+                    ("Custom..." . custom)))
+         (choice (completing-read (format "Power level for %s (now %d): "
+                                          label current)
+                                  (mapcar #'car choices) nil t))
+         (level (cdr (assoc choice choices))))
+    (if (eq level 'custom)
+        (let ((n (read-number "Power level: ")))
+          (if (integerp n)
+              n
+            (neoment-notify--error (format "Not an integer: %s" n))
+            nil))
+      level)))
+
+(defun neoment-moderation--content-with-level (content user-id level default)
+  "Return a copy of the power levels CONTENT with USER-ID at LEVEL.
+CONTENT is the parsed `m.room.power_levels' content.  The `users'
+entry of USER-ID is set to LEVEL, or removed when LEVEL equals
+DEFAULT; every other key is kept as it was, in its place.  The content
+has no array fields, so the nil that `neoment-json-decode' gives for
+empty objects encodes back to the same JSON."
+  (let* ((key (intern user-id))
+         (users (copy-alist (let ((u (alist-get 'users content)))
+                              (and (consp u) u))))
+         (users (if (= level default)
+                    (assq-delete-all key users)
+                  (if (assq key users)
+                      (progn (setcdr (assq key users) level) users)
+                    (append users (list (cons key level))))))
+         (content (copy-alist content)))
+    (if (assq 'users content)
+        (progn (setcdr (assq 'users content) users) content)
+      (append content (list (cons 'users users))))))
+
+(defun neoment-moderation--confirm-level (room-id user-id level own)
+  "Ask before an irreversible power level change, when it is one.
+USER-ID in ROOM-ID gets LEVEL; OWN is the user's level.  Return
+non-nil to go on.  A creator user is never asked."
+  (let ((warning " You will not be able to undo this. "))
+    (cond
+     ((eq own 'creator) t)
+     ((equal user-id (neoment-user-id))
+      (or (>= level own)
+          (yes-or-no-p
+           (concat (format "Lower your own power level from %d to %d?" own level)
+                   warning))))
+     ((= level own)
+      (yes-or-no-p
+       (concat (format "Give %s your own power level (%d)?"
+                       (neoment-moderation--member-label room-id user-id) level)
+               warning)))
+     (t t))))
+
+(defun neoment-moderation--apply-level (room room-id user-id content)
+  "Read and send the new power level of USER-ID in ROOM.
+ROOM-ID is the id of ROOM, CONTENT the current `m.room.power_levels'
+content fetched from the server."
+  (let* ((levels (neoment-power-levels-from-content content))
+         (creators (neoment-room-creators room))
+         (label (neoment-moderation--member-label room-id user-id))
+         (room-name (neoment-moderation--room-name room-id)))
+    (when (neoment-moderation--allowed-p
+           (neoment-room-can-set-level-p room user-id nil levels))
+      (let* ((current (neoment--levels-member-level levels creators user-id))
+             (own (neoment--levels-member-level levels creators (neoment-user-id)))
+             (default (or (plist-get levels :users-default) 0))
+             (level (neoment-moderation--read-level label current default)))
+        (cond
+         ((null level) nil)
+         ((= level current)
+          (neoment-notify--message
+           (format "%s already has power level %d" label current)))
+         ((not (neoment-moderation--allowed-p
+                (neoment-room-can-set-level-p room user-id level levels)))
+          nil)
+         ((not (neoment-moderation--confirm-level room-id user-id level own))
+          nil)
+         (t
+          (let ((new (neoment-moderation--content-with-level
+                      content user-id level default)))
+            (neoment-api-send-state
+             room-id "m.room.power_levels" "" new
+             (lambda (result)
+               (if-let* ((err (plist-get result :error)))
+                   (neoment-moderation--report-error
+                    err "set the power level of" label room-id)
+                 (when-let* ((room (neoment-has-room room-id)))
+                   (setf (neoment-room-power-levels room)
+                         (neoment-power-levels-from-content new))
+                   (neoment-client-mark-room-changed room-id))
+                 (neoment-notify--message
+                  (format "Set the power level of %s to %d in %s"
+                          label level room-name))))))))))))
+
+(defun neoment-moderation-set-power-level (room-id &optional user-id)
+  "Change the power level of USER-ID in the joined room ROOM-ID.
+With USER-ID nil, read a member (the user included) with
+`completing-read'.  The current power levels content is fetched first;
+the checks use it, and only the member's `users' entry changes in the
+content sent back."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (when (neoment-moderation--allowed-p (neoment-room-can-set-level-p room nil nil))
+      (when-let* ((user (neoment-moderation--target
+                         room-id user-id "Set power level of: " t)))
+        (neoment-api-request
+         'get (neoment-api-room-path room-id "state" "m.room.power_levels" "")
+         :callback
+         (lambda (result)
+           (let ((err (plist-get result :error))
+                 (room (neoment-has-room room-id)))
+             (cond
+              ((null room) nil)
+              ((eql (plist-get err :status) 404)
+               (neoment-notify--error
+                (format "%s has no power levels to change"
+                        (neoment-moderation--room-name room-id))))
+              (err
+               (neoment-moderation--report-error
+                err "set the power level of"
+                (neoment-moderation--member-label room-id user) room-id))
+              (t
+               (let ((content (plist-get result :ok)))
+                 (neoment-moderation--apply-level
+                  room room-id user (and (consp content) content))))))))))))
+
+;;;; Room settings
+
+(defun neoment-moderation--state-check (room event-type action)
+  "Return t when the user may send the state EVENT-TYPE in ROOM.
+Otherwise return \"You need power level N to ACTION in ROOM\"."
+  (if (neoment-room-can-send-state-p room event-type)
+      t
+    (format "You need power level %d to %s in %s"
+            (neoment--levels-state-level (neoment-room-power-levels room) event-type)
+            action (neoment-moderation--room-name (neoment-room-id room)))))
+
+(defun neoment-moderation--set-state-text (room-id spec)
+  "Read and send a text state event of the joined room ROOM-ID.
+SPEC is a plist: :type the event type, :key the content key, :action
+the permission wording, :prompt, :current a function of the room
+returning the current value, and :done the success message."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (when (neoment-moderation--allowed-p
+           (neoment-moderation--state-check room (plist-get spec :type)
+                                            (plist-get spec :action)))
+      (let* ((current (or (funcall (plist-get spec :current) room) ""))
+             (value (read-string (plist-get spec :prompt) current)))
+        (unless (equal value current)
+          (neoment-api-send-state
+           room-id (plist-get spec :type) ""
+           (list (cons (plist-get spec :key) value))
+           (lambda (result)
+             (if-let* ((err (plist-get result :error)))
+                 (neoment-moderation--report-error
+                  err (plist-get spec :action) nil room-id)
+               (neoment-notify--message (plist-get spec :done))))))))))
+
+(defun neoment-moderation-set-name (room-id)
+  "Change the name of the joined room ROOM-ID."
+  (neoment-moderation--set-state-text
+   room-id
+   (list :type "m.room.name" :key 'name :action "change the name"
+         :prompt "Room name: " :done "Room name changed"
+         :current (lambda (room)
+                    (let ((name (neoment-room-name room)))
+                      (if (equal name (neoment-room-id room)) "" name))))))
+
+(defun neoment-moderation-set-topic (room-id)
+  "Change the topic of the joined room ROOM-ID."
+  (neoment-moderation--set-state-text
+   room-id
+   (list :type "m.room.topic" :key 'topic :action "change the topic"
+         :prompt "Room topic: " :done "Room topic changed"
+         :current #'neoment-room-topic)))
+
+(provide 'neoment-moderation)
+;;; neoment-moderation.el ends here

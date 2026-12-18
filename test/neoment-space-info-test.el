@@ -1316,8 +1316,9 @@ The room is the first child of PARENT, or the last when APPEND."
       (let ((lines (last (split-string (substring-no-properties
                                         (neoment-room-info-render "!r:s" :expanded t))
                                        "\n")
-                         5)))
+                         6)))
         (should (equal lines '("── Members (4) ──"
+                               "[RET] actions [k] kick [b] ban [u] unban [P] power level [I] invite"
                                "  - @noname:s"
                                "  - Alice (@alice:s)"
                                "  - bob (@bob:s)"

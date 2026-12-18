@@ -881,5 +881,49 @@ CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
                             result
                           (list :ok (alist-get 'room_id (plist-get result :ok))))))))
 
+(defun neoment-api--membership (room-id action user-id reason callback)
+  "Send the membership ACTION for USER-ID in ROOM-ID and call CALLBACK.
+ACTION is \"invite\", \"kick\", \"ban\" or \"unban\".  REASON is sent
+only when it is a non-empty string.  CALLBACK receives (:ok DATA) or
+\(:error ERR)."
+  (neoment-api-request
+   'post (neoment-api-room-path room-id action)
+   :json (append `((user_id . ,user-id))
+                 (and (stringp reason) (not (string-empty-p reason))
+                      `((reason . ,reason))))
+   :callback callback))
+
+(defun neoment-api-invite (room-id user-id callback)
+  "Invite USER-ID to ROOM-ID and call CALLBACK with the result."
+  (neoment-api--membership room-id "invite" user-id nil callback))
+
+(defun neoment-api-kick (room-id user-id reason callback)
+  "Kick USER-ID from ROOM-ID with REASON and call CALLBACK.
+An empty or nil REASON is not sent."
+  (neoment-api--membership room-id "kick" user-id reason callback))
+
+(defun neoment-api-ban (room-id user-id reason callback)
+  "Ban USER-ID from ROOM-ID with REASON and call CALLBACK.
+An empty or nil REASON is not sent."
+  (neoment-api--membership room-id "ban" user-id reason callback))
+
+(defun neoment-api-unban (room-id user-id callback)
+  "Unban USER-ID in ROOM-ID and call CALLBACK with the result."
+  (neoment-api--membership room-id "unban" user-id nil callback))
+
+(defun neoment-api-room-members (room-id callback)
+  "Fetch the member events of ROOM-ID, except those who left.
+CALLBACK receives (:ok EVENTS), EVENTS being the list of
+`m.room.member' events, or (:error ERR)."
+  (neoment-api-request
+   'get (neoment-api-room-path room-id "members")
+   :query '((not_membership . "leave"))
+   :callback (lambda (result)
+               (funcall callback
+                        (if (plist-get result :error)
+                            result
+                          (let ((chunk (alist-get 'chunk (plist-get result :ok))))
+                            (list :ok (and (listp chunk) chunk))))))))
+
 (provide 'neoment-http)
 ;;; neoment-http.el ends here

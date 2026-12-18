@@ -1,0 +1,1063 @@
+;;; neoment-moderation-test.el --- Tests for room moderation  -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; Power level rules for moderation, membership tracking, the
+;; moderation commands and their requests.
+
+;;; Code:
+
+(require 'test-helper)
+(require 'neoment-client)
+(require 'neoment-events)
+(require 'neoment-storage)
+(require 'neoment-http)
+(require 'neoment-room)
+(require 'neoment-moderation)
+(require 'neoment-room-info)
+(require 'neoment)
+
+(defmacro neoment-moderation-test (&rest body)
+  "Run BODY with a fresh client and a joined room `room' named Dev.
+The user @me:s is a member of the room, and requests stay pending
+unless BODY installs its own handler."
+  (declare (indent 0))
+  `(let ((neoment--client nil)
+         (neoment-client-room-changed-functions nil)
+         (neoment-client-fetch-display-name-function nil))
+     (neoment-test-new-client)
+     (let ((room (neoment-get-room "!r:s")))
+       (setf (neoment-room-name room) "Dev")
+       (puthash "@me:s" t (neoment-room-members room))
+       (neoment-test-with-messages
+         (neoment-test-with-http (lambda (_) 'pending)
+           ,@body)))))
+
+(defun neoment-moderation-test-levels (room json)
+  "Set the power levels of ROOM from the JSON string."
+  (setf (neoment-room-power-levels room)
+        (neoment-power-levels-from-content (neoment-json-decode json))))
+
+;;;; Member levels
+
+(ert-deftest neoment-moderation-member-level-users-entry ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@b:s\": 50}, \"users_default\": 10}")
+    (should (equal (neoment-room-member-level room "@b:s") 50))))
+
+(ert-deftest neoment-moderation-member-level-users-default ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users_default\": 10}")
+    (should (equal (neoment-room-member-level room "@b:s") 10))))
+
+(ert-deftest neoment-moderation-member-level-zero ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (should (equal (neoment-room-member-level room "@b:s") 0))
+    (should (equal (neoment-room-user-level room) 0))))
+
+(ert-deftest neoment-moderation-member-level-creator ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@a:s\": 0}}")
+    (setf (neoment-room-creators room) '("@a:s"))
+    (should (eq (neoment-room-member-level room "@a:s") 'creator))
+    (should (neoment--level< 100 (neoment-room-member-level room "@a:s")))
+    (should (zerop (neoment--level-compare 'creator 'creator)))
+    (should (neoment--level< 0 50))
+    (should-not (neoment--level< 50 50))))
+
+;;;; Moderation permission rule
+
+(ert-deftest neoment-moderation-moderator-kicks-regular-member ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 50}, \"kick\": 50}")
+    (should (eq (neoment-room-can-kick-p room "@b:s") t))))
+
+(ert-deftest neoment-moderation-moderator-cannot-kick-moderator ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 50, \"@b:s\": 50}}")
+    (should (equal (neoment-room-can-kick-p room "@b:s")
+                   "You cannot kick @b:s: their power level is not lower than yours"))
+    (should (equal (neoment-room-can-ban-p room "@b:s")
+                   "You cannot ban @b:s: their power level is not lower than yours"))))
+
+(ert-deftest neoment-moderation-creator-bans-admin ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@b:s\": 100}}")
+    (setf (neoment-room-creators room) '("@me:s"))
+    (should (eq (neoment-room-can-ban-p room "@b:s") t))))
+
+(ert-deftest neoment-moderation-invite-at-default-level ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (should (eq (neoment-room-can-invite-p room) t))
+    (should (equal (neoment-room-can-kick-p room nil)
+                   "You need power level 50 to kick in Dev"))))
+
+(ert-deftest neoment-moderation-creator-target ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}}")
+    (setf (neoment-room-creators room) '("@a:s"))
+    (should (equal (neoment-room-can-kick-p room "@a:s")
+                   "You cannot kick @a:s: room creators have unlimited power"))))
+
+(ert-deftest neoment-moderation-unban-needs-kick-and-ban ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels
+     room "{\"users\": {\"@me:s\": 50}, \"ban\": 50, \"kick\": 75}")
+    (should (equal (neoment-room-can-unban-p room "@b:s")
+                   "You need power level 75 to unban in Dev"))
+    (neoment-moderation-test-levels
+     room "{\"users\": {\"@me:s\": 75}, \"ban\": 50, \"kick\": 75}")
+    (should (eq (neoment-room-can-unban-p room "@b:s") t))))
+
+(ert-deftest neoment-moderation-unknown-levels-allow ()
+  (neoment-moderation-test
+    (should-not (neoment-room-power-levels room))
+    (should (eq (neoment-room-can-invite-p room) t))
+    (should (eq (neoment-room-can-kick-p room "@b:s") t))
+    (should (eq (neoment-room-can-ban-p room "@b:s") t))
+    (should (eq (neoment-room-can-unban-p room "@b:s") t))
+    (should (eq (neoment-room-can-redact-p room "@b:s") t))
+    (should (eq (neoment-room-can-set-level-p room "@b:s" 100) t))))
+
+(ert-deftest neoment-moderation-self-is-not-a-target ()
+  (neoment-moderation-test
+    (should (equal (neoment-room-can-kick-p room "@me:s")
+                   "You cannot kick yourself; use L to leave the room"))
+    (should (equal (neoment-room-can-ban-p room "@me:s")
+                   "You cannot ban yourself"))))
+
+(ert-deftest neoment-moderation-member-label ()
+  (neoment-moderation-test
+    (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
+    (should (equal (neoment-member-label "@b:s" "!r:s") "Bob (@b:s)"))
+    (should (equal (neoment-member-label "@c:s" "!r:s") "@c:s"))
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 50, \"@b:s\": 50}}")
+    (should (equal (neoment-room-can-kick-p room "@b:s")
+                   "You cannot kick Bob (@b:s): their power level is not lower than yours"))))
+
+;;;; Redaction permission rule
+
+(ert-deftest neoment-moderation-redact-other-without-level ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"redact\": 50}")
+    (should (equal (neoment-room-can-redact-p room "@b:s")
+                   "You need power level 50 to redact other people's messages"))))
+
+(ert-deftest neoment-moderation-redact-own-message ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"redact\": 50}")
+    (should (eq (neoment-room-can-redact-p room "@me:s") t))))
+
+(ert-deftest neoment-moderation-redact-needs-send-level ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels
+     room "{\"events\": {\"m.room.redaction\": 20}}")
+    (should (equal (neoment-room-can-redact-p room "@me:s")
+                   "You need power level 20 to redact messages"))))
+
+;;;; Power level change rule
+
+(ert-deftest neoment-moderation-demote-lower-member ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100, \"@b:s\": 50}}")
+    (should (eq (neoment-room-can-set-level-p room "@b:s" 0) t))))
+
+(ert-deftest neoment-moderation-promote-above-own-level ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels
+     room "{\"users\": {\"@me:s\": 50}, \"events\": {\"m.room.power_levels\": 50}}")
+    (should (equal (neoment-room-can-set-level-p room "@b:s" 100)
+                   "You cannot give a power level above your own (50)"))))
+
+(ert-deftest neoment-moderation-lower-own-level ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}}")
+    (should (eq (neoment-room-can-set-level-p room "@me:s" 50) t))))
+
+(ert-deftest neoment-moderation-set-level-needs-state-level ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (should (equal (neoment-room-can-set-level-p room nil nil)
+                   "You need power level 50 to change power levels in Dev"))))
+
+(ert-deftest neoment-moderation-set-level-creator-target ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (setf (neoment-room-creators room) '("@me:s" "@a:s"))
+    (should (equal (neoment-room-can-set-level-p room "@a:s" 0)
+                   "You cannot change the power level of @a:s: room creators have unlimited power"))
+    (should (eq (neoment-room-can-set-level-p room "@b:s" 1000) t))))
+
+(ert-deftest neoment-moderation-set-level-equal-target ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100, \"@b:s\": 100}}")
+    (should (equal (neoment-room-can-set-level-p room "@b:s" 0)
+                   "You cannot change the power level of @b:s: their power level is not lower than yours"))))
+
+;;;; Cached moderation levels
+
+(defun neoment-moderation-test-round-trip (room)
+  "Return ROOM after saving it to JSON and loading it back."
+  (neoment-storage--room-from-json
+   (neoment-json-decode
+    (neoment-json-encode (neoment-storage--room-to-json room)))))
+
+(ert-deftest neoment-moderation-cached-levels-survive-restart ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"kick\": 75, \"ban\": 100}")
+    (let ((restored (neoment-moderation-test-round-trip room)))
+      (should (equal (plist-get (neoment-room-power-levels restored) :kick) 75))
+      (should (equal (plist-get (neoment-room-power-levels restored) :ban) 100))
+      (should (equal (neoment-room-power-levels restored)
+                     (neoment-room-power-levels room))))))
+
+(ert-deftest neoment-moderation-cache-writes-moderation-keys ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"invite\": 10}")
+    (let ((json (neoment-storage--power-levels-to-json
+                 (neoment-room-power-levels room))))
+      (should (equal (alist-get 'invite json) 10))
+      (should (equal (alist-get 'kick json) 50))
+      (should (equal (alist-get 'ban json) 50))
+      (should (equal (alist-get 'redact json) 50)))))
+
+(ert-deftest neoment-moderation-cache-without-redact-is-unknown ()
+  (neoment-moderation-test
+    (let ((restored (neoment-storage--room-from-json
+                     (neoment-json-decode
+                      "{\"id\": \"!r:s\", \"power_levels\":
+                         {\"users\": {}, \"events\": {}, \"state_default\": 50,
+                          \"kick\": 75}}"))))
+      (should-not (neoment-room-power-levels restored))
+      (setf (neoment-room-creators-known restored) t)
+      (puthash "!r:s" restored (neoment-client-rooms neoment--client))
+      (neoment-room--fetch-power-levels "!r:s")
+      (should (seq-some (lambda (url) (string-search "m.room.power_levels" url))
+                        (neoment-test-request-urls))))))
+
+;;;; Membership requests
+
+(defun neoment-moderation-test-last-request ()
+  "Return the last captured request."
+  (car (last neoment-test--requests)))
+
+(defun neoment-moderation-test-url (&rest segments)
+  "Return the homeserver URL of room !r:s followed by SEGMENTS."
+  (concat "https://hs.example" (apply #'neoment-api-room-path "!r:s" segments)))
+
+(ert-deftest neoment-moderation-api-kick-with-reason ()
+  (neoment-moderation-test
+    (neoment-api-kick "!r:s" "@b:s" "spam" #'ignore)
+    (let ((req (neoment-moderation-test-last-request)))
+      (should (eq (plist-get req :method) 'post))
+      (should (equal (plist-get req :url) (neoment-moderation-test-url "kick")))
+      (should (equal (neoment-json-encode (plist-get req :json))
+                     "{\"user_id\":\"@b:s\",\"reason\":\"spam\"}")))))
+
+(ert-deftest neoment-moderation-api-ban-without-reason ()
+  (neoment-moderation-test
+    (neoment-api-ban "!r:s" "@b:s" "" #'ignore)
+    (let ((req (neoment-moderation-test-last-request)))
+      (should (eq (plist-get req :method) 'post))
+      (should (equal (plist-get req :url) (neoment-moderation-test-url "ban")))
+      (should (equal (plist-get req :json) '((user_id . "@b:s")))))))
+
+(ert-deftest neoment-moderation-api-invite-and-unban ()
+  (neoment-moderation-test
+    (neoment-api-invite "!r:s" "@c:s" #'ignore)
+    (let ((req (neoment-moderation-test-last-request)))
+      (should (equal (plist-get req :url) (neoment-moderation-test-url "invite")))
+      (should (equal (plist-get req :json) '((user_id . "@c:s")))))
+    (neoment-api-unban "!r:s" "@b:s" #'ignore)
+    (let ((req (neoment-moderation-test-last-request)))
+      (should (equal (plist-get req :url) (neoment-moderation-test-url "unban")))
+      (should (equal (plist-get req :json) '((user_id . "@b:s")))))))
+
+(ert-deftest neoment-moderation-api-room-members ()
+  (neoment-moderation-test
+    (let (got)
+      (neoment-test-with-http
+          (lambda (_) (list :ok '((chunk . (((type . "m.room.member")))))))
+        (neoment-api-room-members "!r:s" (lambda (r) (setq got r)))
+        (let ((req (neoment-moderation-test-last-request)))
+          (should (eq (plist-get req :method) 'get))
+          (should (equal (plist-get req :url) (neoment-moderation-test-url "members")))
+          (should (equal (plist-get req :query) '((not_membership . "leave"))))))
+      (should (equal got '(:ok (((type . "m.room.member")))))))))
+
+;;;; Membership tracking
+
+(defun neoment-moderation-test-member (target membership &optional ts)
+  "Return an `m.room.member' event for TARGET with MEMBERSHIP at TS."
+  (neoment-test-event "m.room.member" :sender "@me:s" :state-key target
+                      :ts (or ts 1000)
+                      :content `((membership . ,membership))))
+
+(ert-deftest neoment-moderation-live-ban ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-events-handle room (neoment-moderation-test-member "@b:s" "ban"))
+    (should (member "@b:s" (neoment-room-banned-list room)))
+    (should-not (neoment-room-is-member-p "!r:s" "@b:s"))
+    (should (equal (neoment-room-membership room "@b:s") "ban"))))
+
+(ert-deftest neoment-moderation-invite-accepted ()
+  (neoment-moderation-test
+    (neoment-events-handle room (neoment-moderation-test-member "@c:s" "invite"))
+    (should (equal (neoment-room-invited-list room) '("@c:s")))
+    (neoment-events-handle room (neoment-moderation-test-member "@c:s" "join" 2000))
+    (should (neoment-room-is-member-p "!r:s" "@c:s"))
+    (should-not (neoment-room-invited-list room))))
+
+(ert-deftest neoment-moderation-history-ban-changes-nothing ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-events-handle room (neoment-moderation-test-member "@b:s" "ban") t)
+    (should-not (neoment-room-banned-list room))
+    (should (neoment-room-is-member-p "!r:s" "@b:s"))))
+
+(ert-deftest neoment-moderation-leave-from-invited ()
+  (neoment-moderation-test
+    (neoment-events-handle room (neoment-moderation-test-member "@c:s" "invite"))
+    (neoment-events-handle room (neoment-moderation-test-member "@c:s" "leave" 2000))
+    (should-not (neoment-room-invited-list room))
+    (should-not (neoment-room-membership room "@c:s"))))
+
+(ert-deftest neoment-moderation-storage-skips-invited-and-banned ()
+  (neoment-moderation-test
+    (neoment-room-set-membership room "@c:s" "invite")
+    (neoment-room-set-membership room "@b:s" "ban")
+    (let ((json (neoment-storage--room-to-json room)))
+      (should-not (string-search "@c:s" (neoment-json-encode json)))
+      (should-not (string-search "@b:s" (neoment-json-encode json))))
+    (let ((restored (neoment-moderation-test-round-trip room)))
+      (should-not (neoment-room-invited-list restored))
+      (should-not (neoment-room-banned-list restored)))))
+
+;;;; Moderation module helpers
+
+(defvar neoment-moderation-test--prompts nil
+  "Prompts shown during `neoment-moderation-test-answering', as (FN PROMPT).")
+
+(defmacro neoment-moderation-test-answering (answers &rest body)
+  "Run BODY answering prompts from the plist ANSWERS.
+Keys: :yn for `y-or-n-p', :yes for `yes-or-no-p', :string for
+`read-string' (a value or a function of the prompt and initial input),
+:choice for `completing-read' (a value or a function of the prompt and
+collection), :number for `read-number'.  Prompts are recorded in
+`neoment-moderation-test--prompts'."
+  (declare (indent 1))
+  `(let ((neoment-moderation-test--prompts nil)
+         (answers ,answers))
+     (cl-letf (((symbol-function 'y-or-n-p)
+                (lambda (prompt)
+                  (push (list 'y-or-n-p prompt) neoment-moderation-test--prompts)
+                  (plist-get answers :yn)))
+               ((symbol-function 'yes-or-no-p)
+                (lambda (prompt)
+                  (push (list 'yes-or-no-p prompt) neoment-moderation-test--prompts)
+                  (plist-get answers :yes)))
+               ((symbol-function 'read-string)
+                (lambda (prompt &optional initial &rest _)
+                  (push (list 'read-string prompt initial) neoment-moderation-test--prompts)
+                  (let ((a (plist-get answers :string)))
+                    (if (functionp a) (funcall a prompt initial) (or a "")))))
+               ((symbol-function 'completing-read)
+                (lambda (prompt collection &rest _)
+                  (push (list 'completing-read prompt collection)
+                        neoment-moderation-test--prompts)
+                  (let ((a (plist-get answers :choice)))
+                    (if (functionp a) (funcall a prompt collection) a))))
+               ((symbol-function 'read-number)
+                (lambda (prompt &rest _)
+                  (push (list 'read-number prompt) neoment-moderation-test--prompts)
+                  (plist-get answers :number))))
+       ,@body)))
+
+(defun neoment-moderation-test-prompted (fn)
+  "Return the prompts shown with FN, oldest first."
+  (mapcar #'cadr (seq-filter (lambda (p) (eq (car p) fn))
+                             (reverse neoment-moderation-test--prompts))))
+
+(defun neoment-moderation-test-candidates (collection)
+  "Return all candidates of the completion COLLECTION."
+  (all-completions "" collection))
+
+(defun neoment-moderation-test-posts ()
+  "Return the captured requests other than GETs."
+  (seq-remove (lambda (r) (eq (plist-get r :method) 'get)) neoment-test--requests))
+
+(defun neoment-moderation-test-ok (_)
+  "Answer every request with success."
+  '(:ok ((event_id . "$e"))))
+
+(ert-deftest neoment-moderation-report-error-texts ()
+  (neoment-moderation-test
+    (neoment-moderation--report-error
+     '(:status 403 :errcode "M_FORBIDDEN" :error "You don't have permission to kick")
+     "kick" "@b:s" "!r:s")
+    (should (neoment-test-message-p
+             "Not allowed to kick @b:s in Dev: You don't have permission to kick"))
+    (should (eq (neoment-test-message-level
+                 "[Neoment] Not allowed to kick @b:s in Dev: You don't have permission to kick")
+                'error))
+    (neoment-moderation--report-error '(:error "timeout") "ban" "@b:s" "!r:s")
+    (should (neoment-test-message-p "Failed to ban @b:s: timeout"))
+    (neoment-moderation--report-error '(:status 403 :errcode "M_FORBIDDEN" :error "no")
+                                      "change the topic" nil "!r:s")
+    (should (neoment-test-message-p "Not allowed to change the topic in Dev: no"))))
+
+(ert-deftest neoment-moderation-member-label-helper ()
+  (neoment-moderation-test
+    (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
+    (should (equal (neoment-moderation--member-label "!r:s" "@b:s") "Bob (@b:s)"))))
+
+(ert-deftest neoment-moderation-read-member-candidates ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
+    (neoment-moderation-test-answering '(:choice "@b:s")
+      (should (equal (neoment-moderation--read-member "!r:s" "Kick member: ") "@b:s"))
+      (let ((collection (nth 2 (car neoment-moderation-test--prompts))))
+        (should (equal (neoment-moderation-test-candidates collection) '("@b:s")))
+        (let ((annotate (alist-get 'annotation-function
+                                   (cdr (funcall collection "" nil 'metadata)))))
+          (should (string-search "Bob" (funcall annotate "@b:s"))))))
+    (neoment-moderation-test-answering '(:choice "@me:s")
+      (neoment-moderation--read-member "!r:s" "Set: " t)
+      (should (member "@me:s" (neoment-moderation-test-candidates
+                               (nth 2 (car neoment-moderation-test--prompts))))))))
+
+(ert-deftest neoment-moderation-read-user-candidates ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (let ((other (neoment-get-room "!o:s")))
+      (puthash "@c:s" t (neoment-room-members other))
+      (puthash "@b:s" t (neoment-room-members other)))
+    (puthash "@d:s" '("Dan" . 1) (neoment-client-display-names neoment--client))
+    (neoment-moderation-test-answering '(:choice " @c:s ")
+      (should (equal (neoment-moderation--read-user "!r:s") "@c:s"))
+      (should (equal (sort (neoment-moderation-test-candidates
+                            (nth 2 (car neoment-moderation-test--prompts)))
+                           #'string<)
+                     '("@c:s" "@d:s"))))))
+
+(ert-deftest neoment-moderation-ensure-joined ()
+  (neoment-moderation-test
+    (should (eq (neoment-moderation--ensure-joined "!r:s") room))
+    (should-not (neoment-moderation--ensure-joined "!invite:s"))
+    (should (neoment-test-message-p "Only available in joined rooms"))))
+
+;;;; Members fetch
+
+(defconst neoment-moderation-test-members-answer
+  '(:ok ((chunk . (((type . "m.room.member") (state_key . "@b:s")
+                    (content . ((membership . "ban"))))
+                   ((type . "m.room.member") (state_key . "@c:s")
+                    (content . ((membership . "invite") (displayname . "Carol"))))
+                   ((type . "m.room.member") (state_key . "@j:s")
+                    (content . ((membership . "join") (displayname . "Jo"))))))))
+  "A `/members' answer with a banned, an invited and a joined user.")
+
+(ert-deftest neoment-moderation-fetch-members-fills-sets ()
+  (neoment-moderation-test
+    (neoment-room-set-membership room "@old:s" "ban")
+    (neoment-room-set-member-name room "@j:s" "Live Jo" (+ (neoment--now-ms) 100000))
+    (let (called)
+      (neoment-test-with-http (lambda (_) neoment-moderation-test-members-answer)
+        (neoment-moderation-fetch-members "!r:s" (lambda (r) (setq called r))))
+      (should called))
+    (should (equal (neoment-room-banned-list room) '("@b:s")))
+    (should (equal (neoment-room-invited-list room) '("@c:s")))
+    (should (neoment-room-is-member-p "!r:s" "@j:s"))
+    (should (equal (neoment-display-name "@c:s" "!r:s") "Carol"))
+    ;; A newer live name is kept.
+    (should (equal (neoment-display-name "@j:s" "!r:s") "Live Jo"))))
+
+(ert-deftest neoment-moderation-fetch-members-failure-calls-back ()
+  (neoment-moderation-test
+    (neoment-room-set-membership room "@b:s" "ban")
+    (let (called)
+      (neoment-test-with-http (lambda (_) '(:error (:status 500)))
+        (neoment-moderation-fetch-members "!r:s" (lambda (r) (setq called r))))
+      (should (plist-get called :error)))
+    (should (equal (neoment-room-banned-list room) '("@b:s")))))
+
+;;;; Membership commands
+
+(ert-deftest neoment-moderation-invite-known-user ()
+  (neoment-moderation-test
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-answering '(:choice "@c:s")
+        (neoment-moderation-invite "!r:s"))
+      (should (equal (plist-get (car neoment-test--requests) :url)
+                     (neoment-moderation-test-url "invite")))
+      (should (equal (plist-get (car neoment-test--requests) :json)
+                     '((user_id . "@c:s")))))
+    (should (neoment-test-message-p "Invited @c:s to Dev"))))
+
+(ert-deftest neoment-moderation-invite-invalid-id ()
+  (neoment-moderation-test
+    (neoment-moderation-test-answering '(:choice "carol")
+      (neoment-moderation-invite "!r:s"))
+    (should (neoment-test-message-p "Not a user id: carol"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-invite-already-member ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-moderation-test-answering '(:choice "@b:s")
+      (neoment-moderation-invite "!r:s"))
+    (should (neoment-test-message-p "@b:s is already in Dev"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-kick-confirmed ()
+  (neoment-moderation-test
+    (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-answering '(:yn t :string "")
+        (neoment-moderation-kick "!r:s" "@b:s")
+        (should (equal (neoment-moderation-test-prompted 'y-or-n-p)
+                       '("Kick Bob (@b:s) from Dev? ")))
+        (should (equal (neoment-moderation-test-prompted 'read-string)
+                       '("Reason (optional): "))))
+      (should (equal (plist-get (car neoment-test--requests) :url)
+                     (neoment-moderation-test-url "kick")))
+      (should (equal (plist-get (car neoment-test--requests) :json)
+                     '((user_id . "@b:s")))))
+    (should (neoment-test-message-p "Kicked Bob (@b:s) from Dev"))))
+
+(ert-deftest neoment-moderation-kick-declined ()
+  (neoment-moderation-test
+    (neoment-moderation-test-answering '(:yn nil)
+      (neoment-moderation-kick "!r:s" "@b:s")
+      (should-not (neoment-moderation-test-prompted 'read-string)))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-kick-revokes-invitation ()
+  (neoment-moderation-test
+    (neoment-room-set-membership room "@c:s" "invite")
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-answering '(:yn t)
+        (neoment-moderation-kick "!r:s" "@c:s")
+        (should (equal (neoment-moderation-test-prompted 'y-or-n-p)
+                       '("Revoke the invitation of @c:s to Dev? "))))
+      (should (equal (plist-get (car neoment-test--requests) :url)
+                     (neoment-moderation-test-url "kick"))))
+    (should (neoment-test-message-p "Revoked the invitation of @c:s"))))
+
+(ert-deftest neoment-moderation-kick-reads-member ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-moderation-test-answering '(:choice "@b:s" :yn nil)
+      (neoment-moderation-kick "!r:s")
+      (should (equal (neoment-moderation-test-prompted 'y-or-n-p)
+                     '("Kick @b:s from Dev? "))))))
+
+(ert-deftest neoment-moderation-ban-confirmed ()
+  (neoment-moderation-test
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-answering '(:yn t :string "spam")
+        (neoment-moderation-ban "!r:s" "@b:s")
+        (should (equal (neoment-moderation-test-prompted 'y-or-n-p)
+                       '("Ban @b:s from Dev? "))))
+      (should (equal (plist-get (car neoment-test--requests) :url)
+                     (neoment-moderation-test-url "ban")))
+      (should (equal (plist-get (car neoment-test--requests) :json)
+                     '((user_id . "@b:s") (reason . "spam")))))
+    (should (neoment-test-message-p "Banned @b:s from Dev"))))
+
+(ert-deftest neoment-moderation-unban-picks-banned-user ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (lambda (req)
+          (if (eq (plist-get req :method) 'get)
+              neoment-moderation-test-members-answer
+            '(:ok nil)))
+      (neoment-moderation-test-answering
+          (list :choice (lambda (_prompt collection)
+                          (should (equal (neoment-moderation-test-candidates collection)
+                                         '("@b:s")))
+                          "@b:s"))
+        (neoment-moderation-unban "!r:s")
+        (should (equal (neoment-moderation-test-prompted 'completing-read)
+                       '("Unban user: "))))
+      (let ((post (car (neoment-moderation-test-posts))))
+        (should (equal (plist-get post :url) (neoment-moderation-test-url "unban")))
+        (should (equal (plist-get post :json) '((user_id . "@b:s"))))))
+    (should (neoment-test-message-p "Unbanned @b:s in Dev"))))
+
+(ert-deftest neoment-moderation-unban-nobody-banned ()
+  (neoment-moderation-test
+    (neoment-test-with-http (lambda (_) '(:ok ((chunk))))
+      (neoment-moderation-test-answering '()
+        (neoment-moderation-unban "!r:s")
+        (should-not (neoment-moderation-test-prompted 'completing-read)))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "No banned users in Dev"))))
+
+(ert-deftest neoment-moderation-unban-fetch-failure-uses-known ()
+  (neoment-moderation-test
+    (neoment-room-set-membership room "@b:s" "ban")
+    (neoment-test-with-http
+        (lambda (req) (if (eq (plist-get req :method) 'get) '(:error (:status 500)) '(:ok nil)))
+      (neoment-moderation-test-answering '(:choice "@b:s")
+        (neoment-moderation-unban "!r:s"))
+      (should (equal (plist-get (car (neoment-moderation-test-posts)) :url)
+                     (neoment-moderation-test-url "unban"))))))
+
+(ert-deftest neoment-moderation-kick-self-refused ()
+  (neoment-moderation-test
+    (neoment-moderation-test-answering '(:yn t)
+      (neoment-moderation-kick "!r:s" "@me:s")
+      (should-not neoment-moderation-test--prompts))
+    (should (neoment-test-message-p "You cannot kick yourself; use L to leave the room"))
+    (neoment-moderation-test-answering '(:yn t)
+      (neoment-moderation-ban "!r:s" "@me:s")
+      (should-not neoment-moderation-test--prompts))
+    (should (neoment-test-message-p "You cannot ban yourself"))))
+
+(ert-deftest neoment-moderation-refused-before-prompting ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (neoment-moderation-test-answering '(:yn t :choice "@b:s")
+      (neoment-moderation-kick "!r:s")
+      (should-not neoment-moderation-test--prompts))
+    (should (neoment-test-message-p "You need power level 50 to kick in Dev"))
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 50, \"@b:s\": 50}}")
+    (neoment-moderation-test-answering '(:yn t)
+      (neoment-moderation-ban "!r:s" "@b:s")
+      (should-not neoment-moderation-test--prompts))
+    (should (neoment-test-message-p
+             "You cannot ban @b:s: their power level is not lower than yours"))
+    (setf (neoment-room-creators room) '("@a:s"))
+    (neoment-moderation-test-answering '(:yn t)
+      (neoment-moderation-kick "!r:s" "@a:s")
+      (should-not neoment-moderation-test--prompts))
+    (should (neoment-test-message-p
+             "You cannot kick @a:s: room creators have unlimited power"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-forbidden-kick-response ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (lambda (_) '(:error (:status 403 :errcode "M_FORBIDDEN"
+                              :error "You don't have permission to kick")))
+      (neoment-moderation-test-answering '(:yn t)
+        (neoment-moderation-kick "!r:s" "@b:s")))
+    (should (neoment-test-message-p
+             "Not allowed to kick @b:s in Dev: You don't have permission to kick"))))
+
+(ert-deftest neoment-moderation-ban-network-error ()
+  (neoment-moderation-test
+    (neoment-test-with-http (lambda (_) '(:error (:error "Connection refused")))
+      (neoment-moderation-test-answering '(:yn t)
+        (neoment-moderation-ban "!r:s" "@b:s")))
+    (should (neoment-test-message-p "Failed to ban @b:s: Connection refused"))))
+
+;;;; Set power level
+
+(defun neoment-moderation-test-levels-handler (json &optional put-result)
+  "Return an HTTP handler answering GETs with the content JSON.
+Other requests get PUT-RESULT, or success."
+  (lambda (req)
+    (if (eq (plist-get req :method) 'get)
+        (if (stringp json) (list :ok (neoment-json-decode json)) json)
+      (or put-result '(:ok ((event_id . "$e")))))))
+
+(defun neoment-moderation-test-sent-content ()
+  "Return the JSON string of the power levels content sent."
+  (neoment-json-encode (plist-get (car (neoment-moderation-test-posts)) :json)))
+
+(ert-deftest neoment-moderation-set-level-moderator ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-answering
+          (list :choice (lambda (prompt collection)
+                          (should (equal prompt "Power level for @b:s (now 0): "))
+                          (should (equal collection '("Admin (100)" "Moderator (50)"
+                                                      "Default (0)" "Custom...")))
+                          "Moderator (50)"))
+        (neoment-moderation-set-power-level "!r:s" "@b:s"))
+      (let ((put (car (neoment-moderation-test-posts))))
+        (should (eq (plist-get put :method) 'put))
+        (should (equal (plist-get put :url)
+                       (neoment-moderation-test-url "state" "m.room.power_levels" ""))))
+      (should (equal (neoment-moderation-test-sent-content)
+                     "{\"users\":{\"@me:s\":100,\"@b:s\":50}}")))
+    (should (neoment-test-message-p "Set the power level of @b:s to 50 in Dev"))
+    (should (equal (neoment-room-member-level room "@b:s") 50))))
+
+(ert-deftest neoment-moderation-set-level-custom ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Custom..." :number 25)
+        (neoment-moderation-set-power-level "!r:s" "@b:s")
+        (should (equal (neoment-moderation-test-prompted 'read-number) '("Power level: "))))
+      (should (equal (neoment-moderation-test-sent-content)
+                     "{\"users\":{\"@me:s\":100,\"@b:s\":25}}")))))
+
+(ert-deftest neoment-moderation-set-level-unchanged ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Default (0)")
+        (neoment-moderation-set-power-level "!r:s" "@b:s"))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "@b:s already has power level 0"))))
+
+(ert-deftest neoment-moderation-set-level-keeps-other-content ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"ban\": 75, \"users\": {\"@me:s\": 100}, \"notifications\": {\"room\": 50}}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)")
+        (neoment-moderation-set-power-level "!r:s" "@b:s"))
+      (should (equal (neoment-moderation-test-sent-content)
+                     (neoment-json-encode
+                      (neoment-json-decode
+                       "{\"ban\": 75, \"users\": {\"@me:s\": 100, \"@b:s\": 50},
+                         \"notifications\": {\"room\": 50}}")))))))
+
+(ert-deftest neoment-moderation-set-level-back-to-default ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users_default\": 0, \"users\": {\"@me:s\": 100, \"@b:s\": 50}}")
+      (neoment-moderation-test-answering '(:choice "Default (0)")
+        (neoment-moderation-set-power-level "!r:s" "@b:s"))
+      (should (equal (neoment-moderation-test-sent-content)
+                     "{\"users_default\":0,\"users\":{\"@me:s\":100}}")))))
+
+(ert-deftest neoment-moderation-set-level-404 ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-levels-handler '(:error (:status 404)))
+      (neoment-moderation-test-answering '(:choice "Admin (100)")
+        (neoment-moderation-set-power-level "!r:s" "@b:s")
+        (should-not (neoment-moderation-test-prompted 'completing-read)))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "Dev has no power levels to change"))))
+
+(ert-deftest neoment-moderation-set-level-above-own ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 50}, \"events\": {\"m.room.power_levels\": 50}}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)")
+        (neoment-moderation-set-power-level "!r:s" "@b:s"))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "You cannot give a power level above your own (50)"))))
+
+(ert-deftest neoment-moderation-set-level-uses-fetched-levels ()
+  ;; The cache says admin; the server says the user is now 0.
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}}")
+    (neoment-test-with-http (neoment-moderation-test-levels-handler "{}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)")
+        (neoment-moderation-set-power-level "!r:s" "@b:s")
+        (should-not (neoment-moderation-test-prompted 'completing-read)))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p
+             "You need power level 50 to change power levels in Dev"))))
+
+(ert-deftest neoment-moderation-set-level-creator-target-refused ()
+  (neoment-moderation-test
+    (setf (neoment-room-creators room) '("@a:s"))
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)")
+        (neoment-moderation-set-power-level "!r:s" "@a:s"))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p
+             "You cannot change the power level of @a:s: room creators have unlimited power"))))
+
+(ert-deftest neoment-moderation-set-level-lower-own-declined ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)" :yes nil)
+        (neoment-moderation-set-power-level "!r:s" "@me:s")
+        (should (equal (neoment-moderation-test-prompted 'yes-or-no-p)
+                       '("Lower your own power level from 100 to 50? You will not be able to undo this. "))))
+      (should-not (neoment-moderation-test-posts)))))
+
+(ert-deftest neoment-moderation-set-level-equal-confirmed ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)" :yes t)
+        (neoment-moderation-set-power-level "!r:s" "@b:s")
+        (should (equal (neoment-moderation-test-prompted 'yes-or-no-p)
+                       '("Give @b:s your own power level (100)? You will not be able to undo this. "))))
+      (should (neoment-moderation-test-posts)))))
+
+(ert-deftest neoment-moderation-set-level-creator-not-asked ()
+  (neoment-moderation-test
+    (setf (neoment-room-creators room) '("@me:s"))
+    (neoment-test-with-http (neoment-moderation-test-levels-handler "{}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)" :yes nil)
+        (neoment-moderation-set-power-level "!r:s" "@b:s")
+        (should-not (neoment-moderation-test-prompted 'yes-or-no-p)))
+      (should (neoment-moderation-test-posts)))))
+
+;;;; Room name and topic
+
+(ert-deftest neoment-moderation-rename-room ()
+  (neoment-moderation-test
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-answering '(:string "Ops")
+        (neoment-moderation-set-name "!r:s")
+        (should (equal (car neoment-moderation-test--prompts)
+                       '(read-string "Room name: " "Dev"))))
+      (let ((req (car neoment-test--requests)))
+        (should (eq (plist-get req :method) 'put))
+        (should (equal (plist-get req :url)
+                       (neoment-moderation-test-url "state" "m.room.name" "")))
+        (should (equal (plist-get req :json) '((name . "Ops"))))))
+    (should (neoment-test-message-p "Room name changed"))))
+
+(ert-deftest neoment-moderation-rename-without-explicit-name ()
+  (neoment-moderation-test
+    (setf (neoment-room-name room) "!r:s")
+    (neoment-moderation-test-answering '(:string "")
+      (neoment-moderation-set-name "!r:s")
+      (should (equal (car neoment-moderation-test--prompts)
+                     '(read-string "Room name: " ""))))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-topic-unchanged-sends-nothing ()
+  (neoment-moderation-test
+    (setf (neoment-room-topic room) "Talk")
+    (neoment-moderation-test-answering '(:string "Talk")
+      (neoment-moderation-set-topic "!r:s"))
+    (should-not neoment-test--requests)
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-answering '(:string "New")
+        (neoment-moderation-set-topic "!r:s"))
+      (should (equal (plist-get (car neoment-test--requests) :json) '((topic . "New")))))
+    (should (neoment-test-message-p "Room topic changed"))))
+
+(ert-deftest neoment-moderation-topic-not-allowed ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"events\": {\"m.room.topic\": 50}}")
+    (neoment-moderation-test-answering '(:string "x")
+      (neoment-moderation-set-topic "!r:s")
+      (should-not neoment-moderation-test--prompts))
+    (should (neoment-test-message-p "You need power level 50 to change the topic in Dev"))))
+
+(ert-deftest neoment-moderation-needs-joined-room ()
+  (neoment-moderation-test
+    (dolist (fn (list #'neoment-moderation-invite #'neoment-moderation-kick
+                      #'neoment-moderation-ban #'neoment-moderation-unban
+                      #'neoment-moderation-set-power-level
+                      #'neoment-moderation-set-name #'neoment-moderation-set-topic))
+      (setq neoment-test--messages nil)
+      (neoment-moderation-test-answering '()
+        (funcall fn "!invite:s")
+        (should-not neoment-moderation-test--prompts))
+      (should (neoment-test-message-p "Only available in joined rooms")))))
+
+;;;; Room info buffer
+
+(defun neoment-moderation-test-info-lines (&optional room-id)
+  "Return the expanded room info of ROOM-ID (default !r:s) as plain lines."
+  (split-string (substring-no-properties
+                 (neoment-room-info-render (or room-id "!r:s") :expanded t))
+                "\n"))
+
+(defun neoment-moderation-test-info-line (text)
+  "Return the expanded room info line containing TEXT, with properties."
+  (seq-find (lambda (line) (string-search text line))
+            (split-string (neoment-room-info-render "!r:s" :expanded t) "\n")))
+
+(ert-deftest neoment-moderation-info-admin-label ()
+  (neoment-moderation-test
+    (puthash "@a:s" t (neoment-room-members room))
+    (neoment-test-set-member-name "!r:s" "@a:s" "Alice")
+    (neoment-moderation-test-levels room "{\"users\": {\"@a:s\": 100}}")
+    (should (member "  - Alice (@a:s) [Admin]" (neoment-moderation-test-info-lines)))
+    (let ((line (neoment-moderation-test-info-line "Alice")))
+      (should (equal (get-text-property 0 'neoment-member line) "@a:s"))
+      (should (equal (get-text-property 0 'neoment-membership line) "join"))
+      (should (eq (get-text-property (string-search "[Admin]" line) 'face line)
+                  'neoment-room-info-role)))))
+
+(ert-deftest neoment-moderation-info-role-labels ()
+  (neoment-moderation-test
+    (dolist (id '("@a:s" "@m:s" "@b:s" "@c:s"))
+      (puthash id t (neoment-room-members room)))
+    (neoment-moderation-test-levels
+     room "{\"users_default\": 0, \"users\": {\"@a:s\": 0, \"@m:s\": 60, \"@b:s\": 10}}")
+    (setf (neoment-room-creators room) '("@a:s"))
+    (let ((lines (neoment-moderation-test-info-lines)))
+      (should (member "  - @a:s [Creator]" lines))
+      (should (member "  - @m:s [Mod]" lines))
+      (should (member "  - @b:s [Level 10]" lines))
+      (should (member "  - @c:s" lines)))
+    ;; Unknown power levels give no labels.
+    (setf (neoment-room-power-levels room) nil)
+    (should (member "  - @m:s" (neoment-moderation-test-info-lines)))))
+
+(ert-deftest neoment-moderation-info-invited-and-banned-sections ()
+  (neoment-moderation-test
+    (should-not (seq-some (lambda (l) (string-prefix-p "── Invited" l))
+                          (neoment-moderation-test-info-lines)))
+    (should-not (seq-some (lambda (l) (string-prefix-p "── Banned" l))
+                          (neoment-moderation-test-info-lines)))
+    (neoment-room-set-membership room "@b:s" "ban")
+    (neoment-room-set-membership room "@c:s" "invite")
+    (let ((lines (neoment-moderation-test-info-lines)))
+      (should (equal (last lines 4)
+                     '("── Invited (1) ──" "  - @c:s" "── Banned (1) ──" "  - @b:s")))
+      (should (equal (nth 1 (member "── Members (1) ──" lines))
+                     "[RET] actions [k] kick [b] ban [u] unban [P] power level [I] invite")))
+    (should (equal (get-text-property
+                    0 'neoment-membership (neoment-moderation-test-info-line "@b:s"))
+                   "ban"))
+    ;; Collapsed: no sections.
+    (should-not (string-search "Banned" (neoment-room-info-render "!r:s")))))
+
+(defmacro neoment-moderation-test-info-buffer (&rest body)
+  "Run BODY in the expanded room info buffer of !r:s."
+  (declare (indent 0))
+  `(save-window-excursion
+     (let ((buffer (neoment-room-info-open "!r:s")))
+       (unwind-protect
+           (with-current-buffer buffer
+             (setq neoment-room-info--members-expanded t)
+             (neoment-room-info-render-buffer)
+             ,@body)
+         (kill-buffer buffer)))))
+
+(defun neoment-moderation-test-goto (text)
+  "Move to the start of the line containing TEXT."
+  (goto-char (point-min))
+  (search-forward text)
+  (forward-line 0))
+
+(ert-deftest neoment-moderation-info-kick-from-line ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "- @b:s")
+      (neoment-moderation-test-answering '(:yn nil)
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "k"))
+        (should (equal (neoment-moderation-test-prompted 'y-or-n-p)
+                       '("Kick @b:s from Dev? ")))
+        (should-not (neoment-moderation-test-prompted 'completing-read))))))
+
+(ert-deftest neoment-moderation-info-ban-off-line-reads-member ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "Room ID:")
+      (neoment-moderation-test-answering '(:choice "@b:s" :yn nil)
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "b"))
+        (should (equal (neoment-moderation-test-prompted 'completing-read)
+                       '("Ban member: ")))))))
+
+(ert-deftest neoment-moderation-info-unban-from-banned-section ()
+  (neoment-moderation-test
+    (neoment-room-set-membership room "@b:s" "ban")
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "- @b:s")
+      (neoment-test-with-http #'neoment-moderation-test-ok
+        (neoment-moderation-test-answering '()
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "u"))
+          (should-not neoment-moderation-test--prompts))
+        (should (equal (plist-get (car neoment-test--requests) :url)
+                       (neoment-moderation-test-url "unban")))))))
+
+(ert-deftest neoment-moderation-info-other-keys ()
+  (should (eq (keymap-lookup neoment-room-info-mode-map "P")
+              'neoment-room-info-set-power-level))
+  (should (eq (keymap-lookup neoment-room-info-mode-map "I") 'neoment-room-info-invite))
+  (should (eq (keymap-lookup neoment-room-info-mode-map "E") 'neoment-room-info-set-name))
+  (should (eq (keymap-lookup neoment-room-info-mode-map "T") 'neoment-room-info-set-topic))
+  (should (eq (keymap-lookup neoment-room-info-mode-map "RET")
+              'neoment-room-info-member-actions)))
+
+(defun neoment-moderation-test-actions-at (text)
+  "Press RET on the line containing TEXT and return the actions offered."
+  (neoment-moderation-test-goto text)
+  (let (offered)
+    (neoment-moderation-test-answering
+        (list :choice (lambda (_prompt collection) (setq offered collection) nil))
+      (neoment-room-info-member-actions))
+    offered))
+
+(ert-deftest neoment-moderation-info-member-actions ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-room-set-membership room "@c:s" "invite")
+    (neoment-room-set-membership room "@x:s" "ban")
+    (neoment-moderation-test-info-buffer
+      (should (equal (neoment-moderation-test-actions-at "- @b:s")
+                     '("Open direct message" "Kick" "Ban" "Set power level" "Copy user id")))
+      (should (equal (neoment-moderation-test-actions-at "- @c:s")
+                     '("Open direct message" "Revoke invitation" "Ban" "Set power level"
+                       "Copy user id")))
+      (should (equal (neoment-moderation-test-actions-at "- @x:s")
+                     '("Unban" "Copy user id")))
+      (should (equal (neoment-moderation-test-actions-at "- @me:s")
+                     '("Set power level" "Copy user id")))
+      (neoment-moderation-test-goto "Room ID:")
+      (neoment-room-info-member-actions)
+      (should (neoment-test-message-p "No member on this line")))))
+
+(ert-deftest neoment-moderation-info-actions-prompt-and-run ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "- @b:s")
+      (let (joined)
+        (cl-letf (((symbol-function 'neoment-join) (lambda (target) (setq joined target))))
+          (neoment-moderation-test-answering '(:choice "Open direct message")
+            (neoment-room-info-member-actions)
+            (should (equal (neoment-moderation-test-prompted 'completing-read)
+                           '("Action for @b:s: ")))))
+        (should (equal joined "@b:s")))
+      (let ((kill-ring nil))
+        (neoment-moderation-test-answering '(:choice "Copy user id")
+          (neoment-room-info-member-actions))
+        (should (equal (car kill-ring) "@b:s"))
+        (should (neoment-test-message-p "Copied @b:s"))))))
+
+(ert-deftest neoment-moderation-info-invited-room-refused ()
+  (neoment-moderation-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+    (save-window-excursion
+      (let ((buffer (neoment-room-info-open "!i:s")))
+        (unwind-protect
+            (with-current-buffer buffer
+              (neoment-moderation-test-answering '()
+                (call-interactively (keymap-lookup neoment-room-info-mode-map "k"))
+                (should-not neoment-moderation-test--prompts))
+              (should (neoment-test-message-p "Only available in joined rooms")))
+          (kill-buffer buffer))))))
+
+(ert-deftest neoment-moderation-info-open-fetches-members ()
+  (neoment-moderation-test
+    (neoment-test-with-http (lambda (_) neoment-moderation-test-members-answer)
+      (neoment-moderation-test-info-buffer
+        (should (string-search "/members" (car (last (neoment-test-request-urls)))))
+        (should (string-search "── Banned (1) ──" (buffer-string)))))))
+
+(ert-deftest neoment-moderation-info-sync-kick-re-renders ()
+  (neoment-moderation-test
+    (dolist (id '("@a:s" "@b:s" "@c:s"))
+      (puthash id t (neoment-room-members room)))
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "- @c:s")
+      (neoment-events-handle room (neoment-moderation-test-member "@b:s" "leave"))
+      (neoment--after-sync '("!r:s"))
+      (should-not (string-search "@b:s" (buffer-string)))
+      (should (string-search "- @c:s" (buffer-substring (line-beginning-position)
+                                                       (line-end-position)))))))
+
+(provide 'neoment-moderation-test)
+;;; neoment-moderation-test.el ends here

@@ -1294,6 +1294,10 @@ shows !other:s.  Both are killed afterwards if still live."
         (should (neoment-test-message-p "Created DM with @carol:s"))
         (should (equal (plist-get (car neoment-test--requests) :json)
                        '((invite . ["@carol:s"]) (is_direct . t) (preset . "trusted_private_chat"))))
+        (should (string-suffix-p "/_matrix/client/v3/createRoom"
+                                 (plist-get (car neoment-test--requests) :url)))
+        (should (equal (neoment-json-encode (plist-get (car neoment-test--requests) :json))
+                       "{\"invite\":[\"@carol:s\"],\"is_direct\":true,\"preset\":\"trusted_private_chat\"}"))
         (should (equal (car opened) "!new:s"))
         ;; Already joined id and alias.
         (neoment-join "!r:s")

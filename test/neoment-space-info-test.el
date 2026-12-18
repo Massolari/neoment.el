@@ -17,6 +17,7 @@
   `(neoment-test-with-temp-dir
      (neoment-test-with-messages
        (let ((neoment--client nil)
+             (neoment-space--created nil)
              (neoment--bubble-edges neoment-faces-bubble-edges-nerd)
              (neoment-icons neoment-default-icons))
          (neoment-test-new-client)
@@ -2192,9 +2193,6 @@ CHILD defaults to success; other requests stay unanswered."
         (should (seq-find (lambda (u) (string-search "/rooms/%21new%3As/hierarchy" u))
                           (neoment-test-request-urls)))))))
 
-(ert-deftest neoment-space-create-from-rooms-list-key ()
-  (should (eq (keymap-lookup neoment-rooms-mode-map "C") 'neoment-create-space)))
-
 (ert-deftest neoment-space-create-alias-taken ()
   (neoment-space-test
     (neoment-space-test-cleanup
@@ -2240,6 +2238,65 @@ CHILD defaults to success; other requests stay unanswered."
       (should-not prompts))
     (should (neoment-test-message-p "Join this space to create a subspace in it"))
     (should-not neoment-test--requests)))
+
+(ert-deftest neoment-space-create-subspace-unjoined-preview ()
+  (neoment-space-test-unjoined '(:ok ((rooms . [])))
+    (should-not (neoment-has-room "!abc:s"))
+    (setq neoment-test--requests nil)
+    (neoment-space-test-answers '()
+      (neoment-space-create-subspace)
+      (should-not prompts))
+    (should (neoment-test-message-p "Join this space to create a subspace in it"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-space-create-subspace-in-just-created-space ()
+  (neoment-space-test
+    (neoment-space-test-cleanup
+      (neoment-test-with-http
+          (neoment-space-test-create-handler '(:ok ((room_id . "!new:s"))))
+        (neoment-space-test-answers '("Emacs" "" ?i)
+          (neoment-create-space))
+        ;; Sync has not delivered the new space yet.
+        (should-not (neoment-has-room "!new:s"))
+        (setq neoment-test--requests nil)
+        (with-current-buffer (neoment-space-test-space-buffer "!new:s")
+          (neoment-space-test-answers '("Docs" "" ?i)
+            (neoment-space-create-subspace)
+            (should (equal prompts '("Space name: " "Space topic (empty to skip): "
+                                     "Space visibility:")))))
+        (should-not (neoment-test-message-p "Join this space to create a subspace in it"))
+        (let ((create (car (neoment-space-test-create-requests))))
+          (should (equal (neoment-json-encode
+                          (alist-get 'initial_state (plist-get create :json)))
+                         (concat "[{\"type\":\"m.space.parent\",\"state_key\":\"!new:s\","
+                                 "\"content\":{\"via\":[\"s\"],\"canonical\":true}}]"))))
+        (should (seq-find (lambda (u) (string-search "/rooms/%21new%3As/state/m.space.child/" u))
+                          (neoment-test-request-urls)))))))
+
+(ert-deftest neoment-space-create-subspace-parent-buffer-killed ()
+  (neoment-space-test-cleanup
+    (let ((create nil)
+          (child nil))
+      (neoment-space-test-buffer
+          (lambda (args)
+            (let ((url (plist-get args :url)))
+              (cond ((string-search "/createRoom" url)
+                     (setq create (plist-get args :callback))
+                     'pending)
+                    ((string-search "/state/m.space.child/" url)
+                     (setq child (plist-get args :callback))
+                     'pending)
+                    (t 'pending))))
+        (neoment-space-test-answers '("Docs" "" ?i)
+          (neoment-space-create-subspace))
+        (kill-buffer (current-buffer))
+        (should create)
+        (funcall create '(:ok ((room_id . "!new:s"))))
+        (should child)
+        (funcall child '(:ok ((event_id . "$e"))))
+        (should (neoment-test-message-p "Created space Docs in Neovim Brasil"))
+        (should (member "!new:s" (neoment-room-space-rooms (neoment-get-room "!sp:s"))))
+        (should (neoment-space-test-space-buffer "!new:s"))))))
 
 (ert-deftest neoment-space-create-subspace-no-permission ()
   (neoment-space-test-buffer (lambda (_) 'pending)

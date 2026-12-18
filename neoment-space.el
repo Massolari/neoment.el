@@ -57,6 +57,10 @@ A load whose number differs from it was superseded and is dropped.")
 (defvar-local neoment-space--avatar-zoomed nil
   "Non-nil when the avatar is shown at window size.")
 
+(defvar neoment-space--created nil
+  "The spaces created in this session, as (USER-ID . SPACE-ID) pairs.
+Their creator is a member of them, even before sync delivers them.")
+
 ;;;; Rendering
 
 (defun neoment-space--room-line (room level &optional content)
@@ -655,7 +659,19 @@ id of the new space; on failure the error is shown."
          (neoment-notify--error
           (concat "Error creating space: "
                   (neoment-http-error-message (plist-get result :error))))
-       (funcall callback (plist-get result :ok))))))
+       (let ((id (plist-get result :ok)))
+         (push (cons (neoment-user-id) id) neoment-space--created)
+         (funcall callback id))))))
+
+(defun neoment-space--member-p (id)
+  "Return non-nil when the user is a member of the space ID.
+A space the user created in this session and that sync has not
+delivered yet counts as joined; any other room unknown locally, such
+as a previewed space, does not."
+  (or (neoment-room-is-member-p id)
+      (and (not (neoment-has-room id))
+           (member (cons (neoment-user-id) id) neoment-space--created)
+           t)))
 
 ;;;###autoload
 (defun neoment-create-space ()
@@ -677,13 +693,14 @@ my-space, and is listed in the room directory of your server."
 (defun neoment-space-create-subspace ()
   "Create a new space inside the space of this buffer and open it.
 You are asked as by `neoment-create-space'.  This needs membership of
-the space and the permission to manage its rooms."
+the space, or to have created it in this session, and the permission
+to manage its rooms."
   (interactive)
   (neoment-space--ensure-buffer)
   (let ((parent neoment-space--id)
         (buffer (current-buffer)))
     (cond
-     ((not (neoment-room-is-member-p parent))
+     ((not (neoment-space--member-p parent))
       (neoment-notify--error "Join this space to create a subspace in it"))
      ((not (neoment-space--may-manage-p parent))
       (neoment-notify--error neoment-space--no-permission))

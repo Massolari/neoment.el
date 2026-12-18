@@ -49,7 +49,7 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-join` | Join a room id or alias, or open/create a DM with a user id; offers a knock when the room requires one |
 | `neoment-knock` | Knock on a room id or alias with an optional reason; a member accepts by inviting you |
 | `neoment-room-directory` | Browse and search the public room directory of your homeserver (or of another server with `S`), and join rooms from it |
-| `neoment-create-space` | Create a private (invite only) or public space; also `C` in the room list and "Create a space" in `neoment-menu` |
+| `neoment-create-space` | Create a private (invite only) or public space; also `C` in the room list, `create_space` in `neoment-command` and "Create a space" in `neoment-menu` |
 | `neoment-preview-room` | Read the recent messages of a room id or alias without joining it, and join it from there |
 | `neoment-logout` | Log out and delete the saved session |
 | `neoment-pick-room` | Pick a room and open it |
@@ -270,8 +270,8 @@ removing and toggling suggested need the permission to manage the rooms of that 
 topic and whether the space is invite only or public. A public space also needs an address such as
 `my-space` (it becomes `#my-space:<your server>`) and is listed in your server's room directory.
 In the space buffer, `C` creates a subspace the same way and adds it to the space of the buffer;
-this needs membership of that space and the permission to manage its rooms. The new space opens
-once it is created.
+this needs membership of that space (a space you just created counts) and the permission to
+manage its rooms. The new space opens once it is created.
 
 Rooms you have not joined that anyone can read (world readable) show a `Preview` bubble, and `p`
 previews the room on the current line without joining it (see [Room

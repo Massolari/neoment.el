@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Create a space
-`neoment-create-space`, also `C` in the room list, SHALL create a new space from minibuffer answers (see "Space creation prompts"). Without an active session it SHALL show `Not logged in` and ask nothing. Before the request it SHALL show `Creating space <name>...`.
+`neoment-create-space`, also `C` in the room list and the `neoment-command` subcommand `create_space`, SHALL create a new space from minibuffer answers (see "Space creation prompts"). Without an active session it SHALL show `Not logged in` and ask nothing. Before the request it SHALL show `Creating space <name>...`.
 
 #### Scenario: Create while logged out
 - **WHEN** the user runs `neoment-create-space` without a session
@@ -10,6 +10,10 @@
 #### Scenario: Create from the room list
 - **WHEN** the user presses `C` in the room list
 - **THEN** `neoment-create-space` runs and asks `Space name: `
+
+#### Scenario: Create from neoment-command
+- **WHEN** the user picks `create_space` in `neoment-command`
+- **THEN** `neoment-create-space` runs
 
 ### Requirement: Space creation prompts
 Creating a space SHALL ask, in order: `Space name: `, `Space topic (empty to skip): `, and `Space visibility:` with the choices `i` (invite only) and `p` (public). For public only, it SHALL then ask `Space address (e.g. my-space): `. Quitting any prompt SHALL send no request.
@@ -60,7 +64,7 @@ On success the client SHALL show `Created space <name>` and open the new space's
 - **THEN** `Error creating space: Room alias already taken` is shown and no space buffer opens
 
 ### Requirement: Create a subspace
-`C` in a space buffer SHALL create a subspace of the buffer's space with the same prompts, checks and request as "Create a space". Before any prompt it SHALL refuse with `Join this space to create a subspace in it` when the user is not a member of the space, and with `You do not have permission to manage rooms in this space` when the user may not manage its children (see "Space management permission").
+`C` in a space buffer SHALL create a subspace of the buffer's space with the same prompts, checks and request as "Create a space". Before any prompt it SHALL refuse with `Join this space to create a subspace in it` when the user is not a member of the space (see "Subspace membership"), and with `You do not have permission to manage rooms in this space` when the user may not manage its children (see "Space management permission").
 
 #### Scenario: Not a member
 - **WHEN** the user presses `C` in the buffer of space `!sp:s`, which the user has not joined
@@ -69,6 +73,17 @@ On success the client SHALL show `Created space <name>` and open the new space's
 #### Scenario: No permission
 - **WHEN** the user presses `C` in the buffer of `!sp:s` and may not manage its children
 - **THEN** `You do not have permission to manage rooms in this space` is shown, no prompt is shown and no request is sent
+
+### Requirement: Subspace membership
+For "Create a subspace", a space the same user created in this session SHALL count as joined while sync has not delivered it yet. Any other space not known locally, such as an unjoined space previewed in a space buffer, SHALL NOT count as joined.
+
+#### Scenario: Previewed space
+- **WHEN** the user presses `C` in the buffer of `!abc:s`, an unjoined space that is not known locally
+- **THEN** `Join this space to create a subspace in it` is shown, no prompt is shown and no request is sent
+
+#### Scenario: Space just created
+- **WHEN** the user creates the space `!new:s` and presses `C` in its space buffer before sync delivers it
+- **THEN** the creation prompts start and the subspace is created in `!new:s`
 
 ### Requirement: Subspace parent link
 The creation request of a subspace SHALL carry, in `initial_state`, the state event `m.space.parent` with state key the parent space id and content `{"via":[<user's server>],"canonical":true}`.
@@ -87,6 +102,10 @@ After the subspace is created, the client SHALL send `PUT /rooms/<parent>/state/
 #### Scenario: Child link refused
 - **WHEN** the subspace is created and the child request returns `403` with error `Forbidden`
 - **THEN** `Created space Docs, but could not add it to Neovim Brasil: Forbidden` is shown and the space buffer of `!new:s` opens
+
+#### Scenario: Parent buffer killed
+- **WHEN** the buffer of `!sp:s` is killed before the creation and child requests answer
+- **THEN** no error is signalled, `Created space Docs in Neovim Brasil` is shown and the space buffer of `!new:s` opens
 
 #### Scenario: Subspace creation fails
 - **WHEN** the creation request of a subspace returns `400`

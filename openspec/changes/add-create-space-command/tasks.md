@@ -17,7 +17,13 @@
 - [x] 3.2 In the subspace continuation, send `m.space.child` on the parent with `{"via":[server]}`. On success: `neoment-room-add-space-child` on the parent if known, `neoment-rooms-schedule-refresh`, `Created space <name> in <parent>`, reload the parent buffer and open the new space. On failure: `Created space <name>, but could not add it to <parent>: <e>`, then open the new space. Add tests: the creation body carries `initial_state` with `m.space.parent` (`canonical` true), the `PUT .../state/m.space.child/%21new%3As` body, the success message plus a second hierarchy fetch of the parent, the child-link 403 message with the new space still opened, and a failed creation sending no child request.
 - [x] 3.3 Bind `C` to `neoment-space-create-subspace` in `neoment-space-mode-map`. Add a keymap test. Add `C` to the README space buffer table and a sentence on creating spaces and subspaces in the Spaces section.
 
-## 4. Integration checks
+## 4. Review fixes
 
-- [x] 4.1 Run `make compile` (no byte-compile warnings, including the `declare-function` / autoload), `make lint` and `make test`, and verify all pass.
-- [x] 4.2 Run `openspec validate add-create-space-command --strict` and verify it passes.
+- [x] 4.1 Count a space the user created in this session as joined in the subspace check (`neoment-space--created`, `neoment-space--member-p`), while a previewed unjoined space is still refused. Add tests: `C` in the buffer of a just-created `!new:s` prompts and creates, and an unjoined preview is refused.
+- [x] 4.2 Add `("create_space" . neoment-create-space)` to `neoment-subcommands`, with a dispatch test and a README mention.
+- [x] 4.3 Add a test where the parent space buffer is killed before the createRoom and `m.space.child` callbacks run.
+
+## 5. Integration checks
+
+- [x] 5.1 Run `make compile` (no byte-compile warnings, including the `declare-function` / autoload), `make lint` and `make test`, and verify all pass.
+- [x] 5.2 Run `openspec validate add-create-space-command --strict` and verify it passes.

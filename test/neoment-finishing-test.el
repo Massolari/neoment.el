@@ -35,6 +35,14 @@
       (neoment-command "room_directory"))
     (should (eq called 'room-directory))))
 
+(ert-deftest neoment-command-dispatches-create-space ()
+  (let ((called nil))
+    (cl-letf (((symbol-function 'neoment-create-space)
+               (lambda () (interactive) (setq called 'create-space)))
+              ((symbol-function 'neoment--init) #'ignore))
+      (neoment-command "create_space"))
+    (should (eq called 'create-space))))
+
 (ert-deftest neoment-menu-room-directory-key ()
   (let ((suffix (transient-get-suffix 'neoment-menu "/")))
     (should suffix)

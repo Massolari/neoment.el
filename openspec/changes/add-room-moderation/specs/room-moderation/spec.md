@@ -1,0 +1,182 @@
+# Spec Delta
+
+## Purpose
+
+Lets the user moderate and administer a joined room from Emacs: invite, kick, ban and unban members, change a member's power level, and change the room's name and topic, with checks that explain up front what the user's power level does not allow.
+
+## ADDED Requirements
+
+### Requirement: Membership requests
+Inviting, kicking, banning and unbanning a user SHALL send `POST /rooms/<r>/invite`, `/kick`, `/ban` or `/unban` with the body `{user_id}`, plus `reason` when the user entered a non-empty reason. Invites SHALL be sent without a reason.
+
+#### Scenario: Kick with a reason
+- **WHEN** the user kicks `@b:s` from `!r:s` with the reason `spam`
+- **THEN** `POST /rooms/!r:s/kick` is sent with `{"user_id": "@b:s", "reason": "spam"}`
+
+#### Scenario: Ban without a reason
+- **WHEN** the user bans `@b:s` from `!r:s` and leaves the reason empty
+- **THEN** `POST /rooms/!r:s/ban` is sent with `{"user_id": "@b:s"}` and no `reason` key
+
+### Requirement: Member display in prompts and messages
+Prompts and messages that name a member SHALL show `<Name> (<id>)` when the member has a display name in the room different from the id, and `<id>` otherwise. They SHALL name the room by its display name.
+
+#### Scenario: Member with a display name
+- **WHEN** the user kicks `@b:s`, whose display name in `Dev` is `Bob`
+- **THEN** the confirmation asks `Kick Bob (@b:s) from Dev? `
+
+### Requirement: Invite a user
+Invite SHALL read a user id with `completing-read` (`Invite user: `), offering every user known from the joined rooms except members already joined to the room, and accepting any typed id. An id that does not start with `@` or has no `:` SHALL show `Not a user id: <text>` and send nothing. A user already joined SHALL show `<member> is already in <room>`. On success it SHALL show `Invited <member> to <room>`.
+
+#### Scenario: Invite a known user
+- **WHEN** the user runs invite in `Dev` and picks `@c:s`
+- **THEN** `POST /rooms/<r>/invite` is sent for `@c:s` and `Invited @c:s to Dev` is shown
+
+#### Scenario: Invalid id
+- **WHEN** the user types `carol` at the invite prompt
+- **THEN** `Not a user id: carol` is shown and no request is sent
+
+#### Scenario: Already a member
+- **WHEN** the user types the id of a joined member of the room
+- **THEN** `<member> is already in <room>` is shown and no request is sent
+
+### Requirement: Kick a member
+Kick SHALL ask `Kick <member> from <room>? ` with `y-or-n-p`, then `Reason (optional): `, then send the kick. For a target whose membership is `invite` the question SHALL be `Revoke the invitation of <member> to <room>? `. Answering no SHALL send nothing. On success it SHALL show `Kicked <member> from <room>`, or `Revoked the invitation of <member>`.
+
+#### Scenario: Confirm a kick
+- **WHEN** the user kicks `@b:s` from `Dev`, answers `y` and enters no reason
+- **THEN** the kick is sent and `Kicked @b:s from Dev` is shown
+
+#### Scenario: Decline the confirmation
+- **WHEN** the user kicks `@b:s` and answers `n`
+- **THEN** no reason is asked and no request is sent
+
+#### Scenario: Revoke an invitation
+- **WHEN** the user kicks `@c:s`, whose membership in `Dev` is `invite`, and answers `y`
+- **THEN** the question was `Revoke the invitation of @c:s to Dev? ` and the kick is sent
+
+### Requirement: Ban a member
+Ban SHALL ask `Ban <member> from <room>? ` with `y-or-n-p`, then `Reason (optional): `, then send the ban. Answering no SHALL send nothing. On success it SHALL show `Banned <member> from <room>`.
+
+#### Scenario: Confirm a ban
+- **WHEN** the user bans `@b:s` from `Dev`, answers `y` and enters `spam`
+- **THEN** the ban is sent with the reason `spam` and `Banned @b:s from Dev` is shown
+
+### Requirement: Unban a user
+Unban SHALL read the user with `completing-read` (`Unban user: `) over the room's banned users, requiring a match. When the room has no banned users it SHALL show `No banned users in <room>` and prompt nothing. On success it SHALL show `Unbanned <member> in <room>`. Unban asks no confirmation and no reason.
+
+#### Scenario: Pick a banned user
+- **WHEN** `@b:s` is banned from `Dev` and the user runs unban and picks `@b:s`
+- **THEN** `POST /rooms/<r>/unban` is sent for `@b:s` and `Unbanned @b:s in Dev` is shown
+
+#### Scenario: Nobody banned
+- **WHEN** the user runs unban in `Dev`, which has no banned users after the members fetch
+- **THEN** `No banned users in Dev` is shown and nothing is sent
+
+### Requirement: Own account is not a moderation target
+Kick and ban SHALL refuse the user's own id with `You cannot kick yourself; use L to leave the room` or `You cannot ban yourself`, and send nothing.
+
+#### Scenario: Kick own message's sender
+- **WHEN** the user runs kick on their own message
+- **THEN** `You cannot kick yourself; use L to leave the room` is shown and nothing is asked
+
+### Requirement: Permission refused before prompting
+Before any prompt or request, each command SHALL check the room-permissions rules. When the user's level is below the action's level it SHALL show `You need power level <n> to <action> in <room>`. When the target's level is not below the user's it SHALL show `You cannot <action> <member>: their power level is not lower than yours`. A creator target SHALL give `You cannot <action> <member>: room creators have unlimited power`.
+
+#### Scenario: Level too low to kick
+- **WHEN** the user's level in `Dev` is 0, the kick level is 50, and the user runs kick
+- **THEN** `You need power level 50 to kick in Dev` is shown and nothing is asked
+
+#### Scenario: Target with the same level
+- **WHEN** the user and `@b:s` both have level 50 and the user runs ban on `@b:s`
+- **THEN** `You cannot ban @b:s: their power level is not lower than yours` is shown
+
+#### Scenario: Creator target
+- **WHEN** `@a:s` is a creator of a version 12 room and the user runs kick on `@a:s`
+- **THEN** `You cannot kick @a:s: room creators have unlimited power` is shown
+
+### Requirement: Forbidden responses
+When a moderation request fails with `M_FORBIDDEN`, the client SHALL show `Not allowed to <action> <member> in <room>: <server message>`. Other errors SHALL show `Failed to <action> <member>: <error>`. For room settings the `<member>` part is left out.
+
+#### Scenario: Server refuses a kick
+- **WHEN** the kick of `@b:s` in `Dev` fails with `M_FORBIDDEN` and `You don't have permission to kick`
+- **THEN** `Not allowed to kick @b:s in Dev: You don't have permission to kick` is shown as an error
+
+#### Scenario: Network error
+- **WHEN** the ban of `@b:s` fails without a status
+- **THEN** `Failed to ban @b:s: <error>` is shown as an error
+
+### Requirement: Power level choice
+Set power level SHALL read the new level with `completing-read` (`Power level for <member> (now <n>): `) offering `Admin (100)`, `Moderator (50)`, `Default (<d>)` and `Custom...`, `<d>` being `users_default` or 0. `Custom...` SHALL read an integer with `Power level: `. A level equal to the current one SHALL show `<member> already has power level <n>` and send nothing.
+
+#### Scenario: Promote to moderator
+- **WHEN** the user picks `Moderator (50)` for `@b:s`, whose level is 0
+- **THEN** the power levels are sent with `users["@b:s"]` 50
+
+#### Scenario: Custom level
+- **WHEN** the user picks `Custom...` and enters 25
+- **THEN** the level sent for the member is 25
+
+### Requirement: Power level request keeps the other content
+Set power level SHALL first `GET /rooms/<r>/state/m.room.power_levels/`, check permissions against that content, set `users[<id>]` to the new level (removing the entry when the level equals `users_default`, or 0 when absent), and `PUT` the content back with every other key unchanged. A `404` SHALL show `<room> has no power levels to change` and send nothing. On success it SHALL show `Set the power level of <member> to <n> in <room>`.
+
+#### Scenario: Other keys are kept
+- **WHEN** the fetched content is `{"ban": 75, "users": {"@me:s": 100}, "notifications": {"room": 50}}` and the user sets `@b:s` to 50
+- **THEN** the content sent is `{"ban": 75, "users": {"@me:s": 100, "@b:s": 50}, "notifications": {"room": 50}}`
+
+#### Scenario: Back to the default
+- **WHEN** `users_default` is 0, `@b:s` has level 50, and the user picks `Default (0)`
+- **THEN** the content sent has no `users["@b:s"]` entry
+
+### Requirement: Power level limits
+Set power level SHALL refuse when the user may not send `m.room.power_levels`, when the target is a creator (`room creators have unlimited power`), when another target's level is not lower than the user's, and when the new level is above the user's (`You cannot give a power level above your own (<m>)`). A creator user has no upper limit.
+
+#### Scenario: Level above own
+- **WHEN** the user has level 50 and picks `Admin (100)` for `@b:s` at level 0
+- **THEN** `You cannot give a power level above your own (50)` is shown and nothing is sent
+
+### Requirement: Irreversible power level warnings
+Before sending, set power level SHALL ask with `yes-or-no-p` when the user lowers their own level (`Lower your own power level from <m> to <n>? You will not be able to undo this. `) or gives another member a level equal to their own (`Give <member> your own power level (<n>)? You will not be able to undo this. `). Answering no SHALL send nothing. A creator user is not asked.
+
+#### Scenario: Lowering own level
+- **WHEN** the user at level 100 sets their own level to 50 and answers `no`
+- **THEN** nothing is sent
+
+#### Scenario: Equal level
+- **WHEN** the user at level 100 sets `@b:s` to `Admin (100)` and answers `yes`
+- **THEN** the power levels are sent
+
+### Requirement: Room name and topic
+Set room name SHALL read `Room name: ` with the current explicit name (empty when none) as initial input and `PUT /rooms/<r>/state/m.room.name/` with `{name}`. Set room topic SHALL read `Room topic: ` with the current topic and `PUT .../m.room.topic/` with `{topic}`. An unchanged value SHALL send nothing. Success SHALL show `Room name changed` or `Room topic changed`. Each SHALL first check the user may send that state event.
+
+#### Scenario: Rename a room
+- **WHEN** the user sets the name of `!r:s` to `Ops`
+- **THEN** `PUT /rooms/!r:s/state/m.room.name/` is sent with `{"name": "Ops"}` and `Room name changed` is shown
+
+#### Scenario: Not allowed to change the topic
+- **WHEN** `m.room.topic` requires level 50 and the user has level 0
+- **THEN** `You need power level 50 to change the topic in <room>` is shown and nothing is asked
+
+### Requirement: Invited and banned members
+For each joined room the client SHALL keep, in memory only, the users whose membership is `invite` and those whose membership is `ban`. A live `m.room.member` event SHALL move its target into the set of its membership (`join` into the joined members) and out of the others; `leave` and `knock` remove it from all three. Events from paginated history SHALL change none of them.
+
+#### Scenario: Live ban
+- **WHEN** a sync timeline delivers `m.room.member` for `@b:s` with membership `ban`
+- **THEN** `@b:s` is banned and no longer a joined member
+
+#### Scenario: Invite accepted
+- **WHEN** `@c:s` is invited and a live `join` for `@c:s` arrives
+- **THEN** `@c:s` is a joined member and no longer invited
+
+### Requirement: Members fetch
+Opening the room info of a joined room, and running unban without a user at point, SHALL `GET /rooms/<r>/members?not_membership=leave`. The answer SHALL replace the room's invited and banned users and add its joined users to the members. Unban SHALL prompt once the answer arrives; when the fetch fails it SHALL prompt with the users already known as banned.
+
+#### Scenario: Banned list after a restart
+- **WHEN** the session was restored and the user runs unban in a room where `@b:s` is banned
+- **THEN** the members are fetched and `@b:s` is offered at the unban prompt
+
+### Requirement: Moderation needs a joined room
+The moderation and room settings commands SHALL refuse with `Only available in joined rooms` when the room is not a joined room (an invite, a preview).
+
+#### Scenario: Room info of an invite
+- **WHEN** the user presses `k` in the room info buffer of a room they are invited to
+- **THEN** `Only available in joined rooms` is shown

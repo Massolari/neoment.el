@@ -115,9 +115,10 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
 | `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them |
 
-Resting the cursor for half a second on a reaction or an emoticon shows a popup with its name
-(and who reacted). The popup uses `posframe` in GUI frames and the echo area otherwise. On a
-link, the echo area shows the link's URL, in GUI and terminal frames. Spoilers show nothing
+As soon as the cursor lands on a reaction or an emoticon, a popup shows its name (and who
+reacted). The popup uses `posframe` in GUI frames and the echo area otherwise. On a link, the
+echo area shows the link's URL at once, in GUI and terminal frames. Neither replaces a message
+that the command which moved the cursor showed. Spoilers show nothing
 until you press `o`. Mouse hover still shows the URL as a tooltip. Bare `http://` and
 `https://` URLs in messages are links too, so `o` opens them and the echo area shows them.
 

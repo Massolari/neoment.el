@@ -174,7 +174,7 @@ The access token MUST never appear in a URL. The `Authorization` header MUST be 
 - **THEN** no error occurs and `Neoment closed` is shown
 
 ### Requirement: Quit stops helper processes and timers
-`neoment-quit` SHALL delete a running audio playback process and a running desktop notification process, cancel the pending UI render timer and media popup timer, and cancel a pending login (the SSO listener and its timer, or OAuth device polling). No Neoment timer or process SHALL remain after it returns.
+`neoment-quit` SHALL delete a running audio playback process and a running desktop notification process, cancel the pending UI render timer, hide and delete the media popup, and cancel a pending login (the SSO listener and its timer, or OAuth device polling). No Neoment timer or process SHALL remain after it returns.
 
 #### Scenario: Audio playing
 - **WHEN** an attachment is playing in `mpv` and the user runs `neoment-quit`
@@ -191,6 +191,10 @@ The access token MUST never appear in a URL. The `Authorization` header MUST be 
 #### Scenario: Render pending
 - **WHEN** a UI render is scheduled and the user runs `neoment-quit`
 - **THEN** the render does not run afterwards and no buffer is recreated
+
+#### Scenario: Popup shown
+- **WHEN** a reaction popup is shown and the user runs `neoment-quit`
+- **THEN** the popup buffer is gone and its animated image no longer plays
 
 ### Requirement: Quit from the room list
 Pressing `Q` in the room list SHALL ask `Quit Neoment? ` (default No) and run `neoment-quit` only on a yes. `neoment-quit` itself SHALL NOT ask.

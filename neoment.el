@@ -52,6 +52,7 @@
 (require 'neoment-room-directory)
 (require 'neoment-preview)
 (require 'neoment-room-info)
+(require 'neoment-moderation)
 (require 'neoment-notification-settings)
 (require 'neoment-token)
 (require 'neoment-oauth)
@@ -60,10 +61,12 @@
 ;;;; Wiring
 
 (defun neoment--after-sync (room-ids)
-  "Re-render the room list and the open buffers of ROOM-IDS."
+  "Re-render the room list and the open buffers of ROOM-IDS.
+The room information buffers of ROOM-IDS re-render too."
   (neoment-rooms-schedule-refresh)
   (dolist (room-id room-ids)
-    (neoment-room-refresh room-id)))
+    (neoment-room-refresh room-id)
+    (neoment-room-info-refresh room-id)))
 
 (defun neoment--room-changed (room-id)
   "Re-render the buffers of ROOM-ID, or of every room when nil."

@@ -42,6 +42,7 @@
 (require 'neoment-notify)
 (require 'neoment-markdown)
 (require 'neoment-rooms)
+(require 'neoment-moderation)
 
 ;; The attachment commands live in neoment-media, which requires this
 ;; file.  Autoload them so their keys and `neoment-room-menu' work even
@@ -1315,6 +1316,10 @@ DELETE is passed on to `buffer-substring--filter'."
   "q" #'neoment-room-quit
   "g" #'revert-buffer
   "?" #'describe-mode
+  "I" #'neoment-room-invite
+  "K" #'neoment-room-kick
+  "B" #'neoment-room-ban
+  "+" #'neoment-room-set-power-level
   "M" #'neoment-room-menu)
 
 ;;;###autoload (autoload 'neoment-room-menu "neoment-room" nil t)
@@ -1352,6 +1357,17 @@ DELETE is passed on to `buffer-substring--filter'."
     ("g" "Refresh" revert-buffer)
     ("q" "Quit" neoment-room-quit)
     ("?" "Describe mode" describe-mode)]
+   ["Moderation"
+    ("I" "Invite" neoment-room-invite :inapt-if-not neoment-room--may-invite-p)
+    ("K" "Kick" neoment-room-kick :inapt-if-not neoment-room--may-kick-p)
+    ("B" "Ban" neoment-room-ban :inapt-if-not neoment-room--may-ban-p)
+    ("+" "Set power level" neoment-room-set-power-level
+     :inapt-if-not neoment-room--may-set-level-p)
+    ("X" "Unban" neoment-room-unban :inapt-if-not neoment-room--may-unban-p)]
+   ["Room settings"
+    ("E" "Set name" neoment-room-set-name :inapt-if-not neoment-room--may-set-name-p)
+    ("T" "Set topic" neoment-room-set-topic
+     :inapt-if-not neoment-room--may-set-topic-p)]
    ["Rooms"
     ("f" "Pick a room" neoment-pick-room)
     ("F" "Pick an open room" neoment-pick-open-room)
@@ -2225,7 +2241,12 @@ With a mouse EVENT, act on the bubble that was clicked."
   (neoment-room--ensure-room-buffer)
   (let ((message (neoment-room-message-at-point))
         (room-id neoment--room-id))
-    (when message
+    (when (and message
+               (let ((room (neoment-has-room room-id)))
+                 (or (null room)
+                     (neoment-moderation--allowed-p
+                      (neoment-room-can-redact-p
+                       room (neoment-message-sender message))))))
       (let ((reason (read-string "Redact message reason: ")))
         (neoment-api-redact room-id (neoment-message-effective-id message) reason
                             (lambda (result)
@@ -2235,6 +2256,112 @@ With a mouse EVENT, act on the bubble that was clicked."
                                            (neoment-http-error-message
                                             (plist-get result :error))))
                                 (neoment-room-refresh room-id))))))))
+
+;;;; Moderation
+
+(defun neoment-room--moderation-target ()
+  "Return the user a moderation command acts on, or nil to read one.
+It is the sender of the message under the cursor; with a prefix
+argument, or without a message there, it is nil, and the command
+reads a member with `completing-read' once its permission check
+passed."
+  (and (not current-prefix-arg)
+       (when-let* ((message (neoment-room-message-at-point t)))
+         (neoment-message-sender message))))
+
+(defun neoment-room-invite ()
+  "Invite a user to the room, read with `completing-read'."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-invite neoment--room-id))
+
+(defun neoment-room-kick ()
+  "Kick the sender of the message under the cursor from the room.
+With a prefix argument, or without a message under the cursor, read
+the member with `completing-read'."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-kick neoment--room-id (neoment-room--moderation-target)))
+
+(defun neoment-room-ban ()
+  "Ban the sender of the message under the cursor from the room.
+With a prefix argument, or without a message under the cursor, read
+the member with `completing-read'."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-ban neoment--room-id (neoment-room--moderation-target)))
+
+(defun neoment-room-set-power-level ()
+  "Set the power level of the sender of the message under the cursor.
+With a prefix argument, or without a message under the cursor, read
+the member, the user included, with `completing-read'."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-set-power-level neoment--room-id
+                                      (neoment-room--moderation-target)))
+
+(defun neoment-room-unban ()
+  "Unban a user of the room, read with `completing-read'."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-unban neoment--room-id))
+
+(defun neoment-room-set-name ()
+  "Change the name of the room."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-set-name neoment--room-id))
+
+(defun neoment-room-set-topic ()
+  "Change the topic of the room."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-set-topic neoment--room-id))
+
+(defun neoment-room--menu-room ()
+  "Return the joined room the room command menu was opened from, or nil."
+  (let ((buffer (if (buffer-live-p transient--original-buffer)
+                    transient--original-buffer
+                  (current-buffer))))
+    (when-let* ((room-id (buffer-local-value 'neoment--room-id buffer)))
+      (neoment-has-room room-id))))
+
+(defun neoment-room--menu-allows-p (check)
+  "Return non-nil when CHECK allows an action in the menu's room.
+CHECK is called with the room and returns t or a refusal message."
+  (let ((room (neoment-room--menu-room)))
+    (and room (eq (funcall check room) t))))
+
+(defun neoment-room--may-invite-p ()
+  "Return non-nil when the user may invite to the menu's room."
+  (neoment-room--menu-allows-p #'neoment-room-can-invite-p))
+
+(defun neoment-room--may-kick-p ()
+  "Return non-nil when the user's level allows kicking in the menu's room."
+  (neoment-room--menu-allows-p (lambda (room) (neoment-room-can-kick-p room nil))))
+
+(defun neoment-room--may-ban-p ()
+  "Return non-nil when the user's level allows banning in the menu's room."
+  (neoment-room--menu-allows-p (lambda (room) (neoment-room-can-ban-p room nil))))
+
+(defun neoment-room--may-unban-p ()
+  "Return non-nil when the user's level allows unbanning in the menu's room."
+  (neoment-room--menu-allows-p (lambda (room) (neoment-room-can-unban-p room nil))))
+
+(defun neoment-room--may-set-level-p ()
+  "Return non-nil when the user may change power levels in the menu's room."
+  (neoment-room--menu-allows-p
+   (lambda (room) (neoment-room-can-set-level-p room nil nil))))
+
+(defun neoment-room--may-set-name-p ()
+  "Return non-nil when the user may rename the menu's room."
+  (neoment-room--menu-allows-p
+   (lambda (room) (neoment-room-can-send-state-p room "m.room.name"))))
+
+(defun neoment-room--may-set-topic-p ()
+  "Return non-nil when the user may change the topic of the menu's room."
+  (neoment-room--menu-allows-p
+   (lambda (room) (neoment-room-can-send-state-p room "m.room.topic"))))
 
 (defun neoment-room-set-read-marker ()
   "Move the read marker to the message under the cursor.

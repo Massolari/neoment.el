@@ -46,6 +46,9 @@
 (defface neoment-section-title '((t :inherit bold))
   "Face for section headers.")
 
+(defface neoment-room-info-role '((t :inherit font-lock-keyword-face))
+  "Face for the role labels of members in the room information buffer.")
+
 (defface neoment-separator '((t :inherit font-lock-keyword-face))
   "Face for the unread marker line.")
 

@@ -95,6 +95,158 @@
             ((symbol-function 'char-displayable-p) (lambda (&rest _) nil)))
     (should (equal (neoment-faces-bubble-edges) '("" . "")))))
 
+;;;; Bubble cap images
+
+(ert-deftest neoment-faces-cap-image-spec ()
+  (clrhash neoment-faces--cap-images)
+  (let ((left (neoment-faces--cap-image 'left neoment-faces-bubble-edges-nerd 8 14 4))
+        (right (neoment-faces--cap-image 'right neoment-faces-bubble-edges-nerd 8 14 4)))
+    (dolist (img (list left right))
+      (should (eq (car img) 'image))
+      (should (eq (image-property img :type) 'svg))
+      (should (= (image-property img :height) 18))
+      (should (= (image-property img :width) 8))
+      (should (eql (image-property img :scale) 1))
+      (should (= (image-property img :ascent) 78))
+      ;; `image_ascent' gives exactly the line's ascent above the baseline.
+      (should (= (floor (* 18 (image-property img :ascent)) 100) 14))
+      (should (string-search "currentColor" (image-property img :data)))
+      (should (string-match-p "<path d=\"M [^\"]* A " (image-property img :data)))
+      (should-not (string-search "<rect" (image-property img :data))))
+    (should-not (equal (image-property left :data) (image-property right :data)))
+    ;; Memoised.
+    (should (eq left (neoment-faces--cap-image 'left neoment-faces-bubble-edges-nerd 8 14 4))))
+  (let ((left (neoment-faces--cap-image 'left neoment-faces-bubble-edges-fallback 8 14 4))
+        (right (neoment-faces--cap-image 'right neoment-faces-bubble-edges-fallback 8 14 4)))
+    (should (string-search "<rect x=\"4.0\"" (image-property left :data)))
+    (should (string-search "<rect x=\"0\"" (image-property right :data)))
+    (should (string-search "currentColor" (image-property left :data)))
+    (should-not (string-search "<path" (image-property left :data)))
+    (should (= (image-property left :ascent) 78))))
+
+(defmacro neoment-test-with-bubble-env (graphic svg &rest body)
+  "Run BODY with `display-graphic-p' returning GRAPHIC and SVG support SVG."
+  (declare (indent 2))
+  `(cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) ,graphic))
+             ((symbol-function 'image-type-available-p)
+              (lambda (type) (and (eq type 'svg) ,svg)))
+             ((symbol-function 'default-font-width) (lambda () 8)))
+     ,@body))
+
+(ert-deftest neoment-faces-bubble-cap-images ()
+  (dolist (case (list (cons neoment-faces-bubble-edges-nerd "<path")
+                      (cons neoment-faces-bubble-edges-fallback "<rect")))
+    (let ((neoment--bubble-edges (car case)))
+      (neoment-test-with-bubble-env t t
+        (dolist (active '(nil t))
+          (let* ((bubble (neoment-faces-bubble "❤️ 2" active '(14 . 4)))
+                 (last (1- (length bubble)))
+                 (plain (neoment-faces-bubble "❤️ 2" active)))
+            (should (equal (substring-no-properties bubble)
+                           (substring-no-properties plain)))
+            (dolist (i (list 0 last))
+              (let ((img (get-text-property i 'display bubble)))
+                (should (eq (car img) 'image))
+                (should (= (image-property img :height) 18))
+                (should (= (image-property img :ascent) 78))
+                (should (string-search (cdr case) (image-property img :data)))))
+            (should-not (text-property-not-all 1 last 'display nil bubble))
+            (dotimes (i (length bubble))
+              (should (eq (get-text-property i 'face bubble)
+                          (get-text-property i 'face plain))))))))))
+
+(ert-deftest neoment-faces-bubble-no-cap-images ()
+  (let ((neoment--bubble-edges neoment-faces-bubble-edges-nerd))
+    (dolist (env '((t t nil) (nil t (14 . 4)) (t nil (14 . 4))))
+      (neoment-test-with-bubble-env (nth 0 env) (nth 1 env)
+        (let ((bubble (neoment-faces-bubble "x" nil (nth 2 env))))
+          (should (equal (substring-no-properties bubble) "\ue0b6x\ue0b4"))
+          (should-not (text-property-not-all 0 (length bubble) 'display nil bubble)))))))
+
+;;;; Row metrics
+
+(defmacro neoment-test-with-fonts (fonts &rest body)
+  "Run BODY in a fake graphic frame.
+FONTS maps a character (or the symbol `emoji' for the representative
+emoji) to (ASCENT . DESCENT).  `query-font' calls are counted in
+`queried'."
+  (declare (indent 1))
+  `(let ((queried nil)
+         (fonts ,fonts))
+     (clrhash neoment-faces--font-extents)
+     (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+               ((symbol-function 'window-default-font-height) (lambda (&rest _) 10))
+               ((symbol-function 'font-at)
+                (lambda (pos &optional _window string)
+                  (let ((c (aref string pos)))
+                    (and (assq (if (equal string "\U0001F600") 'emoji c) fonts)
+                         (intern (format "font-%s" (if (equal string "\U0001F600")
+                                                       "emoji" c)))))))
+               ((symbol-function 'query-font)
+                (lambda (font)
+                  (push font queried)
+                  (let* ((name (substring (symbol-name font) 5))
+                         (extents (cdr (assq (if (equal name "emoji") 'emoji
+                                               (string-to-number name))
+                                             fonts))))
+                    (vector name nil 0 0 (car extents) (cdr extents))))))
+       ,@body)))
+
+(ert-deftest neoment-faces-row-metrics-max ()
+  (neoment-test-with-fonts `((?\s . (12 . 3)) (?a . (11 . 2)) (?b . (13 . 5))
+                             (emoji . (20 . 6)))
+    (should (equal (neoment-faces-row-metrics "ab") '(13 . 5)))
+    (should-not (memq 'font-emoji queried))
+    ;; U+FE0F pulls in the emoji font.
+    (should (equal (neoment-faces-row-metrics "a\uFE0F") '(20 . 6)))
+    (should (memq 'font-emoji queried))
+    ;; So does an emoji-script character.
+    (setq queried nil)
+    (clrhash neoment-faces--font-extents)
+    (should (equal (neoment-faces-row-metrics "a\U0001F389") '(20 . 6)))
+    (should (memq 'font-emoji queried))))
+
+(ert-deftest neoment-faces-row-metrics-skips ()
+  (neoment-test-with-fonts `((?\s . (12 . 3)) (?a . (11 . 2)) (?z . (30 . 9)))
+    ;; ?x has no font: ignored.
+    (should (equal (neoment-faces-row-metrics "ax") '(12 . 3)))
+    ;; Characters under `display' and edge characters are not measured.
+    (should (equal (neoment-faces-row-metrics
+                    (concat (propertize "z" 'display "img") "a"))
+                   '(12 . 3)))
+    (should-not (memq 'font-122 queried))
+    (let ((fonts (cons (cons (string-to-char (car neoment-faces-bubble-edges-nerd))
+                             '(40 . 10))
+                       fonts)))
+      (should (equal (neoment-faces-row-metrics
+                      (concat (car neoment-faces-bubble-edges-nerd) "a"
+                              (cdr neoment-faces-bubble-edges-fallback)))
+                     '(12 . 3))))))
+
+(ert-deftest neoment-faces-row-metrics-image-bound ()
+  (neoment-test-with-fonts '((?\s . (12 . 3)))
+    ;; A custom image 21 px tall, centred on a 12/3 line.
+    (cl-letf (((symbol-function 'window-default-font-height) (lambda (&rest _) 21)))
+      (should (equal (neoment-faces-row-metrics "x") '(15 . 6))))))
+
+(ert-deftest neoment-faces-row-metrics-not-graphic ()
+  (neoment-test-with-fonts '((?\s . (12 . 3)))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) nil)))
+      (should-not (neoment-faces-row-metrics "a"))))
+  ;; No measurable default font: nil too.
+  (neoment-test-with-fonts '((?a . (11 . 2)))
+    (should-not (neoment-faces-row-metrics "a"))))
+
+(ert-deftest neoment-faces-row-metrics-cache ()
+  (neoment-test-with-fonts '((?\s . (12 . 3)) (?a . (11 . 2)))
+    (neoment-faces-row-metrics "a")
+    (should (gethash 'font-97 neoment-faces--font-extents))
+    (setq queried nil)
+    (neoment-faces-row-metrics "a")
+    (should-not queried)
+    (neoment-faces--update)
+    (should (= (hash-table-count neoment-faces--font-extents) 0))))
+
 ;;;; Icons
 
 (defmacro neoment-test-with-icon-env (graphic displayable &rest body)

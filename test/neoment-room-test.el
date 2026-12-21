@@ -186,6 +186,52 @@
         (should-not (plist-member (get-text-property icon 'neoment-reaction text) :shortcode)))
       (should-not (get-text-property (string-search "👍" text) 'neoment-reaction-image text)))))
 
+(ert-deftest neoment-room-reaction-line-cap-images ()
+  (neoment-room-test
+    (let* ((msg (neoment-room-test-msg
+                 room "$a" "@alice:s" "hi" (neoment-room-test-ts 9 0 0)
+                 :reactions '(("❤️" ("$r1" . "@me:s"))
+                              ("mxc://s/p" ("$r2" . "@bob:s") ("$r3" . "@carol:s")))
+                 :reaction-shortcodes '(("mxc://s/p" . ":party:"))))
+           (plain-line (neoment-room--reaction-line msg))
+           (measured nil)
+           (line (cl-letf (((symbol-function 'neoment-faces-row-metrics)
+                            (lambda (string &optional _window)
+                              (setq measured (substring-no-properties string))
+                              '(14 . 4)))
+                           ((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                           ((symbol-function 'image-type-available-p)
+                            (lambda (type) (eq type 'svg)))
+                           ((symbol-function 'default-font-width) (lambda () 8)))
+                   (neoment-room--reaction-line msg))))
+      ;; The whole line is measured once, without the edges.
+      (should (equal measured "❤️:party: 2"))
+      ;; Same text and keymap/reaction properties as without metrics.
+      (should (equal (substring-no-properties line)
+                     (substring-no-properties plain-line)))
+      (dotimes (i (length line))
+        (dolist (prop '(face keymap neoment-reaction neoment-decoration
+                             front-sticky rear-nonsticky neoment-reaction-image))
+          (should (equal (get-text-property i prop line)
+                         (get-text-property i prop plain-line)))))
+      ;; Four edge characters carry cap images of one height and ascent:
+      ;; the active ❤️ bubble and the inactive :party: one.
+      (let* ((edges (list 0 (1- (length (neoment-room-test-bubble "❤️")))
+                          (length (neoment-room-test-bubble "❤️"))
+                          (1- (length line))))
+             (images (mapcar (lambda (i) (get-text-property i 'display line)) edges)))
+        (should (eq (get-text-property 0 'face line) 'neoment-bubble-active-border))
+        (should (eq (get-text-property (nth 2 edges) 'face line) 'neoment-bubble-border))
+        (dolist (img images)
+          (should (eq (car img) 'image))
+          (should (= (image-property img :height) 18))
+          (should (= (image-property img :ascent) 78)))
+        (should (= (length (seq-filter (lambda (i) (get-text-property i 'display line))
+                                       (number-sequence 0 (1- (length line)))))
+                   4)))
+      ;; Without metrics (a terminal), no display property at all.
+      (should-not (text-property-not-all 0 (length plain-line) 'display nil plain-line)))))
+
 (ert-deftest neoment-room-render-name-rules ()
   (neoment-room-test
     (neoment-test-set-member-name "!r:s" "@long:s" "ABCDEFGHIJKLMNOPQRSTUVWXY")

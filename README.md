@@ -126,7 +126,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `N` | `neoment-room-notification-settings` |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`) and `D` (`neoment-room-remove-avatar`); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`) and `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on); entries your power level does not allow are greyed out |
 
 Moderation commands check your power level first and say which level they need, so `d`
 (`neoment-room-redact`) on someone else's message tells you when you may not redact it before
@@ -304,7 +304,9 @@ unbans them (on a banned line), `P` sets their power level, and `RET` offers the
 to them with completion, including opening a direct message and copying the user id. Off a member
 line, `k`, `b` and `P` ask for the member and `u` for a banned user. `I` invites a user, `E` renames
 the room and `T` changes its topic. `O` sets the room avatar from an image file, `C` from the
-clipboard image, and `D` removes it. The buffer re-renders after each sync that changed the room.
+clipboard image, and `D` removes it. The `History:` line shows who can read the room's messages,
+and `H` changes it, choosing one of the four settings with completion; the change only applies to
+messages sent from then on. The buffer re-renders after each sync that changed the room.
 
 | Key | Space buffer | Room information |
 | --- | --- | --- |
@@ -321,6 +323,7 @@ clipboard image, and `D` removes it. The buffer re-renders after each sync that 
 | `P` | | `neoment-room-info-set-power-level` |
 | `I` | | `neoment-room-info-invite` |
 | `E` / `T` | | `neoment-room-info-set-name` / `neoment-room-info-set-topic` |
+| `H` | | `neoment-room-info-set-history-visibility` (who can read messages sent from now on) |
 | `o` / `z` | `neoment-space-open-avatar` / `neoment-space-toggle-avatar-zoom` | `neoment-room-info-open-avatar` / `neoment-room-info-toggle-avatar-zoom` |
 | `O` / `C` / `D` | | `neoment-room-info-set-avatar` (from an image file) / `neoment-room-info-set-avatar-from-clipboard` / `neoment-room-info-remove-avatar` |
 | `q` | `neoment-space-quit` | `neoment-room-info-quit` |

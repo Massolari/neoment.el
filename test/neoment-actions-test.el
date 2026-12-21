@@ -1727,7 +1727,9 @@ list of questions asked, newest first, and `opened' the rooms opened."
   (should (eq (neoment-actions-test-menu-command "c") 'neoment-room-set-avatar))
   (should (eq (neoment-actions-test-menu-command "C")
               'neoment-room-set-avatar-from-clipboard))
-  (should (eq (neoment-actions-test-menu-command "D") 'neoment-room-remove-avatar)))
+  (should (eq (neoment-actions-test-menu-command "D") 'neoment-room-remove-avatar))
+  (should (eq (neoment-actions-test-menu-command "H")
+              'neoment-room-set-history-visibility)))
 
 (ert-deftest neoment-actions-kick-sender-at-point ()
   (neoment-actions-test
@@ -1805,11 +1807,24 @@ list of questions asked, newest first, and `opened' the rooms opened."
     (should-not (neoment-room--may-set-name-p))
     (should-not (neoment-room--may-set-topic-p))
     (should-not (neoment-room--may-set-avatar-p))
+    (should-not (neoment-room--may-set-history-visibility-p))
     ;; Unknown power levels allow every entry.
     (setf (neoment-room-power-levels room) nil)
     (should (neoment-room--may-kick-p))
     (should (neoment-room--may-set-topic-p))
-    (should (neoment-room--may-set-avatar-p))))
+    (should (neoment-room--may-set-avatar-p))
+    (should (neoment-room--may-set-history-visibility-p))))
+
+(ert-deftest neoment-actions-set-history-visibility-from-room ()
+  (neoment-actions-test
+    (setf (neoment-room-history-visibility room) "shared")
+    (let (prompt)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (p &rest _) (setq prompt p) "")))
+        (call-interactively #'neoment-room-set-history-visibility))
+      (should (equal prompt "Who can read messages sent from now on? Earlier \
+messages keep their visibility (default Members, all history): ")))
+    (should-not neoment-test--requests)))
 
 (ert-deftest neoment-actions-redact-other-without-level ()
   (neoment-actions-test

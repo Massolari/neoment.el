@@ -1560,12 +1560,193 @@ Return how many times the cleanup ran."
                       #'neoment-moderation-set-name #'neoment-moderation-set-topic
                       #'neoment-moderation-set-avatar
                       #'neoment-moderation-set-avatar-from-clipboard
-                      #'neoment-moderation-remove-avatar))
+                      #'neoment-moderation-remove-avatar
+                      #'neoment-moderation-set-history-visibility))
       (setq neoment-test--messages nil)
       (neoment-moderation-test-answering '()
         (funcall fn "!invite:s")
         (should-not neoment-moderation-test--prompts))
       (should (neoment-test-message-p "Only available in joined rooms")))))
+
+;;;; History visibility
+
+(defconst neoment-moderation-test-history-prompt
+  "Who can read messages sent from now on? Earlier messages keep their visibility"
+  "Prompt of set history visibility, without its default and colon.")
+
+(defvar neoment-moderation-test--history-reads nil
+  "Arguments of the `completing-read' calls, newest first.
+Each is (PROMPT COLLECTION REQUIRE-MATCH DEFAULT).")
+
+(defmacro neoment-moderation-test-history-answer (answer &rest body)
+  "Run BODY answering the history visibility prompt with ANSWER.
+ANSWER is a label, or `default' to accept the default with RET.  The
+reads stay in `neoment-moderation-test--history-reads' after BODY."
+  (declare (indent 1))
+  `(progn
+     (setq neoment-moderation-test--history-reads nil)
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (prompt collection &optional _pred require-match
+                                _initial _hist default &rest _)
+                  (push (list prompt collection require-match default)
+                        neoment-moderation-test--history-reads)
+                  (if (eq ,answer 'default) (or default "") ,answer))))
+       ,@body)))
+
+(defun neoment-moderation-test-history-put ()
+  "Return the captured `m.room.history_visibility' PUT, or nil."
+  (seq-find (lambda (r) (and (eq (plist-get r :method) 'put)
+                             (string-search "m.room.history_visibility"
+                                            (plist-get r :url))))
+            neoment-test--requests))
+
+(defun neoment-moderation-test-history-gets ()
+  "Return the captured `m.room.history_visibility' GETs."
+  (seq-filter (lambda (r) (and (eq (plist-get r :method) 'get)
+                               (string-search "m.room.history_visibility"
+                                              (plist-get r :url))))
+              neoment-test--requests))
+
+(ert-deftest neoment-moderation-history-visibility-labels ()
+  (should (equal (mapcar #'car neoment-moderation-history-visibility-choices)
+                 '("world_readable" "shared" "invited" "joined")))
+  (should (equal (neoment-moderation-history-visibility-label "joined")
+                 "Members, since they joined"))
+  (should (equal (neoment-moderation-history-visibility-label "world_readable")
+                 "Anyone, even without joining"))
+  (should (equal (neoment-moderation-history-visibility-label "shared")
+                 "Members, all history"))
+  (should (equal (neoment-moderation-history-visibility-label "invited")
+                 "Members, since they were invited"))
+  (should (equal (neoment-moderation-history-visibility-label "org.example.custom")
+                 "org.example.custom"))
+  (should (equal (neoment-moderation-history-visibility-label nil) "Unknown")))
+
+(ert-deftest neoment-moderation-history-visibility-restrict-to-joined ()
+  (neoment-moderation-test
+    (setf (neoment-room-history-visibility room) "shared")
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-history-answer "Members, since they joined"
+        (neoment-moderation-set-history-visibility "!r:s"))
+      (should-not (neoment-moderation-test-history-gets))
+      (let ((req (neoment-moderation-test-history-put)))
+        (should (equal (plist-get req :url)
+                       "https://hs.example/_matrix/client/v3/rooms/%21r%3As/state/m.room.history_visibility/"))
+        (should (equal (neoment-json-encode (plist-get req :json))
+                       "{\"history_visibility\":\"joined\"}"))))
+    (should (equal (neoment-room-history-visibility room) "joined"))
+    (should (neoment-test-message-p
+             "History visibility changed: Members, since they joined"))))
+
+(ert-deftest neoment-moderation-history-visibility-prompt ()
+  (neoment-moderation-test
+    (setf (neoment-room-history-visibility room) "shared")
+    (neoment-moderation-test-history-answer 'default
+      (neoment-moderation-set-history-visibility "!r:s")
+      (should (equal (car neoment-moderation-test--history-reads)
+                     (list (concat neoment-moderation-test-history-prompt
+                                   " (default Members, all history): ")
+                           '("Anyone, even without joining" "Members, all history"
+                             "Members, since they were invited"
+                             "Members, since they joined")
+                           t "Members, all history"))))))
+
+(ert-deftest neoment-moderation-history-visibility-default-sends-nothing ()
+  (neoment-moderation-test
+    (setf (neoment-room-history-visibility room) "invited")
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-history-answer 'default
+        (neoment-moderation-set-history-visibility "!r:s"))
+      (should (equal (nth 3 (car neoment-moderation-test--history-reads))
+                     "Members, since they were invited"))
+      (should-not neoment-test--requests))
+    (should (equal (neoment-room-history-visibility room) "invited"))))
+
+(ert-deftest neoment-moderation-history-visibility-custom-value ()
+  (neoment-moderation-test
+    (setf (neoment-room-history-visibility room) "org.example.custom")
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-history-answer 'default
+        (neoment-moderation-set-history-visibility "!r:s"))
+      (let ((read (car neoment-moderation-test--history-reads)))
+        (should (equal (car read) (concat neoment-moderation-test-history-prompt ": ")))
+        (should (equal (length (nth 1 read)) 4))
+        (should-not (nth 3 read)))
+      ;; An empty answer sends nothing.
+      (should-not neoment-test--requests))))
+
+(ert-deftest neoment-moderation-history-visibility-level-too-low ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels
+     room "{\"users\": {\"@me:s\": 50}, \"events\": {\"m.room.history_visibility\": 100}}")
+    (neoment-moderation-test-history-answer "Members, since they joined"
+      (neoment-moderation-set-history-visibility "!r:s")
+      (should-not neoment-moderation-test--history-reads))
+    (should-not neoment-test--requests)
+    (should (neoment-test-message-p
+             "You need power level 100 to change the history visibility in Dev"))))
+
+(ert-deftest neoment-moderation-history-visibility-forbidden ()
+  (neoment-moderation-test
+    (setf (neoment-room-history-visibility room) "shared")
+    (neoment-test-with-http
+        (lambda (_) '(:error (:status 403 :errcode "M_FORBIDDEN"
+                                      :error "Insufficient power level")))
+      (neoment-moderation-test-history-answer "Members, since they joined"
+        (neoment-moderation-set-history-visibility "!r:s")))
+    (should (eq (neoment-test-message-level
+                 "[Neoment] Not allowed to change the history visibility in Dev: Insufficient power level")
+                'error))
+    (should (equal (neoment-room-history-visibility room) "shared"))))
+
+(ert-deftest neoment-moderation-history-visibility-fetched-before-prompt ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (lambda (req)
+          (if (eq (plist-get req :method) 'get)
+              '(:ok ((history_visibility . "invited")))
+            '(:ok ((event_id . "$e")))))
+      (neoment-moderation-test-history-answer 'default
+        (neoment-moderation-set-history-visibility "!r:s"))
+      (should (equal (plist-get (car (neoment-moderation-test-history-gets)) :url)
+                     (neoment-moderation-test-url
+                      "state" "m.room.history_visibility" "")))
+      (should (equal (nth 3 (car neoment-moderation-test--history-reads))
+                     "Members, since they were invited"))
+      (should-not (neoment-moderation-test-history-put)))
+    (should (equal (neoment-room-history-visibility room) "invited"))))
+
+(ert-deftest neoment-moderation-history-visibility-fetch-404 ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (lambda (_) '(:error (:status 404 :errcode "M_NOT_FOUND" :error "none")))
+      (neoment-moderation-test-history-answer 'default
+        (neoment-moderation-set-history-visibility "!r:s"))
+      (should (equal (nth 3 (car neoment-moderation-test--history-reads))
+                     "Members, all history")))
+    (should (equal (neoment-room-history-visibility room) "shared"))
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-moderation-history-visibility-fetch-fails ()
+  (neoment-moderation-test
+    (neoment-test-with-http (lambda (_) '(:error (:error "timeout")))
+      (neoment-moderation-test-history-answer "Members, since they joined"
+        (neoment-moderation-set-history-visibility "!r:s")
+        (should-not neoment-moderation-test--history-reads))
+      (should-not (neoment-moderation-test-history-put)))
+    (should-not (neoment-room-history-visibility room))
+    (should (neoment-test-message-p "Failed to read the history visibility: timeout"))))
+
+(ert-deftest neoment-moderation-history-visibility-fetch-keeps-sync-value ()
+  (neoment-moderation-test
+    (let ((callback nil))
+      (cl-letf (((symbol-function 'neoment-api-request)
+                 (lambda (_method _path &rest args)
+                   (setq callback (plist-get args :callback)))))
+        (neoment-moderation--fetch-history-visibility "!r:s" #'ignore))
+      (setf (neoment-room-history-visibility room) "joined")
+      (funcall callback '(:ok ((history_visibility . "shared")))))
+    (should (equal (neoment-room-history-visibility room) "joined"))))
 
 ;;;; Room info buffer
 
@@ -1874,8 +2055,97 @@ Return how many times the cleanup ran."
   (neoment-moderation-test
     (neoment-test-with-http #'neoment-moderation-test-members-answer
       (neoment-moderation-test-info-buffer
-        (should (string-search "/members" (car (last (neoment-test-request-urls)))))
+        (should (seq-find (lambda (url) (string-search "/members" url))
+                          (neoment-test-request-urls)))
         (should (string-search "── Banned (1) ──" (buffer-string)))))))
+
+(defun neoment-moderation-test-history-answer-get (visibility-result)
+  "Return a handler answering the history visibility GET with VISIBILITY-RESULT.
+The members fetch finds nobody and other requests succeed."
+  (lambda (req)
+    (let ((url (plist-get req :url)))
+      (cond ((string-search "m.room.history_visibility" url)
+             (if (eq (plist-get req :method) 'get)
+                 visibility-result
+               '(:ok ((event_id . "$e")))))
+            ((string-search "/members" url) '(:ok ((chunk))))
+            (t '(:ok ((event_id . "$e"))))))))
+
+(ert-deftest neoment-moderation-info-fetches-unknown-history-visibility ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-history-answer-get
+                             '(:ok ((history_visibility . "world_readable"))))
+      (neoment-moderation-test-info-buffer
+        (should (equal (length (neoment-moderation-test-history-gets)) 1))
+        (should (string-search "History: Anyone, even without joining [H] change"
+                               (buffer-string)))))
+    (should (equal (neoment-room-history-visibility room) "world_readable"))))
+
+(ert-deftest neoment-moderation-info-history-visibility-404 ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-history-answer-get
+                             '(:error (:status 404 :errcode "M_NOT_FOUND" :error "x")))
+      (neoment-moderation-test-info-buffer
+        (should (string-search "History: Members, all history [H] change"
+                               (buffer-string)))))
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-moderation-info-history-visibility-error-silent ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-history-answer-get
+                             '(:error (:error "timeout")))
+      (neoment-moderation-test-info-buffer
+        (should (string-search "History: Unknown [H] change" (buffer-string)))))
+    (should-not (neoment-room-history-visibility room))
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-moderation-info-known-history-visibility-not-fetched ()
+  (neoment-moderation-test
+    (setf (neoment-room-history-visibility room) "shared")
+    (neoment-test-with-http (neoment-moderation-test-history-answer-get
+                             '(:ok ((history_visibility . "joined"))))
+      (neoment-moderation-test-info-buffer
+        (should-not (neoment-moderation-test-history-gets))
+        (should (string-search "History: Members, all history [H] change"
+                               (buffer-string)))))))
+
+(ert-deftest neoment-moderation-info-history-visibility-key ()
+  (should (eq (keymap-lookup neoment-room-info-mode-map "H")
+              'neoment-room-info-set-history-visibility))
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (setf (neoment-room-history-visibility room) "shared")
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "- @b:s")
+      (neoment-moderation-test-history-answer 'default
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "H")))
+      (should (equal (car (car neoment-moderation-test--history-reads))
+                     (concat neoment-moderation-test-history-prompt
+                             " (default Members, all history): "))))))
+
+(ert-deftest neoment-moderation-info-history-visibility-on-invite ()
+  (neoment-moderation-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+    (save-window-excursion
+      (let ((buffer (neoment-room-info-open "!i:s")))
+        (unwind-protect
+            (with-current-buffer buffer
+              (neoment-moderation-test-history-answer "Members, since they joined"
+                (call-interactively (keymap-lookup neoment-room-info-mode-map "H"))
+                (should-not neoment-moderation-test--history-reads)))
+          (kill-buffer buffer))))
+    (should (neoment-test-message-p "Only available in joined rooms"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-info-after-history-visibility-change ()
+  (neoment-moderation-test
+    (setf (neoment-room-history-visibility room) "shared")
+    (neoment-moderation-test-info-buffer
+      (neoment-test-with-http #'neoment-moderation-test-ok
+        (neoment-moderation-test-history-answer "Members, since they joined"
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "H"))))
+      (should (string-search "History: Members, since they joined [H] change"
+                             (buffer-string))))))
 
 (ert-deftest neoment-moderation-info-sync-kick-re-renders ()
   (neoment-moderation-test

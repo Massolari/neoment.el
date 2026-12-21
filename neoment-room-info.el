@@ -19,8 +19,8 @@
 
 ;;; Commentary:
 
-;; A buffer with information about a room: type, topic, space, status
-;; toggles, links, members and avatar.
+;; A buffer with information about a room: type, history visibility,
+;; topic, space, status toggles, links, members and avatar.
 
 ;;; Code:
 
@@ -153,8 +153,13 @@ WIDTH is the window width.  EXPANDED shows the member list."
       (add (concat "Room Type: "
                    (cond ((and (not invited) (neoment-room-is-space room-id)) "Space")
                          ((and (not invited) (neoment-room-is-direct room)) "Direct Message")
-                         (t "Room")))
-           "")
+                         (t "Room"))))
+      (unless invited
+        (add (concat "History: "
+                     (neoment-moderation-history-visibility-label
+                      (neoment-room-history-visibility room))
+                     (propertize " [H] change" 'face 'neoment-comment))))
+      (add "")
       (when (and topic (not (string-empty-p topic)))
         (add "Topic:")
         (dolist (line (split-string topic "\n"))
@@ -219,6 +224,7 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "I" #'neoment-room-info-invite
   "E" #'neoment-room-info-set-name
   "T" #'neoment-room-info-set-topic
+  "H" #'neoment-room-info-set-history-visibility
   "q" #'neoment-room-info-quit
   "g" #'revert-buffer
   "f" #'neoment-pick-room
@@ -364,11 +370,19 @@ With BESIDE, use a 50-column window to the right."
           (when window (select-window window)))
       (switch-to-buffer buffer))
     (with-current-buffer buffer (neoment-room-info-render-buffer))
-    (when (neoment-has-room room-id)
+    (when-let* ((room (neoment-has-room room-id)))
       (neoment-moderation-fetch-members
        room-id (lambda (result)
                  (unless (plist-get result :error)
-                   (neoment-room-info-refresh room-id)))))
+                   (neoment-room-info-refresh room-id))))
+      ;; Not known for a room joined before it was kept, or restored
+      ;; from an older cache.  A failed fetch leaves it unknown, silently.
+      (unless (neoment-room-history-visibility room)
+        (neoment-moderation--fetch-history-visibility
+         room-id (lambda (result)
+                   (let ((err (plist-get result :error)))
+                     (when (or (null err) (eql (plist-get err :status) 404))
+                       (neoment-room-info-refresh room-id)))))))
     buffer))
 
 ;;;; Actions
@@ -484,6 +498,11 @@ Off a member line, read the member with `completing-read'."
   "Change the topic of the room."
   (interactive)
   (neoment-moderation-set-topic neoment--room-id))
+
+(defun neoment-room-info-set-history-visibility ()
+  "Change who can read the room's messages sent from now on."
+  (interactive)
+  (neoment-moderation-set-history-visibility neoment--room-id))
 
 (defun neoment-room-info-set-avatar ()
   "Set the room avatar from an image file."

@@ -307,7 +307,8 @@ Each alist maps a name (string) to non-nil when folded."
                         (neoment-room-power-levels room)))
       (creators . ,(vconcat (neoment-room-creators room)))
       (creators_known . ,(neoment-storage--bool (neoment-room-creators-known room)))
-      (room_type . ,(or (neoment-room-room-type room) :null)))))
+      (room_type . ,(or (neoment-room-room-type room) :null))
+      (history_visibility . ,(or (neoment-room-history-visibility room) :null)))))
 
 (defun neoment-storage--receipts-to-json (room)
   "Return the member receipts of ROOM as JSON.
@@ -443,6 +444,10 @@ aliases is then treated as no explicit name."
                                      (alist-get 'creators_known data)))
                :room-type (let ((type (alist-get 'room_type data)))
                             (and (stringp type) type))
+               ;; Missing in a cache from an older version: unknown,
+               ;; fetched when the room info is opened.
+               :history-visibility (let ((value (alist-get 'history_visibility data)))
+                                     (and (stringp value) value))
                :is-tracked nil)))
     (let ((fully-read (alist-get 'fully_read data))
           (fully-read-ts (alist-get 'fully_read_ts data)))

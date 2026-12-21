@@ -1076,6 +1076,37 @@ CAPABILITIES the capabilities request; other requests stay unanswered."
     (should-not (member "!new:s" (neoment-room-space-rooms (neoment-get-room "!sp:s"))))
     (should (= (neoment-space-test-hierarchy-count) 1))))
 
+(ert-deftest neoment-space-create-room-child-added-minibuffer-busy ()
+  (neoment-space-test-buffer (neoment-space-test-create-handler '(:ok ((room_id . "!new:s"))))
+    (let ((window (selected-window)))
+      (neoment-space-test-capture-open
+        (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+          (neoment-space-test-create-answers ?i
+            (neoment-space-create-room)))
+        (should-not opened))
+      (should (eq (selected-window) window)))
+    (should (member "!new:s" (neoment-room-space-rooms (neoment-get-room "!sp:s"))))
+    (should (neoment-test-message-p "Created dev in Neovim Brasil"))
+    (should (neoment-test-message-p
+             "dev not opened: minibuffer is busy; open it from the room list"))
+    (should (= (neoment-space-test-hierarchy-count) 2))))
+
+(ert-deftest neoment-space-create-room-child-refused-minibuffer-busy ()
+  (neoment-space-test-buffer
+      (neoment-space-test-create-handler '(:ok ((room_id . "!new:s")))
+                                         '(:error (:status 403 :error "Forbidden")))
+    (let ((window (selected-window)))
+      (neoment-space-test-capture-open
+        (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+          (neoment-space-test-create-answers ?i
+            (neoment-space-create-room)))
+        (should-not opened))
+      (should (eq (selected-window) window)))
+    (should (neoment-test-message-p
+             "Created dev, but could not add it to Neovim Brasil: Forbidden"))
+    (should (neoment-test-message-p
+             "dev not opened: minibuffer is busy; open it from the room list"))))
+
 (ert-deftest neoment-space-create-room-creation-fails ()
   (neoment-space-test-buffer
       (neoment-space-test-create-handler '(:error (:status 400 :error "Bad name")))
@@ -2571,9 +2602,11 @@ the choices offered by each `read-multiple-choice' are in `offered'."
   (neoment-space-test-cleanup
     (neoment-space-test-buffer
         (neoment-space-test-create-handler '(:ok ((room_id . "!new:s"))))
-      (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () 'window)))
-        (neoment-space-test-answers '("Docs" "" ?i)
-          (neoment-space-create-subspace)))
+      (let ((window (selected-window)))
+        (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+          (neoment-space-test-answers '("Docs" "" ?i)
+            (neoment-space-create-subspace)))
+        (should (eq (selected-window) window)))
       (should (member "!new:s" (neoment-room-space-rooms (neoment-get-room "!sp:s"))))
       (should (neoment-test-message-p "Created space Docs in Neovim Brasil"))
       ;; The parent is still reloaded.

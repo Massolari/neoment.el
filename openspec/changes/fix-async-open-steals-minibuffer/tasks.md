@@ -21,7 +21,8 @@
 
 ## 4. Previews
 
-- [x] 4.1 Use the helper in the room-summary callback of `neoment-preview--load-room` (`neoment-preview.el`) for the space branch and the already-joined branch (name: the alias when known, else the target). Leave the synchronous branch before the request unchanged. Add a test with the minibuffer active for the space branch. Verify with `make test`.
+- [x] 4.1 Use the helper in the room-summary callback of `neoment-preview--load-room` (`neoment-preview.el`) for the space branch and the already-joined branch (name: the alias when known, else the target). The already-member branch before the request also runs from the alias-resolution reply, so it uses the helper too. Show `Room <target> already joined. Opening...` only when the room opened. Add tests with the minibuffer active for the space branch, the already-joined summary branch and an alias resolving to a joined room. Verify with `make test`.
+- [x] 4.2 Thread an optional name through `neoment-rooms-join-or-open` and `neoment-rooms--join`; `neoment-rooms-join-or-knock` and `neoment-space-enter` pass the alias. Add minibuffer-active tests for both `neoment-space-create-room` paths and the invite `?j` branch. Verify with `make test`.
 
 ## 5. Integration
 

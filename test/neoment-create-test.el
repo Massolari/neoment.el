@@ -463,11 +463,13 @@ unanswered."
 
 (ert-deftest neoment-create-room-minibuffer-busy ()
   (neoment-create-test (neoment-create-test-handler '(:ok ((room_id . "!new:s"))))
-    (let (opened)
+    (let ((window (selected-window))
+          opened)
       (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id &optional _) (push id opened)))
                 ((symbol-function 'active-minibuffer-window) (lambda () 'window)))
         (neoment-create-test-answers '(:strings ("Project X" "") :choices (?i) :invites (""))
           (call-interactively #'neoment-create-room)))
+      (should (eq (selected-window) window))
       (should (neoment-test-message-p "Created room Project X"))
       (should (neoment-test-message-p
                "Project X not opened: minibuffer is busy; open it from the room list"))

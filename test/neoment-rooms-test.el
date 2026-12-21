@@ -824,6 +824,26 @@ which rooms are open by setting the variable `open'."
       (should (neoment-test-message-p "Left room: invroom"))
       (should-not (neoment-has-invited-room "!i:s")))))
 
+(ert-deftest neoment-rooms-invite-join-minibuffer-busy ()
+  (neoment-rooms-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "invroom")
+    (save-window-excursion
+      (let ((window (selected-window))
+            opened joined)
+        (neoment-test-with-http (lambda (_) '(:ok ((room_id . "!i:s"))))
+          (cl-letf (((symbol-function 'read-multiple-choice)
+                     (lambda (&rest _) '(?j "Join")))
+                    ((symbol-function 'neoment-space-open) (lambda (id) (push id opened)))
+                    ((symbol-function 'neoment-room-open) (lambda (id) (push id opened)))
+                    ((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+            (neoment-rooms--handle-invite "!i:s" nil (lambda (id) (push id joined))))
+          (should (string-suffix-p "/join/%21i%3As" (car (neoment-test-request-urls)))))
+        (should (equal joined '("!i:s")))
+        (should-not opened)
+        (should (eq (selected-window) window))
+        (should (neoment-test-message-p
+                 "invroom not opened: minibuffer is busy; open it from the room list"))))))
+
 (defconst neoment-rooms-test-marked-unread-url
   "https://hs.example/_matrix/client/v3/user/%40me%3As/rooms/%21r%3As/account_data/m.marked_unread"
   "The marked unread account data URL of @me:s in !r:s.")

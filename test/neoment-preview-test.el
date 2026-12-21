@@ -487,6 +487,46 @@ Each must signal `Not in a room buffer' before asking anything."
       (should-not (neoment-preview-test-requests "/messages"))
       (should-not (neoment-preview-test-buffer)))))
 
+;; The alias resolves in a server reply: a joined room it names is not
+;; opened over a busy minibuffer.
+(ert-deftest neoment-preview-command-alias-to-joined-room-minibuffer-busy ()
+  (neoment-preview-test
+    (neoment-preview-test-member-of "!r:s")
+    (let ((window (selected-window))
+          opened)
+      (cl-letf (((symbol-function 'neoment-room-open) (lambda (id) (push id opened)))
+                ((symbol-function 'neoment-space-open) (lambda (id) (push id opened)))
+                ((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+        (neoment-preview-test-route
+         "/directory/room/" '(:ok ((room_id . "!r:s") (servers "s"))))
+        (neoment-preview-room "#dev:s"))
+      (should-not opened)
+      (should (eq (selected-window) window))
+      (should (neoment-test-message-p
+               "#dev:s not opened: minibuffer is busy; open it from the room list"))
+      (should-not (neoment-test-message-p "Room #dev:s already joined. Opening..."))
+      (should-not (neoment-preview-test-requests "/room_summary/"))
+      (should-not (neoment-preview-test-buffer)))))
+
+(ert-deftest neoment-preview-command-summary-joined-minibuffer-busy ()
+  (neoment-preview-test
+    (let ((window (selected-window))
+          opened)
+      (cl-letf (((symbol-function 'neoment-room-open) (lambda (id) (push id opened)))
+                ((symbol-function 'neoment-space-open) (lambda (id) (push id opened)))
+                ((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+        (neoment-preview-test-route
+         "/room_summary/" (neoment-preview-test-summary :membership "join"
+                                                        :world-readable t))
+        (neoment-preview-room "!x:s"))
+      (should-not opened)
+      (should (eq (selected-window) window))
+      (should (neoment-test-message-p
+               "!x:s not opened: minibuffer is busy; open it from the room list"))
+      (should-not (neoment-test-message-p "Room !x:s already joined. Opening..."))
+      (should-not (neoment-preview-test-requests "/messages"))
+      (should-not (neoment-preview-test-buffer)))))
+
 (ert-deftest neoment-preview-command-alias-resolution ()
   (neoment-preview-test
     (neoment-preview-test-route

@@ -397,7 +397,8 @@ The name is from `neoment-space--display-name'."
     (if (null item)
         (neoment-notify--error "No room or space under the cursor")
       (neoment-rooms-join-or-open (plist-get item :room-id) (plist-get item :via)
-                                  (plist-get item :is-space)))))
+                                  (plist-get item :is-space) nil nil
+                                  (plist-get item :alias)))))
 
 (defun neoment-space-preview ()
   "Preview the room on the current line without joining it.

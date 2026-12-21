@@ -19,8 +19,9 @@ Asynchronous call sites of `neoment-rooms-open-room` (found by reading every cal
 | `neoment-rooms.el` | `neoment-rooms--join` | `join` (used by `neoment-rooms-join-or-open`, `neoment-rooms-join-or-knock`: space buffer RET, room directory RET, preview `j`, preview offer-join) |
 | `neoment-rooms.el` | `neoment-rooms--handle-invite`, `?j` | `join` |
 | `neoment-preview.el` | `neoment-preview--load-room` summary callback | room summary: space (`room_type` `m.space`) and already-joined branches |
+| `neoment-preview.el` | `neoment-preview--load-room` already-member branch before the request | alias resolution (`neoment-preview-room` calls it from the `resolve-alias` reply) |
 
-Synchronous call sites stay on `neoment-rooms-open-room`: `neoment-rooms-enter`, the pickers (`neoment-pick-room`, `neoment-pick-open-room`), `neoment-rooms-join-or-open` when already a member, the "existing DM"/"already joined" branches of `neoment-join`, `neoment-knock` and `neoment-preview-room`, the joined/space branches of `neoment-preview--load-room` before its request, `neoment-space-preview`, `neoment-space-enter`, `neoment-room-directory-preview`.
+Synchronous call sites stay on `neoment-rooms-open-room`: `neoment-rooms-enter`, the pickers (`neoment-pick-room`, `neoment-pick-open-room`), `neoment-rooms-join-or-open` when already a member, the "existing DM"/"already joined" branches of `neoment-join`, `neoment-knock` and `neoment-preview-room`, `neoment-space-preview`, `neoment-space-enter`, `neoment-room-directory-preview`.
 
 ## Goals / Non-Goals
 
@@ -40,11 +41,11 @@ Synchronous call sites stay on `neoment-rooms-open-room`: `neoment-rooms-enter`,
 - Alternative: a check inside `neoment-rooms-open-room` for every caller. Rejected: synchronous callers run from the command loop, so the minibuffer is never active for them except via recursive minibuffers, where today's behaviour is kept explicitly by the issue.
 - Wording follows the existing `... cancelled: minibuffer is busy` messages, and says where to find the room.
 
-**Names passed by each call site.** Space creation passes the space name (`name` from the options); room creation passes the room name; DM creation passes the target user id (`@bob:s`), since the DM has no name yet; `neoment-join` room branch passes the target (alias or id). `neoment-rooms--join` and the invite accept compute `(neoment-room-display-name joined)` *before* calling `on-joined`, because the preview's `on-joined` kills the preview buffers and drops the preview room that gives the name; the preview summary callback passes `target`'s alias when known, else the room id.
+**Names passed by each call site.** Space creation passes the space name (`name` from the options); room creation passes the room name; DM creation passes the target user id (`@bob:s`), since the DM has no name yet; `neoment-join` room branch passes the target (alias or id). `neoment-rooms--join` takes an optional `name` (threaded through `neoment-rooms-join-or-open`; `neoment-rooms-join-or-knock` passes the alias, `neoment-space-enter` the item's alias) and falls back to `(neoment-room-display-name joined)`, so a room sync has not delivered is named by its alias rather than its id; the invite accept uses the invite's display name. Both compute the name *before* calling `on-joined`, because the preview's `on-joined` kills the preview buffers and drops the preview room that gives the name; the preview summary callback and the already-member branch of `neoment-preview--load-room` pass the alias when known, else the target. Their `Room <target> already joined. Opening...` message is shown only when the helper opened the room, so it never contradicts the not-opened message.
 
 **`on-joined` still runs when the open is skipped.** It records the join (killing preview buffers); killing a buffer does not move focus, so it is safe while the minibuffer is active.
 
-**Subspace and space-room callbacks keep their order.** The success message and `neoment-space--reload-buffer` run first (reload uses `with-current-buffer`, no window change), then the helper; so the helper's message is the last one shown.
+**Space-room callbacks follow the subspace callback's order.** The success path of `neoment-space-create-room` previously opened the room before reloading the space; it now matches `neoment-space-create-subspace`: the success message and `neoment-space--reload-buffer` run first (reload uses `with-current-buffer`, no window change), then the helper, so the helper's message is the last one shown.
 
 **Tests stub `active-minibuffer-window`** with `cl-letf`, as `test/neoment-media-test.el` does. Existing tests that stub `neoment-rooms-open-room` keep passing because the helper calls it when the minibuffer is free (batch Emacs has no active minibuffer).
 

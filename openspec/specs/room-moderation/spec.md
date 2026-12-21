@@ -334,7 +334,7 @@ After the server accepts a new or removed avatar, the client SHALL set the room'
 - **THEN** the buffer shows `No image`
 
 ### Requirement: Change the join rule
-Changing who can join a joined room SHALL first check that the user may send `m.room.join_rules`, then fetch `GET /rooms/<r>/state/m.room.join_rules/`, and, from the command loop, read the rule with `completing-read` and the prompt `Who can join <room>: `, requiring a match. The candidates are `Public (anyone can join)`, `Invite only`, `Ask to join (knock)`, `Space members` and `Space members or ask to join`; the current rule's candidate SHALL be the default. When the current rule has no candidate, an empty answer SHALL send nothing and show `Who can join <room> is unchanged`. When the fetch fails with an error other than `404`, the command SHALL go on with the join rules known from sync; when they are unknown it SHALL show `Failed to fetch who can join <room>: <error>` and ask nothing.
+Changing who can join a joined room SHALL first check that the user may send `m.room.join_rules`, then fetch `GET /rooms/<r>/state/m.room.join_rules/`, and, from the command loop, read the rule with `completing-read` and the prompt `Who can join <room>: `, requiring a match. The candidates are `Public (anyone can join)`, `Invite only`, `Ask to join (knock)`, `Space members` and `Space members or ask to join`; the current rule's candidate SHALL be the default.
 
 #### Scenario: Prompt with the current rule as default
 - **WHEN** the user may change the join rule of `Dev`, a version 10 room whose fetched join rule is `invite`, and runs the command
@@ -344,6 +344,9 @@ Changing who can join a joined room SHALL first check that the user may send `m.
 - **WHEN** the fetch of the join rules of `Dev` answers `404`
 - **THEN** the prompt is read with `Invite only` as the default
 
+### Requirement: Join rules fetch failure
+When the fetch of the join rules fails with an error other than `404`, changing the join rule SHALL go on with the join rules known from sync; when they are unknown it SHALL show `Failed to fetch who can join <room>: <error>` and ask nothing.
+
 #### Scenario: Join rules fetch fails
 - **WHEN** the join rules of `Dev` are unknown and their fetch fails with a network error
 - **THEN** `Failed to fetch who can join Dev: <error>` is shown and nothing is asked
@@ -351,6 +354,9 @@ Changing who can join a joined room SHALL first check that the user may send `m.
 #### Scenario: Join rules fetch fails with known join rules
 - **WHEN** sync gave `Dev` the join rule `public` and the fetch of its join rules fails with `500`
 - **THEN** no error is shown and the prompt is read with `Public (anyone can join)` as the default
+
+### Requirement: Current join rule not offered
+When the current join rule has no candidate, an empty answer to the join rule prompt SHALL send nothing and show `Who can join <room> is unchanged`.
 
 #### Scenario: Empty answer for an unoffered rule
 - **WHEN** the join rule of `Dev` is `private` and the user gives an empty answer

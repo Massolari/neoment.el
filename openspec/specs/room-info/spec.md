@@ -218,19 +218,22 @@ Opening the room info of a joined room SHALL fetch its members (see `room-modera
 - **THEN** `Only available in joined rooms` is shown
 
 ### Requirement: Access line
-The `Access:` line SHALL name the room's join rule: `Public (anyone can join)` for `public`, `Invite only` for `invite`, `Ask to join` for `knock`, `Members of <spaces>` for `restricted`, `Members of <spaces>, or ask to join` for `knock_restricted` (`Space members` and `Space members, or ask to join` when they allow no space), `Other (<rule>)` for any other rule, and `Unknown` while the join rules are not known. `<spaces>` lists the allowed spaces separated by `, `, each by its display name when joined and by its room id otherwise.
+The `Access:` line SHALL name the room's join rule: `Public (anyone can join)` for `public`, `Invite only` for `invite`, `Ask to join` for `knock`, the space members wording of the next requirement for `restricted` and `knock_restricted`, `Other (<rule>)` for any other rule, and `Unknown` while the join rules are not known.
 
 #### Scenario: Invite only room
 - **WHEN** a joined room's join rule is `invite`
 - **THEN** the line reads `Access: Invite only [J] change`
 
-#### Scenario: Restricted room
-- **WHEN** a joined room's join rule is `restricted`, allowing the joined space `Team` and the unknown `!x:s`
-- **THEN** the line reads `Access: Members of Team, !x:s [J] change`
-
 #### Scenario: Unknown join rules
 - **WHEN** a joined room's join rules are not known
 - **THEN** the line reads `Access: Unknown [J] change`
+
+### Requirement: Access line for space members
+The `Access:` line SHALL read `Members of <spaces>` for `restricted` and `Members of <spaces>, or ask to join` for `knock_restricted`, or `Space members` and `Space members, or ask to join` when they allow no space. `<spaces>` lists the allowed spaces separated by `, `, each by its display name when joined and by its room id otherwise.
+
+#### Scenario: Restricted room
+- **WHEN** a joined room's join rule is `restricted`, allowing the joined space `Team` and the unknown `!x:s`
+- **THEN** the line reads `Access: Members of Team, !x:s [J] change`
 
 ### Requirement: Join rule key
 `J` SHALL change who can join the room, following `room-moderation` Change the join rule. It SHALL work from any line of the buffer.

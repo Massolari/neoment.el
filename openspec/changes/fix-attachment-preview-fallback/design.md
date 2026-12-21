@@ -29,4 +29,4 @@
 ## Risks / Trade-offs
 
 - [The timeline shows `Image` for a sticker while the room list shows `Sticker`] → Acceptable: both are correct; the room list is a summary where the more specific word helps.
-- [Desktop notifications still show an empty body for the same events (`neoment-notify.el` sends `(or (neoment-message-content msg) "")`)] → Out of scope here; reported separately so it can reuse this helper if fixed later.
+- [Desktop notifications still show an empty body for the same events (`neoment-notify.el` sends `(or (neoment-message-content msg) "")`)] → Out of scope here; reported separately as issue #277 so it can reuse this helper if fixed later.

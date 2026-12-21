@@ -358,6 +358,7 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
         (check '(:type audio) nil 'audio "Audio")
         (check '(:type video) nil 'video "Video")
         (check '(:type location) nil 'location "Location")
+        (check '(:mimetype "x/y") nil 'file "File")
         (check '(:type video :filename "") nil 'video "Video")
         (check '(:type image :filename "cat.png") nil 'image "cat.png")))))
 

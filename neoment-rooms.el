@@ -259,6 +259,18 @@ recent activity comes first."
       (concat (truncate-string-to-width text (1- width)) "…")
     text))
 
+(defun neoment-rooms--attachment-label (message attachment)
+  "Return the word naming ATTACHMENT of MESSAGE in a preview.
+It is \"Sticker\" for a sticker, else the attachment's type."
+  (if (neoment-message-is-sticker message)
+      "Sticker"
+    (pcase (plist-get attachment :type)
+      ('image "Image")
+      ('audio "Audio")
+      ('video "Video")
+      ('location "Location")
+      (_ "File"))))
+
 (defun neoment-rooms--preview-lines (room level)
   "Return the preview lines of ROOM at indentation LEVEL, or nil."
   (let ((style neoment-rooms-display-last-message)
@@ -269,9 +281,13 @@ recent activity comes first."
              (content
               (cond
                ((not (string-empty-p text)) text)
-               ((plist-get attachment :filename)
-                (concat (neoment-icon (or (plist-get attachment :type) 'file))
-                        " " (plist-get attachment :filename))))))
+               (attachment
+                (let ((filename (plist-get attachment :filename)))
+                  (concat (neoment-icon (or (plist-get attachment :type) 'file))
+                          " "
+                          (if (and (stringp filename) (not (string-empty-p filename)))
+                              filename
+                            (neoment-rooms--attachment-label message attachment))))))))
         (when content
           (let* ((content (neoment-rooms--truncate
                            (replace-regexp-in-string "\n" " " content) 40))

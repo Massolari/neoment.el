@@ -1387,7 +1387,9 @@ DELETE is passed on to `buffer-substring--filter'."
     ("J" "Change who can join" neoment-room-set-join-rule
      :inapt-if-not neoment-room--may-set-join-rule-p)
     ("H" "Set history visibility" neoment-room-set-history-visibility
-     :inapt-if-not neoment-room--may-set-history-visibility-p)]
+     :inapt-if-not neoment-room--may-set-history-visibility-p)
+    ("G" "Set guest access" neoment-room-toggle-guest-access
+     :inapt-if-not neoment-room--may-set-guest-access-p)]
    ["Rooms"
     ("f" "Pick a room" neoment-pick-room)
     ("F" "Pick an open room" neoment-pick-open-room)
@@ -2377,6 +2379,13 @@ the member, the user included, with `completing-read'."
   (neoment-room--ensure-room-buffer)
   (neoment-moderation-set-history-visibility neoment--room-id))
 
+(defun neoment-room-toggle-guest-access ()
+  "Change whether guest accounts may join the room.
+Guests only get in while the room is public."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-set-guest-access neoment--room-id))
+
 (defun neoment-room--menu-room ()
   "Return the joined room the room command menu was opened from, or nil."
   (let ((buffer (if (buffer-live-p transient--original-buffer)
@@ -2436,6 +2445,11 @@ CHECK is called with the room and returns t or a refusal message."
   "Return non-nil when the user may change the menu's room history visibility."
   (neoment-room--menu-allows-p
    (lambda (room) (neoment-room-can-send-state-p room "m.room.history_visibility"))))
+
+(defun neoment-room--may-set-guest-access-p ()
+  "Return non-nil when the user may change the menu's room guest access."
+  (neoment-room--menu-allows-p
+   (lambda (room) (neoment-room-can-send-state-p room "m.room.guest_access"))))
 
 (defun neoment-room-set-read-marker ()
   "Move the read marker to the message under the cursor.

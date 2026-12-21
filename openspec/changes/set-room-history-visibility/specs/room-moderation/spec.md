@@ -14,23 +14,41 @@ Each history visibility SHALL have a label, used in the room info buffer and the
 - **THEN** its label is `org.example.custom`
 
 ### Requirement: Change the history visibility
-Set history visibility SHALL read one of the four labels with `completing-read`, a match required, the current value's label as the default, and the prompt `Who can read messages sent from now on? Earlier messages keep their visibility (default <label>): `. Picking a label SHALL `PUT /rooms/<r>/state/m.room.history_visibility/` with `{history_visibility}`, and success SHALL show `History visibility changed: <label>`. Picking the current value SHALL send nothing.
+Set history visibility SHALL read one of the four labels with `completing-read`, a match required, the current value's label as the default, and the prompt `Earlier messages keep their visibility. Who can read messages sent from now on? (default <label>): `. Picking a label SHALL `PUT /rooms/<r>/state/m.room.history_visibility/` with `{history_visibility}`, and success SHALL show `History visibility changed: <label>`. Picking the current value SHALL send nothing.
 
 #### Scenario: Restrict to members since joining
 - **WHEN** the history visibility of `!r:s` is `shared` and the user picks `Members, since they joined`
 - **THEN** `PUT /rooms/!r:s/state/m.room.history_visibility/` is sent with `{"history_visibility": "joined"}` and `History visibility changed: Members, since they joined` is shown
 
-#### Scenario: Default is the current value
-- **WHEN** the history visibility is `invited` and the user accepts the default with RET
-- **THEN** nothing is sent
-
 #### Scenario: Prompt explains future messages
 - **WHEN** the history visibility is `shared` and the user runs set history visibility
-- **THEN** the prompt is `Who can read messages sent from now on? Earlier messages keep their visibility (default Members, all history): `
+- **THEN** the prompt is `Earlier messages keep their visibility. Who can read messages sent from now on? (default Members, all history): `
 
 #### Scenario: Current value outside the four choices
 - **WHEN** the history visibility is `org.example.custom` and the user runs set history visibility
 - **THEN** the prompt has no default and the four labels are offered
+
+### Requirement: History visibility choices keep their order
+The completion table of set history visibility SHALL keep the labels in the order of the History visibility choices (`display-sort-function` and `cycle-sort-function` `identity`), so completion UIs do not sort them.
+
+#### Scenario: Choices keep their order
+- **WHEN** the user runs set history visibility
+- **THEN** the completion UI offers `Anyone, even without joining`, `Members, all history`, `Members, since they were invited`, `Members, since they joined` in this order
+
+### Requirement: Unchanged history visibility reported
+When the answer is the current value, or empty with no default, set history visibility SHALL send nothing and show `History visibility unchanged: <label of the current value>`.
+
+#### Scenario: Default is the current value
+- **WHEN** the history visibility is `invited` and the user accepts the default with RET
+- **THEN** nothing is sent and `History visibility unchanged: Members, since they were invited` is shown
+
+#### Scenario: Picking the current value
+- **WHEN** the history visibility is `joined` and the user picks `Members, since they joined`
+- **THEN** nothing is sent and `History visibility unchanged: Members, since they joined` is shown
+
+#### Scenario: Empty answer without a default
+- **WHEN** the history visibility is `org.example.custom` and the user answers with an empty string
+- **THEN** nothing is sent and `History visibility unchanged: org.example.custom` is shown
 
 ### Requirement: History visibility permission refused before prompting
 Set history visibility SHALL first check that the user may send `m.room.history_visibility` (its `events` level, else `state_default`). When not, it SHALL show `You need power level <n> to change the history visibility in <room>` before any fetch, prompt or request. A failed `PUT` SHALL follow the forbidden responses rule with the action `change the history visibility`.

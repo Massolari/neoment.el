@@ -376,13 +376,10 @@ With BESIDE, use a 50-column window to the right."
                  (unless (plist-get result :error)
                    (neoment-room-info-refresh room-id))))
       ;; Not known for a room joined before it was kept, or restored
-      ;; from an older cache.  A failed fetch leaves it unknown, silently.
+      ;; from an older cache.  The fetch re-renders this buffer once it
+      ;; records a value; a failed fetch leaves it unknown, silently.
       (unless (neoment-room-history-visibility room)
-        (neoment-moderation--fetch-history-visibility
-         room-id (lambda (result)
-                   (let ((err (plist-get result :error)))
-                     (when (or (null err) (eql (plist-get err :status) 404))
-                       (neoment-room-info-refresh room-id)))))))
+        (neoment-moderation--fetch-history-visibility room-id #'ignore)))
     buffer))
 
 ;;;; Actions

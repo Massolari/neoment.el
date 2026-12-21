@@ -608,8 +608,9 @@ A value without a label is returned as is, and nil gives \"Unknown\"."
   "Fetch the history visibility of the joined room ROOM-ID.
 On success or a 404, which means the default \"shared\", record the
 value in the room unless it became known meanwhile, such as from a
-sync.  Then call CALLBACK with the result plist of the request; on any
-other error nothing is recorded."
+sync, and re-render the room's open room info buffer.  Then call
+CALLBACK with the result plist of the request; on any other error
+nothing is recorded."
   (neoment-api-request
    'get (neoment-api-room-path room-id "state" "m.room.history_visibility" "")
    :callback
@@ -622,22 +623,38 @@ other error nothing is recorded."
            (setf (neoment-room-history-visibility room)
                  (or (neoment-events--non-empty-string
                       (and (consp content) (alist-get 'history_visibility content)))
-                     "shared"))))
+                     "shared"))
+           (when (fboundp 'neoment-room-info-refresh)
+             (neoment-room-info-refresh room-id))))
        (funcall callback result)))))
+
+(defun neoment-moderation--history-visibility-table ()
+  "Return a completion table of the history visibility labels.
+Its metadata keeps the labels in their defined order."
+  (let ((labels (mapcar #'cdr neoment-moderation-history-visibility-choices)))
+    (lambda (string pred action)
+      (if (eq action 'metadata)
+          '(metadata (display-sort-function . identity)
+                     (cycle-sort-function . identity))
+        (complete-with-action action labels string pred)))))
 
 (defun neoment-moderation--read-history-visibility (room-id)
   "Read and send a new history visibility for the joined room ROOM-ID.
-The current value's label is the default; picking it sends nothing."
+The current value's label is the default; picking it, or an empty
+answer with no default, sends nothing and says so."
   (when-let* ((room (neoment-has-room room-id)))
     (let* ((current (neoment-room-history-visibility room))
            (default (cdr (assoc current neoment-moderation-history-visibility-choices)))
            (label (completing-read
-                   (format-prompt "Who can read messages sent from now on? \
-Earlier messages keep their visibility" default)
-                   (mapcar #'cdr neoment-moderation-history-visibility-choices)
+                   (format-prompt "Earlier messages keep their visibility. \
+Who can read messages sent from now on?" default)
+                   (neoment-moderation--history-visibility-table)
                    nil t nil nil default))
            (value (car (rassoc label neoment-moderation-history-visibility-choices))))
-      (when (and value (not (equal value current)))
+      (if (or (null value) (equal value current))
+          (neoment-notify--message
+           (format "History visibility unchanged: %s"
+                   (neoment-moderation-history-visibility-label current)))
         (neoment-api-send-state
          room-id "m.room.history_visibility" ""
          `((history_visibility . ,value))

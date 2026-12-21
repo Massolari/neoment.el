@@ -66,6 +66,13 @@ Opening the room info buffer of a joined room whose history visibility is unknow
 - **WHEN** the room info of a room whose history visibility is `shared` is opened
 - **THEN** no history visibility request is sent
 
+### Requirement: Fetched history visibility shown in room info
+Any fetch of the history visibility that records a value, including the one set history visibility makes before its prompt, SHALL re-render the room's open room info buffer, even when the prompt is then cancelled.
+
+#### Scenario: Prompt cancelled after the fetch
+- **WHEN** the room info buffer of `!r:s` shows `History: Unknown [H] change`, the user presses `H`, the fetch returns `{"history_visibility": "invited"}` and the user cancels the prompt
+- **THEN** the buffer shows `History: Members, since they were invited [H] change`
+
 ### Requirement: History visibility key
 `H` SHALL change the history visibility, following `room-moderation`. It SHALL work from any line of the buffer.
 

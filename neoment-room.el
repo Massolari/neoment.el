@@ -2741,7 +2741,7 @@ is killed."
                 (concat "Failed to create DM: "
                         (neoment-http-error-message (plist-get result :error))))
              (neoment-notify--message (concat "Created DM with " target))
-             (neoment-rooms-open-room (plist-get result :ok))))))))
+             (neoment-rooms-open-room-when-free (plist-get result :ok) nil target)))))))
    (t
     (let ((existing (neoment-room--joined-id target)))
       (if existing
@@ -2754,7 +2754,7 @@ is killed."
              (cond
               ((null err)
                (neoment-notify--message (concat "Successfully joined room " target))
-               (neoment-rooms-open-room (plist-get result :ok)))
+               (neoment-rooms-open-room-when-free (plist-get result :ok) nil target))
               ((equal (plist-get err :errcode) "M_FORBIDDEN")
                (neoment-room--offer-knock target err))
               (t (neoment-room--join-failed target err)))))))))))

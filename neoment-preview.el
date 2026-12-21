@@ -297,10 +297,10 @@ and ALIAS come from the opener; the summary fills in those missing."
          (cond
           ((and buffer (not (buffer-live-p buffer))))
           ((equal (alist-get 'room_type summary) "m.space")
-           (neoment-rooms-open-room room-id t))
+           (neoment-rooms-open-room-when-free room-id t (or alias target)))
           ((and (null buffer) (equal (alist-get 'membership summary) "join"))
            (neoment-notify--message (format "Room %s already joined. Opening..." target))
-           (neoment-rooms-open-room room-id))
+           (neoment-rooms-open-room-when-free room-id nil (or alias target)))
           ((eq (alist-get 'world_readable summary) :false)
            (neoment--defer #'neoment-preview-offer-join room-id via join-rule alias))
           (t (neoment-preview--fetch-messages buffer room-id summary via

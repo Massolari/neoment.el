@@ -2389,6 +2389,21 @@ the choices offered by each `read-multiple-choice' are in `offered'."
         (should (seq-find (lambda (u) (string-search "/rooms/%21new%3As/hierarchy" u))
                           (neoment-test-request-urls)))))))
 
+(ert-deftest neoment-space-create-success-minibuffer-busy ()
+  (neoment-space-test
+    (neoment-space-test-cleanup
+      (neoment-test-with-http
+          (neoment-space-test-create-handler '(:ok ((room_id . "!new:s"))))
+        (let ((window (selected-window)))
+          (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+            (neoment-space-test-answers '("Emacs" "" ?i)
+              (neoment-create-space)))
+          (should (eq (selected-window) window)))
+        (should (neoment-test-message-p "Created space Emacs"))
+        (should (neoment-test-message-p
+                 "Emacs not opened: minibuffer is busy; open it from the room list"))
+        (should-not (neoment-space-test-space-buffer "!new:s"))))))
+
 (ert-deftest neoment-space-create-alias-taken ()
   (neoment-space-test
     (neoment-space-test-cleanup
@@ -2551,6 +2566,23 @@ the choices offered by each `read-multiple-choice' are in `offered'."
       (should (neoment-space-test-space-buffer "!new:s"))
       (should (seq-find (lambda (u) (string-search "/rooms/%21new%3As/hierarchy" u))
                         (neoment-test-request-urls))))))
+
+(ert-deftest neoment-space-create-subspace-added-minibuffer-busy ()
+  (neoment-space-test-cleanup
+    (neoment-space-test-buffer
+        (neoment-space-test-create-handler '(:ok ((room_id . "!new:s"))))
+      (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+        (neoment-space-test-answers '("Docs" "" ?i)
+          (neoment-space-create-subspace)))
+      (should (member "!new:s" (neoment-room-space-rooms (neoment-get-room "!sp:s"))))
+      (should (neoment-test-message-p "Created space Docs in Neovim Brasil"))
+      ;; The parent is still reloaded.
+      (should (= (seq-count (lambda (u) (string-search "/rooms/%21sp%3As/hierarchy" u))
+                            (neoment-test-request-urls))
+                 2))
+      (should (neoment-test-message-p
+               "Docs not opened: minibuffer is busy; open it from the room list"))
+      (should-not (neoment-space-test-space-buffer "!new:s")))))
 
 (ert-deftest neoment-space-create-subspace-space-members ()
   (neoment-space-test-cleanup

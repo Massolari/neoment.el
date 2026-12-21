@@ -461,6 +461,32 @@ Each must signal `Not in a room buffer' before asking anything."
       (should-not (neoment-preview-test-requests "/messages"))
       (should-not (neoment-preview-test-buffer)))))
 
+(ert-deftest neoment-preview-command-space-minibuffer-busy ()
+  (neoment-preview-test
+    (let ((window (selected-window))
+          opened)
+      (cl-letf (((symbol-function 'neoment-space-open) (lambda (id) (push id opened)))
+                ((symbol-function 'neoment-room-open) (lambda (id) (push id opened)))
+                ((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+        (neoment-preview-test-route
+         "/directory/room/" '(:ok ((room_id . "!club:s") (servers "s")))
+         "/room_summary/" (neoment-preview-test-summary :type "m.space" :world-readable t))
+        (neoment-preview-room "#club:s")
+        ;; The summary's alias names the space when it has one.
+        (neoment-preview-test-route
+         "/directory/room/" '(:ok ((room_id . "!club:s") (servers "s")))
+         "/room_summary/" (neoment-preview-test-summary :type "m.space" :alias "#the-club:s"
+                                                        :world-readable t))
+        (neoment-preview-room "!club:s"))
+      (should-not opened)
+      (should (eq (selected-window) window))
+      (should (neoment-test-message-p
+               "#club:s not opened: minibuffer is busy; open it from the room list"))
+      (should (neoment-test-message-p
+               "#the-club:s not opened: minibuffer is busy; open it from the room list"))
+      (should-not (neoment-preview-test-requests "/messages"))
+      (should-not (neoment-preview-test-buffer)))))
+
 (ert-deftest neoment-preview-command-alias-resolution ()
   (neoment-preview-test
     (neoment-preview-test-route
@@ -873,6 +899,21 @@ QUESTION is the expected question, the default cannot-preview one when nil."
             (should (member "other.org" (alist-get 'via (plist-get join :query)))))
           (should-not (buffer-live-p buffer))
           (should (equal opened '("!r:s"))))))))
+
+(ert-deftest neoment-preview-join-minibuffer-busy ()
+  (neoment-preview-test
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-room-open) (lambda (id) (push id opened)))
+                ((symbol-function 'neoment-space-open) (lambda (id) (push id opened))))
+        (let ((buffer (neoment-preview-test-open)))
+          (neoment-preview-test-route "/join/" '(:ok ((room_id . "!r:s"))))
+          (cl-letf (((symbol-function 'read-multiple-choice) (lambda (&rest _) '(?j "Join")))
+                    ((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+            (with-current-buffer buffer (neoment-preview-join)))
+          (should-not (buffer-live-p buffer))
+          (should-not opened)
+          (should (neoment-test-message-p
+                   "Emacs not opened: minibuffer is busy; open it from the room list")))))))
 
 (ert-deftest neoment-preview-join-cancel-and-failure ()
   (neoment-preview-test

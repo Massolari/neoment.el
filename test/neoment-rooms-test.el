@@ -1220,6 +1220,42 @@ which rooms are open by setting the variable `open'."
         (should (equal spaces '("!new:s")))
         (should (equal rooms '("!other:s")))))))
 
+(ert-deftest neoment-rooms-open-room-when-free-minibuffer-busy ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!r:s" "dev")
+    (save-window-excursion
+      (let ((window (selected-window))
+            opened)
+        (cl-letf (((symbol-function 'neoment-space-open) (lambda (id) (push id opened)))
+                  ((symbol-function 'neoment-room-open) (lambda (id) (push id opened)))
+                  ((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+          (should-not (neoment-rooms-open-room-when-free "!new:s" t "Emacs"))
+          (should (neoment-test-message-p
+                   "Emacs not opened: minibuffer is busy; open it from the room list"))
+          ;; Without NAME: the display name, else the room id.
+          (should-not (neoment-rooms-open-room-when-free "!r:s"))
+          (should (neoment-test-message-p
+                   "dev not opened: minibuffer is busy; open it from the room list"))
+          (should-not (neoment-rooms-open-room-when-free "!unknown:s"))
+          (should (neoment-test-message-p
+                   "!unknown:s not opened: minibuffer is busy; open it from the room list")))
+        (should-not opened)
+        (should (eq (selected-window) window))))))
+
+(ert-deftest neoment-rooms-open-room-when-free-minibuffer-free ()
+  (neoment-rooms-test
+    (save-window-excursion
+      (let (spaces rooms)
+        (cl-letf (((symbol-function 'neoment-space-open) (lambda (id) (push id spaces)))
+                  ((symbol-function 'neoment-room-open) (lambda (id) (push id rooms)))
+                  ((symbol-function 'active-minibuffer-window) #'ignore))
+          (should (neoment-rooms-open-room-when-free "!new:s" t "Emacs"))
+          (should (neoment-rooms-open-room-when-free "!other:s")))
+        (should (equal spaces '("!new:s")))
+        (should (equal rooms '("!other:s")))
+        (should-not (neoment-test-message-p
+                     "Emacs not opened: minibuffer is busy; open it from the room list"))))))
+
 (ert-deftest neoment-rooms-pickers ()
   (neoment-rooms-test
     (neoment-rooms-test-room "!r:s" "dev" :ago 5 :notifications 1)

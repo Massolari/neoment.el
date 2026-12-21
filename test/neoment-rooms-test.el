@@ -341,6 +341,27 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
       (should (get-text-property pos 'neoment-preview text))
       (should-not (get-text-property pos 'neoment-room text)))))
 
+;; An attachment with no text and no file name is previewed by its kind (#274).
+(ert-deftest neoment-rooms-preview-attachment-label ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!r:s" "dev" :ago 1 :message "x")
+    (let ((m (neoment-room-last-message (neoment-get-room "!r:s"))))
+      (setf (neoment-message-content m) "")
+      (cl-flet ((check (attachment sticker icon label)
+                  (setf (neoment-message-attachment m) attachment
+                        (neoment-message-is-sticker m) sticker)
+                  (should (member (concat "    │ " (neoment-icon icon) " " label)
+                                  (neoment-rooms-test-lines)))))
+        (check '(:type image :mimetype "image/webp") t 'image "Sticker")
+        (check '(:type image) nil 'image "Image")
+        (check '(:type file) nil 'file "File")
+        (check '(:type audio) nil 'audio "Audio")
+        (check '(:type video) nil 'video "Video")
+        (check '(:type location) nil 'location "Location")
+        (check '(:mimetype "x/y") nil 'file "File")
+        (check '(:type video :filename "") nil 'video "Video")
+        (check '(:type image :filename "cat.png") nil 'image "cat.png")))))
+
 ;; A preview's sender is named as in its room (#35).
 (ert-deftest neoment-rooms-preview-sender-room-name ()
   (neoment-rooms-test

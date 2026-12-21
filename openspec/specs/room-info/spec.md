@@ -18,7 +18,7 @@ The buffer SHALL be named `*neoment-room-info: <Space/Name>*`, without the room 
 - **THEN** the buffer is named `*neoment-room-info: dev*`
 
 ### Requirement: Room info layout
-The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (16×8, GUI) or `No image`, with an open hint; `Room Type: Room|Space|Direct Message`; `Topic:` (if any); `Space: <name>` (if any); `Status:` toggles; `── Links ──` with `Room ID:` and `Aliases:`; and the members header.
+The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (16×8, GUI) or `No image`, with an open hint; `Room Type: Room|Space|Direct Message`; for a joined room, `History: <label> [H] change`, with the label of `room-moderation` History visibility choices, or `Unknown` while the value is not known, and the `[H] change` hint in the comment face; `Topic:` (if any); `Space: <name>` (if any); `Status:` toggles; `── Links ──` with `Room ID:` and `Aliases:`; and the members header.
 
 #### Scenario: Favourite room
 - **WHEN** the room is a favourite
@@ -51,6 +51,18 @@ The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (
 #### Scenario: Avatar line of an invite
 - **WHEN** the room is an invite with an `mxc://` avatar
 - **THEN** the avatar line reads `Room avatar [o] open with attachment handler`
+
+#### Scenario: History line
+- **WHEN** a joined room's history visibility is `joined`
+- **THEN** the line after `Room Type: Room` reads `History: Members, since they joined [H] change`
+
+#### Scenario: History not known yet
+- **WHEN** a joined room's history visibility is unknown
+- **THEN** the line after `Room Type: Room` reads `History: Unknown [H] change`
+
+#### Scenario: No history line for an invite
+- **WHEN** the room is an invite
+- **THEN** no `History:` line is shown
 
 ### Requirement: Members list
 The members header SHALL read `── Members (<n>) ── [Tab to expand]` when collapsed and `── Members (<n>) ──` when expanded, `<n>` counting the joined members. Expanded, it lists `  - <Name> (<id>)`, with the id in the comment face, or `  - <id>` when there is no display name, followed by the member's role label when it has one. Members are sorted case-insensitively by display name. TAB SHALL toggle the list.
@@ -212,3 +224,32 @@ Opening the room info of a joined room SHALL fetch its members (see `room-modera
 #### Scenario: Remove on an invite
 - **WHEN** the user presses `D` in the room info buffer of a room they are invited to
 - **THEN** `Only available in joined rooms` is shown
+
+### Requirement: Room info fetches an unknown history visibility
+Opening the room info buffer of a joined room whose history visibility is unknown SHALL fetch `GET /rooms/<r>/state/m.room.history_visibility/` and re-render when it arrives. A `404` SHALL record `shared`. Other errors SHALL leave it unknown, with no error shown. A value a sync set while the request was in flight SHALL NOT be replaced. A known value SHALL NOT be fetched.
+
+#### Scenario: Restored room without a cached value
+- **WHEN** the room info of `!r:s`, whose history visibility is unknown, is opened and the fetch returns `{"history_visibility": "world_readable"}`
+- **THEN** the buffer re-renders with `History: Anyone, even without joining [H] change`
+
+#### Scenario: No event on the server
+- **WHEN** the fetch answers `404`
+- **THEN** the buffer shows `History: Members, all history [H] change`
+
+#### Scenario: Known value
+- **WHEN** the room info of a room whose history visibility is `shared` is opened
+- **THEN** no history visibility request is sent
+
+### Requirement: Fetched history visibility shown in room info
+Any fetch of the history visibility that records a value, including the one set history visibility makes before its prompt, SHALL re-render the room's open room info buffer, even when the prompt is then cancelled.
+
+#### Scenario: Prompt cancelled after the fetch
+- **WHEN** the room info buffer of `!r:s` shows `History: Unknown [H] change`, the user presses `H`, the fetch returns `{"history_visibility": "invited"}` and the user cancels the prompt
+- **THEN** the buffer shows `History: Members, since they were invited [H] change`
+
+### Requirement: History visibility key
+`H` SHALL change the history visibility, following `room-moderation`. It SHALL work from any line of the buffer.
+
+#### Scenario: Change from a member line
+- **WHEN** the user presses `H` on a member line of the room info buffer of a joined room they may change
+- **THEN** the history visibility prompt opens

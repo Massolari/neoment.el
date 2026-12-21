@@ -781,27 +781,34 @@ is called once, with no argument."
 (defun neoment-moderation--read-join-rule (room room-id)
   "Read the new join rule of ROOM, whose id is ROOM-ID.
 Only the rules its room version supports are offered, the current one
-being the default.  Return the rule, or nil."
+being the default.  Return the rule, or nil after saying the rule is
+unchanged when the answer is empty."
   (let* ((version (neoment-room-room-version room))
          (choices (seq-filter (lambda (choice)
                                 (neoment-join-rule-supported-p (cdr choice) version))
                               neoment-moderation--join-rule-choices))
          (current (plist-get (neoment-room-join-rules room) :rule))
          (default (car (rassoc current choices)))
-         (label (completing-read
-                 (format "Who can join %s: " (neoment-moderation--room-name room-id))
-                 (mapcar #'car choices) nil t nil nil default)))
-    (cdr (assoc label choices))))
+         (name (neoment-moderation--room-name room-id))
+         (label (completing-read (format "Who can join %s: " name)
+                                 (mapcar #'car choices) nil t nil nil default)))
+    ;; An empty answer, possible when the current rule is not offered,
+    ;; leaves the rule as it is.
+    (if (or (null label) (string-empty-p label))
+        (progn (neoment-notify--message (format "Who can join %s is unchanged" name))
+               nil)
+      (cdr (assoc label choices)))))
 
 (defun neoment-moderation--space-label (id)
   "Return the label of the space ID in the space prompt.
 It is \"NAME (ID)\", commas in NAME replaced by spaces since they
-separate the answers of `completing-read-multiple', or ID alone when
-the space has no name other than its id."
+separate the answers of `completing-read-multiple', and NAME trimmed
+since those answers are, or ID alone when the space has no name other
+than its id."
   (let ((name (neoment-room-display-name id)))
     (if (equal name id)
         id
-      (format "%s (%s)" (replace-regexp-in-string "," " " name) id))))
+      (format "%s (%s)" (string-trim (replace-regexp-in-string "," " " name)) id))))
 
 (defun neoment-moderation--space-candidates (room-id allowed)
   "Return the spaces offered for the join rules of ROOM-ID.
@@ -917,11 +924,12 @@ is offered for the room directory."
 (defun neoment-moderation-set-join-rule (room-id)
   "Change who can join the joined room ROOM-ID.
 The current join rules, and the room version when unknown, are fetched
-first.  Then, from the command loop, the rule is read with
-`completing-read' among those the room version supports, and, for the
-rules that allow the members of spaces, the spaces with
-`completing-read-multiple'.  A room made public is offered for the room
-directory of the user's server."
+first.  When the join rules cannot be fetched and are not known from
+sync, the change stops with the error.  Then, from the command loop,
+the rule is read with `completing-read' among those the room version
+supports, and, for the rules that allow the members of spaces, the
+spaces with `completing-read-multiple'.  A room made public is offered
+for the room directory of the user's server."
   (when-let* ((room (neoment-moderation--ensure-joined room-id)))
     (when (neoment-moderation--allowed-p
            (neoment-moderation--state-check room "m.room.join_rules"
@@ -931,9 +939,13 @@ directory of the user's server."
              (done (lambda ()
                      (setq pending (1- pending))
                      (when (zerop pending)
-                       (if failure
-                           (neoment-moderation--report-error
-                            failure "change who can join" nil room-id)
+                       (if (and failure
+                                (not (neoment-room-join-rules
+                                      (or (neoment-has-room room-id) room))))
+                           (neoment-notify--error
+                            (format "Failed to fetch who can join %s: %s"
+                                    (neoment-moderation--room-name room-id)
+                                    (neoment-http-error-message failure)))
                          (neoment-moderation--prompt-later
                           (lambda ()
                             (when-let* ((room (neoment-has-room room-id)))

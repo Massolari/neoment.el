@@ -6554,6 +6554,12 @@ Each element of EDITS is (ID BODY TS).  Return the room."
     (should (equal (neoment-join-rules-access-label '(:rule "private"))
                    "Other (private)"))))
 
+(ert-deftest neoment-join-rules-access-labels-no-space ()
+  (should (equal (neoment-join-rules-access-label '(:rule "restricted" :allow nil))
+                 "Space members"))
+  (should (equal (neoment-join-rules-access-label '(:rule "knock_restricted"))
+                 "Space members, or ask to join")))
+
 (ert-deftest neoment-events-join-rule-from-sync ()
   (neoment-events-test
     (neoment-sync--process-joined-room

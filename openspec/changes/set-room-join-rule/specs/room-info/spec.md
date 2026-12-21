@@ -44,7 +44,7 @@ The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (
 ## ADDED Requirements
 
 ### Requirement: Access line
-The `Access:` line SHALL name the room's join rule: `Public (anyone can join)` for `public`, `Invite only` for `invite`, `Ask to join` for `knock`, `Members of <spaces>` for `restricted`, `Members of <spaces>, or ask to join` for `knock_restricted`, `Other (<rule>)` for any other rule, and `Unknown` while the join rules are not known. `<spaces>` lists the allowed spaces separated by `, `, each by its display name when joined and by its room id otherwise.
+The `Access:` line SHALL name the room's join rule: `Public (anyone can join)` for `public`, `Invite only` for `invite`, `Ask to join` for `knock`, `Members of <spaces>` for `restricted`, `Members of <spaces>, or ask to join` for `knock_restricted` (`Space members` and `Space members, or ask to join` when they allow no space), `Other (<rule>)` for any other rule, and `Unknown` while the join rules are not known. `<spaces>` lists the allowed spaces separated by `, `, each by its display name when joined and by its room id otherwise.
 
 #### Scenario: Invite only room
 - **WHEN** a joined room's join rule is `invite`

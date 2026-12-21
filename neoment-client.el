@@ -1054,7 +1054,7 @@ A VERSION that is nil or not an integer string supports every rule."
   "Return who can join, according to JOIN-RULES, as shown to the user.
 JOIN-RULES is a plist of `neoment-join-rules-from-content', or nil when
 unknown.  Allowed spaces are named by their display name when joined,
-else by their id."
+else by their id; with none, the restricted rules say \"Space members\"."
   (let* ((rule (plist-get join-rules :rule))
          (spaces (lambda ()
                    (mapconcat (lambda (id)
@@ -1067,8 +1067,12 @@ else by their id."
       ("public" "Public (anyone can join)")
       ("invite" "Invite only")
       ("knock" "Ask to join")
-      ("restricted" (format "Members of %s" (funcall spaces)))
-      ("knock_restricted" (format "Members of %s, or ask to join" (funcall spaces)))
+      ("restricted" (if (plist-get join-rules :allow)
+                        (format "Members of %s" (funcall spaces))
+                      "Space members"))
+      ("knock_restricted" (if (plist-get join-rules :allow)
+                              (format "Members of %s, or ask to join" (funcall spaces))
+                            "Space members, or ask to join"))
       (_ (format "Other (%s)" rule)))))
 
 (defun neoment-room-can-send-p (room event-type)

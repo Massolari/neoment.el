@@ -2055,8 +2055,54 @@ success)."
       (neoment-moderation-test-join '()
         (neoment-moderation-set-join-rule "!r:s")
         (should-not neoment-moderation-test--reads)))
-    (should (seq-some (lambda (m) (string-prefix-p "[Neoment] Failed to change who can join: " m))
+    (should (seq-some (lambda (m) (string-prefix-p "[Neoment] Failed to fetch who can join Dev: " m))
                       neoment-test--messages))))
+
+(ert-deftest neoment-moderation-join-rule-fetch-forbidden ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler
+         '(:error (:status 403 :errcode "M_FORBIDDEN" :error "No")))
+      (neoment-moderation-test-join '()
+        (neoment-moderation-set-join-rule "!r:s")
+        (should-not neoment-moderation-test--reads)))
+    (let ((msg "[Neoment] Failed to fetch who can join Dev: No"))
+      (should (member msg neoment-test--messages))
+      (should (eq (neoment-test-message-level msg) 'error)))
+    (should-not (seq-some (lambda (m) (string-search "Not allowed to change" m))
+                          neoment-test--messages))))
+
+(ert-deftest neoment-moderation-join-rule-fetch-fails-known-rule ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10"
+          (neoment-room-join-rules room) '(:rule "public" :allow nil))
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:error (:status 500 :error "Boom")))
+      (neoment-moderation-test-join '(:rule "Invite only")
+        (neoment-moderation-set-join-rule "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-read 'completing-read) :default)
+                       "Public (anyone can join)")))
+      (should (equal (neoment-moderation-test-join-puts) '("{\"join_rule\":\"invite\"}"))))
+    (should-not (seq-some (lambda (m) (string-search "Failed" m)) neoment-test--messages))))
+
+(ert-deftest neoment-moderation-join-rule-empty-answer ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "private"))))
+      (neoment-moderation-test-join '(:rule "")
+        (neoment-moderation-set-join-rule "!r:s")
+        (should-not (plist-get (neoment-moderation-test-read 'completing-read) :default)))
+      (should-not (neoment-moderation-test-join-puts)))
+    (should (neoment-test-message-p "Who can join Dev is unchanged"))))
+
+(ert-deftest neoment-moderation-join-rule-space-label-trimmed ()
+  (neoment-moderation-test
+    (neoment-moderation-test-space "!t:s" "Team,")
+    (neoment-moderation-test-space "!u:s" " Core ")
+    (should (equal (neoment-moderation--space-label "!t:s") "Team (!t:s)"))
+    (should (equal (neoment-moderation--space-label "!u:s") "Core (!u:s)"))))
 
 (defun neoment-moderation-test-join-candidates (version)
   "Return the join rule candidates offered in a room of VERSION."

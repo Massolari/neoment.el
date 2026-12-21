@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Change the join rule
-Changing who can join a joined room SHALL first check that the user may send `m.room.join_rules`, then fetch `GET /rooms/<r>/state/m.room.join_rules/`, and, from the command loop, read the rule with `completing-read` and the prompt `Who can join <room>: `, requiring a match. The candidates are `Public (anyone can join)`, `Invite only`, `Ask to join (knock)`, `Space members` and `Space members or ask to join`; the current rule's candidate SHALL be the default.
+Changing who can join a joined room SHALL first check that the user may send `m.room.join_rules`, then fetch `GET /rooms/<r>/state/m.room.join_rules/`, and, from the command loop, read the rule with `completing-read` and the prompt `Who can join <room>: `, requiring a match. The candidates are `Public (anyone can join)`, `Invite only`, `Ask to join (knock)`, `Space members` and `Space members or ask to join`; the current rule's candidate SHALL be the default. When the current rule has no candidate, an empty answer SHALL send nothing and show `Who can join <room> is unchanged`. When the fetch fails with an error other than `404`, the command SHALL go on with the join rules known from sync; when they are unknown it SHALL show `Failed to fetch who can join <room>: <error>` and ask nothing.
 
 #### Scenario: Prompt with the current rule as default
 - **WHEN** the user may change the join rule of `Dev`, a version 10 room whose fetched join rule is `invite`, and runs the command
@@ -14,8 +14,16 @@ Changing who can join a joined room SHALL first check that the user may send `m.
 - **THEN** the prompt is read with `Invite only` as the default
 
 #### Scenario: Join rules fetch fails
-- **WHEN** the fetch of the join rules of `Dev` fails with a network error
-- **THEN** `Failed to change who can join: <error>` is shown and nothing is asked
+- **WHEN** the join rules of `Dev` are unknown and their fetch fails with a network error
+- **THEN** `Failed to fetch who can join Dev: <error>` is shown and nothing is asked
+
+#### Scenario: Join rules fetch fails with known join rules
+- **WHEN** sync gave `Dev` the join rule `public` and the fetch of its join rules fails with `500`
+- **THEN** no error is shown and the prompt is read with `Public (anyone can join)` as the default
+
+#### Scenario: Empty answer for an unoffered rule
+- **WHEN** the join rule of `Dev` is `private` and the user gives an empty answer
+- **THEN** `Who can join Dev is unchanged` is shown and nothing is sent
 
 ### Requirement: Join rules offered by room version
 The candidates SHALL be only the rules the room version supports: `public` and `invite` always, `knock` from version 7, `restricted` from version 8 and `knock_restricted` from version 10. A room version that is not an integer SHALL offer every rule. When the room version is unknown, the client SHALL fetch `m.room.create` before prompting; if that fails, every rule is offered.
@@ -33,7 +41,7 @@ The candidates SHALL be only the rules the room version supports: `public` and `
 - **THEN** `m.room.create` is fetched, its `room_version` `8` is recorded, and the candidates stop at `Space members`
 
 ### Requirement: Spaces for restricted join rules
-Choosing `Space members` or `Space members or ask to join` SHALL read the spaces with `completing-read-multiple` and the prompt `Spaces whose members can join: `. The candidates are the joined spaces other than the room, plus the spaces already allowed, each shown as `<name> (<room id>)`. The default is the spaces already allowed, else the room's parent space. An empty answer, or having no candidate, SHALL send nothing.
+Choosing `Space members` or `Space members or ask to join` SHALL read the spaces with `completing-read-multiple` and the prompt `Spaces whose members can join: `. The candidates are the joined spaces other than the room, plus the spaces already allowed, each shown as `<name> (<room id>)`, the name trimmed and its commas replaced by spaces. The default is the spaces already allowed, else the room's parent space. An empty answer, or having no candidate, SHALL send nothing.
 
 #### Scenario: Restrict to a space
 - **WHEN** the user has joined the space `Team` (`!t:s`), which is the parent of `Dev`, and chooses `Space members`

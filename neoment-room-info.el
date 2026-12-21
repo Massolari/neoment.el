@@ -138,9 +138,13 @@ WIDTH is the window width.  EXPANDED shows the member list."
          (lines nil))
     (cl-flet ((add (&rest strings) (dolist (s strings) (push s lines))))
       (add (neoment-room-info--title (neoment-room-display-name room-id) width))
-      (add (propertize (if (neoment-events-mxc-p avatar)
-                           "Room avatar [o] open with attachment handler"
-                         "No image")
+      (add (propertize (cond
+                        ((and invited (neoment-events-mxc-p avatar))
+                         "Room avatar [o] open with attachment handler")
+                        (invited "No image")
+                        ((neoment-events-mxc-p avatar)
+                         "Room avatar [o] open [O] set [C] paste [D] remove")
+                        (t "No image [O] set [C] paste"))
                        'face 'neoment-comment 'neoment-avatar t))
       (add (concat "Room Type: "
                    (cond ((and (not invited) (neoment-room-is-space room-id)) "Space")
@@ -200,6 +204,9 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "d" #'neoment-room-info-toggle-direct
   "o" #'neoment-room-info-open-avatar
   "z" #'neoment-room-info-toggle-avatar-zoom
+  "O" #'neoment-room-info-set-avatar
+  "C" #'neoment-room-info-set-avatar-from-clipboard
+  "D" #'neoment-room-info-remove-avatar
   "RET" #'neoment-room-info-member-actions
   "k" #'neoment-room-info-kick
   "b" #'neoment-room-info-ban
@@ -465,6 +472,21 @@ Off a member line, read the member with `completing-read'."
   "Change the topic of the room."
   (interactive)
   (neoment-moderation-set-topic neoment--room-id))
+
+(defun neoment-room-info-set-avatar ()
+  "Set the room avatar from an image file."
+  (interactive)
+  (neoment-moderation-set-avatar neoment--room-id))
+
+(defun neoment-room-info-set-avatar-from-clipboard ()
+  "Set the room avatar from the clipboard image."
+  (interactive)
+  (neoment-moderation-set-avatar-from-clipboard neoment--room-id))
+
+(defun neoment-room-info-remove-avatar ()
+  "Remove the room avatar, after confirming."
+  (interactive)
+  (neoment-moderation-remove-avatar neoment--room-id))
 
 (defun neoment-room-info--open-direct-message (user-id)
   "Open the direct message with USER-ID, creating it when there is none."

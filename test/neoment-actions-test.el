@@ -1704,7 +1704,11 @@ list of questions asked, newest first, and `opened' the rooms opened."
 (ert-deftest neoment-room-menu-moderation-keys ()
   (should (eq (neoment-actions-test-menu-command "X") 'neoment-room-unban))
   (should (eq (neoment-actions-test-menu-command "E") 'neoment-room-set-name))
-  (should (eq (neoment-actions-test-menu-command "T") 'neoment-room-set-topic)))
+  (should (eq (neoment-actions-test-menu-command "T") 'neoment-room-set-topic))
+  (should (eq (neoment-actions-test-menu-command "c") 'neoment-room-set-avatar))
+  (should (eq (neoment-actions-test-menu-command "C")
+              'neoment-room-set-avatar-from-clipboard))
+  (should (eq (neoment-actions-test-menu-command "D") 'neoment-room-remove-avatar)))
 
 (ert-deftest neoment-actions-kick-sender-at-point ()
   (neoment-actions-test
@@ -1760,6 +1764,17 @@ list of questions asked, newest first, and `opened' the rooms opened."
       (should (string-search "m.room.power_levels"
                              (plist-get (car (last neoment-test--requests)) :url))))))
 
+(ert-deftest neoment-actions-set-avatar-reads-file ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (let (prompt)
+      (cl-letf (((symbol-function 'read-file-name)
+                 (lambda (p &optional _dir _default mustmatch &rest _)
+                   (setq prompt (list p mustmatch))
+                   "/nonexistent/x.png")))
+        (call-interactively (neoment-actions-test-menu-command "c")))
+      (should (equal prompt '("Avatar image: " t))))))
+
 (ert-deftest neoment-actions-regular-member-menu ()
   (neoment-actions-test
     (setf (neoment-room-power-levels room) (neoment-power-levels-from-content nil))
@@ -1770,10 +1785,12 @@ list of questions asked, newest first, and `opened' the rooms opened."
     (should-not (neoment-room--may-set-level-p))
     (should-not (neoment-room--may-set-name-p))
     (should-not (neoment-room--may-set-topic-p))
+    (should-not (neoment-room--may-set-avatar-p))
     ;; Unknown power levels allow every entry.
     (setf (neoment-room-power-levels room) nil)
     (should (neoment-room--may-kick-p))
-    (should (neoment-room--may-set-topic-p))))
+    (should (neoment-room--may-set-topic-p))
+    (should (neoment-room--may-set-avatar-p))))
 
 (ert-deftest neoment-actions-redact-other-without-level ()
   (neoment-actions-test

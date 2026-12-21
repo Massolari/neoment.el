@@ -1367,7 +1367,13 @@ DELETE is passed on to `buffer-substring--filter'."
    ["Room settings"
     ("E" "Set name" neoment-room-set-name :inapt-if-not neoment-room--may-set-name-p)
     ("T" "Set topic" neoment-room-set-topic
-     :inapt-if-not neoment-room--may-set-topic-p)]
+     :inapt-if-not neoment-room--may-set-topic-p)
+    ("c" "Set avatar" neoment-room-set-avatar
+     :inapt-if-not neoment-room--may-set-avatar-p)
+    ("C" "Set avatar from clipboard" neoment-room-set-avatar-from-clipboard
+     :inapt-if-not neoment-room--may-set-avatar-p)
+    ("D" "Remove avatar" neoment-room-remove-avatar
+     :inapt-if-not neoment-room--may-set-avatar-p)]
    ["Rooms"
     ("f" "Pick a room" neoment-pick-room)
     ("F" "Pick an open room" neoment-pick-open-room)
@@ -2318,6 +2324,24 @@ the member, the user included, with `completing-read'."
   (neoment-room--ensure-room-buffer)
   (neoment-moderation-set-topic neoment--room-id))
 
+(defun neoment-room-set-avatar ()
+  "Set the room avatar from an image file."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-set-avatar neoment--room-id))
+
+(defun neoment-room-set-avatar-from-clipboard ()
+  "Set the room avatar from the clipboard image."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-set-avatar-from-clipboard neoment--room-id))
+
+(defun neoment-room-remove-avatar ()
+  "Remove the room avatar, after confirming."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-remove-avatar neoment--room-id))
+
 (defun neoment-room--menu-room ()
   "Return the joined room the room command menu was opened from, or nil."
   (let ((buffer (if (buffer-live-p transient--original-buffer)
@@ -2362,6 +2386,11 @@ CHECK is called with the room and returns t or a refusal message."
   "Return non-nil when the user may change the topic of the menu's room."
   (neoment-room--menu-allows-p
    (lambda (room) (neoment-room-can-send-state-p room "m.room.topic"))))
+
+(defun neoment-room--may-set-avatar-p ()
+  "Return non-nil when the user may change the avatar of the menu's room."
+  (neoment-room--menu-allows-p
+   (lambda (room) (neoment-room-can-send-state-p room "m.room.avatar"))))
 
 (defun neoment-room-set-read-marker ()
   "Move the read marker to the message under the cursor.

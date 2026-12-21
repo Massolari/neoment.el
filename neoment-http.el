@@ -917,6 +917,16 @@ An empty or nil REASON is not sent."
   "Unban USER-ID in ROOM-ID and call CALLBACK with the result."
   (neoment-api--membership room-id "unban" user-id nil callback))
 
+(defun neoment-api-set-room-visibility (room-id visibility callback)
+  "Set the visibility of ROOM-ID in the room directory of the server.
+VISIBILITY is \"public\" to publish the room, \"private\" to remove
+it.  CALLBACK receives the result."
+  (neoment-api-request
+   'put (concat "/_matrix/client/v3/directory/list/room/"
+                (neoment-api-encode room-id))
+   :json `((visibility . ,visibility))
+   :callback callback))
+
 (defun neoment-api-room-members (room-id memberships callback)
   "Fetch the member events of ROOM-ID whose membership is in MEMBERSHIPS.
 MEMBERSHIPS is a list such as (\"invite\" \"ban\"); one request is sent

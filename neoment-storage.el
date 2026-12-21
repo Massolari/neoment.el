@@ -308,7 +308,27 @@ Each alist maps a name (string) to non-nil when folded."
       (creators . ,(vconcat (neoment-room-creators room)))
       (creators_known . ,(neoment-storage--bool (neoment-room-creators-known room)))
       (room_type . ,(or (neoment-room-room-type room) :null))
+      (join_rules . ,(neoment-storage--join-rules-to-json
+                      (neoment-room-join-rules room)))
+      (room_version . ,(or (neoment-room-room-version room) :null))
       (history_visibility . ,(or (neoment-room-history-visibility room) :null)))))
+
+(defun neoment-storage--join-rules-to-json (join-rules)
+  "Return the JOIN-RULES plist as JSON, or `:null' when unknown.
+The result is {join_rule, allow: [room ids]}."
+  (if join-rules
+      `((join_rule . ,(plist-get join-rules :rule))
+        (allow . ,(vconcat (plist-get join-rules :allow))))
+    :null))
+
+(defun neoment-storage--join-rules-from-json (value)
+  "Return the join rules saved as VALUE, or nil when unknown.
+VALUE is what `neoment-storage--join-rules-to-json' wrote."
+  (let ((rule (and (consp value) (alist-get 'join_rule value)))
+        (allow (and (consp value) (alist-get 'allow value))))
+    (and (stringp rule)
+         (list :rule rule
+               :allow (and (proper-list-p allow) (cl-remove-if-not #'stringp allow))))))
 
 (defun neoment-storage--receipts-to-json (room)
   "Return the member receipts of ROOM as JSON.
@@ -439,11 +459,20 @@ aliases is then treated as no explicit name."
                ;; One without the room_type key has its create event
                ;; fetched again too, for the room type; until then its
                ;; spaces are known by their children only.
+               ;; Likewise without the room_version key, for the room
+               ;; version.
                :creators-known (and (assq 'room_type data)
+                                    (assq 'room_version data)
                                     (neoment-storage--parse-bool
                                      (alist-get 'creators_known data)))
                :room-type (let ((type (alist-get 'room_type data)))
                             (and (stringp type) type))
+               ;; A cache from an older version has no join_rules key:
+               ;; the join rules are unknown, fetched when needed.
+               :join-rules (neoment-storage--join-rules-from-json
+                            (alist-get 'join_rules data))
+               :room-version (let ((version (alist-get 'room_version data)))
+                               (and (stringp version) version))
                ;; Missing in a cache from an older version: unknown,
                ;; fetched when the room info is opened.
                :history-visibility (let ((value (alist-get 'history_visibility data)))

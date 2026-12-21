@@ -289,6 +289,16 @@ unless BODY installs its own handler.  Functions deferred with
       (should (equal (plist-get req :url) (neoment-moderation-test-url "unban")))
       (should (equal (plist-get req :json) '((user_id . "@b:s")))))))
 
+(ert-deftest neoment-moderation-api-set-room-visibility ()
+  (neoment-moderation-test
+    (neoment-api-set-room-visibility "!r:s" "public" #'ignore)
+    (let ((req (neoment-moderation-test-last-request)))
+      (should (eq (plist-get req :method) 'put))
+      (should (equal (plist-get req :url)
+                     "https://hs.example/_matrix/client/v3/directory/list/room/%21r%3As"))
+      (should (equal (neoment-json-encode (plist-get req :json))
+                     "{\"visibility\":\"public\"}")))))
+
 (ert-deftest neoment-moderation-api-room-members ()
   (neoment-moderation-test
     (let ((calls 0) got)
@@ -1561,6 +1571,7 @@ Return how many times the cleanup ran."
                       #'neoment-moderation-set-avatar
                       #'neoment-moderation-set-avatar-from-clipboard
                       #'neoment-moderation-remove-avatar
+                      #'neoment-moderation-set-join-rule
                       #'neoment-moderation-set-history-visibility))
       (setq neoment-test--messages nil)
       (neoment-moderation-test-answering '()
@@ -2221,6 +2232,528 @@ The members fetch finds nobody and other requests succeed."
       (should-not (string-search "@b:s" (buffer-string)))
       (should (string-search "- @c:s" (buffer-substring (line-beginning-position)
                                                        (line-end-position)))))))
+
+;;;; Join rules
+
+(defconst neoment-moderation-test-join-path
+  (neoment-moderation-test-url "state" "m.room.join_rules" ""))
+
+(defun neoment-moderation-test-join-handler (join &rest props)
+  "Return a request handler answering the join rules GET with JOIN.
+PROPS: :create answers the `m.room.create' GET (default pending), :put
+answers the join rules PUT and :directory the directory PUT (default
+success)."
+  (lambda (req)
+    (let ((url (plist-get req :url))
+          (get (eq (plist-get req :method) 'get)))
+      (cond
+       ((and get (string-search "m.room.join_rules" url)) join)
+       ((string-search "m.room.join_rules" url)
+        (or (plist-get props :put) '(:ok ((event_id . "$e")))))
+       ((string-search "m.room.create" url) (or (plist-get props :create) 'pending))
+       ((string-search "/directory/list/room/" url)
+        (or (plist-get props :directory) '(:ok nil)))
+       (t 'pending)))))
+
+(defvar neoment-moderation-test--reads nil
+  "Reads during `neoment-moderation-test-join', as plists, oldest first.")
+
+(defmacro neoment-moderation-test-join (answers &rest body)
+  "Run BODY answering the join rule prompts from the plist ANSWERS.
+:rule answers `completing-read', :spaces (a list of labels)
+`completing-read-multiple', :yn `y-or-n-p'.  Each read is recorded in
+`neoment-moderation-test--reads' as (:fn FN :prompt P :candidates C
+:default D)."
+  (declare (indent 1))
+  `(let ((neoment-moderation-test--reads nil)
+         (answers ,answers))
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (prompt collection _pred _req &optional _initial _hist default
+                                &rest _)
+                  (setq neoment-moderation-test--reads
+                        (append neoment-moderation-test--reads
+                                (list (list :fn 'completing-read :prompt prompt
+                                            :candidates (all-completions "" collection)
+                                            :default default))))
+                  (plist-get answers :rule)))
+               ((symbol-function 'completing-read-multiple)
+                (lambda (prompt collection _pred _req &optional initial &rest _)
+                  (setq neoment-moderation-test--reads
+                        (append neoment-moderation-test--reads
+                                (list (list :fn 'completing-read-multiple :prompt prompt
+                                            :candidates (all-completions "" collection)
+                                            :default initial))))
+                  (plist-get answers :spaces)))
+               ((symbol-function 'y-or-n-p)
+                (lambda (prompt)
+                  (setq neoment-moderation-test--reads
+                        (append neoment-moderation-test--reads
+                                (list (list :fn 'y-or-n-p :prompt prompt))))
+                  (plist-get answers :yn))))
+       ,@body)))
+
+(defun neoment-moderation-test-read (fn)
+  "Return the first read recorded with FN."
+  (seq-find (lambda (r) (eq (plist-get r :fn) fn)) neoment-moderation-test--reads))
+
+(defun neoment-moderation-test-join-puts ()
+  "Return the JSON bodies of the join rules PUT requests."
+  (mapcar (lambda (r) (neoment-json-encode (plist-get r :json)))
+          (seq-filter (lambda (r) (and (eq (plist-get r :method) 'put)
+                                       (string-search "m.room.join_rules"
+                                                      (plist-get r :url))))
+                      neoment-test--requests)))
+
+(defun neoment-moderation-test-space (id name &optional child)
+  "Make the joined space ID named NAME, with CHILD as child."
+  (let ((space (neoment-get-room id)))
+    (setf (neoment-room-name space) name
+          (neoment-room-room-type space) "m.space")
+    (when child (neoment-room-add-space-child space child))
+    space))
+
+(ert-deftest neoment-moderation-fetch-join-rules-success ()
+  (neoment-moderation-test
+    (let (got)
+      (neoment-test-with-http (lambda (_) '(:ok ((join_rule . "knock"))))
+        (neoment-moderation-fetch-join-rules "!r:s" (lambda (r) (setq got r)))
+        (should (equal (plist-get (car neoment-test--requests) :url)
+                       neoment-moderation-test-join-path))
+        (should (eq (plist-get (car neoment-test--requests) :method) 'get)))
+      (should (equal got '(:ok ((join_rule . "knock")))))
+      (should (equal (neoment-room-join-rules room) '(:rule "knock" :allow nil))))))
+
+(ert-deftest neoment-moderation-fetch-join-rules-404 ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (lambda (_) '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Not found")))
+      (neoment-moderation-fetch-join-rules "!r:s"))
+    (should (equal (neoment-room-join-rules room) '(:rule "invite" :allow nil)))))
+
+(ert-deftest neoment-moderation-fetch-join-rules-error-keeps-slot ()
+  (neoment-moderation-test
+    (setf (neoment-room-join-rules room) '(:rule "public" :allow nil))
+    (let (calls)
+      (neoment-test-with-http (lambda (_) '(:error (:status 500 :error "Boom")))
+        (neoment-moderation-fetch-join-rules "!r:s" (lambda (_) (push t calls))))
+      (should (equal calls '(t))))
+    (should (equal (neoment-room-join-rules room) '(:rule "public" :allow nil)))
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-moderation-fetch-join-rules-live-event-wins ()
+  (neoment-moderation-test
+    (let (answer)
+      (neoment-test-with-http (lambda (req) (setq answer (plist-get req :callback)) 'pending)
+        (neoment-moderation-fetch-join-rules "!r:s")
+        ;; A live event arrives while the request is in flight.
+        (neoment-events-handle room (neoment-test-event
+                                     "m.room.join_rules" :state-key ""
+                                     :content '((join_rule . "public"))))
+        (funcall answer '(:ok ((join_rule . "invite"))))))
+    (should (equal (plist-get (neoment-room-join-rules room) :rule) "public"))))
+
+(ert-deftest neoment-moderation-join-rule-prompt-default ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+      (neoment-moderation-test-join '()
+        (neoment-moderation-set-join-rule "!r:s")
+        (let ((read (neoment-moderation-test-read 'completing-read)))
+          (should (equal (plist-get read :prompt) "Who can join Dev: "))
+          (should (equal (plist-get read :candidates)
+                         '("Public (anyone can join)" "Invite only" "Ask to join (knock)"
+                           "Space members" "Space members or ask to join")))
+          (should (equal (plist-get read :default) "Invite only"))))
+      ;; The version was known: only the join rules were fetched.
+      (should (equal (neoment-test-request-urls)
+                     (list neoment-moderation-test-join-path))))))
+
+(ert-deftest neoment-moderation-join-rule-404-default ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler
+         '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Not found")))
+      (neoment-moderation-test-join '()
+        (neoment-moderation-set-join-rule "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-read 'completing-read) :default)
+                       "Invite only"))))))
+
+(ert-deftest neoment-moderation-join-rule-fetch-fails ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:error (:message "Connection refused")))
+      (neoment-moderation-test-join '()
+        (neoment-moderation-set-join-rule "!r:s")
+        (should-not neoment-moderation-test--reads)))
+    (should (seq-some (lambda (m) (string-prefix-p "[Neoment] Failed to fetch who can join Dev: " m))
+                      neoment-test--messages))))
+
+(ert-deftest neoment-moderation-join-rule-fetch-forbidden ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler
+         '(:error (:status 403 :errcode "M_FORBIDDEN" :error "No")))
+      (neoment-moderation-test-join '()
+        (neoment-moderation-set-join-rule "!r:s")
+        (should-not neoment-moderation-test--reads)))
+    (let ((msg "[Neoment] Failed to fetch who can join Dev: No"))
+      (should (member msg neoment-test--messages))
+      (should (eq (neoment-test-message-level msg) 'error)))
+    (should-not (seq-some (lambda (m) (string-search "Not allowed to change" m))
+                          neoment-test--messages))))
+
+(ert-deftest neoment-moderation-join-rule-fetch-fails-known-rule ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10"
+          (neoment-room-join-rules room) '(:rule "public" :allow nil))
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:error (:status 500 :error "Boom")))
+      (neoment-moderation-test-join '(:rule "Invite only")
+        (neoment-moderation-set-join-rule "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-read 'completing-read) :default)
+                       "Public (anyone can join)")))
+      (should (equal (neoment-moderation-test-join-puts) '("{\"join_rule\":\"invite\"}"))))
+    (should-not (seq-some (lambda (m) (string-search "Failed" m)) neoment-test--messages))))
+
+(ert-deftest neoment-moderation-join-rule-empty-answer ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "private"))))
+      (neoment-moderation-test-join '(:rule "")
+        (neoment-moderation-set-join-rule "!r:s")
+        (should-not (plist-get (neoment-moderation-test-read 'completing-read) :default)))
+      (should-not (neoment-moderation-test-join-puts)))
+    (should (neoment-test-message-p "Who can join Dev is unchanged"))))
+
+(ert-deftest neoment-moderation-join-rule-space-label-trimmed ()
+  (neoment-moderation-test
+    (neoment-moderation-test-space "!t:s" "Team,")
+    (neoment-moderation-test-space "!u:s" " Core ")
+    (should (equal (neoment-moderation--space-label "!t:s") "Team (!t:s)"))
+    (should (equal (neoment-moderation--space-label "!u:s") "Core (!u:s)"))))
+
+(defun neoment-moderation-test-join-candidates (version)
+  "Return the join rule candidates offered in a room of VERSION."
+  (setf (neoment-room-room-version (neoment-get-room "!r:s")) version)
+  (neoment-test-with-http
+      (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+    (neoment-moderation-test-join '()
+      (neoment-moderation-set-join-rule "!r:s")
+      (plist-get (neoment-moderation-test-read 'completing-read) :candidates))))
+
+(ert-deftest neoment-moderation-join-rule-version-7 ()
+  (neoment-moderation-test
+    (should (equal (neoment-moderation-test-join-candidates "7")
+                   '("Public (anyone can join)" "Invite only" "Ask to join (knock)")))))
+
+(ert-deftest neoment-moderation-join-rule-version-6 ()
+  (neoment-moderation-test
+    (should (equal (neoment-moderation-test-join-candidates "6")
+                   '("Public (anyone can join)" "Invite only")))))
+
+(ert-deftest neoment-moderation-join-rule-unknown-version ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler
+         '(:ok ((join_rule . "invite")))
+         :create '(:ok ((type . "m.room.create") (sender . "@a:s") (state_key . "")
+                        (content . ((room_version . "8"))))))
+      (neoment-moderation-test-join '()
+        (neoment-moderation-set-join-rule "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-read 'completing-read)
+                                  :candidates)
+                       '("Public (anyone can join)" "Invite only" "Ask to join (knock)"
+                         "Space members"))))
+      (should (member (neoment-moderation-test-url "state" "m.room.create" "")
+                      (neoment-test-request-urls))))
+    (should (equal (neoment-room-room-version room) "8"))
+    (should (neoment-room-creators-known room))))
+
+(ert-deftest neoment-moderation-join-rule-create-fetch-fails ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler
+         '(:ok ((join_rule . "invite"))) :create '(:error (:status 500 :error "Boom")))
+      (neoment-moderation-test-join '()
+        (neoment-moderation-set-join-rule "!r:s")
+        (should (= (length (plist-get (neoment-moderation-test-read 'completing-read)
+                                      :candidates))
+                   5))))))
+
+(ert-deftest neoment-moderation-join-rule-level-too-low ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"events\": {\"m.room.join_rules\": 50}}")
+    (neoment-test-with-http (neoment-moderation-test-join-handler '(:ok nil))
+      (neoment-moderation-test-join '()
+        (neoment-moderation-set-join-rule "!r:s")
+        (should-not neoment-moderation-test--reads))
+      (should-not neoment-test--requests))
+    (should (neoment-test-message-p "You need power level 50 to change who can join in Dev"))))
+
+(ert-deftest neoment-moderation-join-rule-restrict-to-space ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-moderation-test-space "!t:s" "Team" "!r:s")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+      (neoment-moderation-test-join '(:rule "Space members" :spaces ("Team (!t:s)"))
+        (neoment-moderation-set-join-rule "!r:s")
+        (let ((read (neoment-moderation-test-read 'completing-read-multiple)))
+          (should (equal (plist-get read :prompt) "Spaces whose members can join: "))
+          (should (equal (plist-get read :candidates) '("Team (!t:s)")))
+          (should (equal (plist-get read :default) "Team (!t:s)"))))
+      (should (equal (neoment-moderation-test-join-puts)
+                     '("{\"join_rule\":\"restricted\",\"allow\":[{\"type\":\"m.room_membership\",\"room_id\":\"!t:s\"}]}"))))
+    (should (equal (neoment-room-join-rules room) '(:rule "restricted" :allow ("!t:s"))))
+    (should (neoment-test-message-p "Changed who can join Dev: Members of Team"))))
+
+(ert-deftest neoment-moderation-join-rule-space-candidates ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-moderation-test-space "!t:s" "Team, core")
+    (neoment-moderation-test-space "!a:s" "alpha")
+    ;; The room itself, even as a space, is not offered.
+    (setf (neoment-room-room-type room) "m.space")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler
+         '(:ok ((join_rule . "restricted")
+                (allow . (((type . "m.room_membership") (room_id . "!x:s")))))))
+      (neoment-moderation-test-join '(:rule "Space members" :spaces ("!x:s"))
+        (neoment-moderation-set-join-rule "!r:s")
+        (let ((read (neoment-moderation-test-read 'completing-read-multiple)))
+          (should (equal (plist-get read :candidates)
+                         '("!x:s" "alpha (!a:s)" "Team  core (!t:s)")))
+          ;; The allowed space is the default.
+          (should (equal (plist-get read :default) "!x:s")))))
+    (should (neoment-test-message-p "Who can join Dev is unchanged"))))
+
+(ert-deftest neoment-moderation-join-rule-no-space ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+      (neoment-moderation-test-join '(:rule "Space members")
+        (neoment-moderation-set-join-rule "!r:s")
+        (should-not (neoment-moderation-test-read 'completing-read-multiple)))
+      (should-not (neoment-moderation-test-join-puts)))
+    (should (neoment-test-message-p "You are not in any space"))))
+
+(ert-deftest neoment-moderation-join-rule-no-space-chosen ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-moderation-test-space "!t:s" "Team" "!r:s")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+      (neoment-moderation-test-join '(:rule "Space members" :spaces nil)
+        (neoment-moderation-set-join-rule "!r:s"))
+      (should-not (neoment-moderation-test-join-puts)))
+    (should (neoment-test-message-p "Choose at least one space"))))
+
+(ert-deftest neoment-moderation-join-rule-make-invite-only ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "public"))))
+      (neoment-moderation-test-join '(:rule "Invite only")
+        (neoment-moderation-set-join-rule "!r:s")
+        (should-not (neoment-moderation-test-read 'y-or-n-p)))
+      (let ((put (car (last neoment-test--requests))))
+        (should (eq (plist-get put :method) 'put))
+        (should (equal (plist-get put :url) neoment-moderation-test-join-path))
+        (should (equal (neoment-json-encode (plist-get put :json))
+                       "{\"join_rule\":\"invite\"}"))))))
+
+(ert-deftest neoment-moderation-join-rule-two-spaces ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-moderation-test-space "!a:s" "A")
+    (neoment-moderation-test-space "!b:s" "B")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+      (neoment-moderation-test-join '(:rule "Space members" :spaces ("A (!a:s)" "B (!b:s)"))
+        (neoment-moderation-set-join-rule "!r:s"))
+      (should (equal (neoment-moderation-test-join-puts)
+                     '("{\"join_rule\":\"restricted\",\"allow\":[{\"type\":\"m.room_membership\",\"room_id\":\"!a:s\"},{\"type\":\"m.room_membership\",\"room_id\":\"!b:s\"}]}"))))))
+
+(ert-deftest neoment-moderation-join-rule-unchanged ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+      (neoment-moderation-test-join '(:rule "Invite only")
+        (neoment-moderation-set-join-rule "!r:s"))
+      (should-not (neoment-moderation-test-join-puts)))
+    (should (neoment-test-message-p "Who can join Dev is unchanged"))))
+
+(ert-deftest neoment-moderation-join-rule-success-shown-at-once ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10"
+          (neoment-room-join-rules room) '(:rule "public" :allow nil))
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "public"))))
+      (neoment-moderation-test-info-buffer
+        (should (string-search "Access: Public (anyone can join) [J] change" (buffer-string)))
+        (neoment-moderation-test-join '(:rule "Invite only")
+          (neoment-moderation-set-join-rule "!r:s"))
+        (should (string-search "Access: Invite only [J] change" (buffer-string)))))
+    (should (neoment-test-message-p "Changed who can join Dev: Invite only"))
+    (should (equal (neoment-room-join-rules room) '(:rule "invite" :allow nil)))))
+
+(ert-deftest neoment-moderation-join-rule-server-refuses ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler
+         '(:ok ((join_rule . "public")))
+         :put '(:error (:status 403 :errcode "M_FORBIDDEN" :error "Not allowed")))
+      (neoment-moderation-test-join '(:rule "Invite only")
+        (neoment-moderation-set-join-rule "!r:s")))
+    (let ((msg "[Neoment] Not allowed to change who can join in Dev: Not allowed"))
+      (should (member msg neoment-test--messages))
+      (should (eq (neoment-test-message-level msg) 'error)))
+    (should (equal (neoment-room-join-rules room) '(:rule "public" :allow nil)))))
+
+(ert-deftest neoment-moderation-join-rule-publish ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+      (neoment-moderation-test-join '(:rule "Public (anyone can join)" :yn t)
+        (neoment-moderation-set-join-rule "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-read 'y-or-n-p) :prompt)
+                       "Publish Dev in the room directory of s? ")))
+      (let ((put (car (last neoment-test--requests))))
+        (should (eq (plist-get put :method) 'put))
+        (should (equal (plist-get put :url)
+                       "https://hs.example/_matrix/client/v3/directory/list/room/%21r%3As"))
+        (should (equal (neoment-json-encode (plist-get put :json))
+                       "{\"visibility\":\"public\"}"))))
+    (should (neoment-test-message-p "Changed who can join Dev: Public (anyone can join)"))
+    (should (neoment-test-message-p "Published Dev in the room directory"))))
+
+(ert-deftest neoment-moderation-join-rule-publish-refused ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler
+         '(:ok ((join_rule . "invite")))
+         :directory '(:error (:status 403 :errcode "M_FORBIDDEN" :error "No")))
+      (neoment-moderation-test-join '(:rule "Public (anyone can join)" :yn t)
+        (neoment-moderation-set-join-rule "!r:s")))
+    (should (neoment-test-message-p
+             "Not allowed to publish the room in the room directory in Dev: No"))))
+
+(ert-deftest neoment-moderation-join-rule-decline-publishing ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+      (neoment-moderation-test-join '(:rule "Public (anyone can join)" :yn nil)
+        (neoment-moderation-set-join-rule "!r:s")
+        (should (neoment-moderation-test-read 'y-or-n-p)))
+      (should-not (seq-some (lambda (url) (string-search "/directory/" url))
+                            (neoment-test-request-urls))))))
+
+(ert-deftest neoment-moderation-join-rule-other-than-public ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+      (neoment-moderation-test-join '(:rule "Ask to join (knock)" :yn t)
+        (neoment-moderation-set-join-rule "!r:s")
+        (should-not (neoment-moderation-test-read 'y-or-n-p))))
+    (should (neoment-test-message-p "Changed who can join Dev: Ask to join"))))
+
+(ert-deftest neoment-moderation-join-rule-prompt-deferred ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+      (neoment-moderation-test-join '(:rule "Invite only")
+        (neoment-moderation-test-deferring
+          (neoment-moderation-set-join-rule "!r:s")
+          (should-not neoment-moderation-test--reads)
+          (should (= (length deferred) 1))
+          (funcall (car deferred)))
+        (should (neoment-moderation-test-read 'completing-read))))))
+
+;;;; Access line and join rule key
+
+(ert-deftest neoment-moderation-info-access-lines ()
+  (neoment-moderation-test
+    (cl-flet ((access () (seq-find (lambda (l) (string-prefix-p "Access:" l))
+                                   (neoment-moderation-test-info-lines))))
+      (should (equal (access) "Access: Unknown [J] change"))
+      (setf (neoment-room-join-rules room) '(:rule "invite" :allow nil))
+      (should (equal (access) "Access: Invite only [J] change"))
+      (neoment-moderation-test-space "!t:s" "Team")
+      (setf (neoment-room-join-rules room) '(:rule "restricted" :allow ("!t:s" "!x:s")))
+      (should (equal (access) "Access: Members of Team, !x:s [J] change"))
+      ;; Right after the room type.
+      (should (equal (cadr (member "Room Type: Room" (neoment-moderation-test-info-lines)))
+                     "Access: Members of Team, !x:s [J] change")))))
+
+(ert-deftest neoment-moderation-info-access-line-of-invite ()
+  (neoment-moderation-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+    (should-not (seq-some (lambda (l) (string-prefix-p "Access:" l))
+                          (neoment-moderation-test-info-lines "!i:s")))))
+
+(ert-deftest neoment-moderation-info-join-rule-key ()
+  (should (eq (keymap-lookup neoment-room-info-mode-map "J")
+              'neoment-room-info-set-join-rule)))
+
+(ert-deftest neoment-moderation-info-change-join-rule ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10"
+          (neoment-room-join-rules room) '(:rule "invite" :allow nil))
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+      (neoment-moderation-test-info-buffer
+        (neoment-moderation-test-goto "Room ID:")
+        (neoment-moderation-test-join '()
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "J"))
+          (should (equal (plist-get (neoment-moderation-test-read 'completing-read)
+                                    :prompt)
+                         "Who can join Dev: ")))))))
+
+(ert-deftest neoment-moderation-info-join-rule-on-invite ()
+  (neoment-moderation-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+    (save-window-excursion
+      (let ((buffer (neoment-room-info-open "!i:s")))
+        (unwind-protect
+            (with-current-buffer buffer
+              (neoment-moderation-test-join '()
+                (call-interactively (keymap-lookup neoment-room-info-mode-map "J"))
+                (should-not neoment-moderation-test--reads)))
+          (kill-buffer buffer))))
+    (should (neoment-test-message-p "Only available in joined rooms"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-info-open-fetches-unknown-join-rules ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (lambda (req)
+          (if (string-search "m.room.join_rules" (plist-get req :url))
+              '(:ok ((join_rule . "public")))
+            'pending))
+      (neoment-moderation-test-info-buffer
+        (should (member neoment-moderation-test-join-path (neoment-test-request-urls)))
+        (should (string-search "Access: Public (anyone can join) [J] change"
+                               (buffer-string)))))))
+
+(ert-deftest neoment-moderation-info-open-known-join-rules ()
+  (neoment-moderation-test
+    (setf (neoment-room-join-rules room) '(:rule "invite" :allow nil))
+    (neoment-moderation-test-info-buffer
+      (should-not (seq-some (lambda (url) (string-search "m.room.join_rules" url))
+                            (neoment-test-request-urls))))))
 
 (provide 'neoment-moderation-test)
 ;;; neoment-moderation-test.el ends here

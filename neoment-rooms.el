@@ -967,7 +967,7 @@ the joined room id before the room opens."
 (defconst neoment-rooms--refreshed-state-types
   '("m.room.tombstone" "m.room.name" "m.room.topic" "m.room.avatar"
     "m.room.canonical_alias" "m.space.child" "m.room.power_levels" "m.room.create"
-    "m.room.history_visibility")
+    "m.room.join_rules" "m.room.history_visibility")
   "State event types applied by `neoment-rooms-refresh-room-state'.")
 
 (defun neoment-rooms--state-snapshot (room)
@@ -978,6 +978,7 @@ the joined room id before the room opens."
         (copy-sequence (neoment-room-space-rooms room))
         (neoment-room-power-levels room) (neoment-room-creators room)
         (neoment-room-creators-known room) (neoment-room-room-type room)
+        (neoment-room-room-version room) (neoment-room-join-rules room)
         (neoment-room-history-visibility room)))
 
 (defun neoment-rooms-refresh-room-state ()

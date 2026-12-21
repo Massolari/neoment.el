@@ -1395,6 +1395,27 @@ state key other than \"\".  Return non-nil when the slot changed."
         (funcall setter room value)
         t))))
 
+(defun neoment-events-apply-fetched-create (room event)
+  "Apply the fetched `m.room.create' EVENT to ROOM.
+EVENT is the whole event, or an alist holding only its `content' when
+the server ignored `format=event'.  Make the creators of ROOM known and
+set them, its room type and its room version.  Return a plist
+\(:creators-changed B :type-changed B :version-changed B)."
+  (let* ((content (alist-get 'content event))
+         (creators (neoment-creators-from-create-event event))
+         (room-type (neoment-room-type-from-create-content content))
+         (version (neoment-room-version-from-create-content content))
+         (creators-changed (not (equal creators (neoment-room-creators room))))
+         (type-changed (not (equal room-type (neoment-room-room-type room))))
+         (version-changed (not (equal version (neoment-room-room-version room)))))
+    (setf (neoment-room-creators-known room) t
+          (neoment-room-creators room) creators
+          (neoment-room-room-type room) room-type
+          (neoment-room-room-version room) version)
+    (list :creators-changed creators-changed
+          :type-changed type-changed
+          :version-changed version-changed)))
+
 (defun neoment-events--space-child-via-p (via)
   "Return non-nil when VIA is a valid `via' of an `m.space.child' event.
 It must be a non-empty JSON array, which decodes to a proper list
@@ -1492,10 +1513,21 @@ when the room changed in a way that needs a re-render."
                (room-type (neoment-events--set-room-state
                            room event is-history #'neoment-room-room-type
                            (lambda (r v) (setf (neoment-room-room-type r) v))
-                           (lambda () (neoment-room-type-from-create-content content)))))
+                           (lambda () (neoment-room-type-from-create-content content))))
+               (version (neoment-events--set-room-state
+                         room event is-history #'neoment-room-room-version
+                         (lambda (r v) (setf (neoment-room-room-version r) v))
+                         (lambda () (neoment-room-version-from-create-content content)))))
            (unless (or is-history (not (equal (alist-get 'state_key event) "")))
              (setf (neoment-room-creators-known room) t))
-           (or creators room-type)))
+           (or creators room-type version)))
+        ("m.room.join_rules"
+         ;; A content without a string rule keeps the known join rules.
+         (neoment-events--set-room-state
+          room event is-history #'neoment-room-join-rules
+          (lambda (r v) (setf (neoment-room-join-rules r) v))
+          (lambda () (or (neoment-join-rules-from-content content)
+                         (neoment-room-join-rules room)))))
         ("m.room.member"
          (let* ((target (alist-get 'state_key event))
                 (old-name (neoment-events--stored-name room target))

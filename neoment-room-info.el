@@ -155,6 +155,9 @@ WIDTH is the window width.  EXPANDED shows the member list."
                          ((and (not invited) (neoment-room-is-direct room)) "Direct Message")
                          (t "Room"))))
       (unless invited
+        (add (concat "Access: "
+                     (neoment-join-rules-access-label (neoment-room-join-rules room))
+                     (propertize " [J] change" 'face 'neoment-comment)))
         (add (concat "History: "
                      (neoment-moderation-history-visibility-label
                       (neoment-room-history-visibility room))
@@ -224,6 +227,7 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "I" #'neoment-room-info-invite
   "E" #'neoment-room-info-set-name
   "T" #'neoment-room-info-set-topic
+  "J" #'neoment-room-info-set-join-rule
   "H" #'neoment-room-info-set-history-visibility
   "q" #'neoment-room-info-quit
   "g" #'revert-buffer
@@ -371,6 +375,9 @@ With BESIDE, use a 50-column window to the right."
       (switch-to-buffer buffer))
     (with-current-buffer buffer (neoment-room-info-render-buffer))
     (when-let* ((room (neoment-has-room room-id)))
+      (unless (neoment-room-join-rules room)
+        (neoment-moderation-fetch-join-rules
+         room-id (lambda (_result) (neoment-room-info-refresh room-id))))
       (neoment-moderation-fetch-members
        room-id (lambda (result)
                  (unless (plist-get result :error)
@@ -495,6 +502,11 @@ Off a member line, read the member with `completing-read'."
   "Change the topic of the room."
   (interactive)
   (neoment-moderation-set-topic neoment--room-id))
+
+(defun neoment-room-info-set-join-rule ()
+  "Change who can join the room."
+  (interactive)
+  (neoment-moderation-set-join-rule neoment--room-id))
 
 (defun neoment-room-info-set-history-visibility ()
   "Change who can read the room's messages sent from now on."

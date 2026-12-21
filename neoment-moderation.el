@@ -21,13 +21,16 @@
 
 ;; Moderation and administration of a joined room: invite, kick, ban
 ;; and unban users, change a member's power level, and change the
-;; room's name, topic, avatar and history visibility.  Each action
-;; checks the user's power level first, then prompts, sends the request
-;; and reports the result.  The avatar is set from an image file or the
-;; clipboard image, which is uploaded first, or removed.  The history
-;; visibility is read from four choices; when it is not known yet, it
-;; is fetched before the prompt.  The room buffer and the room info buffer
-;; call these functions.
+;; room's name, topic, avatar, join rule and history visibility.  Each
+;; action checks the user's power level first, then prompts, sends the
+;; request and reports the result.  The avatar is set from an image file
+;; or the clipboard image, which is uploaded first, or removed.  The join
+;; rule is chosen among those the room version supports; the restricted
+;; rules also take the spaces whose members may join, and a room made
+;; public is offered for the room directory.  The history visibility is
+;; read from four choices; when it is not known yet, it is fetched before
+;; the prompt.  The room buffer and the room info buffer call these
+;; functions.
 
 ;;; Code:
 
@@ -823,6 +826,248 @@ The image is saved to a temporary PNG file, deleted once uploaded."
         (neoment-notify--message (format "%s has no avatar" name)))
        ((y-or-n-p (format "Remove the avatar of %s? " name))
         (neoment-moderation--send-avatar room-id nil nil "Room avatar removed"))))))
+
+;;;; Join rules
+
+(defun neoment-moderation-fetch-join-rules (room-id &optional callback)
+  "Fetch the join rules of the joined room ROOM-ID, then call CALLBACK.
+The `m.room.join_rules' state event is applied like the sync event.  A
+`404' means the room has none, which the Matrix authorization rules
+take as invite only; other errors leave the join rules as they were.
+An answer is dropped when a live event changed the join rules while the
+request was in flight, as it is older than that event.  CALLBACK, when
+non-nil, is called once with the result, on success and on failure."
+  (let* ((room (neoment-has-room room-id))
+         (before (and room (neoment-room-join-rules room))))
+    (neoment-api-request
+     'get (neoment-api-room-path room-id "state" "m.room.join_rules" "")
+     :callback
+     (lambda (result)
+       (let ((room (neoment-has-room room-id))
+             (err (plist-get result :error)))
+         (when (and room (eq (neoment-room-join-rules room) before))
+           (when-let* ((rules (cond
+                               ((eql (plist-get err :status) 404)
+                                (list :rule "invite" :allow nil))
+                               (err nil)
+                               (t (neoment-join-rules-from-content
+                                   (plist-get result :ok))))))
+             (setf (neoment-room-join-rules room) rules))))
+       (when callback (funcall callback result))))))
+
+(defun neoment-moderation--fetch-room-version (room-id callback)
+  "Fetch the `m.room.create' event of ROOM-ID, then call CALLBACK.
+The event is applied with `neoment-events-apply-fetched-create' unless
+the room version became known meanwhile.  Errors are ignored.  CALLBACK
+is called once, with no argument."
+  (neoment-api-request
+   'get (neoment-api-room-path room-id "state" "m.room.create" "")
+   :query '((format . "event"))
+   :callback
+   (lambda (result)
+     (let* ((room (neoment-has-room room-id))
+            (data (plist-get result :ok))
+            (event (if (assq 'content data) data `((content . ,data)))))
+       (when (and room (consp data) (not (neoment-room-room-version room)))
+         (let ((changed (neoment-events-apply-fetched-create room event)))
+           (when (or (plist-get changed :creators-changed)
+                     (plist-get changed :type-changed))
+             (neoment-client-mark-room-changed room-id)))))
+     (funcall callback))))
+
+(defconst neoment-moderation--join-rule-choices
+  '(("Public (anyone can join)" . "public")
+    ("Invite only" . "invite")
+    ("Ask to join (knock)" . "knock")
+    ("Space members" . "restricted")
+    ("Space members or ask to join" . "knock_restricted"))
+  "Join rules offered when changing who can join, as (LABEL . RULE).")
+
+(defun neoment-moderation--restricted-rule-p (rule)
+  "Return non-nil when the join RULE allows the members of spaces."
+  (member rule '("restricted" "knock_restricted")))
+
+(defun neoment-moderation--read-join-rule (room room-id)
+  "Read the new join rule of ROOM, whose id is ROOM-ID.
+Only the rules its room version supports are offered, the current one
+being the default.  Return the rule, or nil after saying the rule is
+unchanged when the answer is empty."
+  (let* ((version (neoment-room-room-version room))
+         (choices (seq-filter (lambda (choice)
+                                (neoment-join-rule-supported-p (cdr choice) version))
+                              neoment-moderation--join-rule-choices))
+         (current (plist-get (neoment-room-join-rules room) :rule))
+         (default (car (rassoc current choices)))
+         (name (neoment-moderation--room-name room-id))
+         (label (completing-read (format "Who can join %s: " name)
+                                 (mapcar #'car choices) nil t nil nil default)))
+    ;; An empty answer, possible when the current rule is not offered,
+    ;; leaves the rule as it is.
+    (if (or (null label) (string-empty-p label))
+        (progn (neoment-notify--message (format "Who can join %s is unchanged" name))
+               nil)
+      (cdr (assoc label choices)))))
+
+(defun neoment-moderation--space-label (id)
+  "Return the label of the space ID in the space prompt.
+It is \"NAME (ID)\", commas in NAME replaced by spaces since they
+separate the answers of `completing-read-multiple', and NAME trimmed
+since those answers are, or ID alone when the space has no name other
+than its id."
+  (let ((name (neoment-room-display-name id)))
+    (if (equal name id)
+        id
+      (format "%s (%s)" (string-trim (replace-regexp-in-string "," " " name)) id))))
+
+(defun neoment-moderation--space-candidates (room-id allowed)
+  "Return the spaces offered for the join rules of ROOM-ID.
+They are the joined spaces other than ROOM-ID, plus the ALLOWED space
+ids, as an alist (LABEL . ID) sorted by label."
+  (let ((ids (delete-dups
+              (append (seq-filter (lambda (id)
+                                    (and (not (equal id room-id))
+                                         (neoment-room-is-space id)))
+                                  (mapcar #'neoment-room-id (neoment-rooms)))
+                      allowed))))
+    (sort (mapcar (lambda (id) (cons (neoment-moderation--space-label id) id)) ids)
+          (lambda (a b) (string-lessp (downcase (car a)) (downcase (car b)))))))
+
+(defun neoment-moderation--read-spaces (room room-id)
+  "Read the spaces whose members may join ROOM, whose id is ROOM-ID.
+The answer starts as the spaces already allowed, else the parent space
+of ROOM.  Return the space ids, or nil after saying why there are none."
+  (let* ((allowed (plist-get (neoment-room-join-rules room) :allow))
+         (candidates (neoment-moderation--space-candidates room-id allowed))
+         (parent (neoment-room-space room-id))
+         (initial (or (seq-filter #'identity
+                                  (mapcar (lambda (id) (car (rassoc id candidates)))
+                                          allowed))
+                      (and parent
+                           (let ((label (car (rassoc (neoment-room-id parent)
+                                                     candidates))))
+                             (and label (list label)))))))
+    (if (null candidates)
+        (progn (neoment-notify--error "You are not in any space") nil)
+      (let ((ids (delete-dups
+                  (delq nil
+                        (mapcar (lambda (label)
+                                  (cdr (assoc (string-trim label) candidates)))
+                                (completing-read-multiple
+                                 "Spaces whose members can join: "
+                                 (mapcar #'car candidates) nil t
+                                 (and initial (string-join initial ","))))))))
+        (or ids
+            (progn (neoment-notify--error "Choose at least one space") nil))))))
+
+(defun neoment-moderation--join-rules-content (rule spaces)
+  "Return the `m.room.join_rules' content of RULE allowing SPACES.
+SPACES, room ids, are sent only for the restricted rules.  The content
+is built afresh: only `join_rule' and `allow' are defined."
+  (if (neoment-moderation--restricted-rule-p rule)
+      `((join_rule . ,rule)
+        (allow . ,(vconcat (mapcar (lambda (id)
+                                     `((type . "m.room_membership") (room_id . ,id)))
+                                   spaces))))
+    `((join_rule . ,rule))))
+
+(defun neoment-moderation--offer-publish (room-id)
+  "Ask whether to publish ROOM-ID in the room directory, and do it."
+  (let ((name (neoment-moderation--room-name room-id)))
+    (when (y-or-n-p (format "Publish %s in the room directory of %s? "
+                            name (neoment-api-server-name)))
+      (neoment-api-set-room-visibility
+       room-id "public"
+       (lambda (result)
+         (if-let* ((err (plist-get result :error)))
+             (neoment-moderation--report-error
+              err "publish the room in the room directory" nil room-id)
+           (neoment-notify--message
+            (format "Published %s in the room directory" name))))))))
+
+(defun neoment-moderation--send-join-rule (room-id rule spaces previous)
+  "Make RULE, allowing SPACES, the join rule of ROOM-ID.
+PREVIOUS is the rule it replaces.  A room made public from another rule
+is offered for the room directory."
+  (let ((content (neoment-moderation--join-rules-content rule spaces)))
+    (neoment-api-send-state
+     room-id "m.room.join_rules" "" content
+     (lambda (result)
+       (if-let* ((err (plist-get result :error)))
+           (neoment-moderation--report-error err "change who can join" nil room-id)
+         (let ((rules (neoment-join-rules-from-content
+                       (list (cons 'join_rule rule)
+                             (cons 'allow (append (alist-get 'allow content) nil))))))
+           (when-let* ((room (neoment-has-room room-id)))
+             (setf (neoment-room-join-rules room) rules))
+           (neoment-client-mark-room-changed room-id)
+           (when (fboundp 'neoment-room-info-refresh)
+             (neoment-room-info-refresh room-id))
+           (neoment-notify--message
+            (format "Changed who can join %s: %s"
+                    (neoment-moderation--room-name room-id)
+                    (neoment-join-rules-access-label rules)))
+           (when (and (equal rule "public") (not (equal previous "public")))
+             (neoment-moderation--prompt-later
+              (lambda () (neoment-moderation--offer-publish room-id))))))))))
+
+(defun neoment-moderation--change-join-rule (room room-id)
+  "Read the new join rule of ROOM, whose id is ROOM-ID, and send it."
+  (when-let* ((rule (neoment-moderation--read-join-rule room room-id)))
+    (let* ((current (neoment-room-join-rules room))
+           (restricted (neoment-moderation--restricted-rule-p rule))
+           (spaces (if restricted
+                       (neoment-moderation--read-spaces room room-id)
+                     t)))
+      (cond
+       ((null spaces) nil)
+       ((and (equal rule (plist-get current :rule))
+             (or (not restricted)
+                 (equal (sort (copy-sequence spaces) #'string<)
+                        (sort (copy-sequence (plist-get current :allow)) #'string<))))
+        (neoment-notify--message
+         (format "Who can join %s is unchanged" (neoment-moderation--room-name room-id))))
+       (t
+        (neoment-moderation--send-join-rule
+         room-id rule (and restricted spaces) (plist-get current :rule)))))))
+
+(defun neoment-moderation-set-join-rule (room-id)
+  "Change who can join the joined room ROOM-ID.
+The current join rules, and the room version when unknown, are fetched
+first.  When the join rules cannot be fetched and are not known from
+sync, the change stops with the error.  Then, from the command loop,
+the rule is read with `completing-read' among those the room version
+supports, and, for the rules that allow the members of spaces, the
+spaces with `completing-read-multiple'.  A room made public is offered
+for the room directory of the user's server."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (when (neoment-moderation--allowed-p
+           (neoment-moderation--state-check room "m.room.join_rules"
+                                            "change who can join"))
+      (let* ((pending (if (neoment-room-room-version room) 1 2))
+             (failure nil)
+             (done (lambda ()
+                     (setq pending (1- pending))
+                     (when (zerop pending)
+                       (if (and failure
+                                (not (neoment-room-join-rules
+                                      (or (neoment-has-room room-id) room))))
+                           (neoment-notify--error
+                            (format "Failed to fetch who can join %s: %s"
+                                    (neoment-moderation--room-name room-id)
+                                    (neoment-http-error-message failure)))
+                         (neoment-moderation--prompt-later
+                          (lambda ()
+                            (when-let* ((room (neoment-has-room room-id)))
+                              (neoment-moderation--change-join-rule room room-id)))))))))
+        (neoment-moderation-fetch-join-rules
+         room-id
+         (lambda (result)
+           (let ((err (plist-get result :error)))
+             (when (and err (not (eql (plist-get err :status) 404)))
+               (setq failure err)))
+           (funcall done)))
+        (unless (neoment-room-room-version room)
+          (neoment-moderation--fetch-room-version room-id done))))))
 
 (provide 'neoment-moderation)
 ;;; neoment-moderation.el ends here

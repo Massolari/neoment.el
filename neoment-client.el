@@ -576,6 +576,15 @@ With ROOM-ID, the name in that room counts too."
            (car (gethash user-id (neoment-client-display-names neoment--client))))
        t))
 
+(defun neoment-known-display-name (user-id &optional room-id)
+  "Return the already known display name of USER-ID, or USER-ID itself.
+With ROOM-ID, the name in that room comes first, then the global profile
+name.  Unlike `neoment-display-name', an unknown name is never fetched."
+  (or (neoment--room-member-name user-id room-id)
+      (and neoment--client user-id
+           (car (gethash user-id (neoment-client-display-names neoment--client))))
+      user-id))
+
 (defun neoment-display-name (user-id &optional room-id)
   "Return the display name of USER-ID, or USER-ID itself.
 With ROOM-ID, the name in that room comes first, then the global profile

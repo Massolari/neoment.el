@@ -1491,7 +1491,8 @@ The room is the first child of PARENT, or the last when APPEND."
                        (list (concat (make-string 12 ?─) " dev " (make-string 13 ?─))
                              "No image [O] set [C] paste"
                              "Room Type: Room"
-                             "Access: Invite only [J] change" ""
+                             "Access: Invite only [J] change"
+                             "History: Unknown [H] change" ""
                              "Topic:" "Daily" ""
                              "Space: Neovim Brasil" ""
                              "Status:"
@@ -1545,6 +1546,23 @@ The room is the first child of PARENT, or the last when APPEND."
       (should (member "Room avatar [o] open with attachment handler"
                       (split-string (substring-no-properties text) "\n")))
       (should (get-text-property (string-search "Room avatar" text) 'neoment-avatar text)))))
+
+(ert-deftest neoment-room-info-history-line ()
+  (neoment-space-test
+    (let ((room (neoment-get-room "!r:s")))
+      (cl-flet ((after-type ()
+                  (let* ((text (neoment-room-info-render "!r:s"))
+                         (lines (split-string (substring-no-properties text) "\n")))
+                    (cadr (cl-member "Access:" lines :test #'string-prefix-p)))))
+        (should (equal (after-type) "History: Unknown [H] change"))
+        (setf (neoment-room-history-visibility room) "joined")
+        (should (equal (after-type) "History: Members, since they joined [H] change"))
+        (let ((text (neoment-room-info-render "!r:s")))
+          (should (eq (get-text-property (string-search "[H] change" text) 'face text)
+                      'neoment-comment)))))
+    ;; No history line for an invite.
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+    (should-not (string-search "History:" (neoment-room-info-render "!i:s")))))
 
 ;; The member list uses the names in the room (#35).
 (ert-deftest neoment-room-info-members-use-room-name ()

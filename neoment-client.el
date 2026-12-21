@@ -115,6 +115,8 @@ insertion order, oldest first."
   join-rules                            ; nil = unknown, else plist, see
                                         ; `neoment-join-rules-from-content'
   room-version                          ; nil = unknown, else a string
+  history-visibility                    ; nil = unknown, else the string of
+                                        ; `m.room.history_visibility'
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 

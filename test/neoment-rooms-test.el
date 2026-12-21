@@ -1155,6 +1155,19 @@ which rooms are open by setting the variable `open'."
           (neoment-rooms-refresh-room-state)))
       (should (neoment-test-message-p "State updated for dev"))
       (should (equal (plist-get (neoment-room-join-rules room) :rule) "public")))))
+(ert-deftest neoment-rooms-refresh-state-history-visibility ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+      (setf (neoment-room-history-visibility room) "shared")
+      (neoment-test-with-http
+          (lambda (_) '(:ok (((type . "m.room.history_visibility") (event_id . "$h")
+                              (sender . "@a:s") (state_key . "")
+                              (content . ((history_visibility . "joined")))))))
+        (neoment-rooms-test-at "dev 1m"
+          (neoment-rooms-refresh-room-state)))
+      (should (neoment-test-message-p "State updated for dev"))
+      (should (equal (neoment-room-history-visibility room) "joined"))
+      (should (zerop (hash-table-count (neoment-room-messages room)))))))
 
 (ert-deftest neoment-rooms-refresh-state-rerenders-room-info ()
   (neoment-rooms-test

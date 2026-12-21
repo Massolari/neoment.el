@@ -310,7 +310,8 @@ Each alist maps a name (string) to non-nil when folded."
       (room_type . ,(or (neoment-room-room-type room) :null))
       (join_rules . ,(neoment-storage--join-rules-to-json
                       (neoment-room-join-rules room)))
-      (room_version . ,(or (neoment-room-room-version room) :null)))))
+      (room_version . ,(or (neoment-room-room-version room) :null))
+      (history_visibility . ,(or (neoment-room-history-visibility room) :null)))))
 
 (defun neoment-storage--join-rules-to-json (join-rules)
   "Return the JOIN-RULES plist as JSON, or `:null' when unknown.
@@ -472,6 +473,10 @@ aliases is then treated as no explicit name."
                             (alist-get 'join_rules data))
                :room-version (let ((version (alist-get 'room_version data)))
                                (and (stringp version) version))
+               ;; Missing in a cache from an older version: unknown,
+               ;; fetched when the room info is opened.
+               :history-visibility (let ((value (alist-get 'history_visibility data)))
+                                     (and (stringp value) value))
                :is-tracked nil)))
     (let ((fully-read (alist-get 'fully_read data))
           (fully-read-ts (alist-get 'fully_read_ts data)))

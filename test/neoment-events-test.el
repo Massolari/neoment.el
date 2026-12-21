@@ -4731,7 +4731,8 @@ The room also saw the older message `$old' while it was tracked."
                                      "receipts" "fully_read" "fully_read_ts" "summary"
                                      "power_levels" "creators" "creators_known"
                                      "room_type" "join_rules" "room_version"
-                                     "events" "pending_events" "typing"
+                                     "history_visibility" "events"
+                                     "pending_events" "typing"
                                      "is_tracked")
                                #'string<)))
           (should (null (alist-get 'events saved)))
@@ -6769,6 +6770,81 @@ Each element of EDITS is (ID BODY TS).  Return the room."
       (should-not (neoment-room-room-version restored))
       (should (equal (neoment-room-room-type restored) "m.space"))
       (should-not (neoment-room-creators-known restored)))))
+;;;; History visibility (issue #259)
+
+(defun neoment-events-test-visibility (value &optional ts)
+  "Return an `m.room.history_visibility' event with VALUE at TS.
+VALUE nil gives empty content."
+  (neoment-test-event "m.room.history_visibility" :state-key "" :ts (or ts 1000)
+                      :content (and value `((history_visibility . ,value)))))
+
+(ert-deftest neoment-events-history-visibility-from-sync ()
+  (neoment-events-test
+    (neoment-sync--process-joined-room
+     "!r:s" `((timeline . ((events . (,(neoment-events-test-visibility "joined")))))))
+    (should (equal (neoment-room-history-visibility room) "joined"))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-history-visibility-from-state-block ()
+  (neoment-events-test
+    (neoment-sync--process-joined-room
+     "!r:s" `((state . ((events . (,(neoment-events-test-visibility "invited")))))))
+    (should (equal (neoment-room-history-visibility room) "invited"))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-history-visibility-history-page-keeps-current ()
+  (neoment-events-test
+    (should (neoment-events-handle room (neoment-events-test-visibility "joined" 2000)))
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-events-test-visibility "shared" 1000)) t))
+    (should (equal (neoment-room-history-visibility room) "joined"))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-history-visibility-missing-value ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-visibility nil))
+    (should (equal (neoment-room-history-visibility room) "shared"))
+    (neoment-events-handle room (neoment-events-test-visibility "joined" 2000))
+    (neoment-events-handle room (neoment-events-test-visibility "" 3000))
+    (should (equal (neoment-room-history-visibility room) "shared"))
+    (neoment-events-handle room (neoment-events-test-visibility 5 4000))
+    (should (equal (neoment-room-history-visibility room) "shared"))))
+
+(ert-deftest neoment-events-history-visibility-unknown-value-kept ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-visibility "org.example.custom"))
+    (should (equal (neoment-room-history-visibility room) "org.example.custom"))))
+
+(ert-deftest neoment-events-history-visibility-unknown-until-seen ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-text "hi"))
+    (should-not (neoment-room-history-visibility room))))
+
+(ert-deftest neoment-events-history-visibility-other-state-key-ignored ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.history_visibility" :state-key "x"
+                              :content '((history_visibility . "joined"))))
+    (should-not (neoment-room-history-visibility room))))
+
+(ert-deftest neoment-storage-history-visibility-round-trip ()
+  (neoment-events-test
+    (should (eq (alist-get 'history_visibility (neoment-storage--room-to-json room))
+                :null))
+    (should-not (neoment-room-history-visibility (neoment-events-test-round-trip room)))
+    (setf (neoment-room-history-visibility room) "invited")
+    (should (equal (neoment-room-history-visibility (neoment-events-test-round-trip room))
+                   "invited"))))
+
+(ert-deftest neoment-storage-older-cache-without-history-visibility ()
+  (neoment-events-test
+    (should-not (neoment-room-history-visibility
+                 (neoment-storage--room-from-json
+                  (neoment-json-decode "{\"id\": \"!r:s\"}"))))
+    (should-not (neoment-room-history-visibility
+                 (neoment-storage--room-from-json
+                  (neoment-json-decode
+                   "{\"id\": \"!r:s\", \"history_visibility\": 3}"))))))
 
 ;;;; Non-string event text fields (issue #166)
 

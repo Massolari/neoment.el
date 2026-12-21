@@ -1238,6 +1238,140 @@ By default the upload answers mxc://s/new; other requests succeed."
     (should (neoment-test-message-p "Dev has no avatar"))
     (should-not neoment-test--requests)))
 
+;;;; Room avatar: review fixes
+
+(ert-deftest neoment-moderation-image-dimensions-unscaled ()
+  ;; `create-image' scales by `image-scaling-factor' unless :scale is given.
+  (let (args)
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+              ((symbol-function 'create-image)
+               (lambda (&rest a) (setq args a) 'image))
+              ((symbol-function 'image-size) (lambda (&rest _) '(64 . 48))))
+      (should (equal (neoment-moderation--image-dimensions "/tmp/cat.png") '(64 . 48))))
+    (should (equal (car args) "/tmp/cat.png"))
+    (should (equal (plist-get (nthcdr 3 args) :scale) 1))))
+
+(defun neoment-moderation-test-upload-cleanups (handler file &optional mimetype)
+  "Upload FILE as the avatar of !r:s with HANDLER answering.
+MIMETYPE, when non-nil, is the mimetype the `file' tool reports.
+Return how many times the cleanup ran."
+  (let ((count 0))
+    (neoment-test-with-http handler
+      (cl-letf (((symbol-function 'neoment-media--file-tool-mimetype)
+                 (lambda (_) mimetype)))
+        (neoment-moderation--upload-avatar "!r:s" file (lambda () (cl-incf count)))))
+    count))
+
+(ert-deftest neoment-moderation-avatar-cleanup-runs-once ()
+  (neoment-moderation-test
+    (neoment-moderation-test-with-file file "cat.png"
+      (neoment-moderation-test-png file 100)
+      (should (= (neoment-moderation-test-upload-cleanups
+                  (neoment-moderation-test-avatar-handler) file)
+                 1))
+      (should (neoment-test-message-p "Room avatar changed"))
+      (should (= (neoment-moderation-test-upload-cleanups
+                  (neoment-moderation-test-avatar-handler
+                   '(:error (:status 413 :errcode "M_TOO_LARGE" :error "File too large")))
+                  file)
+                 1))
+      (should (= (neoment-moderation-test-upload-cleanups
+                  (neoment-moderation-test-avatar-handler) file)
+                 1)))
+    (neoment-moderation-test-with-file file "notes.txt"
+      (write-region "just some notes\n" nil file)
+      (should (= (neoment-moderation-test-upload-cleanups
+                  (neoment-moderation-test-avatar-handler) file "text/plain")
+                 1))
+      (should (neoment-test-message-p "Not an image: notes.txt")))))
+
+(ert-deftest neoment-moderation-avatar-cleanup-on-signal ()
+  (neoment-moderation-test
+    (neoment-moderation-test-with-file file "cat.png"
+      (neoment-moderation-test-png file 100)
+      (dolist (fn '(neoment-media-upload neoment-media--image-mimetype))
+        (let ((count 0))
+          (require 'neoment-media)
+          (cl-letf (((symbol-function fn)
+                     (lambda (&rest _) (error "Boom"))))
+            (should-error (neoment-moderation--upload-avatar
+                           "!r:s" file (lambda () (cl-incf count)))))
+          (should (= count 1))))
+      (should-not (neoment-moderation-test-avatar-put)))))
+
+(ert-deftest neoment-moderation-avatar-upload-without-content-uri ()
+  (neoment-moderation-test
+    (neoment-moderation-test-with-file file "cat.png"
+      (neoment-moderation-test-png file 100)
+      (let ((count 0))
+        (neoment-test-with-http (neoment-moderation-test-avatar-handler '(:ok ((foo . 1))))
+          (neoment-moderation--upload-avatar "!r:s" file (lambda () (cl-incf count)))
+          (should-not (neoment-moderation-test-avatar-put)))
+        (should (= count 1)))
+      (should (neoment-test-message-p "Failed to upload the avatar: no content URI"))
+      (should (eq (neoment-test-message-level
+                   "[Neoment] Failed to upload the avatar: no content URI")
+                  'error))
+      (should-not (neoment-room-avatar-url room)))))
+
+(ert-deftest neoment-moderation-set-avatar-directory ()
+  (neoment-moderation-test
+    (let ((dir (file-name-as-directory (make-temp-file "neoment-avatar-dir" t))))
+      (unwind-protect
+          (progn
+            (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) dir)))
+              (neoment-moderation-set-avatar "!r:s"))
+            (should (neoment-test-message-p (concat "Not a file: " dir)))
+            (should-not neoment-test--requests))
+        (delete-directory dir t)))))
+
+(ert-deftest neoment-moderation-set-avatar-from-clipboard-not-an-image ()
+  (neoment-moderation-test
+    (let (clip-file)
+      (cl-letf (((symbol-function 'neoment-media-clipboard-png)
+                 (lambda (file)
+                   (setq clip-file file)
+                   (write-region "not an image\n" nil file)
+                   nil))
+                ((symbol-function 'neoment-media--file-tool-mimetype)
+                 (lambda (_) "text/plain")))
+        (neoment-moderation-set-avatar-from-clipboard "!r:s"))
+      (should (neoment-test-message-p
+               (concat "Not an image: " (file-name-nondirectory clip-file))))
+      (should-not (file-exists-p clip-file))
+      (should-not neoment-test--requests))))
+
+(ert-deftest neoment-moderation-set-avatar-from-clipboard-too-large ()
+  (neoment-moderation-test
+    (let (clip-file)
+      (neoment-test-with-http
+          (neoment-moderation-test-avatar-handler
+           '(:error (:status 413 :errcode "M_TOO_LARGE" :error "File too large")))
+        (cl-letf (((symbol-function 'neoment-media-clipboard-png)
+                   (lambda (file)
+                     (setq clip-file file)
+                     (neoment-moderation-test-png file 50)
+                     nil)))
+          (neoment-moderation-set-avatar-from-clipboard "!r:s"))
+        (should (seq-find (lambda (r) (string-search "/upload" (plist-get r :url)))
+                          neoment-test--requests))
+        (should-not (neoment-moderation-test-avatar-put)))
+      (should-not (file-exists-p clip-file))
+      (should (neoment-test-message-p "Failed to upload the avatar: File too large"))
+      (should-not (neoment-room-avatar-url room)))))
+
+(ert-deftest neoment-moderation-remove-avatar-not-mxc ()
+  (neoment-moderation-test
+    (setf (neoment-room-avatar-url room) "https://example.org/a.png")
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-answering '(:yn t)
+        (neoment-moderation-remove-avatar "!r:s")
+        (should (equal (neoment-moderation-test-prompted 'y-or-n-p)
+                       '("Remove the avatar of Dev? "))))
+      (should (neoment-moderation-test-avatar-put)))
+    (should (neoment-test-message-p "Room avatar removed"))
+    (should-not (neoment-room-avatar-url room))))
+
 (ert-deftest neoment-moderation-needs-joined-room ()
   (neoment-moderation-test
     (dolist (fn (list #'neoment-moderation-invite #'neoment-moderation-kick
@@ -1462,6 +1596,40 @@ By default the upload answers mxc://s/new; other requests succeed."
         (neoment-moderation-test-answering '(:yn t)
           (call-interactively (keymap-lookup neoment-room-info-mode-map "D"))))
       (should (string-search "No image [O] set [C] paste" (buffer-string))))))
+
+(ert-deftest neoment-moderation-info-avatar-not-mxc ()
+  (neoment-moderation-test
+    (setf (neoment-room-avatar-url room) "https://example.org/a.png")
+    (neoment-moderation-test-info-buffer
+      (should (string-search "Unsupported avatar [O] set [C] paste [D] remove"
+                             (buffer-string))))))
+
+(ert-deftest neoment-moderation-info-stale-avatar-download ()
+  (neoment-moderation-test
+    (setf (neoment-room-avatar-url room) "mxc://s/old")
+    (neoment-moderation-test-info-buffer
+      (let ((callbacks nil) (shown nil))
+        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                  ((symbol-function 'get-buffer-window)
+                   (lambda (&rest _) (selected-window)))
+                  ((symbol-function 'neoment-media-image-file)
+                   (lambda (url callback) (push (cons url callback) callbacks)))
+                  ((symbol-function 'neoment-room-info--show-avatar)
+                   (lambda (file) (push file shown))))
+          (neoment-room-info-render-buffer)
+          (should (equal (mapcar #'car callbacks) '("mxc://s/old")))
+          ;; The avatar changes before the old download answers.
+          (setf (neoment-room-avatar-url room) "mxc://s/new")
+          (funcall (cdar callbacks) '(:ok "/tmp/old.png"))
+          (should-not shown)
+          ;; Removed: still not shown.
+          (setf (neoment-room-avatar-url room) nil)
+          (funcall (cdar callbacks) '(:ok "/tmp/old.png"))
+          (should-not shown)
+          ;; Back to the downloaded URL: shown.
+          (setf (neoment-room-avatar-url room) "mxc://s/old")
+          (funcall (cdar callbacks) '(:ok "/tmp/old.png"))
+          (should (equal shown '("/tmp/old.png"))))))))
 
 (defun neoment-moderation-test-actions-at (text)
   "Press RET on the line containing TEXT and return the actions offered."

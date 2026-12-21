@@ -1491,8 +1491,9 @@ The room is the first child of PARENT, or the last when APPEND."
                       (split-string (substring-no-properties
                                      (neoment-room-info-render "!r:s"))
                                     "\n")))
+      ;; Not shown, but it can still be removed.
       (setf (neoment-room-avatar-url room) "https://evil/x.png")
-      (should (member "No image [O] set [C] paste"
+      (should (member "Unsupported avatar [O] set [C] paste [D] remove"
                       (split-string (substring-no-properties
                                      (neoment-room-info-render "!r:s"))
                                     "\n"))))

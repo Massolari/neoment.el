@@ -144,6 +144,10 @@ WIDTH is the window width.  EXPANDED shows the member list."
                         (invited "No image")
                         ((neoment-events-mxc-p avatar)
                          "Room avatar [o] open [O] set [C] paste [D] remove")
+                        ;; An avatar that is not mxc:// cannot be shown,
+                        ;; but it can still be removed.
+                        ((and (stringp avatar) (not (string-empty-p avatar)))
+                         "Unsupported avatar [O] set [C] paste [D] remove")
                         (t "No image [O] set [C] paste"))
                        'face 'neoment-comment 'neoment-avatar t))
       (add (concat "Room Type: "
@@ -302,18 +306,26 @@ line left out; see `neoment-room-info--logical-line'."
       (unless (and member (neoment-room-info--goto-member member))
         (forward-line (1- line)))
       (setq neoment-room-info--avatar-shown nil)
-      (let ((avatar (let ((room (neoment-room-info--room neoment--room-id)))
-                      (if (neoment-invited-room-p room)
-                          (neoment-invited-room-avatar-url room)
-                        (neoment-room-avatar-url room))))
+      (let ((avatar (neoment-room-info--avatar-url neoment--room-id))
+            (room-id neoment--room-id)
             (buffer (current-buffer)))
         (when (and window (display-graphic-p (window-frame window))
                    (neoment-events-mxc-p avatar))
           (neoment-media-image-file
            avatar (lambda (result)
-                    (when (and (plist-get result :ok) (buffer-live-p buffer))
+                    ;; The avatar may have been set or removed while it
+                    ;; was downloading; a stale image is not shown.
+                    (when (and (plist-get result :ok) (buffer-live-p buffer)
+                               (equal avatar (neoment-room-info--avatar-url room-id)))
                       (with-current-buffer buffer
                         (neoment-room-info--show-avatar (plist-get result :ok)))))))))))
+
+(defun neoment-room-info--avatar-url (room-id)
+  "Return the current avatar URL of ROOM-ID, joined or invited, or nil."
+  (when-let* ((room (neoment-room-info--room room-id)))
+    (if (neoment-invited-room-p room)
+        (neoment-invited-room-avatar-url room)
+      (neoment-room-avatar-url room))))
 
 (defun neoment-room-info-buffer-name (room-id)
   "Return the room information buffer name of ROOM-ID."

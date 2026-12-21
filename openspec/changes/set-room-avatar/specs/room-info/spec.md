@@ -25,6 +25,14 @@ The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (
 - **WHEN** a joined room has no avatar
 - **THEN** the avatar line reads `No image [O] set [C] paste`
 
+#### Scenario: Joined room with an avatar that is not mxc
+- **WHEN** a joined room's avatar is `https://example.org/a.png`
+- **THEN** the avatar line reads `Unsupported avatar [O] set [C] paste [D] remove`
+
+#### Scenario: Avatar downloaded after it changed
+- **WHEN** the avatar download for the room info buffer finishes after the room's avatar was set to another URL or removed
+- **THEN** the downloaded image is not shown
+
 #### Scenario: Avatar line of an invite
 - **WHEN** the room is an invite with an `mxc://` avatar
 - **THEN** the avatar line reads `Room avatar [o] open with attachment handler`

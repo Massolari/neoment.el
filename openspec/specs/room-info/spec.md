@@ -18,7 +18,7 @@ The buffer SHALL be named `*neoment-room-info: <Space/Name>*`, without the room 
 - **THEN** the buffer is named `*neoment-room-info: dev*`
 
 ### Requirement: Room info layout
-The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (16×8, GUI) or `No image`, with an open hint; `Room Type: Room|Space|Direct Message`; `Topic:` (if any); `Space: <name>` (if any); `Status:` toggles; `── Links ──` with `Room ID:` and `Aliases:`; and the members header.
+The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (16×8, GUI) or `No image`, with an open hint; `Room Type: Room|Space|Direct Message`; for a joined room, `Access: <access> [J] change`; `Topic:` (if any); `Space: <name>` (if any); `Status:` toggles; `── Links ──` with `Room ID:` and `Aliases:`; and the members header.
 
 #### Scenario: Favourite room
 - **WHEN** the room is a favourite
@@ -51,6 +51,10 @@ The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (
 #### Scenario: Avatar line of an invite
 - **WHEN** the room is an invite with an `mxc://` avatar
 - **THEN** the avatar line reads `Room avatar [o] open with attachment handler`
+
+#### Scenario: Access line of an invite
+- **WHEN** the room is an invite
+- **THEN** no `Access:` line is shown
 
 ### Requirement: Members list
 The members header SHALL read `── Members (<n>) ── [Tab to expand]` when collapsed and `── Members (<n>) ──` when expanded, `<n>` counting the joined members. Expanded, it lists `  - <Name> (<id>)`, with the id in the comment face, or `  - <id>` when there is no display name, followed by the member's role label when it has one. Members are sorted case-insensitively by display name. TAB SHALL toggle the list.
@@ -212,3 +216,40 @@ Opening the room info of a joined room SHALL fetch its members (see `room-modera
 #### Scenario: Remove on an invite
 - **WHEN** the user presses `D` in the room info buffer of a room they are invited to
 - **THEN** `Only available in joined rooms` is shown
+
+### Requirement: Access line
+The `Access:` line SHALL name the room's join rule: `Public (anyone can join)` for `public`, `Invite only` for `invite`, `Ask to join` for `knock`, `Members of <spaces>` for `restricted`, `Members of <spaces>, or ask to join` for `knock_restricted` (`Space members` and `Space members, or ask to join` when they allow no space), `Other (<rule>)` for any other rule, and `Unknown` while the join rules are not known. `<spaces>` lists the allowed spaces separated by `, `, each by its display name when joined and by its room id otherwise.
+
+#### Scenario: Invite only room
+- **WHEN** a joined room's join rule is `invite`
+- **THEN** the line reads `Access: Invite only [J] change`
+
+#### Scenario: Restricted room
+- **WHEN** a joined room's join rule is `restricted`, allowing the joined space `Team` and the unknown `!x:s`
+- **THEN** the line reads `Access: Members of Team, !x:s [J] change`
+
+#### Scenario: Unknown join rules
+- **WHEN** a joined room's join rules are not known
+- **THEN** the line reads `Access: Unknown [J] change`
+
+### Requirement: Join rule key
+`J` SHALL change who can join the room, following `room-moderation` Change the join rule. It SHALL work from any line of the buffer.
+
+#### Scenario: Change the join rule from the info buffer
+- **WHEN** the user presses `J` on the `Room ID:` line of the room info buffer of a joined room they may change
+- **THEN** `Who can join <room>: ` is read with `completing-read`
+
+#### Scenario: Join rule on an invite
+- **WHEN** the user presses `J` in the room info buffer of a room they are invited to
+- **THEN** `Only available in joined rooms` is shown
+
+### Requirement: Join rules fetched on open
+Opening the room info of a joined room whose join rules are unknown SHALL fetch them (see `room-moderation` Join rules fetch) and re-render the buffer when they arrive. Known join rules SHALL NOT be fetched.
+
+#### Scenario: Unknown join rules on open
+- **WHEN** the user opens the room info of a joined room with unknown join rules and the fetch answers `{"join_rule":"public"}`
+- **THEN** the buffer re-renders with `Access: Public (anyone can join) [J] change`
+
+#### Scenario: Known join rules on open
+- **WHEN** the user opens the room info of a joined room whose join rule is `invite`
+- **THEN** no join rules request is sent

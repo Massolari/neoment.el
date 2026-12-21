@@ -177,6 +177,7 @@ In `neoment-rooms-mode`, these keys SHALL be bound:
 - `/` opens the room directory
 - `C` creates a space
 - `P` opens the logged-in user's profile in the window next to the rooms list
+- `c r` creates a room (see room-creation) and `c s` creates a space, like `C`; `c` is a prefix key for creation commands
 
 #### Scenario: Close the rooms list
 - **WHEN** the user presses `q` in the rooms list
@@ -193,6 +194,14 @@ In `neoment-rooms-mode`, these keys SHALL be bound:
 #### Scenario: Open the profile
 - **WHEN** the user presses `P` in the rooms list, on any line
 - **THEN** the profile buffer opens in the window next to the rooms list and that window is selected
+
+#### Scenario: Create a room from the rooms list
+- **WHEN** the user presses `c r` in the rooms list, with point on any line
+- **THEN** the create room command starts with the prompt `Room name: `, and the room it creates is not a child of any space
+
+#### Scenario: Create a space with the creation prefix
+- **WHEN** the user presses `c s` in the rooms list, on any line
+- **THEN** the space creation prompts start, as with `C`
 
 ### Requirement: Room list navigation
 `n`/`p` SHALL move to the start of the next/previous line that has a room, a space or a section header, skipping preview and blank lines. With nothing further in that direction they SHALL show `No more rooms in this direction`.

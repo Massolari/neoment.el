@@ -48,9 +48,11 @@
 (require 'neoment-media)
 (require 'neoment-player)
 (require 'neoment-space)
+(require 'neoment-create)
 (require 'neoment-room-directory)
 (require 'neoment-preview)
 (require 'neoment-room-info)
+(require 'neoment-moderation)
 (require 'neoment-notification-settings)
 (require 'neoment-profile)
 (require 'neoment-token)
@@ -60,10 +62,12 @@
 ;;;; Wiring
 
 (defun neoment--after-sync (room-ids)
-  "Re-render the room list and the open buffers of ROOM-IDS."
+  "Re-render the room list and the open buffers of ROOM-IDS.
+The room information buffers of ROOM-IDS re-render too."
   (neoment-rooms-schedule-refresh)
   (dolist (room-id room-ids)
-    (neoment-room-refresh room-id)))
+    (neoment-room-refresh room-id)
+    (neoment-room-info-refresh room-id)))
 
 (defun neoment--room-changed (room-id)
   "Re-render the buffers of ROOM-ID, or of every room when nil."
@@ -153,7 +157,8 @@ start again."
     ("room_directory" . neoment-room-directory)
     ("preview_room" . neoment-preview-room)
     ("create_space" . neoment-create-space)
-    ("profile" . neoment-profile))
+    ("profile" . neoment-profile)
+    ("create_room" . neoment-create-room))
   "Subcommands offered by `neoment-command'.")
 
 ;;;###autoload
@@ -182,6 +187,7 @@ start again."
     ("/" "Room directory" neoment-room-directory)
     ("p" "Preview a room" neoment-preview-room)
     ("C" "Create a space" neoment-create-space)
+    ("R" "Create a room" neoment-create-room)
     ("l" "Toggle room list" neoment-toggle-rooms-list)]
    ["Settings"
     ("N" "Notification settings" neoment-notification-settings)

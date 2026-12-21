@@ -1668,6 +1668,8 @@ list of questions asked, newest first, and `opened' the rooms opened."
                    ("f" . neoment-pick-room) ("F" . neoment-pick-open-room)
                    ("l" . neoment-toggle-rooms-list) ("q" . neoment-room-quit)
                    ("g" . revert-buffer) ("?" . describe-mode)
+                   ("I" . neoment-room-invite) ("K" . neoment-room-kick)
+                   ("B" . neoment-room-ban) ("+" . neoment-room-set-power-level)
                    ("M" . neoment-room-menu)))
     (should (eq (keymap-lookup neoment-room-mode-map key) command))))
 
@@ -1696,6 +1698,105 @@ list of questions asked, newest first, and `opened' the rooms opened."
 
 (ert-deftest neoment-room-menu-player-key ()
   (should (eq (neoment-actions-test-menu-command "M") 'neoment-player-menu)))
+
+;;;; Moderation keys and menu
+
+(ert-deftest neoment-room-menu-moderation-keys ()
+  (should (eq (neoment-actions-test-menu-command "X") 'neoment-room-unban))
+  (should (eq (neoment-actions-test-menu-command "E") 'neoment-room-set-name))
+  (should (eq (neoment-actions-test-menu-command "T") 'neoment-room-set-topic)))
+
+(ert-deftest neoment-actions-kick-sender-at-point ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-goto "hello")
+    (let (asked)
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (q) (push q asked) nil))
+                ((symbol-function 'completing-read)
+                 (lambda (&rest _) (error "No completion expected"))))
+        (call-interactively #'neoment-room-kick))
+      (should (equal asked '("Kick Alice (@alice:s) from dev? "))))))
+
+(ert-deftest neoment-actions-ban-without-message-reads-member ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (puthash "@bob:s" t (neoment-room-members room))
+    (goto-char (point-min))
+    (should-not (neoment-room-message-at-point t))
+    (let (asked read)
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (q) (push q asked) nil))
+                ((symbol-function 'completing-read)
+                 (lambda (prompt collection &rest _)
+                   (push (cons prompt (all-completions "" collection)) read)
+                   "@bob:s")))
+        (call-interactively #'neoment-room-ban))
+      (should (equal read '(("Ban member: " "@bob:s"))))
+      (should (equal asked '("Ban Bob (@bob:s) from dev? "))))))
+
+(ert-deftest neoment-actions-kick-prefix-reads-member ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (puthash "@bob:s" t (neoment-room-members room))
+    (neoment-actions-test-goto "hello")
+    (let (asked)
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (q) (push q asked) nil))
+                ((symbol-function 'completing-read) (lambda (&rest _) "@bob:s")))
+        (let ((current-prefix-arg '(4)))
+          (call-interactively #'neoment-room-kick)))
+      (should (equal asked '("Kick Bob (@bob:s) from dev? "))))))
+
+(ert-deftest neoment-actions-set-power-level-includes-self ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (goto-char (point-min))
+    (setq neoment-actions-test--http (lambda (_) 'pending))
+    (let (candidates)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt collection &rest _)
+                   (setq candidates (all-completions "" collection))
+                   "@me:s")))
+        (call-interactively #'neoment-room-set-power-level))
+      (should (member "@me:s" candidates))
+      (should (string-search "m.room.power_levels"
+                             (plist-get (car (last neoment-test--requests)) :url))))))
+
+(ert-deftest neoment-actions-regular-member-menu ()
+  (neoment-actions-test
+    (setf (neoment-room-power-levels room) (neoment-power-levels-from-content nil))
+    (should (neoment-room--may-invite-p))
+    (should-not (neoment-room--may-kick-p))
+    (should-not (neoment-room--may-ban-p))
+    (should-not (neoment-room--may-unban-p))
+    (should-not (neoment-room--may-set-level-p))
+    (should-not (neoment-room--may-set-name-p))
+    (should-not (neoment-room--may-set-topic-p))
+    ;; Unknown power levels allow every entry.
+    (setf (neoment-room-power-levels room) nil)
+    (should (neoment-room--may-kick-p))
+    (should (neoment-room--may-set-topic-p))))
+
+(ert-deftest neoment-actions-redact-other-without-level ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (setf (neoment-room-power-levels room) (neoment-power-levels-from-content nil))
+    (neoment-actions-test-goto "hello")
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (error "No reason expected"))))
+      (neoment-room-redact))
+    (should (neoment-test-message-p
+             "You need power level 50 to redact other people's messages"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-actions-redact-own-without-redact-level ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (setf (neoment-room-power-levels room) (neoment-power-levels-from-content nil))
+    (neoment-actions-test-goto "mine")
+    (let (asked)
+      (cl-letf (((symbol-function 'read-string) (lambda (p &rest _) (push p asked) "")))
+        (neoment-room-redact))
+      (should asked))
+    (should (string-search "/redact/" (plist-get (car neoment-test--requests) :url)))))
 
 ;;;; Send permission
 

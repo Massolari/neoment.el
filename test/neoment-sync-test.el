@@ -1120,7 +1120,8 @@ and UPDATED to the ids `neoment-sync-process' returned."
   (neoment-sync-test (lambda (_) 'pending)
     (let ((levels (neoment-room-power-levels
                    (neoment-sync-test-cache-room
-                    "{\"id\": \"!r:s\", \"power_levels\": {\"state_default\": 0}}"))))
+                    "{\"id\": \"!r:s\", \"power_levels\":
+                       {\"state_default\": 0, \"redact\": 50}}"))))
       (should levels)
       (should (equal (plist-get levels :state-default) 0)))))
 

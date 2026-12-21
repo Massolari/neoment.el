@@ -32,6 +32,7 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'seq)
 (require 'url-util)
 (require 'url-parse)
 (require 'url)
@@ -869,17 +870,83 @@ result, (:ok ...) or (:error ERR)."
    :json content
    :callback callback))
 
-(defun neoment-api-create-room (body callback)
-  "Create a room with the `createRoom' BODY, an alist sent as JSON.
-CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
+(defun neoment-api-create-room (options callback)
+  "Create a room with OPTIONS, the alist sent as the `createRoom' body.
+CALLBACK receives (:ok ROOM-ID) or (:error ERR).  An answer without a
+room id is an error."
   (neoment-api-request
    'post "/_matrix/client/v3/createRoom"
-   :json body
+   :json options
    :callback (lambda (result)
-               (funcall callback
-                        (if (plist-get result :error)
-                            result
-                          (list :ok (alist-get 'room_id (plist-get result :ok))))))))
+               (if (plist-get result :error)
+                   (funcall callback result)
+                 (let ((room-id (alist-get 'room_id (plist-get result :ok))))
+                   (funcall callback
+                            (if (stringp room-id)
+                                (list :ok room-id)
+                              (list :error
+                                    (list :error "No room id in the answer")))))))))
+
+(defun neoment-api--membership (room-id action user-id reason callback)
+  "Send the membership ACTION for USER-ID in ROOM-ID and call CALLBACK.
+ACTION is \"invite\", \"kick\", \"ban\" or \"unban\".  REASON is sent
+only when it is a non-empty string.  CALLBACK receives (:ok DATA) or
+\(:error ERR)."
+  (neoment-api-request
+   'post (neoment-api-room-path room-id action)
+   :json (append `((user_id . ,user-id))
+                 (and (stringp reason) (not (string-empty-p reason))
+                      `((reason . ,reason))))
+   :callback callback))
+
+(defun neoment-api-invite (room-id user-id callback)
+  "Invite USER-ID to ROOM-ID and call CALLBACK with the result."
+  (neoment-api--membership room-id "invite" user-id nil callback))
+
+(defun neoment-api-kick (room-id user-id reason callback)
+  "Kick USER-ID from ROOM-ID with REASON and call CALLBACK.
+An empty or nil REASON is not sent."
+  (neoment-api--membership room-id "kick" user-id reason callback))
+
+(defun neoment-api-ban (room-id user-id reason callback)
+  "Ban USER-ID from ROOM-ID with REASON and call CALLBACK.
+An empty or nil REASON is not sent."
+  (neoment-api--membership room-id "ban" user-id reason callback))
+
+(defun neoment-api-unban (room-id user-id callback)
+  "Unban USER-ID in ROOM-ID and call CALLBACK with the result."
+  (neoment-api--membership room-id "unban" user-id nil callback))
+
+(defun neoment-api-room-members (room-id memberships callback)
+  "Fetch the member events of ROOM-ID whose membership is in MEMBERSHIPS.
+MEMBERSHIPS is a list such as (\"invite\" \"ban\"); one request is sent
+for each.  CALLBACK is called once, when every request has answered:
+with (:ok EVENTS), EVENTS being the `m.room.member' events of all the
+answers in the order of MEMBERSHIPS, or with (:error ERR), ERR being
+the error of the first request that failed."
+  (let* ((pending (length memberships))
+         (answers (make-vector pending nil))
+         error)
+    (if (zerop pending)
+        (funcall callback (list :ok nil))
+      (seq-do-indexed
+       (lambda (membership index)
+         (neoment-api-request
+          'get (neoment-api-room-path room-id "members")
+          :query `((membership . ,membership))
+          :callback
+          (lambda (result)
+            (if-let* ((err (plist-get result :error)))
+                (unless error (setq error err))
+              (let ((chunk (alist-get 'chunk (plist-get result :ok))))
+                (aset answers index (and (listp chunk) chunk))))
+            (setq pending (1- pending))
+            (when (zerop pending)
+              (funcall callback
+                       (if error
+                           (list :error error)
+                         (list :ok (apply #'append (append answers nil)))))))))
+       memberships))))
 
 (defun neoment-api-create-dm (user-id callback)
   "Create a direct message room with USER-ID.
@@ -887,6 +954,19 @@ CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
   (neoment-api-create-room
    `((invite . [,user-id]) (is_direct . t) (preset . "trusted_private_chat"))
    callback))
+
+(defun neoment-api-capabilities (callback)
+  "Read the capabilities of the homeserver.
+CALLBACK receives (:ok CAPABILITIES), the parsed `capabilities' object,
+or (:error ERR)."
+  (neoment-api-request
+   'get "/_matrix/client/v3/capabilities"
+   :callback (lambda (result)
+               (funcall callback
+                        (if (plist-get result :error)
+                            result
+                          (list :ok (alist-get 'capabilities
+                                               (plist-get result :ok))))))))
 
 (provide 'neoment-http)
 ;;; neoment-http.el ends here

@@ -37,6 +37,7 @@
 (require 'neoment-rooms)
 (require 'neoment-room)
 (require 'neoment-preview)
+(require 'neoment-create)
 
 (defvar-local neoment-space--id nil
   "Id of the space shown in the current buffer.")
@@ -260,12 +261,18 @@ in `neoment-space-mode' or the avatar is already shown."
 
 ;;;; Buffer
 
+(defvar-keymap neoment-space-create-map
+  :doc "Keymap of the creation commands of `neoment-space-mode'."
+  "r" #'neoment-space-create-room
+  "s" #'neoment-space-create-subspace)
+
 (defvar-keymap neoment-space-mode-map
   :doc "Keymap of `neoment-space-mode'."
   :parent special-mode-map
   "RET" #'neoment-space-enter
   "p" #'neoment-space-preview
   "a" #'neoment-space-add-room
+  "c" neoment-space-create-map
   "d" #'neoment-space-remove-room
   "s" #'neoment-space-toggle-suggested
   "C" #'neoment-space-create-subspace
@@ -502,6 +509,46 @@ permission to manage the rooms of the space."
                                (neoment-http-error-message (plist-get result :error))))
                     (neoment-notify--message (format "Added %s to %s" name space-name))
                     (neoment-space--reload-buffer buffer))))))))))))
+
+(defun neoment-space-create-room ()
+  "Create a room in the space of this buffer.
+The questions are those of `neoment-create-room', and the room may
+also be restricted to the members of the space.  The room names the
+space as its parent and is added to its children.  This needs
+membership of the space, or to have created it in this session, and
+the permission to manage its rooms."
+  (interactive)
+  (neoment-space--ensure-buffer)
+  (let ((space-id neoment-space--id)
+        (space-name (neoment-space--name neoment-space--id))
+        (buffer (current-buffer)))
+    (cond
+     ((not (neoment-space--member-p space-id))
+      (neoment-notify--error "Join this space to create a room in it"))
+     ((not (neoment-space--may-manage-p space-id))
+      (neoment-notify--error neoment-space--no-permission))
+     (t
+      (neoment-create--run
+       :space-id space-id
+       :on-created
+       (lambda (room-id name)
+         (neoment-api-send-state
+          space-id "m.space.child" room-id
+          `((via . (,(neoment-api-server-name))))
+          (lambda (result)
+            (if-let* ((err (plist-get result :error)))
+                (progn
+                  (neoment-notify--error
+                   (format "Created %s, but could not add it to %s: %s"
+                           name space-name (neoment-http-error-message err)))
+                  (neoment-rooms-open-room room-id))
+              ;; Before the sync echo, so the room list is right now.
+              (let ((space (neoment-has-room space-id)))
+                (when (and space (neoment-room-add-space-child space room-id))
+                  (neoment-rooms-schedule-refresh)))
+              (neoment-notify--message (format "Created %s in %s" name space-name))
+              (neoment-rooms-open-room room-id)
+              (neoment-space--reload-buffer buffer))))))))))
 
 (defun neoment-space--child-item (root-message)
   "Return the tree item of the current line, when it may be managed.

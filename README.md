@@ -48,8 +48,9 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-menu` | Transient menu of the commands below |
 | `neoment-join` | Join a room id or alias, or open/create a DM with a user id; offers a knock when the room requires one |
 | `neoment-knock` | Knock on a room id or alias with an optional reason; a member accepts by inviting you |
+| `neoment-create-room` | Create a room: name, topic, who can join (invite only or public), an address and room directory publication for a public room, and users to invite; all from the minibuffer. Created rooms are not encrypted; also `c r` in the room list, `create_room` in `neoment-command` and "Create a room" in `neoment-menu` |
 | `neoment-room-directory` | Browse and search the public room directory of your homeserver (or of another server with `S`), and join rooms from it |
-| `neoment-create-space` | Create a private (invite only) or public space; also `C` in the room list, `create_space` in `neoment-command` and "Create a space" in `neoment-menu` |
+| `neoment-create-space` | Create a private (invite only) or public space; also `C` or `c s` in the room list, `create_space` in `neoment-command` and "Create a space" in `neoment-menu` |
 | `neoment-preview-room` | Read the recent messages of a room id or alias without joining it, and join it from there |
 | `neoment-logout` | Log out and delete the saved session |
 | `neoment-pick-room` | Pick a room and open it |
@@ -90,7 +91,8 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `P` | `neoment-rooms-show-profile` (your profile, next to the room list) |
 | `f` / `F` | `neoment-pick-room` / `neoment-pick-open-room` |
 | `/` | `neoment-room-directory` |
-| `C` | `neoment-create-space` |
+| `c r` | `neoment-create-room` |
+| `C` / `c s` | `neoment-create-space` |
 | `q` | `neoment-toggle-rooms-list` |
 | `Q` | `neoment-rooms-quit` (asks, then runs `neoment-quit`) |
 
@@ -113,6 +115,9 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `TAB` | `neoment-room-toggle-reply-quote` (expand or cut the reply quote of the message at point, from any line of it; lasts until the buffer is killed) |
 | `P` | `neoment-room-load-previous` |
 | `L` | `neoment-room-leave` |
+| `I` | `neoment-room-invite` (read a user id with completion over the users you know) |
+| `K` / `B` | `neoment-room-kick` / `neoment-room-ban` the sender of the message at point, after a confirmation and an optional reason; with `C-u`, or off a message, read the member with completion |
+| `+` | `neoment-room-set-power-level` of the sender of the message at point (`C-u`, or off a message, reads the member, you included): *Admin (100)*, *Moderator (50)*, *Default* or *Custom...* |
 | `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content; elsewhere on a message without an attachment, open its only link or ask which of its links to open) / `neoment-room-save-attachment` |
 | `u` / `U` | `neoment-room-upload` / `neoment-room-upload-clipboard-image` |
 | `z` | `neoment-room-toggle-image-zoom` (on the header line or attachment line of a message with an inline image) |
@@ -121,7 +126,12 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `N` | `neoment-room-notification-settings` |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`) and `T` (`neoment-room-set-topic`); entries your power level does not allow are greyed out |
+
+Moderation commands check your power level first and say which level they need, so `d`
+(`neoment-room-redact`) on someone else's message tells you when you may not redact it before
+asking for a reason. A server refusal (`M_FORBIDDEN`) is shown as `Not allowed to ...` with the
+server's message.
 
 As soon as the cursor lands on a reaction or an emoticon, a popup shows its name (and who
 reacted). The popup uses `posframe` in GUI frames and the echo area otherwise. On a link, the
@@ -268,13 +278,16 @@ window (`g` brings it back); `z` zooms it to the window size and back, and the z
 
 In the space buffer, `a` adds one of your joined rooms, spaces or direct messages to the space, `d`
 removes the room on the current line from the space it is listed under (after asking), and `s`
-toggles whether that room is suggested there; suggested rooms show a `Suggested` bubble. Adding,
-removing and toggling suggested need the permission to manage the rooms of that space.
+toggles whether that room is suggested there; suggested rooms show a `Suggested` bubble. `c r`
+creates a new room in the space of the buffer, whatever line point is on: it asks the same questions
+as `neoment-create-room`, with a third choice of who can join, the members of the space. Adding,
+creating, removing and toggling suggested need the permission to manage the rooms of that space;
+creating a room also needs membership of the space (a space you just created counts).
 
-`neoment-create-space` (`C` in the room list) creates a space: it asks for a name, an optional
+`neoment-create-space` (`C` or `c s` in the room list) creates a space: it asks for a name, an optional
 topic and whether the space is invite only or public. A public space also needs an address such as
 `my-space` (it becomes `#my-space:<your server>`) and is listed in your server's room directory.
-In the space buffer, `C` creates a subspace the same way and adds it to the space of the buffer;
+In the space buffer, `C` (or `c s`) creates a subspace the same way and adds it to the space of the buffer;
 for a subspace the visibility also offers "space members", listed first, which lets members of
 the parent space join without an invite (a restricted join rule). Creating a subspace needs membership of that space (a space you just created counts) and the permission to
 manage its rooms. The new space opens once it is created.
@@ -284,16 +297,29 @@ previews the room on the current line without joining it (see [Room
 preview](#room-preview-neoment-preview-mode-map)); on a joined room `p` opens it and on a space it
 opens that space's buffer. On a room that cannot be previewed, `p` offers to join or knock.
 
+In the room information buffer the expanded member list shows each member's role (`Creator`,
+`Admin`, `Mod` or `Level N`) and is followed by the `Invited` and `Banned` users. On a member
+line, `k` kicks that member (or revokes the invitation, on an invited line), `b` bans them, `u`
+unbans them (on a banned line), `P` sets their power level, and `RET` offers the actions that apply
+to them with completion, including opening a direct message and copying the user id. Off a member
+line, `k`, `b` and `P` ask for the member and `u` for a banned user. `I` invites a user, `E` renames
+the room and `T` changes its topic. The buffer re-renders after each sync that changed the room.
+
 | Key | Space buffer | Room information |
 | --- | --- | --- |
-| `RET` | `neoment-space-enter` | |
+| `RET` | `neoment-space-enter` | `neoment-room-info-member-actions` (on a member line: choose an action for that member) |
 | `p` | `neoment-space-preview` | |
 | `TAB` | | `neoment-room-info-toggle-members` |
 | `a` | `neoment-space-add-room` | `neoment-room-info-toggle-favorite` |
+| `c r` | `neoment-space-create-room` | |
 | `d` | `neoment-space-remove-room` | `neoment-room-info-toggle-direct` |
 | `s` | `neoment-space-toggle-suggested` | |
-| `C` | `neoment-space-create-subspace` | |
+| `C` / `c s` | `neoment-space-create-subspace` | |
 | `l` | | `neoment-room-info-toggle-low-priority` |
+| `k` / `b` / `u` | | `neoment-room-info-kick` / `neoment-room-info-ban` / `neoment-room-info-unban` |
+| `P` | | `neoment-room-info-set-power-level` |
+| `I` | | `neoment-room-info-invite` |
+| `E` / `T` | | `neoment-room-info-set-name` / `neoment-room-info-set-topic` |
 | `o` / `z` | `neoment-space-open-avatar` / `neoment-space-toggle-avatar-zoom` | `neoment-room-info-open-avatar` / `neoment-room-info-toggle-avatar-zoom` |
 | `q` | `neoment-space-quit` | `neoment-room-info-quit` |
 | `g` | `revert-buffer` | `revert-buffer` |
@@ -489,8 +515,8 @@ icons you set yourself are never replaced. To use plain icons everywhere:
 ## Not supported
 
 As in the original: end-to-end encryption (encrypted rooms are not readable), voice and video
-calls, per-room display names and avatars, creating rooms other than direct messages, moderation (kick, ban) and
-editing room settings.
+calls, per-room display names and avatars, server-wide moderation (policy lists, server ACLs,
+reporting), and room settings other than the name and the topic.
 
 ## Development
 

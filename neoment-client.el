@@ -70,6 +70,15 @@ insertion order, oldest first."
   "A joined room."
   id name aliases (topic "") tombstone
   (members (make-hash-table :test 'equal))
+  ;; Users whose membership is `invite' or `ban': user id -> t.  In
+  ;; memory only, never written by `neoment-storage'; see
+  ;; `neoment-room-set-membership'.
+  (invited (make-hash-table :test 'equal))
+  (banned (make-hash-table :test 'equal))
+  ;; User id -> time in ms (`neoment--now-ms') when a live member event
+  ;; last changed the user's membership.  In memory only; see
+  ;; `neoment-room-note-live-membership'.
+  (membership-times (make-hash-table :test 'equal))
   (member-names (make-hash-table :test 'equal)) ; user -> (NAME . TS), NAME nil = cleared
   (events (make-hash-table :test 'equal))
   (pending-events (make-hash-table :test 'equal))
@@ -604,6 +613,56 @@ name.  An unknown profile name is fetched in the background."
     (maphash (lambda (k _) (push k ids)) (neoment-room-members room))
     (nreverse ids)))
 
+(defun neoment--hash-keys (table)
+  "Return the keys of the hash TABLE, in insertion order."
+  (let (keys)
+    (maphash (lambda (k _) (push k keys)) table)
+    (nreverse keys)))
+
+(defun neoment-room-invited-list (room)
+  "Return the ids of the users invited to ROOM, in insertion order."
+  (neoment--hash-keys (neoment-room-invited room)))
+
+(defun neoment-room-banned-list (room)
+  "Return the ids of the users banned from ROOM, in insertion order."
+  (neoment--hash-keys (neoment-room-banned room)))
+
+(defun neoment-room-set-membership (room user-id membership)
+  "Record MEMBERSHIP for USER-ID in ROOM.
+USER-ID moves into the joined members for \"join\", the invited users
+for \"invite\" and the banned users for \"ban\", and out of the other
+two sets; any other MEMBERSHIP, such as \"leave\" or \"knock\", removes
+it from all three."
+  (when (stringp user-id)
+    (dolist (entry `(("join" . ,(neoment-room-members room))
+                     ("invite" . ,(neoment-room-invited room))
+                     ("ban" . ,(neoment-room-banned room))))
+      (if (equal membership (car entry))
+          (puthash user-id t (cdr entry))
+        (remhash user-id (cdr entry))))))
+
+(defun neoment-room-note-live-membership (room user-id membership)
+  "Record MEMBERSHIP for USER-ID in ROOM from a live member event.
+Like `neoment-room-set-membership', and also note when it happened,
+so that a members snapshot requested earlier does not undo it; see
+`neoment-room-membership-changed-since-p'."
+  (when (stringp user-id)
+    (neoment-room-set-membership room user-id membership)
+    (puthash user-id (neoment--now-ms) (neoment-room-membership-times room))))
+
+(defun neoment-room-membership-changed-since-p (room user-id time)
+  "Return non-nil when a live event changed USER-ID's membership in ROOM.
+Only changes at or after TIME, in ms (`neoment--now-ms'), count."
+  (>= (gethash user-id (neoment-room-membership-times room) -1) time))
+
+(defun neoment-room-membership (room user-id)
+  "Return the known membership of USER-ID in ROOM, or nil.
+It is \"join\", \"invite\" or \"ban\"."
+  (cond
+   ((gethash user-id (neoment-room-members room)) "join")
+   ((gethash user-id (neoment-room-invited room)) "invite")
+   ((gethash user-id (neoment-room-banned room)) "ban")))
+
 (defun neoment--display-name-from-members (member-names)
   "Return a room name made of MEMBER-NAMES (other members only)."
   (let* ((n (length member-names))
@@ -889,18 +948,24 @@ Entries whose level is not a power level are dropped."
 (defun neoment-power-levels-from-content (content)
   "Return the power levels of the `m.room.power_levels' CONTENT.
 The result is a plist (:users ALIST :users-default N :events ALIST
-:events-default N :state-default N), whose alists map strings to
-integers.  Values that are not power levels are absent, except
-`:state-default', which is 50, the Matrix default, when CONTENT has no
-valid `state_default'.  Even an empty CONTENT gives a plist, which
-means known power levels."
+:events-default N :state-default N :invite N :kick N :ban N :redact N),
+whose alists map strings to integers.  Values that are not power levels
+are absent, except the ones with a Matrix default, which take it when
+CONTENT has no valid value: `:state-default' 50, `:invite' 0, `:kick'
+50, `:ban' 50 and `:redact' 50.  Even an empty CONTENT gives a plist,
+which means known power levels."
   (let ((content (and (consp content) content)))
-    (list :users (neoment--power-level-map (alist-get 'users content))
-          :users-default (neoment--power-level (alist-get 'users_default content))
-          :events (neoment--power-level-map (alist-get 'events content))
-          :events-default (neoment--power-level (alist-get 'events_default content))
-          :state-default (or (neoment--power-level (alist-get 'state_default content))
-                             50))))
+    (cl-flet ((level (key default)
+                (or (neoment--power-level (alist-get key content)) default)))
+      (list :users (neoment--power-level-map (alist-get 'users content))
+            :users-default (neoment--power-level (alist-get 'users_default content))
+            :events (neoment--power-level-map (alist-get 'events content))
+            :events-default (neoment--power-level (alist-get 'events_default content))
+            :state-default (level 'state_default 50)
+            :invite (level 'invite 0)
+            :kick (level 'kick 50)
+            :ban (level 'ban 50)
+            :redact (level 'redact 50)))))
 
 (defun neoment-creators-from-create-event (event)
   "Return the privileged creators of the `m.room.create' EVENT.
@@ -964,6 +1029,213 @@ that level."
                 (plist-get levels :users-default)
                 0)
             (funcall required levels)))))
+
+;;;; Moderation rules
+
+(defun neoment-member-label (user-id room-id)
+  "Return USER-ID as prompts and messages name it in ROOM-ID.
+It is \"NAME (USER-ID)\" when the user has a display name different
+from the id, and USER-ID otherwise."
+  (let ((name (neoment-display-name user-id room-id)))
+    (if (and (stringp name) (not (string-empty-p name))
+             (not (equal name user-id)))
+        (format "%s (%s)" name user-id)
+      user-id)))
+
+(defun neoment--levels-member-level (levels creators user-id)
+  "Return the power level of USER-ID under LEVELS and CREATORS.
+It is the symbol `creator' when USER-ID is one of CREATORS, else
+`users[USER-ID]', else `users_default', else 0."
+  (if (and user-id (member user-id creators))
+      'creator
+    (or (cdr (assoc user-id (plist-get levels :users)))
+        (plist-get levels :users-default)
+        0)))
+
+(defun neoment-room-member-level (room user-id)
+  "Return the power level of USER-ID in ROOM.
+It is the symbol `creator' for a recorded creator of ROOM (room
+version 12 or later), whose power is unlimited, else `users[USER-ID]',
+else `users_default', else 0."
+  (neoment--levels-member-level (neoment-room-power-levels room)
+                                (neoment-room-creators room)
+                                user-id))
+
+(defun neoment-room-user-level (room)
+  "Return the user's own power level in ROOM.
+See `neoment-room-member-level'."
+  (neoment-room-member-level room (neoment-user-id)))
+
+(defun neoment--level-compare (a b)
+  "Compare the power levels A and B.
+Return a negative number when A is lower than B, 0 when they are
+equal and a positive number when A is higher.  The symbol `creator' is
+higher than any number and equal only to itself."
+  (cond
+   ((and (eq a 'creator) (eq b 'creator)) 0)
+   ((eq a 'creator) 1)
+   ((eq b 'creator) -1)
+   (t (- a b))))
+
+(defun neoment--level< (a b)
+  "Return non-nil when the power level A is lower than B.
+See `neoment--level-compare'."
+  (< (neoment--level-compare a b) 0))
+
+(defun neoment--moderation-check (room levels action required target)
+  "Check that the user may ACTION TARGET in ROOM under LEVELS.
+LEVELS are the parsed power levels of ROOM, nil when unknown.
+REQUIRED is the level ACTION needs.  TARGET is a user id, or nil to
+check the user's own level only.  Return t, or a refusal message."
+  (let* ((room-id (neoment-room-id room))
+         (creators (neoment-room-creators room))
+         (user (neoment-user-id))
+         (own (neoment--levels-member-level levels creators user)))
+    (cond
+     ((null levels) t)
+     ((neoment--level< own required)
+      (format "You need power level %d to %s in %s"
+              required action (neoment-room-display-name room-id)))
+     ((null target) t)
+     ((eq (neoment--levels-member-level levels creators target) 'creator)
+      (format "You cannot %s %s: room creators have unlimited power"
+              action (neoment-member-label target room-id)))
+     ((not (neoment--level< (neoment--levels-member-level levels creators target)
+                            own))
+      (format "You cannot %s %s: their power level is not lower than yours"
+              action (neoment-member-label target room-id)))
+     (t t))))
+
+(defun neoment--self-target-refusal (target action)
+  "Return the refusal message for ACTION on TARGET when it is the user."
+  (when (and target (equal target (neoment-user-id)))
+    (pcase action
+      ("kick" "You cannot kick yourself; leave the room instead")
+      (_ (format "You cannot %s yourself" action)))))
+
+(defun neoment--banned-target-refusal (room target)
+  "Return the refusal message for kicking or banning TARGET when banned.
+TARGET is a user id or nil; ROOM is a joined room.  Kicking a banned
+user would unban them, and banning them again does nothing."
+  (when (and target (equal (neoment-room-membership room target) "ban"))
+    (let ((room-id (neoment-room-id room)))
+      (format "%s is already banned from %s; use unban"
+              (neoment-member-label target room-id)
+              (neoment-room-display-name room-id)))))
+
+(defun neoment--levels-or-default (levels key default)
+  "Return the level KEY of LEVELS, or DEFAULT when absent."
+  (or (plist-get levels key) default))
+
+(defun neoment-room-can-invite-p (room)
+  "Return t when the user may invite to ROOM, or a refusal message.
+Inviting needs the `invite' level.  Unknown power levels allow it."
+  (let ((levels (neoment-room-power-levels room)))
+    (neoment--moderation-check room levels "invite"
+                               (neoment--levels-or-default levels :invite 0)
+                               nil)))
+
+(defun neoment-room-can-kick-p (room target)
+  "Return t when the user may kick TARGET from ROOM, or a refusal message.
+Kicking needs the `kick' level and a TARGET whose level is lower than
+the user's.  With TARGET nil, only the user's level is checked.  The
+user is never a target, nor is a banned user.  Unknown power levels
+allow it."
+  (or (neoment--self-target-refusal target "kick")
+      (neoment--banned-target-refusal room target)
+      (let ((levels (neoment-room-power-levels room)))
+        (neoment--moderation-check room levels "kick"
+                                   (neoment--levels-or-default levels :kick 50)
+                                   target))))
+
+(defun neoment-room-can-ban-p (room target)
+  "Return t when the user may ban TARGET from ROOM, or a refusal message.
+Banning needs the `ban' level and a TARGET whose level is lower than
+the user's.  With TARGET nil, only the user's level is checked.  The
+user is never a target, nor is a banned user.  Unknown power levels
+allow it."
+  (or (neoment--self-target-refusal target "ban")
+      (neoment--banned-target-refusal room target)
+      (let ((levels (neoment-room-power-levels room)))
+        (neoment--moderation-check room levels "ban"
+                                   (neoment--levels-or-default levels :ban 50)
+                                   target))))
+
+(defun neoment-room-can-unban-p (room target)
+  "Return t when the user may unban TARGET in ROOM, or a refusal message.
+Unbanning needs both the `ban' and the `kick' levels and a TARGET
+whose level is lower than the user's.  With TARGET nil, only the
+user's level is checked.  Unknown power levels allow it."
+  (let ((levels (neoment-room-power-levels room)))
+    (neoment--moderation-check room levels "unban"
+                               (max (neoment--levels-or-default levels :ban 50)
+                                    (neoment--levels-or-default levels :kick 50))
+                               target)))
+
+(defun neoment--levels-event-level (levels event-type)
+  "Return the level LEVELS require to send events of EVENT-TYPE."
+  (or (cdr (assoc event-type (plist-get levels :events)))
+      (plist-get levels :events-default)
+      0))
+
+(defun neoment--levels-state-level (levels event-type)
+  "Return the level LEVELS require to send state events of EVENT-TYPE."
+  (or (cdr (assoc event-type (plist-get levels :events)))
+      (plist-get levels :state-default)
+      50))
+
+(defun neoment-room-can-redact-p (room sender)
+  "Return t when the user may redact a message of SENDER in ROOM.
+Otherwise return a refusal message.  The user may redact their own
+message when they may send `m.room.redaction', and someone else's
+when, in addition, their level is at least `redact'.  A nil SENDER
+counts as someone else.  Unknown power levels allow both."
+  (let* ((levels (neoment-room-power-levels room))
+         (own (neoment-room-user-level room))
+         (send (neoment--levels-event-level levels "m.room.redaction"))
+         (redact (neoment--levels-or-default levels :redact 50)))
+    (cond
+     ((null levels) t)
+     ((neoment--level< own send)
+      (format "You need power level %d to redact messages" send))
+     ((equal sender (neoment-user-id)) t)
+     ((neoment--level< own redact)
+      (format "You need power level %d to redact other people's messages" redact))
+     (t t))))
+
+(defun neoment-room-can-set-level-p (room target level &optional levels)
+  "Return t when the user may set the power level of TARGET to LEVEL.
+Otherwise return a refusal message.  ROOM is the room, TARGET a user
+id or nil, LEVEL a number or nil.  The checks use LEVELS, parsed power
+levels, when non-nil, else those of ROOM.  The user needs to be
+allowed to send `m.room.power_levels', LEVEL may not be above the
+user's own level, and another TARGET's level must be lower than the
+user's.  A creator TARGET's level never changes; a creator user may
+set any other member to any level.  A nil TARGET or LEVEL skips its
+checks.  Unknown power levels allow it."
+  (let* ((levels (or levels (neoment-room-power-levels room)))
+         (room-id (neoment-room-id room))
+         (creators (neoment-room-creators room))
+         (user (neoment-user-id))
+         (own (neoment--levels-member-level levels creators user))
+         (required (neoment--levels-state-level levels "m.room.power_levels")))
+    (cond
+     ((null levels) t)
+     ((neoment--level< own required)
+      (format "You need power level %d to change power levels in %s"
+              required (neoment-room-display-name room-id)))
+     ((and target (eq (neoment--levels-member-level levels creators target) 'creator))
+      (format "You cannot change the power level of %s: room creators have unlimited power"
+              (neoment-member-label target room-id)))
+     ((eq own 'creator) t)
+     ((and target (not (equal target user))
+           (not (neoment--level< (neoment--levels-member-level levels creators target)
+                                 own)))
+      (format "You cannot change the power level of %s: their power level is not lower than yours"
+              (neoment-member-label target room-id)))
+     ((and level (> level own))
+      (format "You cannot give a power level above your own (%d)" own))
+     (t t))))
 
 (provide 'neoment-client)
 ;;; neoment-client.el ends here

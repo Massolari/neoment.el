@@ -190,6 +190,9 @@ See `neoment-room-hide-markup'.")
 
 ;;;; Bubble borders
 
+(defvar neoment-faces--font-extents (make-hash-table :test 'eq)
+  "Cache of font object -> (ASCENT . DESCENT) in pixels.")
+
 (defun neoment-faces--background (face)
   "Return the background color of FACE, or nil when unspecified."
   (let ((bg (face-background face nil t)))
@@ -198,6 +201,7 @@ See `neoment-room-hide-markup'.")
 (defun neoment-faces--update (&rest _)
   "Recompute the bubble border faces from the current theme."
   (neoment-icon--clear-cache)
+  (clrhash neoment-faces--font-extents)
   (let ((default-bg (neoment-faces--background 'default)))
     (pcase-dolist (`(,border . ,content)
                    '((neoment-bubble-border . neoment-bubble-content)
@@ -263,14 +267,172 @@ is nil, when the family is not installed, or when already applied."
         neoment-faces-bubble-edges-fallback
       neoment-faces-bubble-edges-nerd)))
 
-(defun neoment-faces-bubble (content &optional active)
+;;;; Cap images
+
+(defvar neoment-faces--cap-images (make-hash-table :test 'equal)
+  "Memoised cap image specs, keyed by the arguments that built them.")
+
+(defun neoment-faces--cap-svg (side edges width height)
+  "Return the SVG data of the SIDE cap for EDGES, WIDTH x HEIGHT pixels.
+The shape is drawn in `currentColor' on a transparent background."
+  (let ((shape
+         (if (equal edges neoment-faces-bubble-edges-fallback)
+             (format "<rect x=\"%s\" y=\"0\" width=\"%s\" height=\"%d\" fill=\"currentColor\"/>"
+                     (if (eq side 'left) (/ width 2.0) 0)
+                     (/ width 2.0) height)
+           (format "<path d=\"%s\" fill=\"currentColor\"/>"
+                   (if (eq side 'left)
+                       (format "M %d 0 A %d %s 0 0 0 %d %d Z"
+                               width width (/ height 2.0) width height)
+                     (format "M 0 0 A %d %s 0 0 1 0 %d Z"
+                             width (/ height 2.0) height))))))
+    (format "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%d\" height=\"%d\" viewBox=\"0 0 %d %d\">%s</svg>"
+            width height width height shape)))
+
+(defun neoment-faces--image-ascent (height pct)
+  "Return the pixels above the baseline of an image HEIGHT px tall.
+PCT is its `:ascent' percentage.  This is the computation of
+`image_ascent' in image.c, float rounding included."
+  (truncate (* height (/ pct 100.0))))
+
+(defun neoment-faces--ascent-pct (ascent height)
+  "Return the smallest `:ascent' percentage for ASCENT px of HEIGHT.
+That is the smallest percentage, at most 100, whose image ascent is at
+least ASCENT pixels."
+  (let ((pct (ceiling (* 100 ascent) height)))
+    ;; Float error can land one pixel short, e.g. height 50, ascent 29.
+    (while (and (< pct 100)
+                (< (neoment-faces--image-ascent height pct) ascent))
+      (setq pct (1+ pct)))
+    pct))
+
+(defun neoment-faces--cap-image (side edges width ascent descent)
+  "Return the image spec of a bubble cap.
+SIDE is `left' or `right'.  EDGES is `neoment-faces-bubble-edges-nerd'
+\(a rounded cap) or `neoment-faces-bubble-edges-fallback' (a half
+block).  The image is WIDTH pixels wide and ASCENT + DESCENT pixels
+tall, with ASCENT pixels above the baseline.  When no integer `:ascent'
+percentage gives exactly ASCENT pixels, as for 29 or 58 of 100, the
+image is one pixel taller, with one pixel more above the baseline.
+Specs are memoised."
+  (let ((key (list side edges width ascent descent)))
+    (or (gethash key neoment-faces--cap-images)
+        (let* ((height (+ ascent descent))
+               (pct (neoment-faces--ascent-pct ascent height)))
+          (when (and (<= height 100)
+                     (/= (neoment-faces--image-ascent height pct) ascent))
+            (setq height (1+ height)
+                  pct (neoment-faces--ascent-pct (1+ ascent) height)))
+          (puthash key
+                   (list 'image :type 'svg
+                         :data (neoment-faces--cap-svg side edges width height)
+                         :width width :height height
+                         :scale 1 :ascent pct)
+                   neoment-faces--cap-images)))))
+
+;;;; Row metrics
+
+(defun neoment-faces--font-extents (font)
+  "Return (ASCENT . DESCENT) of the font object FONT, or nil."
+  (when font
+    (or (gethash font neoment-faces--font-extents)
+        (let* ((info (ignore-errors (query-font font)))
+               (extents (and info
+                             (numberp (aref info 4)) (numberp (aref info 5))
+                             (cons (aref info 4) (aref info 5)))))
+          (when extents
+            (puthash font extents neoment-faces--font-extents))))))
+
+(defun neoment-faces--emoji-p (chars)
+  "Return non-nil when CHARS hold U+FE0F or an `emoji'-script character."
+  (or (memq #xFE0F chars)
+      (cl-some (lambda (c) (eq (aref char-script-table c) 'emoji)) chars)))
+
+(defun neoment-faces-row-metrics (string &optional window face)
+  "Return the (ASCENT . DESCENT) in pixels of a line showing STRING.
+The extents are the largest of the default font of WINDOW, the fonts
+that draw the characters of STRING in FACE (the bubble edge characters
+and characters under a `display' property excluded), the emoji font in
+FACE when STRING holds an emoji, and a custom reaction image one
+`window-default-font-height' tall, centred on the line.  FACE defaults
+to `neoment-bubble-content'.  WINDOW defaults to the selected window.
+Fonts are looked up with WINDOW's buffer current, or the current buffer
+when WINDOW is nil, and on strings that carry a face, so the buffer's
+face remapping, such as `text-scale-mode', counts.  Return nil when the
+frame is not graphic or its default font cannot be measured."
+  (let* ((buffer (if (window-live-p window) (window-buffer window) (current-buffer)))
+         (window (or window (selected-window)))
+         (frame (and (window-live-p window) (window-frame window)))
+         (face (or face 'neoment-bubble-content)))
+    (with-current-buffer buffer
+      (when-let* (((and frame (display-graphic-p frame)))
+                  (default (neoment-faces--font-extents
+                            (ignore-errors
+                              (font-at 0 window (propertize " " 'face 'default))))))
+        (let* ((edge-chars (mapcar #'string-to-char
+                                   (list (car neoment-faces-bubble-edges-nerd)
+                                         (cdr neoment-faces-bubble-edges-nerd)
+                                         (car neoment-faces-bubble-edges-fallback)
+                                         (cdr neoment-faces-bubble-edges-fallback))))
+               (faced (let ((s (copy-sequence string)))
+                        (add-face-text-property 0 (length s) face t s)
+                        s))
+               (all (list default))
+               seen)
+          (dotimes (i (length faced))
+            (let ((c (aref faced i)))
+              (unless (or (memq c seen) (memq c edge-chars)
+                          (get-text-property i 'display faced))
+                (push c seen)
+                (let ((extents (neoment-faces--font-extents
+                                (ignore-errors (font-at i window faced)))))
+                  (when extents (push extents all))))))
+          (when (neoment-faces--emoji-p seen)
+            (let ((extents (neoment-faces--font-extents
+                            (ignore-errors
+                              (font-at 0 window (propertize "\U0001F600" 'face face))))))
+              (when extents (push extents all))))
+          ;; Custom reaction images are this tall and centred on the line.
+          (let ((height (ignore-errors (window-default-font-height window))))
+            (when (and (integerp height) (> height 0))
+              (let ((ascent (ceiling (+ height (car default) (- (cdr default))) 2)))
+                (push (cons ascent (- height ascent)) all))))
+          (cons (apply #'max (mapcar #'car all))
+                (apply #'max (mapcar #'cdr all))))))))
+
+(defun neoment-faces-bubble (content &optional active metrics window)
   "Return CONTENT wrapped in bubble edges.
-With ACTIVE, use the active bubble faces."
-  (let ((border (if active 'neoment-bubble-active-border 'neoment-bubble-border))
-        (inner (if active 'neoment-bubble-active-content 'neoment-bubble-content)))
-    (concat (propertize (car neoment--bubble-edges) 'face border)
-            (propertize content 'face inner)
-            (propertize (cdr neoment--bubble-edges) 'face border))))
+With ACTIVE, use the active bubble faces.  METRICS, when non-nil, is
+the (ASCENT . DESCENT) of the line, as `neoment-faces-row-metrics'
+returns it: in a graphic frame that can show SVG images the edge
+characters are then drawn as cap images that span the whole line,
+one column of WINDOW wide.  WINDOW is the window the line was
+measured in; when nil, the selected frame and the current buffer's
+default font width are used.  The text and faces are the same either
+way."
+  (let* ((border (if active 'neoment-bubble-active-border 'neoment-bubble-border))
+         (inner (if active 'neoment-bubble-active-content 'neoment-bubble-content))
+         (left (propertize (car neoment--bubble-edges) 'face border))
+         (right (propertize (cdr neoment--bubble-edges) 'face border)))
+    (when (and metrics (> (+ (car metrics) (cdr metrics)) 0)
+               (if (window-live-p window)
+                   (display-graphic-p (window-frame window))
+                 (display-graphic-p))
+               (image-type-available-p 'svg))
+      (let ((width (max 1 (or (ignore-errors
+                                (if (window-live-p window)
+                                    (window-font-width window)
+                                  (default-font-width)))
+                              (frame-char-width)))))
+        (setq left (propertize left 'display
+                               (neoment-faces--cap-image
+                                'left neoment--bubble-edges width
+                                (car metrics) (cdr metrics)))
+              right (propertize right 'display
+                                (neoment-faces--cap-image
+                                 'right neoment--bubble-edges width
+                                 (car metrics) (cdr metrics))))))
+    (concat left (propertize content 'face inner) right)))
 
 (provide 'neoment-faces)
 ;;; neoment-faces.el ends here

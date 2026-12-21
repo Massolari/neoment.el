@@ -1383,7 +1383,9 @@ DELETE is passed on to `buffer-substring--filter'."
     ("C" "Set avatar from clipboard" neoment-room-set-avatar-from-clipboard
      :inapt-if-not neoment-room--may-set-avatar-p)
     ("D" "Remove avatar" neoment-room-remove-avatar
-     :inapt-if-not neoment-room--may-set-avatar-p)]
+     :inapt-if-not neoment-room--may-set-avatar-p)
+    ("H" "Set history visibility" neoment-room-set-history-visibility
+     :inapt-if-not neoment-room--may-set-history-visibility-p)]
    ["Rooms"
     ("f" "Pick a room" neoment-pick-room)
     ("F" "Pick an open room" neoment-pick-open-room)
@@ -2366,6 +2368,12 @@ the member, the user included, with `completing-read'."
   (neoment-room--ensure-room-buffer)
   (neoment-moderation-remove-avatar neoment--room-id))
 
+(defun neoment-room-set-history-visibility ()
+  "Change who can read the room's messages sent from now on."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-set-history-visibility neoment--room-id))
+
 (defun neoment-room--menu-room ()
   "Return the joined room the room command menu was opened from, or nil."
   (let ((buffer (if (buffer-live-p transient--original-buffer)
@@ -2415,6 +2423,11 @@ CHECK is called with the room and returns t or a refusal message."
   "Return non-nil when the user may change the avatar of the menu's room."
   (neoment-room--menu-allows-p
    (lambda (room) (neoment-room-can-send-state-p room "m.room.avatar"))))
+
+(defun neoment-room--may-set-history-visibility-p ()
+  "Return non-nil when the user may change the menu's room history visibility."
+  (neoment-room--menu-allows-p
+   (lambda (room) (neoment-room-can-send-state-p room "m.room.history_visibility"))))
 
 (defun neoment-room-set-read-marker ()
   "Move the read marker to the message under the cursor.

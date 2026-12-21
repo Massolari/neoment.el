@@ -112,6 +112,8 @@ insertion order, oldest first."
   creators                              ; user ids of a version 12+ room
   creators-known                        ; non-nil once `m.room.create' was seen
   room-type                             ; `type' of `m.room.create', e.g. "m.space"
+  history-visibility                    ; nil = unknown, else the string of
+                                        ; `m.room.history_visibility'
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 

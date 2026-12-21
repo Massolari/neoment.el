@@ -267,7 +267,7 @@ The room list SHALL set the marked unread flag as room account data with `PUT /u
 - **THEN** the next sync uses `set_presence=unavailable`
 
 ### Requirement: Refresh room state
-`u` SHALL show `Refreshing state for <n>...` and `GET /rooms/<r>/state`, applying only tombstone, name, topic, avatar, canonical_alias and space.child. The fetched state MUST NOT add timeline state messages. It then shows `State updated for <n>` or `No new state for <n>`. `<n>` SHALL be the room's display name, not its raw `name`. When the state changed, an open room info buffer of that room SHALL be re-rendered.
+`u` SHALL show `Refreshing state for <n>...` and `GET /rooms/<r>/state`, applying only tombstone, name, topic, avatar, canonical_alias, space.child, power_levels, create and history_visibility. The fetched state MUST NOT add timeline state messages. It then shows `State updated for <n>` or `No new state for <n>`. `<n>` SHALL be the room's display name, not its raw `name`. When the state changed, an open room info buffer of that room SHALL be re-rendered.
 
 #### Scenario: No change
 - **WHEN** the fetched state matches local state
@@ -296,6 +296,10 @@ The room list SHALL set the marked unread flag as room account data with `PUT /u
 #### Scenario: Open room info is re-rendered
 - **WHEN** the room info buffer of the room is open and `u` fetches a changed `m.room.avatar`
 - **THEN** that buffer is re-rendered and shows the new avatar state
+
+#### Scenario: History visibility changed
+- **WHEN** the room's history visibility is `shared` and `u` fetches an `m.room.history_visibility` event with `joined`
+- **THEN** the room's history visibility becomes `joined` and `State updated for <n>` is shown
 
 ### Requirement: Refresh room state refuses invites
 On an invited room, `u` SHALL show `You cannot refresh the state of an invited room.`. It MUST NOT send a request and MUST NOT add the invited room to the joined rooms. For invited rooms, this requirement takes precedence over "Refresh room state".

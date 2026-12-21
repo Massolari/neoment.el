@@ -1476,6 +1476,14 @@ when the room changed in a way that needs a re-render."
           room event is-history #'neoment-room-power-levels
           (lambda (r v) (setf (neoment-room-power-levels r) v))
           (lambda () (neoment-power-levels-from-content content))))
+        ("m.room.history_visibility"
+         (neoment-events--set-room-state
+          room event is-history #'neoment-room-history-visibility
+          (lambda (r v) (setf (neoment-room-history-visibility r) v))
+          (lambda ()
+            (or (neoment-events--non-empty-string
+                 (and (consp content) (alist-get 'history_visibility content)))
+                "shared"))))
         ("m.room.create"
          (let ((creators (neoment-events--set-room-state
                           room event is-history #'neoment-room-creators

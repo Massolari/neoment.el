@@ -619,20 +619,39 @@ Return nil when there is no header line at or before POS."
   "Open ROOM-ID (a room or a space) next to the room list.
 It opens in the space buffer when IS-SPACE is non-nil or the joined
 room is a space, so a space joined before sync delivered its state
-still opens as a space."
+still opens as a space.  Callbacks of server replies use
+`neoment-rooms-open-room-when-free' instead, so a room does not open
+over a minibuffer the user is typing in."
   (select-window (neoment-rooms-target-window))
   (if (or is-space (neoment-room-is-space room-id))
       (neoment-space-open room-id)
     (neoment-room-open room-id)))
 
-(defun neoment-rooms-join-or-open (room-id via is-space &optional on-error on-joined)
+(defun neoment-rooms-open-room-when-free (room-id &optional is-space name)
+  "Open ROOM-ID as `neoment-rooms-open-room' does, unless the minibuffer is busy.
+For callbacks of server replies: when the minibuffer is active, the
+room is not opened and a message naming it NAME (default: its display
+name) says to open it from the room list.  IS-SPACE is as in
+`neoment-rooms-open-room'.  Return non-nil when the room was opened."
+  (if (active-minibuffer-window)
+      (progn
+        (neoment-notify--message
+         (format "%s not opened: minibuffer is busy; open it from the room list"
+                 (or name (neoment-room-display-name room-id))))
+        nil)
+    (neoment-rooms-open-room room-id is-space)
+    t))
+
+(defun neoment-rooms-join-or-open (room-id via is-space &optional on-error on-joined
+                                           name)
   "Open ROOM-ID, or offer to join it when the user is not a member.
 The join goes through the servers VIA; on success the joined room
 opens, in the space buffer when IS-SPACE is non-nil (see
 `neoment-rooms-open-room').  A join error is passed to ON-ERROR when
 given, else shown as \"Error joining room: <e>\".  ON-JOINED, when
 non-nil, is called with the room id before the room opens, also when
-the user is already a member."
+the user is already a member.  NAME, such as the alias the user
+chose, names the room in messages; the default is its display name."
   (if (neoment-room-is-member-p room-id)
       (progn
         (when on-joined (funcall on-joined room-id))
@@ -640,20 +659,23 @@ the user is already a member."
     (when (eq (car (read-multiple-choice "Do you want to join this room?"
                                          '((?j "Join") (?c "Cancel"))))
               ?j)
-      (neoment-rooms--join room-id via is-space on-error on-joined))))
+      (neoment-rooms--join room-id via is-space on-error on-joined name))))
 
-(defun neoment-rooms--join (room-id via is-space &optional on-error on-joined)
+(defun neoment-rooms--join (room-id via is-space &optional on-error on-joined name)
   "Join ROOM-ID through the servers VIA, without asking, and open it.
-See `neoment-rooms-join-or-open' for IS-SPACE, ON-ERROR and ON-JOINED."
+See `neoment-rooms-join-or-open' for IS-SPACE, ON-ERROR, ON-JOINED and
+NAME."
   (neoment-api-join
    room-id via
    (lambda (result)
      (let ((err (plist-get result :error)))
        (cond
         ((null err)
-         (let ((joined (or (plist-get result :ok) room-id)))
+         (let* ((joined (or (plist-get result :ok) room-id))
+                ;; Before ON-JOINED, which may drop the preview naming it.
+                (name (or name (neoment-room-display-name joined))))
            (when on-joined (funcall on-joined joined))
-           (neoment-rooms-open-room joined is-space)))
+           (neoment-rooms-open-room-when-free joined is-space name)))
         (on-error (funcall on-error err))
         (t (neoment-notify--error
             (concat "Error joining room: " (neoment-http-error-message err)))))))))
@@ -683,9 +705,9 @@ joining; a knock still asks its reason."
         (join (if confirmed #'neoment-rooms--join #'neoment-rooms-join-or-open)))
     (cond
      ((neoment-room-is-member-p room-id)
-      (neoment-rooms-join-or-open room-id via is-space nil on-joined))
+      (neoment-rooms-join-or-open room-id via is-space nil on-joined alias))
      ((and confirmed (neoment-has-invited-room room-id))
-      (neoment-rooms--join room-id via is-space nil on-joined))
+      (neoment-rooms--join room-id via is-space nil on-joined alias))
      ((neoment-has-invited-room room-id)
       (neoment-rooms--handle-invite room-id is-space on-joined))
      ((equal join-rule "knock")
@@ -703,8 +725,8 @@ joining; a knock still asks its reason."
              (neoment-room--offer-knock target err via)
            (neoment-notify--error
             (concat "Error joining room: " (neoment-http-error-message err)))))
-       on-joined))
-     (t (funcall join room-id via is-space nil on-joined)))))
+       on-joined alias))
+     (t (funcall join room-id via is-space nil on-joined alias)))))
 
 ;;;; Actions
 
@@ -742,7 +764,7 @@ the joined room id before the room opens."
                           (neoment-http-error-message (plist-get result :error))))
                (let ((joined (or (plist-get result :ok) room-id)))
                  (when on-joined (funcall on-joined joined))
-                 (neoment-rooms-open-room joined is-space))))))
+                 (neoment-rooms-open-room-when-free joined is-space name))))))
       (?r (neoment-api-leave
            room-id
            (lambda (result)

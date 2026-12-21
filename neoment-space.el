@@ -397,7 +397,8 @@ The name is from `neoment-space--display-name'."
     (if (null item)
         (neoment-notify--error "No room or space under the cursor")
       (neoment-rooms-join-or-open (plist-get item :room-id) (plist-get item :via)
-                                  (plist-get item :is-space)))))
+                                  (plist-get item :is-space) nil nil
+                                  (plist-get item :alias)))))
 
 (defun neoment-space-preview ()
   "Preview the room on the current line without joining it.
@@ -541,14 +542,14 @@ the permission to manage its rooms."
                   (neoment-notify--error
                    (format "Created %s, but could not add it to %s: %s"
                            name space-name (neoment-http-error-message err)))
-                  (neoment-rooms-open-room room-id))
+                  (neoment-rooms-open-room-when-free room-id nil name))
               ;; Before the sync echo, so the room list is right now.
               (let ((space (neoment-has-room space-id)))
                 (when (and space (neoment-room-add-space-child space room-id))
                   (neoment-rooms-schedule-refresh)))
               (neoment-notify--message (format "Created %s in %s" name space-name))
-              (neoment-rooms-open-room room-id)
-              (neoment-space--reload-buffer buffer))))))))))
+              (neoment-space--reload-buffer buffer)
+              (neoment-rooms-open-room-when-free room-id nil name))))))))))
 
 (defun neoment-space--child-item (root-message)
   "Return the tree item of the current line, when it may be managed.
@@ -754,7 +755,7 @@ my-space, and is listed in the room directory of your server."
        options nil
        (lambda (id)
          (neoment-notify--message (format "Created space %s" name))
-         (neoment-rooms-open-room id t))))))
+         (neoment-rooms-open-room-when-free id t name))))))
 
 (defun neoment-space-create-subspace ()
   "Create a new space inside the space of this buffer and open it.
@@ -795,7 +796,7 @@ to manage its rooms."
                     (neoment-rooms-schedule-refresh)))
                 (neoment-notify--message (format "Created space %s in %s" name parent-name))
                 (neoment-space--reload-buffer buffer))
-              (neoment-rooms-open-room id t))))))))))
+              (neoment-rooms-open-room-when-free id t name))))))))))
 
 (defun neoment-space-open-avatar ()
   "Open the space avatar with the attachment handler."

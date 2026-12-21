@@ -160,7 +160,7 @@ unanswered."
 (ert-deftest neoment-create-dm-body ()
   (neoment-create-test (lambda (_) '(:ok ((room_id . "!dm:s"))))
     (let (opened)
-      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id) (push id opened))))
+      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id &optional _) (push id opened))))
         (neoment-join "@bob:s"))
       (let ((request (car neoment-test--requests)))
         (should (string-suffix-p "/_matrix/client/v3/createRoom" (plist-get request :url)))
@@ -172,7 +172,7 @@ unanswered."
 (ert-deftest neoment-create-dm-no-room-id ()
   (neoment-create-test (lambda (_) '(:ok nil))
     (let (opened)
-      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id) (push id opened))))
+      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id &optional _) (push id opened))))
         (neoment-join "@bob:s"))
       (should (neoment-test-message-p "Failed to create DM: No room id in the answer"))
       (should-not opened))))
@@ -372,7 +372,7 @@ unanswered."
 (ert-deftest neoment-create-run-success ()
   (neoment-create-test (neoment-create-test-handler '(:ok ((room_id . "!new:s"))))
     (let (opened)
-      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id) (push id opened))))
+      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id &optional _) (push id opened))))
         (neoment-create-test-answers '(:strings ("Project X" "") :choices (?i) :invites (""))
           (neoment-create--run)))
       (should (equal neoment-test--messages
@@ -385,7 +385,7 @@ unanswered."
                         '(:error (:status 400 :errcode "M_ROOM_IN_USE"
                                   :error "Room alias already taken")))
     (let (opened)
-      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id) (push id opened))))
+      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id &optional _) (push id opened))))
         (neoment-create-test-answers '(:strings ("Project X" "" "my-room") :choices (?p)
                                        :yes (n) :invites (""))
           (neoment-create--run)))
@@ -446,7 +446,7 @@ unanswered."
       (puthash "@me:s" t (neoment-room-members room))
       (puthash "@bob:s" t (neoment-room-members room)))
     (let (opened)
-      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id) (push id opened))))
+      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id &optional _) (push id opened))))
         (neoment-create-test-answers '(:strings (" Project X " " Planning " "#my-room")
                                        :choices (?p) :yes (y) :invites ("@bob:s"))
           (call-interactively #'neoment-create-room)))
@@ -460,6 +460,20 @@ unanswered."
                                "\"visibility\":\"public\",\"invite\":[\"@bob:s\"]}"))))
       (should (neoment-test-message-p "Created room Project X"))
       (should (equal opened '("!new:s"))))))
+
+(ert-deftest neoment-create-room-minibuffer-busy ()
+  (neoment-create-test (neoment-create-test-handler '(:ok ((room_id . "!new:s"))))
+    (let ((window (selected-window))
+          opened)
+      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id &optional _) (push id opened)))
+                ((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+        (neoment-create-test-answers '(:strings ("Project X" "") :choices (?i) :invites (""))
+          (call-interactively #'neoment-create-room)))
+      (should (eq (selected-window) window))
+      (should (neoment-test-message-p "Created room Project X"))
+      (should (neoment-test-message-p
+               "Project X not opened: minibuffer is busy; open it from the room list"))
+      (should-not opened))))
 
 ;;;; Entry points
 

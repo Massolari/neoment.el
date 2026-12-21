@@ -207,7 +207,7 @@ room id and name when non-nil, else show the result and open the room."
            (if on-created
                (funcall on-created room-id name)
              (neoment-notify--message (concat "Created room " name))
-             (neoment-rooms-open-room room-id))))))))
+             (neoment-rooms-open-room-when-free room-id nil name))))))))
 
 (cl-defun neoment-create--run (&key space-id on-created)
   "Ask the questions of a new room and create it.

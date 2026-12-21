@@ -824,6 +824,26 @@ which rooms are open by setting the variable `open'."
       (should (neoment-test-message-p "Left room: invroom"))
       (should-not (neoment-has-invited-room "!i:s")))))
 
+(ert-deftest neoment-rooms-invite-join-minibuffer-busy ()
+  (neoment-rooms-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "invroom")
+    (save-window-excursion
+      (let ((window (selected-window))
+            opened joined)
+        (neoment-test-with-http (lambda (_) '(:ok ((room_id . "!i:s"))))
+          (cl-letf (((symbol-function 'read-multiple-choice)
+                     (lambda (&rest _) '(?j "Join")))
+                    ((symbol-function 'neoment-space-open) (lambda (id) (push id opened)))
+                    ((symbol-function 'neoment-room-open) (lambda (id) (push id opened)))
+                    ((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+            (neoment-rooms--handle-invite "!i:s" nil (lambda (id) (push id joined))))
+          (should (string-suffix-p "/join/%21i%3As" (car (neoment-test-request-urls)))))
+        (should (equal joined '("!i:s")))
+        (should-not opened)
+        (should (eq (selected-window) window))
+        (should (neoment-test-message-p
+                 "invroom not opened: minibuffer is busy; open it from the room list"))))))
+
 (defconst neoment-rooms-test-marked-unread-url
   "https://hs.example/_matrix/client/v3/user/%40me%3As/rooms/%21r%3As/account_data/m.marked_unread"
   "The marked unread account data URL of @me:s in !r:s.")
@@ -1219,6 +1239,42 @@ which rooms are open by setting the variable `open'."
           (neoment-rooms-open-room "!other:s"))
         (should (equal spaces '("!new:s")))
         (should (equal rooms '("!other:s")))))))
+
+(ert-deftest neoment-rooms-open-room-when-free-minibuffer-busy ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!r:s" "dev")
+    (save-window-excursion
+      (let ((window (selected-window))
+            opened)
+        (cl-letf (((symbol-function 'neoment-space-open) (lambda (id) (push id opened)))
+                  ((symbol-function 'neoment-room-open) (lambda (id) (push id opened)))
+                  ((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+          (should-not (neoment-rooms-open-room-when-free "!new:s" t "Emacs"))
+          (should (neoment-test-message-p
+                   "Emacs not opened: minibuffer is busy; open it from the room list"))
+          ;; Without NAME: the display name, else the room id.
+          (should-not (neoment-rooms-open-room-when-free "!r:s"))
+          (should (neoment-test-message-p
+                   "dev not opened: minibuffer is busy; open it from the room list"))
+          (should-not (neoment-rooms-open-room-when-free "!unknown:s"))
+          (should (neoment-test-message-p
+                   "!unknown:s not opened: minibuffer is busy; open it from the room list")))
+        (should-not opened)
+        (should (eq (selected-window) window))))))
+
+(ert-deftest neoment-rooms-open-room-when-free-minibuffer-free ()
+  (neoment-rooms-test
+    (save-window-excursion
+      (let (spaces rooms)
+        (cl-letf (((symbol-function 'neoment-space-open) (lambda (id) (push id spaces)))
+                  ((symbol-function 'neoment-room-open) (lambda (id) (push id rooms)))
+                  ((symbol-function 'active-minibuffer-window) #'ignore))
+          (should (neoment-rooms-open-room-when-free "!new:s" t "Emacs"))
+          (should (neoment-rooms-open-room-when-free "!other:s")))
+        (should (equal spaces '("!new:s")))
+        (should (equal rooms '("!other:s")))
+        (should-not (neoment-test-message-p
+                     "Emacs not opened: minibuffer is busy; open it from the room list"))))))
 
 (ert-deftest neoment-rooms-pickers ()
   (neoment-rooms-test

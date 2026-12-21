@@ -1278,7 +1278,7 @@ shows !other:s.  Both are killed afterwards if still live."
 (ert-deftest neoment-actions-join ()
   (neoment-actions-test
     (let (opened)
-      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id) (push id opened))))
+      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id &optional _) (push id opened))))
         ;; Existing DM.
         (let ((dm (neoment-get-room "!dm:s")))
           (puthash "@me:s" t (neoment-room-members dm))
@@ -1320,6 +1320,25 @@ shows !other:s.  Both are killed afterwards if still live."
     (neoment-test-with-messages
       (neoment-join "#x:s")
       (should (neoment-test-message-p "Not logged in")))))
+
+(ert-deftest neoment-actions-join-minibuffer-busy ()
+  (neoment-actions-test
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id &optional _) (push id opened)))
+                ((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+        ;; New DM.
+        (setq neoment-actions-test--http (lambda (_) '(:ok ((room_id . "!new:s")))))
+        (neoment-join "@carol:s")
+        (should (neoment-test-message-p "Created DM with @carol:s"))
+        (should (neoment-test-message-p
+                 "@carol:s not opened: minibuffer is busy; open it from the room list"))
+        ;; Room join.
+        (setq neoment-actions-test--http (lambda (_) '(:ok ((room_id . "!emacs:matrix.org")))))
+        (neoment-join "#emacs:matrix.org")
+        (should (neoment-test-message-p "Successfully joined room #emacs:matrix.org"))
+        (should (neoment-test-message-p
+                 "#emacs:matrix.org not opened: minibuffer is busy; open it from the room list")))
+      (should-not opened))))
 
 ;;;; Knocking
 
@@ -1416,7 +1435,7 @@ in the request URL gives the result."
         (should-not neoment-test--requests))))
   (neoment-actions-test
     (let (opened)
-      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id) (push id opened))))
+      (cl-letf (((symbol-function 'neoment-rooms-open-room) (lambda (id &optional _) (push id opened))))
         ;; Already joined id and alias: opened, no knock.
         (neoment-knock "!r:s" "")
         (should (neoment-test-message-p "Room !r:s already joined. Opening..."))
@@ -1489,7 +1508,7 @@ list of questions asked, newest first, and `opened' the rooms opened."
                  ((symbol-function 'read-string)
                   (lambda (prompt &rest _) (push prompt asked) ""))
                  ((symbol-function 'neoment-rooms-open-room)
-                  (lambda (id) (push id opened))))
+                  (lambda (id &optional _) (push id opened))))
          (neoment-join "#club:s"))
        ,@body)))
 

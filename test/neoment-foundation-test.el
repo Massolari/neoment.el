@@ -124,6 +124,31 @@
     (should-not (string-search "<path" (image-property left :data)))
     (should (= (image-property left :ascent) 78))))
 
+(ert-deftest neoment-faces-cap-image-ascent-exact ()
+  ;; Emacs computes an image's ascent as (int) (height * (pct / 100.0)).
+  ;; For every line up to 100 px the cap's top and bottom are the line's:
+  ;; exactly ASCENT above the baseline and DESCENT below.  Only 29 and 58
+  ;; of 100 have no exact percentage: the cap is then 1 px taller, at the
+  ;; top, which only makes the row 1 px taller.
+  (clrhash neoment-faces--cap-images)
+  (cl-flet ((check (height ascent)
+              (let* ((img (neoment-faces--cap-image
+                           'left neoment-faces-bubble-edges-nerd 8
+                           ascent (- height ascent)))
+                     (h (image-property img :height))
+                     (got (truncate (* h (/ (image-property img :ascent) 100.0)))))
+                (should (<= (image-property img :ascent) 100))
+                (should (= (- h got) (- height ascent)))
+                (if (and (= height 100) (memq ascent '(29 58)))
+                    (should (= got (1+ ascent)))
+                  (should (= got ascent))
+                  (should (= h height))))))
+    (dolist (pair '((50 . 29) (90 . 63) (100 . 29) (100 . 57) (100 . 58)))
+      (check (car pair) (cdr pair)))
+    (cl-loop for height from 1 to 100 do
+             (cl-loop for ascent from 0 to height do (check height ascent))))
+  (clrhash neoment-faces--cap-images))
+
 (defmacro neoment-test-with-bubble-env (graphic svg &rest body)
   "Run BODY with `display-graphic-p' returning GRAPHIC and SVG support SVG."
   (declare (indent 2))
@@ -162,6 +187,27 @@
         (let ((bubble (neoment-faces-bubble "x" nil (nth 2 env))))
           (should (equal (substring-no-properties bubble) "\ue0b6x\ue0b4"))
           (should-not (text-property-not-all 0 (length bubble) 'display nil bubble)))))))
+
+(ert-deftest neoment-faces-bubble-window ()
+  ;; With a window, its frame and font width are used.
+  (let ((neoment--bubble-edges neoment-faces-bubble-edges-nerd)
+        (window (selected-window))
+        (frames nil))
+    (cl-letf (((symbol-function 'display-graphic-p)
+               (lambda (&optional frame) (push frame frames) t))
+              ((symbol-function 'image-type-available-p) (lambda (_) t))
+              ((symbol-function 'window-font-width) (lambda (&rest _) 9))
+              ((symbol-function 'default-font-width) (lambda () 8)))
+      (let ((img (get-text-property
+                  0 'display (neoment-faces-bubble "x" nil '(14 . 4) window))))
+        (should (= (image-property img :width) 9))
+        (should (equal frames (list (window-frame window)))))
+      ;; Without one, the selected frame and `default-font-width'.
+      (setq frames nil)
+      (let ((img (get-text-property
+                  0 'display (neoment-faces-bubble "x" nil '(14 . 4)))))
+        (should (= (image-property img :width) 8))
+        (should (equal frames '(nil)))))))
 
 ;;;; Row metrics
 
@@ -236,6 +282,39 @@ emoji) to (ASCENT . DESCENT).  `query-font' calls are counted in
   ;; No measurable default font: nil too.
   (neoment-test-with-fonts '((?a . (11 . 2)))
     (should-not (neoment-faces-row-metrics "a"))))
+
+(ert-deftest neoment-faces-row-metrics-faced-strings ()
+  ;; `font-at' only applies face remapping (`text-scale-mode') to text
+  ;; with a face, and only in the buffer that is current.
+  (with-temp-buffer
+    (let ((buffer (current-buffer))
+          (calls nil))
+      (neoment-test-with-fonts `((?\s . (12 . 3)) (?a . (11 . 2)) (emoji . (20 . 6)))
+        (let ((font-at (symbol-function 'font-at)))
+          (cl-letf (((symbol-function 'font-at)
+                     (lambda (pos &optional window string)
+                       (push (list (get-text-property pos 'face string)
+                                   (current-buffer))
+                             calls)
+                       (funcall font-at pos window string))))
+            ;; WINDOW nil: the current buffer, the one being rendered.
+            (should (equal (neoment-faces-row-metrics "a\uFE0F") '(20 . 6)))
+            (should (= (length calls) 4))
+            (dolist (call calls)
+              (should (car call))
+              (should (eq (cadr call) buffer)))
+            (should (member (list 'default buffer) calls))
+            (should (member (list 'neoment-bubble-content buffer) calls))
+            ;; With a window, its buffer is current while measuring.
+            (setq calls nil)
+            (clrhash neoment-faces--font-extents)
+            (with-temp-buffer
+              (neoment-faces-row-metrics "a" (selected-window) 'bold))
+            (should calls)
+            (dolist (call calls)
+              (should (car call))
+              (should (eq (cadr call) (window-buffer (selected-window)))))
+            (should (member (list 'bold (window-buffer (selected-window))) calls))))))))
 
 (ert-deftest neoment-faces-row-metrics-cache ()
   (neoment-test-with-fonts '((?\s . (12 . 3)) (?a . (11 . 2)))

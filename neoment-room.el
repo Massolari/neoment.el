@@ -768,15 +768,15 @@ every bubble span the line's full height."
                                      (format " %d" (length entries))
                                    "")))))
                (neoment-message-reactions message)))
+             (window (car (get-buffer-window-list (current-buffer) nil t)))
              (metrics (neoment-faces-row-metrics
-                       (mapconcat #'caddr items "")
-                       (car (get-buffer-window-list (current-buffer) nil t)))))
+                       (mapconcat #'caddr items "") window)))
         (mapconcat
          (pcase-lambda (`(,key ,entries ,content))
            (let* ((senders (mapcar #'cdr entries))
                   (shortcode (cdr (assoc key shortcodes)))
                   (bubble (neoment-faces-bubble content (member user senders)
-                                                metrics)))
+                                                metrics window)))
              (setq bubble (propertize bubble 'neoment-decoration t
                                       'neoment-reaction
                                       (append (list :key key :senders senders)
@@ -1420,7 +1420,7 @@ Shared by `neoment-room-mode' and `neoment-preview-mode'."
               line-prefix " "
               wrap-prefix " ")
   (face-remap-add-relative 'fringe 'neoment-room-bar)
-  (add-hook 'text-scale-mode-hook #'neoment-room--scale-margin nil t)
+  (add-hook 'text-scale-mode-hook #'neoment-room--text-scaled nil t)
   (add-hook 'window-buffer-change-functions #'neoment-room--window-shown nil t)
   (neoment-room--sync-invisibility)
   (when (fboundp 'display-line-numbers-mode)
@@ -1461,6 +1461,20 @@ selected window, or the first window showing the buffer."
             (if window
                 (neoment-room--margin-columns window)
               neoment-room-margin-width)))))
+
+(defvar neoment-room--render-function)
+
+(defun neoment-room--text-scaled ()
+  "Follow a `text-scale-mode' change of the current room buffer.
+Fit the margin to the new font at once.  When a graphic window shows
+reaction bubbles, schedule a re-render, so their cap images are
+measured at the new size; repeated scale steps cause one render, and
+point and window starts are kept."
+  (neoment-room--scale-margin)
+  (let ((window (car (get-buffer-window-list nil nil t))))
+    (when (and window (display-graphic-p (window-frame window))
+               (text-property-not-all (point-min) (point-max) 'neoment-reaction nil))
+      (neoment-ui-schedule (current-buffer) neoment-room--render-function))))
 
 (defun neoment-room--window-shown (window)
   "Fit the margin of WINDOW, which now shows a scaled room buffer.

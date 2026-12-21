@@ -13,8 +13,15 @@
 
 - [x] 3.1 Change `neoment-room--reaction-line` to build all content strings first, measure their concatenation once with `neoment-faces-row-metrics` (window: the first window showing the current buffer, else the selected window of a graphic selected frame), and pass the metrics to every `neoment-faces-bubble` call. Keep the `neoment-reaction`, `neoment-decoration`, keymap, `front-sticky` and `rear-nonsticky` properties as they are. Verify with ERT tests in `test/neoment-room-test.el`. First, with `neoment-faces-row-metrics` stubbed to `(14 . 4)` and graphic/SVG stubbed, a line with ❤️ (own reaction) and `:party:` has `display` cap images of the same height and `:ascent` on all four edge characters, both active and inactive. Second, the line text equals the previous output. Third, with metrics nil (terminal) the line has no `display` properties. The existing reaction tests in `test/neoment-actions-test.el` (keymap edges, toggle at point) still pass unchanged.
 
-## 4. Integration checks
+## 4. Review fixes
 
-- [x] 4.1 Run `make test`, `make compile` and `make lint` and verify all pass with no new warnings.
-- [x] 4.2 Run `openspec validate fix-reaction-bubble-alignment --strict` and verify it passes.
-- [ ] 4.3 Manual GUI check, which cannot be automated: in a GUI Emacs, open a room with a ❤️ reaction, a mixed ❤️ + `:shortcode:` line, and an mxc image reaction. Verify that both caps share the content's top and bottom, that a text-only line is no taller than a text line, and that with `char-displayable-p` stubbed to nil the `▐`/`▌` caps also fill the line. Then switch themes and verify the cap colours follow. Record the result in the PR description, and say whether it was not done.
+- [x] 4.1 Measure with faced strings and the room buffer current, so `text-scale-mode` counts: the `" "` probe carries `default`, the content characters and the emoji probe carry the content face. Verify with an ERT test that every string passed to `font-at` has a `face` and that WINDOW's buffer (or the current buffer) is current.
+- [x] 4.2 Re-render on a text-scale change: `neoment-room--text-scaled` on `text-scale-mode-hook` fits the margin and, when a graphic window shows reaction bubbles, schedules one re-render with `neoment-ui-schedule`. Verify with an ERT test that the hook is installed and schedules only with reactions in a graphic frame.
+- [x] 4.3 Make the `:ascent` percentage exact under Emacs's `(int) (height * (pct / 100.0))`, and grow the cap 1 px at the top when no percentage is exact (100 px, ascent 29 or 58). Verify with an ERT test over heights 1–100 and every ascent.
+- [x] 4.4 Pass the measured window to `neoment-faces-bubble`, which uses its frame for `display-graphic-p` and `window-font-width` for the cap width; without a window the behaviour is unchanged. Verify with an ERT test.
+
+## 5. Integration checks
+
+- [x] 5.1 Run `make test`, `make compile` and `make lint` and verify all pass with no new warnings.
+- [x] 5.2 Run `openspec validate fix-reaction-bubble-alignment --strict` and verify it passes.
+- [ ] 5.3 Manual GUI check, which cannot be automated: in a GUI Emacs, open a room with a ❤️ reaction, a mixed ❤️ + `:shortcode:` line, and an mxc image reaction. Verify that both caps share the content's top and bottom, that a text-only line is no taller than a text line, and that with `char-displayable-p` stubbed to nil the `▐`/`▌` caps also fill the line. Then switch themes and verify the cap colours follow, and scale the text with `C-x C-+` and verify the caps follow the new size while point stays where it was. Record the result in the PR description, and say whether it was not done.

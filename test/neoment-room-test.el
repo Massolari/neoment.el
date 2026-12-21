@@ -287,6 +287,43 @@
       (should-not (neoment-test-margin line))
       (should (equal (substring-no-properties line) "Membership: Carol joined the room")))))
 
+(ert-deftest neoment-room-text-scale-rerenders-reactions ()
+  ;; Cap images are measured at render time, so a scale change in a
+  ;; graphic window schedules one re-render of a buffer with reactions.
+  (neoment-room-test
+    (let ((buffer (generate-new-buffer "x"))
+          (scheduled nil))
+      (unwind-protect
+          (progn
+            (neoment-room--setup-buffer buffer "!r:s")
+            (should (memq #'neoment-room--text-scaled
+                          (buffer-local-value 'text-scale-mode-hook buffer)))
+            (save-window-excursion
+              (set-window-buffer nil buffer)
+              (with-current-buffer buffer
+                (cl-letf (((symbol-function 'neoment-ui-schedule)
+                           (lambda (b f) (push (cons b f) scheduled)))
+                          ((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                          ((symbol-function 'window-font-width) (lambda (&rest _) 10))
+                          ((symbol-function 'frame-char-width) (lambda (&rest _) 10)))
+                  (let ((inhibit-read-only t))
+                    (erase-buffer)
+                    (insert "text"))
+                  ;; No reaction bubbles: nothing to re-measure.
+                  (neoment-room--text-scaled)
+                  (should-not scheduled)
+                  (let ((inhibit-read-only t))
+                    (insert (propertize "r" 'neoment-reaction '(:key "x"))))
+                  (neoment-room--text-scaled)
+                  (should (equal scheduled
+                                 (list (cons buffer neoment-room--render-function))))
+                  ;; Terminal frames have no cap images.
+                  (setq scheduled nil)
+                  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) nil)))
+                    (neoment-room--text-scaled))
+                  (should-not scheduled)))))
+        (kill-buffer buffer)))))
+
 (ert-deftest neoment-room-mode-left-margin ()
   (neoment-room-test
     (let ((buffer (generate-new-buffer "x")))

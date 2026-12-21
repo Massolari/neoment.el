@@ -215,7 +215,7 @@ The moderation and room settings commands SHALL refuse with `Only available in j
 - **THEN** `Only available in joined rooms` is shown
 
 ### Requirement: Set the room avatar from a file
-Set room avatar SHALL read a file with `Avatar image: ` (file name completion, existing file required), upload it with `POST /_matrix/media/v3/upload` and then `PUT /rooms/<r>/state/m.room.avatar/` with `{url, info}`. `info` SHALL hold the `mimetype` detected from the file content and the `size` in bytes, plus `w` and `h` in pixels when Emacs can measure the image. Success SHALL show `Room avatar changed`. A path that does not exist SHALL show `File does not exist: <path>` and one that exists but is not a regular file, such as a directory, `Not a file: <path>`; nothing is sent.
+Set room avatar SHALL read a file with `Avatar image: ` (file name completion, existing file required), upload it with `POST /_matrix/media/v3/upload` and then `PUT /rooms/<r>/state/m.room.avatar/` with `{url, info}`. `info` SHALL hold the `mimetype` detected from the file content and the `size` in bytes, plus `w` and `h` in pixels when Emacs can measure the image. Success SHALL show `Room avatar changed`.
 
 #### Scenario: Set a PNG avatar
 - **WHEN** the user sets the avatar of `!r:s` to `cat.png`, a 2048-byte 64×48 PNG, and the upload answers `mxc://s/new`
@@ -224,6 +224,13 @@ Set room avatar SHALL read a file with `Avatar image: ` (file name completion, e
 #### Scenario: Size unknown to Emacs
 - **WHEN** the image dimensions cannot be measured, for example in a terminal frame
 - **THEN** `info` holds only `mimetype` and `size`
+
+### Requirement: Reject an avatar path that is not a regular file
+Before uploading, set room avatar SHALL check the chosen path. A path that does not exist SHALL show `File does not exist: <path>`, and one that exists but is not a regular file, such as a directory, SHALL show `Not a file: <path>`. In both cases nothing is sent.
+
+#### Scenario: Missing file
+- **WHEN** the user gives the path `/tmp/gone.png`, which does not exist
+- **THEN** `File does not exist: /tmp/gone.png` is shown and nothing is uploaded
 
 #### Scenario: Directory picked
 - **WHEN** the user picks the directory `/tmp/pics/`

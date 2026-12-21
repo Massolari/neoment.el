@@ -43,6 +43,7 @@
 (declare-function neoment-media-upload "neoment-media" (file callback &optional mimetype))
 (declare-function neoment-media-clipboard-png "neoment-media" (file))
 (declare-function neoment-room-info-refresh "neoment-room-info" (room-id))
+(declare-function image-size "image.c" (spec &optional pixels frame))
 
 ;;;; Helpers
 

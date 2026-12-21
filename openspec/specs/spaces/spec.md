@@ -189,7 +189,7 @@ RET on an item the user has not joined SHALL ask `Do you want to join this room?
 - **THEN** a join request with the child's `via` servers is sent, and the room opens on success
 
 ### Requirement: Space commands outside a space buffer
-The commands that reload the space, add a room to the space, remove a room from its parent space, toggle whether a room is suggested, create a subspace, or quit the space buffer SHALL stay available by name (`M-x`). Run outside a space buffer, each SHALL signal a user error `Not in a space buffer`, send no request, and leave every buffer as it was. A line of a space buffer yanked into another buffer SHALL NOT count as a space buffer. Inside a space buffer they behave as before.
+The space buffer commands (reload, add a room, create a room, remove a room, toggle suggested, create a subspace, quit) SHALL stay available by name (`M-x`). Run outside a space buffer, each SHALL signal the user error `Not in a space buffer`, send no request and change no buffer. A yanked space buffer line SHALL NOT count as a space buffer. Inside a space buffer they behave as before.
 
 #### Scenario: Reload outside a space buffer
 - **WHEN** the user runs `M-x neoment-space-reload` in a buffer that is not a space buffer
@@ -200,6 +200,11 @@ The commands that reload the space, add a room to the space, remove a room from 
 - **WHEN** the user runs `M-x neoment-space-add-room` in a buffer that is not a space buffer
 - **THEN** the user error `Not in a space buffer` is signalled
 - **AND** no room picker is shown and no state event is sent
+
+#### Scenario: Create room outside a space buffer
+- **WHEN** the user runs `M-x neoment-space-create-room` in a buffer that is not a space buffer
+- **THEN** the user error `Not in a space buffer` is signalled
+- **AND** no prompt is shown and no request is sent
 
 #### Scenario: Create subspace outside a space buffer
 - **WHEN** the user runs `M-x neoment-space-create-subspace` in a buffer that is not a space buffer
@@ -579,14 +584,14 @@ A tree line of a room (not a space) that the user has not joined and whose hiera
 - **THEN** the space buffer of `!sub:s` opens and no join request is sent
 
 ### Requirement: Create a space
-`neoment-create-space`, also `C` in the room list and the `neoment-command` subcommand `create_space`, SHALL create a new space from minibuffer answers (see "Space creation prompts"). Without an active session it SHALL show `Not logged in` and ask nothing. Before the request it SHALL show `Creating space <name>...`.
+`neoment-create-space`, also `C` or `c s` in the room list and the `neoment-command` subcommand `create_space`, SHALL create a new space from minibuffer answers (see "Space creation prompts"). Without an active session it SHALL show `Not logged in` and ask nothing. Before the request it SHALL show `Creating space <name>...`.
 
 #### Scenario: Create while logged out
 - **WHEN** the user runs `neoment-create-space` without a session
 - **THEN** `Not logged in` is shown, no prompt is shown and no request is sent
 
 #### Scenario: Create from the room list
-- **WHEN** the user presses `C` in the room list
+- **WHEN** the user presses `C` or `c s` in the room list
 - **THEN** `neoment-create-space` runs and asks `Space name: `
 
 #### Scenario: Create from neoment-command
@@ -639,7 +644,7 @@ The client SHALL send `POST /_matrix/client/v3/createRoom` with `name`, `topic` 
 - **THEN** the body has `topic` `All about Emacs`, `preset` `public_chat`, `visibility` `public` and `room_alias_name` `emacs-br`
 
 ### Requirement: Space creation result
-On success the client SHALL show `Created space <name>` and open the new space's buffer next to the room list. On failure it SHALL show `Error creating space: <e>`, `<e>` being the server's message, and open no buffer.
+On success the client SHALL show `Created space <name>` and open the new space's buffer next to the room list. On failure it SHALL show `Error creating space: <e>`, `<e>` being the server's message, and open no buffer. An answer without a room id is a failure (see room-creation, "Create room request"): `<e>` is `No room id in the answer` and the space is not recorded as created in this session.
 
 #### Scenario: Space created
 - **WHEN** the server answers the creation with `{"room_id":"!new:s"}`
@@ -649,8 +654,12 @@ On success the client SHALL show `Created space <name>` and open the new space's
 - **WHEN** the server answers `400` with `M_ROOM_IN_USE` and error `Room alias already taken`
 - **THEN** `Error creating space: Room alias already taken` is shown and no space buffer opens
 
+#### Scenario: Space answer without a room id
+- **WHEN** the server answers the creation of the space `Emacs` with a body that has no `room_id`
+- **THEN** `Error creating space: No room id in the answer` is shown, no buffer opens and the space is not recorded as created in this session
+
 ### Requirement: Create a subspace
-`C` in a space buffer SHALL create a subspace of the buffer's space with the same prompts, checks and request as "Create a space", plus the `s` (space members) choice. Before any prompt it SHALL refuse with `Join this space to create a subspace in it` when the user is not a member of the space (see "Subspace membership"), and with `You do not have permission to manage rooms in this space` when the user may not manage its children (see "Space management permission").
+`C` or `c s` in a space buffer SHALL create a subspace of the buffer's space with the same prompts, checks and request as "Create a space", plus the `s` (space members) choice. Before any prompt it SHALL refuse with `Join this space to create a subspace in it` when the user is not a member of the space (see "Subspace membership"), and with `You do not have permission to manage rooms in this space` when the user may not manage its children (see "Space management permission").
 
 #### Scenario: Not a member
 - **WHEN** the user presses `C` in the buffer of space `!sp:s`, which the user has not joined
@@ -659,6 +668,10 @@ On success the client SHALL show `Created space <name>` and open the new space's
 #### Scenario: No permission
 - **WHEN** the user presses `C` in the buffer of `!sp:s` and may not manage its children
 - **THEN** `You do not have permission to manage rooms in this space` is shown, no prompt is shown and no request is sent
+
+#### Scenario: Create a subspace with the creation prefix
+- **WHEN** the user presses `c s` in the buffer of `!sp:s`, a space the user has joined and may manage
+- **THEN** the space creation prompts start, as with `C`, and the subspace is created in `!sp:s`
 
 ### Requirement: Subspace membership
 For "Create a subspace", a space the same user created in this session SHALL count as joined while sync has not delivered it yet. Any other space not known locally, such as an unjoined space previewed in a space buffer, SHALL NOT count as joined.
@@ -707,3 +720,18 @@ After the subspace is created, the client SHALL send `PUT /rooms/<parent>/state/
 #### Scenario: Subspace creation fails
 - **WHEN** the creation request of a subspace returns `400`
 - **THEN** `Error creating space: <e>` is shown and no `m.space.child` request is sent
+
+### Requirement: Create a room from the space buffer
+`c r` in the space buffer SHALL create a room as a child of the buffer's space (see room-creation, "Create a room in a space"), whatever line point is on. `c` SHALL be a prefix key for creation commands in the space buffer; `c s` creates a subspace, like `C` (see "Create a subspace").
+
+#### Scenario: Create in the space
+- **WHEN** the user presses `c r` in the space buffer of `!sp:s`, with point on the line of a child room
+- **THEN** the room is created as a child of `!sp:s`, not of the child room on that line
+
+#### Scenario: No permission from the key
+- **WHEN** the user presses `c r` and may not manage the children of the buffer's space
+- **THEN** `You do not have permission to manage rooms in this space` is shown and no prompt is shown
+
+#### Scenario: Previewed space from the key
+- **WHEN** the user presses `c r` in the buffer of `!abc:s`, an unjoined space that is not known locally
+- **THEN** `Join this space to create a room in it` is shown, no prompt is shown and no request is sent

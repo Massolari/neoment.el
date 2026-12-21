@@ -51,6 +51,7 @@
 (declare-function neoment-space-open "neoment-space")
 (declare-function neoment-create-space "neoment-space")
 (declare-function neoment-room-directory "neoment-room-directory")
+(declare-function neoment-create-room "neoment-create")
 (declare-function neoment-room-info-open "neoment-room-info")
 (declare-function neoment-room-info-refresh "neoment-room-info")
 (declare-function neoment-notification-settings "neoment-notification-settings")
@@ -521,6 +522,11 @@ Return nil when there is no header line at or before POS."
 
 (declare-function neoment-quit "neoment")
 
+(defvar-keymap neoment-rooms-create-map
+  :doc "Keymap of the creation commands of `neoment-rooms-mode'."
+  "r" #'neoment-create-room
+  "s" #'neoment-create-space)
+
 (defvar-keymap neoment-rooms-mode-map
   :doc "Keymap of `neoment-rooms-mode'."
   :parent special-mode-map
@@ -530,6 +536,7 @@ Return nil when there is no header line at or before POS."
   "q" #'neoment-toggle-rooms-list
   "Q" #'neoment-rooms-quit
   "a" #'neoment-rooms-toggle-favorite
+  "c" neoment-rooms-create-map
   "d" #'neoment-rooms-toggle-direct
   "f" #'neoment-pick-room
   "F" #'neoment-pick-open-room

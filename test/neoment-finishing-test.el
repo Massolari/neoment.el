@@ -54,7 +54,8 @@
   (should (eq (keymap-lookup neoment-rooms-mode-map "/") 'neoment-room-directory)))
 
 (ert-deftest neoment-rooms-list-create-space-key ()
-  (should (eq (keymap-lookup neoment-rooms-mode-map "C") 'neoment-create-space)))
+  (should (eq (keymap-lookup neoment-rooms-mode-map "C") 'neoment-create-space))
+  (should (eq (keymap-lookup neoment-rooms-mode-map "c s") 'neoment-create-space)))
 
 (ert-deftest neoment-menu-create-space-key ()
   (let ((suffix (transient-get-suffix 'neoment-menu "C")))
@@ -112,7 +113,8 @@
                                neoment-pick-room neoment-pick-open-room neoment-sync-start
                                neoment-sync-stop neoment-reload-config neoment-clear-cache
                                neoment-toggle-rooms-list neoment-notification-settings
-                               neoment-quit neoment-room-directory neoment-create-space))
+                               neoment-quit neoment-room-directory neoment-create-space
+                               neoment-create-room))
       (should (member (symbol-name command) symbols)))))
 
 (provide 'neoment-finishing-test)

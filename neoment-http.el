@@ -870,17 +870,22 @@ result, (:ok ...) or (:error ERR)."
    :json content
    :callback callback))
 
-(defun neoment-api-create-room (body callback)
-  "Create a room with the `createRoom' BODY, an alist sent as JSON.
-CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
+(defun neoment-api-create-room (options callback)
+  "Create a room with OPTIONS, the alist sent as the `createRoom' body.
+CALLBACK receives (:ok ROOM-ID) or (:error ERR).  An answer without a
+room id is an error."
   (neoment-api-request
    'post "/_matrix/client/v3/createRoom"
-   :json body
+   :json options
    :callback (lambda (result)
-               (funcall callback
-                        (if (plist-get result :error)
-                            result
-                          (list :ok (alist-get 'room_id (plist-get result :ok))))))))
+               (if (plist-get result :error)
+                   (funcall callback result)
+                 (let ((room-id (alist-get 'room_id (plist-get result :ok))))
+                   (funcall callback
+                            (if (stringp room-id)
+                                (list :ok room-id)
+                              (list :error
+                                    (list :error "No room id in the answer")))))))))
 
 (defun neoment-api--membership (room-id action user-id reason callback)
   "Send the membership ACTION for USER-ID in ROOM-ID and call CALLBACK.
@@ -949,6 +954,19 @@ CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
   (neoment-api-create-room
    `((invite . [,user-id]) (is_direct . t) (preset . "trusted_private_chat"))
    callback))
+
+(defun neoment-api-capabilities (callback)
+  "Read the capabilities of the homeserver.
+CALLBACK receives (:ok CAPABILITIES), the parsed `capabilities' object,
+or (:error ERR)."
+  (neoment-api-request
+   'get "/_matrix/client/v3/capabilities"
+   :callback (lambda (result)
+               (funcall callback
+                        (if (plist-get result :error)
+                            result
+                          (list :ok (alist-get 'capabilities
+                                               (plist-get result :ok))))))))
 
 (provide 'neoment-http)
 ;;; neoment-http.el ends here

@@ -17,7 +17,7 @@ Rooms carry `is-direct` and `joined-member-count` (from the sync summary); the `
 
 **Goals:**
 - No call to `neoment-client-fetch-display-name-function` while building, sorting or annotating any moderation user prompt.
-- One name computation per candidate per prompt.
+- Names come only from non-fetching hash lookups, and are never looked up inside the sort predicate or at annotation time: each candidate's display name is computed once.
 - A candidate set for invite that stays small in accounts that sit in huge public rooms.
 
 **Non-Goals:**
@@ -33,9 +33,9 @@ Add `neoment-known-display-name (user-id &optional room-id)`: return `(neoment--
 
 Alternative: dynamically bind `neoment-client-fetch-display-name-function` to nil around the prompts. Rejected: it hides the intent, and the annotation function runs later inside `completing-read`, where a `let` binding around table construction no longer applies unless it wraps the whole read; an explicit function is clearer and testable.
 
-### 2. Candidates carry their own name, computed once
+### 2. Candidates carry their own name, computed once before sorting
 
-Candidates become an alist `((ID . NAME) ...)` sorted by `(downcase NAME)`, then by id for ties. Replace `neoment-moderation--sort (room-id ids)` with a helper that takes `(ID . SOURCE-ROOM-ID)` pairs, computes `NAME = (neoment-known-display-name ID SOURCE-ROOM-ID)` once per id, and sorts on the precomputed key (no lookups inside the predicate).
+Candidates become an alist `((ID . NAME) ...)` sorted by `(downcase NAME)`, then by id for ties. Replace `neoment-moderation--sort (room-id ids)` with a helper that takes `(ID . SOURCE-ROOM-ID)` pairs, computes the display name `NAME = (neoment-known-display-name ID SOURCE-ROOM-ID)` once per id, and sorts on the precomputed key (no lookups inside the predicate). Invite may also look up an id's room name in each further room it is found in while choosing its source room (decision 3); like every lookup here, these are non-fetching hash lookups. An empty name counts as no name and falls back to the next source, then to the id.
 
 `neoment-moderation--user-table` takes this alist: completion candidates are the ids (`mapcar #'car`), and the annotation function reads the name from a hash built from the alist (no lookup at annotation time); it shows `"  NAME"` only when NAME differs from the id, as today. `neoment-moderation--read-from` passes the alist through.
 
@@ -54,7 +54,7 @@ Any typed id is still accepted (`require-match` stays nil for invite), and the e
 
 Decisions taken without asking (per instructions):
 - Limit 50 as a `defconst`, not a `defcustom`: it is an internal heuristic; promote to a defcustom later if users ask.
-- No overall cap on the number of candidates: with non-fetching names and one lookup per id, even a few thousand candidates from many small rooms sort and complete instantly; the room-size filter is what removes the 17k case.
+- No overall cap on the number of candidates: with non-fetching hash lookups and one display-name computation per id, even a few thousand candidates from many small rooms sort and complete instantly; the room-size filter is what removes the 17k case.
 - Users known only from the global cache are dropped (behavior change, recorded in the spec delta).
 
 Alternatives considered: a hard cap (e.g. first 500) — rejected as arbitrary about *which* users survive; "users the account has interacted with" (senders in loaded timelines) — rejected as more state for little gain; server user directory search — out of scope.

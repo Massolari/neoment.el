@@ -518,6 +518,29 @@ Return the alist of (CANDIDATE . ANNOTATION)."
         (should (equal (neoment-known-display-name "@x:s" "!r:s") "@x:s")))
       (should-not neoment-moderation-test--fetched))))
 
+(ert-deftest neoment-moderation-known-display-name-empty ()
+  (neoment-moderation-test
+    (neoment-moderation-test-recording-fetch
+      ;; An empty room name falls back to the global name, and an empty
+      ;; global name to the id.
+      (neoment-test-set-member-name "!r:s" "@b:s" "")
+      (puthash "@b:s" '("Global Bob" . 1) (neoment-client-display-names neoment--client))
+      (puthash "@e:s" '("" . 1) (neoment-client-display-names neoment--client))
+      (should (equal (neoment-known-display-name "@b:s" "!r:s") "Global Bob"))
+      (should (equal (neoment-known-display-name "@e:s" "!r:s") "@e:s"))
+      ;; An empty name neither sorts first nor gives a blank annotation.
+      (let ((other (neoment-get-room "!o:s")))
+        (dolist (id '("@a:s" "@e:s"))
+          (puthash id t (neoment-room-members other))))
+      (neoment-moderation-test-answering '(:choice "@a:s")
+        (neoment-moderation--read-user "!r:s")
+        (let ((collection (nth 2 (car neoment-moderation-test--prompts))))
+          (should (equal (neoment-moderation-test-candidates collection)
+                         '("@a:s" "@e:s")))
+          (should (equal (neoment-moderation-test-annotate-all collection)
+                         '(("@a:s" . "") ("@e:s" . ""))))))
+      (should-not neoment-moderation-test--fetched))))
+
 (ert-deftest neoment-moderation-named-sorts-without-fetching ()
   (neoment-moderation-test
     (neoment-moderation-test-recording-fetch
@@ -570,6 +593,8 @@ Return the alist of (CANDIDATE . ANNOTATION)."
         (setf (neoment-room-joined-member-count big) 51)
         (puthash "@x:s" t (neoment-room-members big))
         (puthash "@me:s" t (neoment-room-members big))
+        ;; Also a member of the small room, through which it is offered.
+        (puthash "@s:s" t (neoment-room-members big))
         ;; A direct chat counted as large still contributes its members.
         (setf (neoment-room-is-direct dm) t)
         (setf (neoment-room-joined-member-count dm) 100)
@@ -580,6 +605,14 @@ Return the alist of (CANDIDATE . ANNOTATION)."
       (puthash "@p:s" '("Pat" . 1) (neoment-client-display-names neoment--client))
       (should (equal (mapcar #'car (neoment-moderation--invite-candidates "!r:s"))
                      '("@d:s" "@s:s")))
+      ;; A candidate named only by its global profile name is annotated
+      ;; with it.
+      (puthash "@s:s" '("Sam" . 1) (neoment-client-display-names neoment--client))
+      (neoment-moderation-test-answering '(:choice "@s:s")
+        (neoment-moderation--read-user "!r:s")
+        (let ((collection (nth 2 (car neoment-moderation-test--prompts))))
+          (should (equal (neoment-moderation-test-annotate-all collection)
+                         '(("@d:s" . "") ("@s:s" . "  Sam"))))))
       (should-not neoment-moderation-test--fetched))))
 
 (ert-deftest neoment-moderation-invite-candidates-limit-counts-loaded ()

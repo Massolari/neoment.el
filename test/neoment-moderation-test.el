@@ -474,13 +474,193 @@ collection), :number for `read-number'.  Prompts are recorded in
     (let ((other (neoment-get-room "!o:s")))
       (puthash "@c:s" t (neoment-room-members other))
       (puthash "@b:s" t (neoment-room-members other)))
+    ;; Known only from the global profile cache: not offered.
     (puthash "@d:s" '("Dan" . 1) (neoment-client-display-names neoment--client))
     (neoment-moderation-test-answering '(:choice " @c:s ")
       (should (equal (neoment-moderation--read-user "!r:s") "@c:s"))
       (should (equal (sort (neoment-moderation-test-candidates
                             (nth 2 (car neoment-moderation-test--prompts)))
                            #'string<)
-                     '("@c:s" "@d:s"))))))
+                     '("@c:s"))))))
+
+;;;; Candidates never fetch profiles
+
+(defvar neoment-moderation-test--fetched nil
+  "User ids passed to the recording profile fetch function.")
+
+(defmacro neoment-moderation-test-recording-fetch (&rest body)
+  "Run BODY recording profile fetches in `neoment-moderation-test--fetched'."
+  (declare (indent 0))
+  `(let* ((neoment-moderation-test--fetched nil)
+          (neoment-client-fetch-display-name-function
+           (lambda (id) (push id neoment-moderation-test--fetched))))
+     ,@body))
+
+(defun neoment-moderation-test-annotate-all (collection)
+  "Call the annotation function of COLLECTION on all its candidates.
+Return the alist of (CANDIDATE . ANNOTATION)."
+  (let ((annotate (alist-get 'annotation-function
+                             (cdr (funcall collection "" nil 'metadata)))))
+    (mapcar (lambda (id) (cons id (funcall annotate id)))
+            (neoment-moderation-test-candidates collection))))
+
+(ert-deftest neoment-moderation-known-display-name-fallbacks ()
+  (neoment-moderation-test
+    (neoment-moderation-test-recording-fetch
+      (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
+      (puthash "@b:s" '("Global Bob" . 1) (neoment-client-display-names neoment--client))
+      (puthash "@d:s" '("Dan" . 1) (neoment-client-display-names neoment--client))
+      (should (equal (neoment-known-display-name "@b:s" "!r:s") "Bob"))
+      (should (equal (neoment-known-display-name "@b:s") "Global Bob"))
+      (should (equal (neoment-known-display-name "@d:s" "!r:s") "Dan"))
+      (should (equal (neoment-known-display-name "@x:s" "!r:s") "@x:s"))
+      (let ((neoment--client nil))
+        (should (equal (neoment-known-display-name "@x:s" "!r:s") "@x:s")))
+      (should-not neoment-moderation-test--fetched))))
+
+(ert-deftest neoment-moderation-known-display-name-empty ()
+  (neoment-moderation-test
+    (neoment-moderation-test-recording-fetch
+      ;; An empty room name falls back to the global name, and an empty
+      ;; global name to the id.
+      (neoment-test-set-member-name "!r:s" "@b:s" "")
+      (puthash "@b:s" '("Global Bob" . 1) (neoment-client-display-names neoment--client))
+      (puthash "@e:s" '("" . 1) (neoment-client-display-names neoment--client))
+      (should (equal (neoment-known-display-name "@b:s" "!r:s") "Global Bob"))
+      (should (equal (neoment-known-display-name "@e:s" "!r:s") "@e:s"))
+      ;; An empty name neither sorts first nor gives a blank annotation.
+      (let ((other (neoment-get-room "!o:s")))
+        (dolist (id '("@a:s" "@e:s"))
+          (puthash id t (neoment-room-members other))))
+      (neoment-moderation-test-answering '(:choice "@a:s")
+        (neoment-moderation--read-user "!r:s")
+        (let ((collection (nth 2 (car neoment-moderation-test--prompts))))
+          (should (equal (neoment-moderation-test-candidates collection)
+                         '("@a:s" "@e:s")))
+          (should (equal (neoment-moderation-test-annotate-all collection)
+                         '(("@a:s" . "") ("@e:s" . ""))))))
+      (should-not neoment-moderation-test--fetched))))
+
+(ert-deftest neoment-moderation-named-sorts-without-fetching ()
+  (neoment-moderation-test
+    (neoment-moderation-test-recording-fetch
+      (neoment-test-set-member-name "!r:s" "@z:s" "alice")
+      (neoment-test-set-member-name "!r:s" "@y:s" "Alice")
+      (should (equal (neoment-moderation--named
+                      (neoment-moderation--in-room
+                       "!r:s" '("@c:s" "@z:s" "@b:s" "@y:s")))
+                     '(("@b:s" . "@b:s") ("@c:s" . "@c:s")
+                       ("@y:s" . "Alice") ("@z:s" . "alice"))))
+      (should-not neoment-moderation-test--fetched))))
+
+(ert-deftest neoment-moderation-read-member-does-not-fetch ()
+  (neoment-moderation-test
+    (neoment-moderation-test-recording-fetch
+      (dolist (id '("@c:s" "@a:s" "@b:s"))
+        (puthash id t (neoment-room-members room)))
+      (neoment-moderation-test-answering '(:choice "@a:s")
+        (should (equal (neoment-moderation--read-member "!r:s" "Kick member: ") "@a:s"))
+        (let ((collection (nth 2 (car neoment-moderation-test--prompts))))
+          (should (equal (neoment-moderation-test-candidates collection)
+                         '("@a:s" "@b:s" "@c:s")))
+          (should (equal (neoment-moderation-test-annotate-all collection)
+                         '(("@a:s" . "") ("@b:s" . "") ("@c:s" . ""))))))
+      (should-not neoment-moderation-test--fetched))))
+
+(ert-deftest neoment-moderation-read-banned-does-not-fetch ()
+  (neoment-moderation-test
+    (neoment-moderation-test-recording-fetch
+      (puthash "@e:s" t (neoment-room-banned room))
+      (puthash "@b:s" t (neoment-room-banned room))
+      (neoment-moderation-test-answering
+          (list :choice (lambda (_prompt collection)
+                          (should (equal (neoment-moderation-test-candidates collection)
+                                         '("@b:s" "@e:s")))
+                          (neoment-moderation-test-annotate-all collection)
+                          ""))
+        (neoment-moderation--read-banned room "!r:s")
+        (should (equal (neoment-moderation-test-prompted 'completing-read)
+                       '("Unban user: "))))
+      (should-not neoment-moderation-test--fetched))))
+
+(ert-deftest neoment-moderation-invite-candidates-room-size ()
+  (neoment-moderation-test
+    (neoment-moderation-test-recording-fetch
+      (let ((big (neoment-get-room "!big:s"))
+            (dm (neoment-get-room "!dm:s"))
+            (small (neoment-get-room "!small:s")))
+        ;; A lazily loaded room of 51 members: only @x:s is loaded.
+        (setf (neoment-room-joined-member-count big) 51)
+        (puthash "@x:s" t (neoment-room-members big))
+        (puthash "@me:s" t (neoment-room-members big))
+        ;; Also a member of the small room, through which it is offered.
+        (puthash "@s:s" t (neoment-room-members big))
+        ;; A direct chat counted as large still contributes its members.
+        (setf (neoment-room-is-direct dm) t)
+        (setf (neoment-room-joined-member-count dm) 100)
+        (puthash "@d:s" t (neoment-room-members dm))
+        (setf (neoment-room-joined-member-count small) 3)
+        (puthash "@s:s" t (neoment-room-members small))
+        (puthash "@me:s" t (neoment-room-members small)))
+      (puthash "@p:s" '("Pat" . 1) (neoment-client-display-names neoment--client))
+      (should (equal (mapcar #'car (neoment-moderation--invite-candidates "!r:s"))
+                     '("@d:s" "@s:s")))
+      ;; A candidate named only by its global profile name is annotated
+      ;; with it.
+      (puthash "@s:s" '("Sam" . 1) (neoment-client-display-names neoment--client))
+      (neoment-moderation-test-answering '(:choice "@s:s")
+        (neoment-moderation--read-user "!r:s")
+        (let ((collection (nth 2 (car neoment-moderation-test--prompts))))
+          (should (equal (neoment-moderation-test-annotate-all collection)
+                         '(("@d:s" . "") ("@s:s" . "  Sam"))))))
+      (should-not neoment-moderation-test--fetched))))
+
+(ert-deftest neoment-moderation-invite-candidates-limit-counts-loaded ()
+  (neoment-moderation-test
+    (let ((r (neoment-get-room "!o:s")))
+      (dotimes (i 51)
+        (puthash (format "@u%d:s" i) t (neoment-room-members r))))
+    (should-not (neoment-moderation--invite-candidates "!r:s"))))
+
+(ert-deftest neoment-moderation-invite-candidates-named-from-source-room ()
+  (neoment-moderation-test
+    (neoment-moderation-test-recording-fetch
+      (let ((dev2 (neoment-get-room "!dev2:s"))
+            (team (neoment-get-room "!team:s")))
+        (setf (neoment-room-name dev2) "Dev2")
+        (setf (neoment-room-name team) "Team")
+        (puthash "@c:s" t (neoment-room-members dev2))
+        (puthash "@b:s" t (neoment-room-members dev2))
+        (puthash "@c:s" t (neoment-room-members team)))
+      (neoment-test-set-member-name "!team:s" "@c:s" "Carol")
+      (neoment-test-set-member-name "!r:s" "@b:s" "Zed")
+      ;; @b:s is named only in the target room, where it is not joined,
+      ;; so it is not named from there.
+      (should (equal (neoment-moderation--invite-candidates "!r:s")
+                     '(("@b:s" . "@b:s") ("@c:s" . "Carol"))))
+      (neoment-test-set-member-name "!dev2:s" "@b:s" "Ann")
+      (neoment-moderation-test-answering '(:choice "@c:s")
+        (should (equal (neoment-moderation--read-user "!r:s") "@c:s"))
+        (let ((collection (nth 2 (car neoment-moderation-test--prompts))))
+          (should (equal (neoment-moderation-test-candidates collection)
+                         '("@b:s" "@c:s")))
+          (should (equal (neoment-moderation-test-annotate-all collection)
+                         '(("@b:s" . "  Ann") ("@c:s" . "  Carol"))))))
+      (should-not neoment-moderation-test--fetched))))
+
+(ert-deftest neoment-moderation-read-user-does-not-fetch ()
+  (neoment-moderation-test
+    (neoment-moderation-test-recording-fetch
+      (let ((other (neoment-get-room "!o:s")))
+        (dolist (id '("@c:s" "@a:s" "@b:s"))
+          (puthash id t (neoment-room-members other))))
+      (neoment-moderation-test-answering '(:choice "@a:s")
+        (should (equal (neoment-moderation--read-user "!r:s") "@a:s"))
+        (let ((collection (nth 2 (car neoment-moderation-test--prompts))))
+          (should (equal (neoment-moderation-test-candidates collection)
+                         '("@a:s" "@b:s" "@c:s")))
+          (neoment-moderation-test-annotate-all collection)))
+      (should-not neoment-moderation-test--fetched))))
 
 (ert-deftest neoment-moderation-ensure-joined ()
   (neoment-moderation-test

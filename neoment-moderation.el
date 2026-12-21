@@ -84,82 +84,132 @@ other errors give \"Failed to ACTION MEMBER: ERROR\"."
                  (neoment-http-error-message err))
        (format "Failed to %s: %s" what (neoment-http-error-message err))))))
 
-(defun neoment-moderation--user-table (room-id ids)
-  "Return a completion table over the user IDS of ROOM-ID.
-Candidates are the user ids; each is annotated with its display name
-in ROOM-ID when it has one."
-  (let ((annotate (lambda (id)
-                    (let ((name (neoment-display-name id room-id)))
-                      (if (and (stringp name) (not (equal name id)))
-                          (concat "  " name)
-                        "")))))
-    (lambda (string pred action)
-      (if (eq action 'metadata)
-          `(metadata (category . neoment-user)
-                     (annotation-function . ,annotate))
-        (complete-with-action action ids string pred)))))
+;; Moderation user prompts name their candidates with
+;; `neoment-known-display-name', which never fetches a profile: sorting
+;; or annotating thousands of unnamed users must not start thousands of
+;; requests.
 
-(defun neoment-moderation--read-from (room-id prompt ids &optional require-match)
-  "Read one of the user IDS of ROOM-ID with PROMPT.
+(defconst neoment-moderation--invite-room-limit 50
+  "Largest joined member count of a room whose members invite offers.
+Members of direct chats are offered whatever the size.")
+
+(defun neoment-moderation--named (pairs)
+  "Return the users of PAIRS named and sorted for a prompt.
+PAIRS is a list of (ID . SOURCE-ROOM-ID).  Return ((ID . NAME) ...),
+where NAME is the known display name of ID in SOURCE-ROOM-ID, sorted
+case-insensitively by NAME, then by ID.  Each name is computed once and
+no profile is fetched."
+  (let ((named (mapcar (lambda (pair)
+                         (let* ((id (car pair))
+                                (name (neoment-known-display-name id (cdr pair))))
+                           (list (downcase name) id name)))
+                       pairs)))
+    (mapcar (lambda (entry) (cons (nth 1 entry) (nth 2 entry)))
+            (sort named
+                  (lambda (a b)
+                    (if (equal (car a) (car b))
+                        (string-lessp (nth 1 a) (nth 1 b))
+                      (string-lessp (car a) (car b))))))))
+
+(defun neoment-moderation--user-table (candidates)
+  "Return a completion table over CANDIDATES, a list of (ID . NAME).
+Candidates are the user ids; each is annotated with its NAME when it
+differs from the id."
+  (let ((ids (mapcar #'car candidates))
+        (names (make-hash-table :test 'equal)))
+    (dolist (candidate candidates)
+      (puthash (car candidate) (cdr candidate) names))
+    (let ((annotate (lambda (id)
+                      (let ((name (gethash id names)))
+                        (if (and (stringp name) (not (equal name id)))
+                            (concat "  " name)
+                          "")))))
+      (lambda (string pred action)
+        (if (eq action 'metadata)
+            `(metadata (category . neoment-user)
+                       (annotation-function . ,annotate))
+          (complete-with-action action ids string pred))))))
+
+(defun neoment-moderation--read-from (prompt candidates &optional require-match)
+  "Read one of the users of CANDIDATES, a list of (ID . NAME), with PROMPT.
 REQUIRE-MATCH is passed to `completing-read'.  Return the trimmed
 answer, or nil when it is empty."
   (let ((answer (string-trim
                  (completing-read prompt
-                                  (neoment-moderation--user-table room-id ids)
+                                  (neoment-moderation--user-table candidates)
                                   nil require-match))))
     (and (not (string-empty-p answer)) answer)))
 
+(defun neoment-moderation--in-room (room-id ids)
+  "Return the user IDS paired with ROOM-ID as their source room."
+  (mapcar (lambda (id) (cons id room-id)) ids))
+
 (defun neoment-moderation--member-candidates (room-id &optional include-self)
-  "Return the joined member ids of ROOM-ID, sorted by display name.
+  "Return the joined members of ROOM-ID as ((ID . NAME) ...), sorted by name.
 The user is left out unless INCLUDE-SELF."
   (let* ((room (neoment-has-room room-id))
          (user (neoment-user-id))
          (ids (and room (neoment-room-members-list room))))
-    (neoment-moderation--sort
-     room-id (if include-self ids (remove user ids)))))
-
-(defun neoment-moderation--sort (room-id ids)
-  "Return IDS sorted case-insensitively by their display name in ROOM-ID."
-  (sort (copy-sequence ids)
-        (lambda (a b)
-          (string-lessp (downcase (neoment-display-name a room-id))
-                        (downcase (neoment-display-name b room-id))))))
+    (neoment-moderation--named
+     (neoment-moderation--in-room
+      room-id (if include-self ids (remove user ids))))))
 
 (defun neoment-moderation--read-member (room-id prompt &optional include-self)
   "Read a joined member of ROOM-ID with `completing-read' and PROMPT.
 The user is offered only with INCLUDE-SELF.  Return the user id, or
 nil when the room has no member to offer."
-  (let ((ids (neoment-moderation--member-candidates room-id include-self)))
-    (if (null ids)
+  (let ((candidates (neoment-moderation--member-candidates room-id include-self)))
+    (if (null candidates)
         (progn (neoment-notify--message
                 (format "No other members in %s"
                         (neoment-moderation--room-name room-id)))
                nil)
-      (neoment-moderation--read-from room-id prompt ids t))))
+      (neoment-moderation--read-from prompt candidates t))))
+
+(defun neoment-moderation--invite-source-p (room)
+  "Return non-nil when the joined members of ROOM are offered by invite.
+ROOM is a direct chat or has at most
+`neoment-moderation--invite-room-limit' joined members.  Its size is the
+larger of its joined member count and its loaded members, so a lazily
+loaded large room is not taken for a small one."
+  (or (neoment-room-is-direct room)
+      (<= (max (or (neoment-room-joined-member-count room) 0)
+               (hash-table-count (neoment-room-members room)))
+          neoment-moderation--invite-room-limit)))
 
 (defun neoment-moderation--invite-candidates (room-id)
-  "Return the user ids to offer when inviting to ROOM-ID.
-They are the members of every joined room and the users with a known
-profile name, except the joined members of ROOM-ID."
+  "Return the users to offer when inviting to ROOM-ID as ((ID . NAME) ...).
+They are the joined members of the other joined rooms that are direct
+chats or small (see `neoment-moderation--invite-source-p'), except the
+user and the joined members of ROOM-ID.  Each is named from the first
+room that names it, else the first room it was found in."
   (let ((room (neoment-has-room room-id))
-        (seen (make-hash-table :test 'equal))
+        (user (neoment-user-id))
+        (sources (make-hash-table :test 'equal))
         ids)
     (dolist (r (neoment-rooms))
-      (dolist (id (neoment-room-members-list r))
-        (puthash id t seen)))
-    (maphash (lambda (id _) (puthash id t seen))
-             (neoment-client-display-names neoment--client))
-    (maphash (lambda (id _)
-               (unless (and room (gethash id (neoment-room-members room)))
-                 (push id ids)))
-             seen)
-    (neoment-moderation--sort room-id ids)))
+      (let ((r-id (neoment-room-id r)))
+        (when (and (not (equal r-id room-id))
+                   (neoment-moderation--invite-source-p r))
+          (dolist (id (neoment-room-members-list r))
+            (unless (or (equal id user)
+                        (and room (gethash id (neoment-room-members room))))
+              (let ((source (gethash id sources)))
+                (cond
+                 ((null source)
+                  (push id ids)
+                  (puthash id r-id sources))
+                 ((and (not (neoment--room-member-name id source))
+                       (neoment--room-member-name id r-id))
+                  (puthash id r-id sources)))))))))
+    (neoment-moderation--named
+     (mapcar (lambda (id) (cons id (gethash id sources))) (nreverse ids)))))
 
 (defun neoment-moderation--read-user (room-id)
   "Read a user id to invite to ROOM-ID with `completing-read'.
-Known users other than the joined members are offered, and any typed
-id is accepted.  Return the trimmed answer, or nil when empty."
-  (neoment-moderation--read-from room-id "Invite user: "
+The users of `neoment-moderation--invite-candidates' are offered, and
+any typed id is accepted.  Return the trimmed answer, or nil when empty."
+  (neoment-moderation--read-from "Invite user: "
                                  (neoment-moderation--invite-candidates room-id)))
 
 (defun neoment-moderation--user-id-p (string)
@@ -326,8 +376,10 @@ With USER-ID nil, read a member with `completing-read'."
         (neoment-notify--message
          (format "No banned users in %s" (neoment-moderation--room-name room-id)))
       (when-let* ((user (neoment-moderation--read-from
-                         room-id "Unban user: "
-                         (neoment-moderation--sort room-id banned) t)))
+                         "Unban user: "
+                         (neoment-moderation--named
+                          (neoment-moderation--in-room room-id banned))
+                         t)))
         (neoment-moderation--send-unban room room-id user)))))
 
 (defun neoment-moderation-unban (room-id &optional user-id)

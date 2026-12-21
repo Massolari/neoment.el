@@ -576,6 +576,20 @@ With ROOM-ID, the name in that room counts too."
            (car (gethash user-id (neoment-client-display-names neoment--client))))
        t))
 
+(defun neoment-known-display-name (user-id &optional room-id)
+  "Return the already known display name of USER-ID, or USER-ID itself.
+With ROOM-ID, the name in that room comes first, then the global profile
+name.  An empty name counts as no name, as in `neoment-member-label'.
+Unlike `neoment-display-name', an unknown name is never fetched."
+  (let ((nonempty (lambda (name)
+                    (and (stringp name) (not (string-empty-p name)) name))))
+    (or (funcall nonempty (neoment--room-member-name user-id room-id))
+        (and neoment--client user-id
+             (funcall nonempty
+                      (car (gethash user-id
+                                    (neoment-client-display-names neoment--client)))))
+        user-id)))
+
 (defun neoment-display-name (user-id &optional room-id)
   "Return the display name of USER-ID, or USER-ID itself.
 With ROOM-ID, the name in that room comes first, then the global profile

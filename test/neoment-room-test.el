@@ -232,6 +232,126 @@
       ;; Without metrics (a terminal), no display property at all.
       (should-not (text-property-not-all 0 (length plain-line) 'display nil plain-line)))))
 
+(defvar neoment-room-test-measured nil
+  "Strings measured inside `neoment-room-test-with-caps'.")
+
+(defmacro neoment-room-test-with-caps (metrics &rest body)
+  "Run BODY in a stubbed graphic frame with SVG, measuring rows as METRICS.
+The strings measured by `neoment-faces-row-metrics' are pushed onto
+`neoment-room-test-measured', newest first."
+  (declare (indent 1))
+  `(let ((neoment-room-test-measured nil))
+     (cl-letf (((symbol-function 'neoment-faces-row-metrics)
+                (lambda (string &rest _)
+                  (push (substring-no-properties string) neoment-room-test-measured)
+                  ,metrics))
+               ((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+               ((symbol-function 'image-type-available-p)
+                (lambda (type) (eq type 'svg)))
+               ((symbol-function 'default-font-width) (lambda () 8)))
+       ,@body)))
+
+(defun neoment-room-test-cap-p (string pos)
+  "Return non-nil when POS of STRING carries an SVG cap image 18 px tall."
+  (let ((img (get-text-property pos 'display string)))
+    (and (eq (car-safe img) 'image)
+         (eq (image-property img :type) 'svg)
+         (= (image-property img :height) 18))))
+
+(defun neoment-room-test-capped-p (bubble)
+  "Return non-nil when BUBBLE has cap images on both edges and nowhere else."
+  (and (neoment-room-test-cap-p bubble 0)
+       (neoment-room-test-cap-p bubble (1- (length bubble)))
+       (not (text-property-not-all 1 (1- (length bubble)) 'display nil bubble))))
+
+(ert-deftest neoment-room-bubble-cap-images ()
+  (neoment-room-test
+    (let ((content "  Audio: f │ 00:12 │ 12.00 KB"))
+      (neoment-room-test-with-caps '(14 . 4)
+        (let ((bubble (neoment-room--bubble content)))
+          ;; CONTENT is measured without the edges.
+          (should (equal neoment-room-test-measured (list content)))
+          (should (neoment-room-test-capped-p bubble))
+          (should (equal (substring-no-properties bubble)
+                         (substring-no-properties (neoment-faces-bubble content))))
+          (should (eq (get-text-property 0 'face bubble) 'neoment-bubble-border))
+          (should (eq (get-text-property 1 'face bubble) 'neoment-bubble-content)))
+        (should (eq (get-text-property 0 'face (neoment-room--bubble content t))
+                    'neoment-bubble-active-border)))
+      ;; Without metrics (a terminal), no display property.
+      (neoment-room-test-with-caps nil
+        (let ((bubble (neoment-room--bubble content)))
+          (should-not (text-property-not-all 0 (length bubble) 'display nil bubble)))))))
+
+(ert-deftest neoment-room-attachment-bubble-cap-images ()
+  (neoment-room-test
+    (let ((attachments '(((:type audio :filename "f" :duration 12000 :size 12288) . "f")
+                         ((:type image :mimetype "image/png") . "cat.png")
+                         ((:type file :filename "a.pdf" :size 1536) . "a.pdf")
+                         ((:type video :filename "v.mp4" :duration 5000) . "v.mp4")
+                         ((:type location) . "here"))))
+      (dolist (pair attachments)
+        (let ((plain (car (neoment-room--attachment-bubble (car pair) (cdr pair)))))
+          (neoment-room-test-with-caps '(14 . 4)
+            (let ((bubble (car (neoment-room--attachment-bubble (car pair) (cdr pair)))))
+              (should (neoment-room-test-capped-p bubble))
+              (should (equal (substring-no-properties bubble)
+                             (substring-no-properties plain)))
+              (should (get-text-property 0 'neoment-attachment bubble))
+              (should (get-text-property 0 'neoment-decoration bubble))))
+          ;; Terminal: glyph caps only.
+          (should-not (text-property-not-all 0 (length plain) 'display nil plain))
+          (neoment-room-test-with-caps nil
+            (let ((bubble (car (neoment-room--attachment-bubble (car pair) (cdr pair)))))
+              (should-not (text-property-not-all 0 (length bubble) 'display nil bubble)))))))
+    ;; The audio bubble text is unchanged.
+    (neoment-room-test-with-caps '(14 . 4)
+      (should (equal (substring-no-properties
+                      (car (neoment-room--attachment-bubble
+                            '(:type audio :filename "f" :duration 12000 :size 12288) "f")))
+                     (neoment-room-test-bubble
+                      (concat (neoment-icon 'audio) "  Audio: f │ 00:12 │ 12.00 KB")))))))
+
+(ert-deftest neoment-room-quoted-attachment-bubble-cap-images ()
+  (neoment-room-test
+    (let* ((orig (neoment-room-test-msg
+                  room "$a" "@alice:s" "f" (neoment-room-test-ts 9 0 0)
+                  :attachment '(:type audio :filename "f" :duration 12000 :size 12288)))
+           (reply (neoment-room-test-msg room "$b" "@bob:s" "nice" (neoment-room-test-ts 9 1 0)
+                                         :replying-to (copy-neoment-message orig)))
+           (quoted (lambda ()
+                     (seq-find (lambda (line)
+                                 (and (string-prefix-p (neoment-icon 'vertical_bar_thick)
+                                                       line)
+                                      (string-search "Audio" line)))
+                               (mapcar #'car (neoment-room--message-lines room reply nil))))))
+      (neoment-room-test-with-caps '(14 . 4)
+        (let* ((line (funcall quoted))
+               (start (string-search (car neoment-faces-bubble-edges-nerd) line))
+               (end (string-search (cdr neoment-faces-bubble-edges-nerd) line)))
+          (should line)
+          (should (neoment-room-test-cap-p line start))
+          (should (neoment-room-test-cap-p line end))
+          (should (equal (substring-no-properties line start (1+ end))
+                         (neoment-room-test-bubble
+                          (concat (neoment-icon 'audio)
+                                  "  Audio: f │ 00:12 │ 12.00 KB"))))))
+      (let ((line (funcall quoted)))
+        (should-not (text-property-not-all 0 (length line) 'display nil line))))))
+
+(ert-deftest neoment-room-thread-bubble-cap-images ()
+  (neoment-room-test
+    (let ((plain (neoment-room--thread-bubble 3)))
+      (should (equal (substring-no-properties plain)
+                     (neoment-room-test-bubble (concat (neoment-icon 'reply) " 3 replies"))))
+      (should-not (text-property-not-all 0 (length plain) 'display nil plain))
+      (neoment-room-test-with-caps '(14 . 4)
+        (let ((bubble (neoment-room--thread-bubble 3)))
+          (should (neoment-room-test-capped-p bubble))
+          (should (equal (substring-no-properties bubble) (substring-no-properties plain)))
+          (should (get-text-property 0 'neoment-thread-indicator bubble))
+          (should (get-text-property 0 'neoment-decoration bubble)))))))
+
 (ert-deftest neoment-room-render-name-rules ()
   (neoment-room-test
     (neoment-test-set-member-name "!r:s" "@long:s" "ABCDEFGHIJKLMNOPQRSTUVWXY")
@@ -317,6 +437,19 @@
                   (neoment-room--text-scaled)
                   (should (equal scheduled
                                  (list (cons buffer neoment-room--render-function))))
+                  ;; Attachment and thread bubbles have cap images too.
+                  (dolist (prop '(neoment-attachment neoment-thread-indicator))
+                    (setq scheduled nil)
+                    (let ((inhibit-read-only t))
+                      (erase-buffer)
+                      (insert "text" (propertize "b" prop t)))
+                    (neoment-room--text-scaled)
+                    (should (equal scheduled
+                                   (list (cons buffer neoment-room--render-function))))
+                    (setq scheduled nil)
+                    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) nil)))
+                      (neoment-room--text-scaled))
+                    (should-not scheduled))
                   ;; Terminal frames have no cap images.
                   (setq scheduled nil)
                   (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) nil)))

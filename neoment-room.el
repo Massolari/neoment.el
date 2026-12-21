@@ -208,6 +208,21 @@ the empty string."
        (neoment-markdown-from-html (neoment-message-formatted-content message))
      (or (neoment-message-content message) ""))))
 
+(defun neoment-room--measure-window ()
+  "Return the window a bubble of the current buffer is measured in, or nil.
+This is the first window showing the buffer, in any frame."
+  (car (get-buffer-window-list (current-buffer) nil t)))
+
+(defun neoment-room--bubble (content &optional active)
+  "Return CONTENT wrapped in bubble edges, as `neoment-faces-bubble' does.
+With ACTIVE, use the active bubble faces.  CONTENT is measured with
+`neoment-faces-row-metrics' in `neoment-room--measure-window', so in a
+graphic frame that can show SVG images the caps span the line's full
+height.  The text and faces are the same either way."
+  (let* ((window (neoment-room--measure-window))
+         (metrics (neoment-faces-row-metrics content window)))
+    (neoment-faces-bubble content active metrics window)))
+
 (defun neoment-room--attachment-bubble (attachment body)
   "Return (BUBBLE . CAPTION) for ATTACHMENT with message BODY.
 CAPTION is nil when there is none."
@@ -236,7 +251,7 @@ CAPTION is nil when there is none."
               ('video (concat (neoment-icon 'video) "  Video" name-part sep duration sep size))
               ('location (concat (neoment-icon 'location) "  Location"))
               (_ (concat (neoment-icon 'file) "  File" name-part)))))
-      (cons (propertize (neoment-faces-bubble text) 'neoment-decoration t
+      (cons (propertize (neoment-room--bubble text) 'neoment-decoration t
                         'neoment-attachment t)
             (and caption (not (string-empty-p caption)) caption)))))
 
@@ -768,7 +783,7 @@ every bubble span the line's full height."
                                      (format " %d" (length entries))
                                    "")))))
                (neoment-message-reactions message)))
-             (window (car (get-buffer-window-list (current-buffer) nil t)))
+             (window (neoment-room--measure-window))
              (metrics (neoment-faces-row-metrics
                        (mapconcat #'caddr items "") window)))
         (mapconcat
@@ -793,7 +808,7 @@ every bubble span the line's full height."
 
 (defun neoment-room--thread-bubble (count)
   "Return the thread indicator bubble for COUNT replies."
-  (propertize (neoment-faces-bubble
+  (propertize (neoment-room--bubble
                (format "%s %d %s" (neoment-icon 'reply) count
                        (if (= count 1) "reply" "replies")))
               'neoment-decoration t 'neoment-thread-indicator t))
@@ -1471,13 +1486,16 @@ selected window, or the first window showing the buffer."
 (defun neoment-room--text-scaled ()
   "Follow a `text-scale-mode' change of the current room buffer.
 Fit the margin to the new font at once.  When a graphic window shows
-reaction bubbles, schedule a re-render, so their cap images are
-measured at the new size; repeated scale steps cause one render, and
-point and window starts are kept."
+reaction, attachment or thread indicator bubbles, schedule a
+re-render, so their cap images are measured at the new size; repeated
+scale steps cause one render, and point and window starts are kept."
   (neoment-room--scale-margin)
   (let ((window (car (get-buffer-window-list nil nil t))))
     (when (and window (display-graphic-p (window-frame window))
-               (text-property-not-all (point-min) (point-max) 'neoment-reaction nil))
+               (seq-some (lambda (prop)
+                           (text-property-not-all (point-min) (point-max) prop nil))
+                         '(neoment-reaction neoment-attachment
+                                            neoment-thread-indicator)))
       (neoment-ui-schedule (current-buffer) neoment-room--render-function))))
 
 (defun neoment-room--window-shown (window)

@@ -54,6 +54,7 @@
 (require 'neoment-room-info)
 (require 'neoment-moderation)
 (require 'neoment-notification-settings)
+(require 'neoment-profile)
 (require 'neoment-token)
 (require 'neoment-oauth)
 (require 'neoment-sso)
@@ -100,7 +101,7 @@ The room information buffers of ROOM-IDS re-render too."
   '(neoment-room-mode neoment-space-mode neoment-room-info-mode neoment-rooms-mode
     neoment-compose-mode neoment-notification-settings-mode
     neoment-room-directory-mode neoment-room-directory-details-mode
-    neoment-preview-mode)
+    neoment-preview-mode neoment-profile-mode)
   "Major modes of the buffers `neoment-quit' kills.")
 
 (defun neoment--neoment-buffer-p (buffer)
@@ -156,6 +157,7 @@ start again."
     ("room_directory" . neoment-room-directory)
     ("preview_room" . neoment-preview-room)
     ("create_space" . neoment-create-space)
+    ("profile" . neoment-profile)
     ("create_room" . neoment-create-room))
   "Subcommands offered by `neoment-command'.")
 
@@ -189,6 +191,7 @@ start again."
     ("l" "Toggle room list" neoment-toggle-rooms-list)]
    ["Settings"
     ("N" "Notification settings" neoment-notification-settings)
+    ("P" "Profile" neoment-profile)
     ("r" "Reload configuration" neoment-reload-config)
     ("c" "Clear cache" neoment-clear-cache)]])
 

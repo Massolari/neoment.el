@@ -176,6 +176,7 @@ In `neoment-rooms-mode`, these keys SHALL be bound:
 - `s` changes presence
 - `/` opens the room directory
 - `C` creates a space
+- `P` opens the user's profile
 - `c r` creates a room (see room-creation) and `c s` creates a space, like `C`; `c` is a prefix key for creation commands
 
 #### Scenario: Close the rooms list
@@ -189,6 +190,10 @@ In `neoment-rooms-mode`, these keys SHALL be bound:
 #### Scenario: Create a space from the rooms list
 - **WHEN** the user presses `C` in the rooms list, on any line
 - **THEN** the space creation prompts start, whatever room is on the line
+
+#### Scenario: Open the profile
+- **WHEN** the user presses `P` in the rooms list, on any line
+- **THEN** the profile buffer opens in the window next to the rooms list and that window is selected
 
 #### Scenario: Create a room from the rooms list
 - **WHEN** the user presses `c r` in the rooms list, with point on any line

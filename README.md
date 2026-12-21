@@ -62,6 +62,10 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-clear-cache` | Delete the room cache |
 | `neoment-toggle-rooms-list` | Show or hide the room list |
 | `neoment-notification-settings` | Global notification settings |
+| `neoment-profile` | Show and change your display name and avatar |
+| `neoment-profile-set-display-name` | Set your display name (an empty name removes it, after confirmation) |
+| `neoment-profile-set-avatar` | Set your avatar from an image file |
+| `neoment-profile-remove-avatar` | Remove your avatar, after confirmation |
 
 ## Keys
 
@@ -84,6 +88,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `i` | `neoment-rooms-show-room-info` |
 | `N` | `neoment-rooms-room-notification-settings` |
 | `M-n` | `neoment-notification-settings` |
+| `P` | `neoment-rooms-show-profile` (your profile, next to the room list) |
 | `f` / `F` | `neoment-pick-room` / `neoment-pick-open-room` |
 | `/` | `neoment-room-directory` |
 | `c r` | `neoment-create-room` |
@@ -404,6 +409,27 @@ opens in the space buffer.
 | `l` | `neoment-toggle-rooms-list` |
 | `?` | `describe-mode` |
 
+### Profile (`neoment-profile-mode-map`)
+
+`neoment-profile` (also `P` in the room list, `profile` in `neoment-command` and "Profile" in the
+Settings column of `neoment-menu`) shows your user id, display name and avatar in a
+`*neoment-profile*` buffer (next to the room list when run from it), fetched from the server
+each time it opens. A change is reported in
+the echo area; a refused one shows the server's error and keeps the old values. After a
+display name change, the room list header and the rooms where you used your global name show
+the new name at once; room-specific nicknames are kept. The commands `neoment-profile-set-display-name`,
+`neoment-profile-set-avatar` and `neoment-profile-remove-avatar` work without the buffer.
+
+| Key | Command |
+| --- | --- |
+| `n` | `neoment-profile-set-display-name` (the prompt starts with the current name) |
+| `a` | `neoment-profile-set-avatar` (completion offers image files only) |
+| `A` | `neoment-profile-remove-avatar` |
+| `o` / `z` | `neoment-profile-open-avatar` / `neoment-profile-toggle-avatar-zoom` |
+| `g` | `revert-buffer` (fetch again) |
+| `q` | `neoment-profile-quit` |
+| `?` | `describe-mode` |
+
 ### Evil
 
 No evil bindings are shipped. Configure the states yourself, for example:
@@ -412,7 +438,7 @@ No evil bindings are shipped. Configure the states yourself, for example:
 (with-eval-after-load 'evil
   (dolist (mode '(neoment-rooms-mode neoment-room-mode neoment-space-mode
                   neoment-room-info-mode neoment-room-directory-mode
-                  neoment-preview-mode))
+                  neoment-preview-mode neoment-profile-mode))
     (evil-set-initial-state mode 'emacs)))
 ```
 
@@ -489,8 +515,8 @@ icons you set yourself are never replaced. To use plain icons everywhere:
 ## Not supported
 
 As in the original: end-to-end encryption (encrypted rooms are not readable), voice and video
-calls, profile editing, server-wide moderation (policy lists, server ACLs, reporting), and room
-settings other than the name and the topic.
+calls, per-room display names and avatars, server-wide moderation (policy lists, server ACLs,
+reporting), and room settings other than the name and the topic.
 
 ## Development
 

@@ -1876,6 +1876,18 @@ existing directory."
           (when (string-prefix-p "*neoment-compose:" (buffer-name b)) (kill-buffer b)))
         (kill-buffer buffer))))))
 
+(ert-deftest neoment-media-upload-given-mimetype ()
+  (neoment-media-test
+    (let ((file (expand-file-name "picture.bin" user-emacs-directory))
+          (result nil))
+      (write-region "12345" nil file)
+      (neoment-media-upload file (lambda (r) (setq result r)) "image/png")
+      (let ((req (car (last neoment-test--requests))))
+        (should (equal (plist-get req :content-type) "image/png"))
+        (should (equal (plist-get req :body-file) file)))
+      (should (equal (plist-get (plist-get result :ok) :mimetype) "image/png"))
+      (should (equal (plist-get (plist-get result :ok) :url) "mxc://s/up")))))
+
 (ert-deftest neoment-media-clipboard-errors ()
   (let ((file (make-temp-file "neoment-clip" nil ".png")))
     (unwind-protect

@@ -1488,7 +1488,7 @@ The room is the first child of PARENT, or the last when APPEND."
              (lines (split-string (substring-no-properties text) "\n")))
         (should (equal lines
                        (list (concat (make-string 12 ?─) " dev " (make-string 13 ?─))
-                             "No image"
+                             "No image [O] set [C] paste"
                              "Room Type: Room" ""
                              "Topic:" "Daily" ""
                              "Space: Neovim Brasil" ""
@@ -1518,13 +1518,28 @@ The room is the first child of PARENT, or the last when APPEND."
                                "  - bob (@bob:s)"
                                "  - Me (@me:s)"))))
       (setf (neoment-room-avatar-url room) "mxc://s/av")
-      (should (string-search "Room avatar [o] open with attachment handler"
-                             (neoment-room-info-render "!r:s")))
+      (should (member "Room avatar [o] open [O] set [C] paste [D] remove"
+                      (split-string (substring-no-properties
+                                     (neoment-room-info-render "!r:s"))
+                                    "\n")))
+      ;; Not shown, but it can still be removed.
       (setf (neoment-room-avatar-url room) "https://evil/x.png")
-      (should (string-search "No image" (neoment-room-info-render "!r:s"))))
+      (should (member "Unsupported avatar [O] set [C] paste [D] remove"
+                      (split-string (substring-no-properties
+                                     (neoment-room-info-render "!r:s"))
+                                    "\n"))))
     ;; Invited room: no direct status line.
     (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
-    (should-not (string-search "Direct Message" (neoment-room-info-render "!i:s")))))
+    (should-not (string-search "Direct Message" (neoment-room-info-render "!i:s")))
+    ;; Invited room: the avatar line has no setting keys.
+    (should (member "No image" (split-string (substring-no-properties
+                                              (neoment-room-info-render "!i:s"))
+                                             "\n")))
+    (setf (neoment-invited-room-avatar-url (neoment-get-invited-room "!i:s")) "mxc://s/inv")
+    (let ((text (neoment-room-info-render "!i:s")))
+      (should (member "Room avatar [o] open with attachment handler"
+                      (split-string (substring-no-properties text) "\n")))
+      (should (get-text-property (string-search "Room avatar" text) 'neoment-avatar text)))))
 
 ;; The member list uses the names in the room (#35).
 (ert-deftest neoment-room-info-members-use-room-name ()

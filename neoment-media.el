@@ -1137,9 +1137,11 @@ only when the user agrees, otherwise a free name is picked."
         (and out (string-match-p "/" out) out))
       "application/octet-stream"))
 
-(defun neoment-media-upload (file callback)
-  "Upload FILE and call CALLBACK with (:ok ATTACHMENT) or (:error ERR)."
-  (let ((mimetype (neoment-media-mimetype file))
+(defun neoment-media-upload (file callback &optional mimetype)
+  "Upload FILE and call CALLBACK with (:ok ATTACHMENT) or (:error ERR).
+MIMETYPE, when non-nil, is the `Content-Type' sent and the :mimetype
+of ATTACHMENT; otherwise it is guessed with `neoment-media-mimetype'."
+  (let ((mimetype (or mimetype (neoment-media-mimetype file)))
         (filename (file-name-nondirectory file)))
     (neoment-api-request
      'post "/_matrix/media/v3/upload"

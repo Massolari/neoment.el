@@ -21,9 +21,11 @@
 
 ;; Moderation and administration of a joined room: invite, kick, ban
 ;; and unban users, change a member's power level, and change the
-;; room's name and topic.  Each action checks the user's power level
-;; first, then prompts, sends the request and reports the result.  The
-;; room buffer and the room info buffer call these functions.
+;; room's name, topic and avatar.  Each action checks the user's power
+;; level first, then prompts, sends the request and reports the result.
+;; The avatar is set from an image file or the clipboard image, which is
+;; uploaded first, or removed.  The room buffer and the room info buffer
+;; call these functions.
 
 ;;; Code:
 
@@ -31,8 +33,17 @@
 (require 'seq)
 (require 'subr-x)
 (require 'neoment-client)
+(require 'neoment-events)
 (require 'neoment-http)
 (require 'neoment-notify)
+
+;; `neoment-media' requires `neoment-room', which requires this file, so
+;; it is loaded when an avatar command runs.
+(declare-function neoment-media--image-mimetype "neoment-media" (file))
+(declare-function neoment-media-upload "neoment-media" (file callback &optional mimetype))
+(declare-function neoment-media-clipboard-png "neoment-media" (file))
+(declare-function neoment-room-info-refresh "neoment-room-info" (room-id))
+(declare-function image-size "image.c" (spec &optional pixels frame))
 
 ;;;; Helpers
 
@@ -574,6 +585,135 @@ returning the current value, and :done the success message."
    (list :type "m.room.topic" :key 'topic :action "change the topic"
          :prompt "Room topic: " :done "Room topic changed"
          :current #'neoment-room-topic)))
+
+;;;; Room avatar
+
+(defun neoment-moderation--avatar-room (room-id)
+  "Return the joined room ROOM-ID when the user may change its avatar.
+Otherwise show why and return nil."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (and (neoment-moderation--allowed-p
+          (neoment-moderation--state-check room "m.room.avatar" "change the avatar"))
+         room)))
+
+(defun neoment-moderation--image-dimensions (file)
+  "Return (WIDTH . HEIGHT) of the image FILE in pixels, or nil.
+Nil when the frame cannot show images or Emacs cannot measure FILE."
+  (when (display-graphic-p)
+    ;; `:scale 1' keeps `create-image' from applying the display scaling
+    ;; (`image-scaling-factor'), so the size is that of the file itself.
+    (let ((size (ignore-errors (image-size (create-image file nil nil :scale 1) t))))
+      (and (consp size) (natnump (car size)) (natnump (cdr size))
+           (> (car size) 0) (> (cdr size) 0)
+           size))))
+
+(defun neoment-moderation--avatar-changed (room-id url done)
+  "Record URL as the avatar of ROOM-ID, re-render it and show DONE.
+URL is nil when the avatar was removed."
+  (when-let* ((room (neoment-has-room room-id)))
+    (setf (neoment-room-avatar-url room) url))
+  (neoment-client-mark-room-changed room-id)
+  (when (fboundp 'neoment-room-info-refresh)
+    (neoment-room-info-refresh room-id))
+  (neoment-notify--message done))
+
+(defun neoment-moderation--send-avatar (room-id content url done)
+  "Send the `m.room.avatar' CONTENT of ROOM-ID.
+On success the avatar becomes URL and DONE is shown."
+  (neoment-api-send-state
+   room-id "m.room.avatar" "" content
+   (lambda (result)
+     (if-let* ((err (plist-get result :error)))
+         (neoment-moderation--report-error err "change the avatar" nil room-id)
+       (neoment-moderation--avatar-changed room-id url done)))))
+
+(defun neoment-moderation--upload-avatar (room-id file &optional cleanup)
+  "Upload the image FILE and make it the avatar of ROOM-ID.
+The mimetype comes from the content of FILE; a file that is not an image
+gives `Not an image: NAME' and nothing is sent.  CLEANUP, when non-nil,
+is called once, after the upload has answered, the check failed or
+starting the upload signaled an error."
+  (require 'neoment-media)
+  (let ((cleaned nil))
+    (cl-flet ((clean () (when (and cleanup (not cleaned))
+                          (setq cleaned t)
+                          (funcall cleanup))))
+      (condition-case err
+          (let ((mimetype (neoment-media--image-mimetype file)))
+            (if (null mimetype)
+                (progn
+                  (clean)
+                  (neoment-notify--error
+                   (concat "Not an image: " (file-name-nondirectory file))))
+              (let* ((dimensions (neoment-moderation--image-dimensions file))
+                     (info `((mimetype . ,mimetype)
+                             (size . ,(file-attribute-size (file-attributes file)))
+                             ,@(and dimensions
+                                    `((w . ,(car dimensions))
+                                      (h . ,(cdr dimensions)))))))
+                (neoment-media-upload
+                 file
+                 (lambda (result)
+                   (clean)
+                   (let ((url (plist-get (plist-get result :ok) :url)))
+                     (cond
+                      ((plist-get result :error)
+                       (neoment-notify--error
+                        (concat "Failed to upload the avatar: "
+                                (neoment-http-error-message
+                                 (plist-get result :error)))))
+                      ((not (neoment-events-mxc-p url))
+                       (neoment-notify--error
+                        "Failed to upload the avatar: no content URI"))
+                      (t
+                       (neoment-moderation--send-avatar
+                        room-id `((url . ,url) (info . ,info)) url
+                        "Room avatar changed")))))
+                 mimetype))))
+        (error (clean)
+               (signal (car err) (cdr err)))))))
+
+(defun neoment-moderation-set-avatar (room-id)
+  "Set the avatar of the joined room ROOM-ID from an image file.
+The file is read with `read-file-name', uploaded, and sent as the
+`m.room.avatar' state event."
+  (when (neoment-moderation--avatar-room room-id)
+    (let ((file (expand-file-name (read-file-name "Avatar image: " nil nil t))))
+      (cond
+       ((not (file-exists-p file))
+        (neoment-notify--error (concat "File does not exist: " file)))
+       ((not (file-regular-p file))
+        (neoment-notify--error (concat "Not a file: " file)))
+       (t (neoment-moderation--upload-avatar room-id file))))))
+
+(defun neoment-moderation-set-avatar-from-clipboard (room-id)
+  "Set the avatar of the joined room ROOM-ID from the clipboard image.
+The image is saved to a temporary PNG file, deleted once uploaded."
+  (when (neoment-moderation--avatar-room room-id)
+    (require 'neoment-media)
+    (let* ((file (make-temp-file "neoment-avatar-" nil ".png"))
+           (error-message (neoment-media-clipboard-png file)))
+      (if error-message
+          (progn (ignore-errors (delete-file file))
+                 (neoment-notify--error error-message))
+        (neoment-moderation--upload-avatar
+         room-id file (lambda () (ignore-errors (delete-file file))))))))
+
+(defun neoment-moderation--has-avatar-p (url)
+  "Return non-nil when the avatar URL is set, mxc:// or not."
+  (and (stringp url) (not (string-empty-p url))))
+
+(defun neoment-moderation-remove-avatar (room-id)
+  "Remove the avatar of the joined room ROOM-ID, after confirming."
+  (when-let* ((room (neoment-moderation--avatar-room room-id)))
+    (let ((name (neoment-moderation--room-name room-id)))
+      (cond
+       ;; Any avatar URL can be removed, even one that is not mxc://
+       ;; and so cannot be shown.
+       ((not (neoment-moderation--has-avatar-p (neoment-room-avatar-url room)))
+        (neoment-notify--message (format "%s has no avatar" name)))
+       ((y-or-n-p (format "Remove the avatar of %s? " name))
+        (neoment-moderation--send-avatar room-id nil nil "Room avatar removed"))))))
 
 (provide 'neoment-moderation)
 ;;; neoment-moderation.el ends here

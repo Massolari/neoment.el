@@ -2100,6 +2100,17 @@ The paths requested are collected in `requests'; refreshed room ids in
           (should (neoment-room-is-space "!r:s"))
           (should (= list-refreshes 1)))))))
 
+(ert-deftest neoment-room-fetch-create-sets-room-version ()
+  (neoment-room-test
+    (neoment-room-test-with-api
+        (lambda (path)
+          (if (string-suffix-p "m.room.power_levels/" path)
+              '(:ok ((events_default . 50)))
+            '(:ok ((type . "m.room.create") (sender . "@a:s") (state_key . "")
+                   (content . ((room_version . "9")))))))
+      (neoment-room--fetch-power-levels "!r:s")
+      (should (equal (neoment-room-room-version room) "9")))))
+
 (ert-deftest neoment-room-fetch-power-levels-404 ()
   (neoment-room-test
     (neoment-room-test-with-api

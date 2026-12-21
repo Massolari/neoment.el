@@ -1478,7 +1478,8 @@ The room is the first child of PARENT, or the last when APPEND."
       (setf (neoment-room-name room) "dev"
             (neoment-room-topic room) "Daily"
             (neoment-room-is-favorite room) t
-            (neoment-room-aliases room) '("#dev:s"))
+            (neoment-room-aliases room) '("#dev:s")
+            (neoment-room-join-rules room) '(:rule "invite" :allow nil))
       (neoment-room-add-space-child (neoment-get-room "!sp:s") "!r:s")
       (dolist (m '(("@me:s" . "Me") ("@bob:s" . "bob") ("@alice:s" . "Alice")))
         (puthash (car m) t (neoment-room-members room))
@@ -1489,7 +1490,8 @@ The room is the first child of PARENT, or the last when APPEND."
         (should (equal lines
                        (list (concat (make-string 12 ?─) " dev " (make-string 13 ?─))
                              "No image [O] set [C] paste"
-                             "Room Type: Room" ""
+                             "Room Type: Room"
+                             "Access: Invite only [J] change" ""
                              "Topic:" "Daily" ""
                              "Space: Neovim Brasil" ""
                              "Status:"
@@ -1506,7 +1508,10 @@ The room is the first child of PARENT, or the last when APPEND."
         (should (eq (get-text-property (string-search "Favorite" text) 'face text)
                     'neoment-bubble-active-content))
         (should (eq (get-text-property (string-search "Low Priority" text) 'face text)
-                    'neoment-comment)))
+                    'neoment-comment))
+        (should (eq (get-text-property (string-search "[J] change" text) 'face text)
+                    'neoment-comment))
+        (should-not (get-text-property (string-search "Invite only" text) 'face text)))
       (let ((lines (last (split-string (substring-no-properties
                                         (neoment-room-info-render "!r:s" :expanded t))
                                        "\n")

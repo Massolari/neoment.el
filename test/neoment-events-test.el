@@ -4730,7 +4730,8 @@ The room also saw the older message `$old' while it was tracked."
                                      "joined_member_count" "unread" "read_receipt"
                                      "receipts" "fully_read" "fully_read_ts" "summary"
                                      "power_levels" "creators" "creators_known"
-                                     "room_type" "events" "pending_events" "typing"
+                                     "room_type" "join_rules" "room_version"
+                                     "events" "pending_events" "typing"
                                      "is_tracked")
                                #'string<)))
           (should (null (alist-get 'events saved)))
@@ -6492,6 +6493,145 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                                  :content '((room_version . "10") (type . 5))))
     (should-not (neoment-room-room-type room))))
 
+;;;; Join rules and room version
+
+(defun neoment-events-test-join-rules (content &optional ts)
+  "Return an `m.room.join_rules' event with CONTENT at TS."
+  (neoment-test-event "m.room.join_rules" :state-key "" :ts (or ts 1000)
+                      :content content))
+
+(ert-deftest neoment-join-rules-from-content-parses ()
+  (should (equal (neoment-join-rules-from-content '((join_rule . "invite")))
+                 '(:rule "invite" :allow nil)))
+  (should (equal (neoment-join-rules-from-content
+                  (neoment-json-decode
+                   "{\"join_rule\":\"restricted\",\"allow\":[{\"type\":\"m.room_membership\",\"room_id\":\"!space:s\"},{\"type\":\"org.example.other\"},{\"type\":\"m.room_membership\",\"room_id\":5}]}"))
+                 '(:rule "restricted" :allow ("!space:s"))))
+  (should-not (neoment-join-rules-from-content '((join_rule . 5))))
+  (should-not (neoment-join-rules-from-content nil))
+  ;; An `allow' that is an object, not an array, allows nothing.
+  (should (equal (neoment-join-rules-from-content
+                  '((join_rule . "restricted") (allow . ((type . "m.room_membership")))))
+                 '(:rule "restricted" :allow nil))))
+
+(ert-deftest neoment-room-version-from-create-content-parses ()
+  (should (equal (neoment-room-version-from-create-content '((room_version . "10"))) "10"))
+  (should (equal (neoment-room-version-from-create-content '((creator . "@a:s"))) "1"))
+  (should (equal (neoment-room-version-from-create-content nil) "1"))
+  (should-not (neoment-room-version-from-create-content '((room_version . 10)))))
+
+(ert-deftest neoment-join-rule-supported-by-version ()
+  (let ((supported (lambda (version)
+                     (seq-filter (lambda (rule) (neoment-join-rule-supported-p rule version))
+                                 '("public" "invite" "knock" "restricted"
+                                   "knock_restricted")))))
+    (should (equal (funcall supported "6") '("public" "invite")))
+    (should (equal (funcall supported "7") '("public" "invite" "knock")))
+    (should (equal (funcall supported "8") '("public" "invite" "knock" "restricted")))
+    (should (equal (funcall supported "9") '("public" "invite" "knock" "restricted")))
+    (should (equal (funcall supported "10")
+                   '("public" "invite" "knock" "restricted" "knock_restricted")))
+    (should (equal (funcall supported "org.example.v1")
+                   '("public" "invite" "knock" "restricted" "knock_restricted")))
+    (should (equal (funcall supported nil)
+                   '("public" "invite" "knock" "restricted" "knock_restricted")))))
+
+(ert-deftest neoment-join-rules-access-labels ()
+  (neoment-events-test
+    (let ((team (neoment-get-room "!t:s")))
+      (setf (neoment-room-name team) "Team"))
+    (should (equal (neoment-join-rules-access-label nil) "Unknown"))
+    (should (equal (neoment-join-rules-access-label '(:rule "public"))
+                   "Public (anyone can join)"))
+    (should (equal (neoment-join-rules-access-label '(:rule "invite")) "Invite only"))
+    (should (equal (neoment-join-rules-access-label '(:rule "knock")) "Ask to join"))
+    (should (equal (neoment-join-rules-access-label
+                    '(:rule "restricted" :allow ("!t:s" "!x:s")))
+                   "Members of Team, !x:s"))
+    (should (equal (neoment-join-rules-access-label
+                    '(:rule "knock_restricted" :allow ("!t:s")))
+                   "Members of Team, or ask to join"))
+    (should (equal (neoment-join-rules-access-label '(:rule "private"))
+                   "Other (private)"))))
+
+(ert-deftest neoment-events-join-rule-from-sync ()
+  (neoment-events-test
+    (neoment-sync--process-joined-room
+     "!r:s" `((state . ((events . (,(neoment-events-test-join-rules
+                                     '((join_rule . "invite")))))))))
+    (should (equal (neoment-room-join-rules room) '(:rule "invite" :allow nil)))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-restricted-join-rule ()
+  (neoment-events-test
+    (should (neoment-events-handle
+             room (neoment-events-test-join-rules
+                   (neoment-json-decode
+                    "{\"join_rule\":\"restricted\",\"allow\":[{\"type\":\"m.room_membership\",\"room_id\":\"!space:s\"},{\"type\":\"org.example.other\"}]}"))))
+    (should (equal (neoment-room-join-rules room) '(:rule "restricted" :allow ("!space:s"))))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-history-keeps-join-rule ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-join-rules
+                                 '((join_rule . "public")) 2000))
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-events-test-join-rules '((join_rule . "invite"))))
+                 t))
+    (should (equal (plist-get (neoment-room-join-rules room) :rule) "public"))))
+
+(ert-deftest neoment-events-join-rule-other-state-key-ignored ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.join_rules" :state-key "x"
+                                 :content '((join_rule . "public"))))
+    (should-not (neoment-room-join-rules room))))
+
+(ert-deftest neoment-events-join-rule-without-string ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-join-rules '((join_rule . "invite"))))
+    (should-not (neoment-events-handle
+                 room (neoment-events-test-join-rules '((join_rule . 5)) 2000)))
+    (should (equal (plist-get (neoment-room-join-rules room) :rule) "invite"))))
+
+(ert-deftest neoment-events-create-sets-room-version ()
+  (neoment-events-test
+    (should (neoment-events-handle room (neoment-test-event
+                                         "m.room.create" :sender "@a:s" :state-key ""
+                                         :content '((room_version . "10")))))
+    (should (equal (neoment-room-room-version room) "10"))))
+
+(ert-deftest neoment-events-create-without-version ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.create" :sender "@a:s" :state-key ""
+                                 :content '((creator . "@a:s"))))
+    (should (equal (neoment-room-room-version room) "1"))))
+
+(ert-deftest neoment-events-history-keeps-room-version ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.create" :sender "@a:s" :state-key ""
+                                 :content '((room_version . "10"))))
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.create" :sender "@a:s" :state-key ""
+                                 :content '((room_version . "6")))
+                           t)
+    (should (equal (neoment-room-room-version room) "10"))))
+
+(ert-deftest neoment-events-apply-fetched-create-reports-changes ()
+  (neoment-events-test
+    (let ((event '((type . "m.room.create") (sender . "@a:s") (state_key . "")
+                   (content . ((room_version . "12") (type . "m.space"))))))
+      (should (equal (neoment-events-apply-fetched-create room event)
+                     '(:creators-changed t :type-changed t :version-changed t)))
+      (should (neoment-room-creators-known room))
+      (should (equal (neoment-room-creators room) '("@a:s")))
+      (should (equal (neoment-room-room-type room) "m.space"))
+      (should (equal (neoment-room-room-version room) "12"))
+      (should (equal (neoment-events-apply-fetched-create room event)
+                     '(:creators-changed nil :type-changed nil :version-changed nil))))))
+
 (defun neoment-events-test-round-trip (room)
   "Return ROOM after saving it to JSON and loading it back."
   (neoment-storage--room-from-json
@@ -6577,6 +6717,52 @@ Each element of EDITS is (ID BODY TS).  Return the room."
       (should-not (neoment-room-creators-known restored))
       (puthash "!r:s" restored (neoment-client-rooms neoment--client))
       (should (neoment-room-is-space "!r:s")))))
+
+(ert-deftest neoment-storage-join-rules-round-trip ()
+  (neoment-events-test
+    (setf (neoment-room-join-rules room) '(:rule "restricted" :allow ("!space:s"))
+          (neoment-room-room-version room) "10"
+          (neoment-room-creators-known room) t)
+    (let ((restored (neoment-events-test-round-trip room)))
+      (should (equal (neoment-room-join-rules restored)
+                     '(:rule "restricted" :allow ("!space:s"))))
+      (should (equal (neoment-room-room-version restored) "10"))
+      (should (neoment-room-creators-known restored)))
+    ;; Unknown values are saved as null and load unknown.
+    (setf (neoment-room-join-rules room) nil
+          (neoment-room-room-version room) nil)
+    (let ((json (neoment-storage--room-to-json room)))
+      (should (eq (alist-get 'join_rules json) :null))
+      (should (eq (alist-get 'room_version json) :null)))
+    (let ((restored (neoment-events-test-round-trip room)))
+      (should-not (neoment-room-join-rules restored))
+      (should-not (neoment-room-room-version restored)))
+    ;; A rule without allowed spaces is saved with an empty array.
+    (setf (neoment-room-join-rules room) '(:rule "invite" :allow nil))
+    (should (equal (neoment-room-join-rules (neoment-events-test-round-trip room))
+                   '(:rule "invite" :allow nil)))))
+
+(ert-deftest neoment-storage-older-cache-without-join-rules ()
+  (neoment-events-test
+    (let ((restored (neoment-storage--room-from-json
+                     (neoment-json-decode
+                      "{\"id\": \"!r:s\", \"creators_known\": true,
+                        \"room_type\": null, \"room_version\": \"10\"}"))))
+      (should-not (neoment-room-join-rules restored))
+      (should (equal (neoment-room-room-version restored) "10"))
+      (should (neoment-room-creators-known restored)))))
+
+(ert-deftest neoment-storage-older-cache-without-room-version ()
+  ;; A cache written before the room version was saved: the create
+  ;; event is fetched again on open.
+  (neoment-events-test
+    (let ((restored (neoment-storage--room-from-json
+                     (neoment-json-decode
+                      "{\"id\": \"!r:s\", \"creators_known\": true,
+                        \"room_type\": \"m.space\"}"))))
+      (should-not (neoment-room-room-version restored))
+      (should (equal (neoment-room-room-type restored) "m.space"))
+      (should-not (neoment-room-creators-known restored)))))
 
 ;;;; Non-string event text fields (issue #166)
 

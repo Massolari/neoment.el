@@ -112,6 +112,9 @@ insertion order, oldest first."
   creators                              ; user ids of a version 12+ room
   creators-known                        ; non-nil once `m.room.create' was seen
   room-type                             ; `type' of `m.room.create', e.g. "m.space"
+  join-rules                            ; nil = unknown, else plist, see
+                                        ; `neoment-join-rules-from-content'
+  room-version                          ; nil = unknown, else a string
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 
@@ -1001,6 +1004,72 @@ is an integer string of 12 or more, and nil otherwise."
 It is the `type' string, such as \"m.space\"."
   (let ((type (and (consp content) (alist-get 'type content))))
     (and (stringp type) type)))
+
+(defun neoment-room-version-from-create-content (content)
+  "Return the room version in the `m.room.create' CONTENT.
+It is the `room_version' string, \"1\" when CONTENT has none (the
+Matrix default), and nil when it is present but not a string."
+  (let* ((content (and (consp content) content))
+         (entry (assq 'room_version content)))
+    (cond
+     ((null entry) "1")
+     ((stringp (cdr entry)) (cdr entry)))))
+
+(defun neoment-join-rules-from-content (content)
+  "Return the join rules of the `m.room.join_rules' CONTENT, or nil.
+The result is a plist (:rule RULE :allow IDS): RULE is the `join_rule'
+string and IDS the `room_id' strings of the `allow' entries whose
+`type' is `m.room_membership'.  Nil when `join_rule' is not a string."
+  (let* ((content (and (consp content) content))
+         (rule (alist-get 'join_rule content))
+         (allow (alist-get 'allow content)))
+    (when (stringp rule)
+      (list :rule rule
+            :allow (and (proper-list-p allow)
+                        (delq nil
+                              (mapcar (lambda (entry)
+                                        (and (consp entry)
+                                             (proper-list-p entry)
+                                             (equal (alist-get 'type entry)
+                                                    "m.room_membership")
+                                             (stringp (alist-get 'room_id entry))
+                                             (alist-get 'room_id entry)))
+                                      allow)))))))
+
+(defconst neoment-join-rule-min-versions
+  '(("knock" . 7) ("restricted" . 8) ("knock_restricted" . 10))
+  "Join rules and the first room version that supports each.
+Rules not listed, such as `public' and `invite', are always supported.")
+
+(defun neoment-join-rule-supported-p (rule version)
+  "Return non-nil when the join RULE is supported by the room VERSION.
+A VERSION that is nil or not an integer string supports every rule."
+  (let ((min (alist-get rule neoment-join-rule-min-versions nil nil #'equal)))
+    (or (null min)
+        (not (stringp version))
+        (not (string-match-p "\\`[0-9]+\\'" version))
+        (>= (string-to-number version) min))))
+
+(defun neoment-join-rules-access-label (join-rules)
+  "Return who can join, according to JOIN-RULES, as shown to the user.
+JOIN-RULES is a plist of `neoment-join-rules-from-content', or nil when
+unknown.  Allowed spaces are named by their display name when joined,
+else by their id."
+  (let* ((rule (plist-get join-rules :rule))
+         (spaces (lambda ()
+                   (mapconcat (lambda (id)
+                                (if (neoment-has-room id)
+                                    (neoment-room-display-name id)
+                                  id))
+                              (plist-get join-rules :allow) ", "))))
+    (pcase rule
+      ('nil "Unknown")
+      ("public" "Public (anyone can join)")
+      ("invite" "Invite only")
+      ("knock" "Ask to join")
+      ("restricted" (format "Members of %s" (funcall spaces)))
+      ("knock_restricted" (format "Members of %s, or ask to join" (funcall spaces)))
+      (_ (format "Other (%s)" rule)))))
 
 (defun neoment-room-can-send-p (room event-type)
   "Return non-nil when the user may send events of EVENT-TYPE in ROOM.

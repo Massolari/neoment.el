@@ -1373,7 +1373,9 @@ DELETE is passed on to `buffer-substring--filter'."
     ("C" "Set avatar from clipboard" neoment-room-set-avatar-from-clipboard
      :inapt-if-not neoment-room--may-set-avatar-p)
     ("D" "Remove avatar" neoment-room-remove-avatar
-     :inapt-if-not neoment-room--may-set-avatar-p)]
+     :inapt-if-not neoment-room--may-set-avatar-p)
+    ("J" "Change who can join" neoment-room-set-join-rule
+     :inapt-if-not neoment-room--may-set-join-rule-p)]
    ["Rooms"
     ("f" "Pick a room" neoment-pick-room)
     ("F" "Pick an open room" neoment-pick-open-room)
@@ -1885,15 +1887,10 @@ dropped.  The buffers of ROOM-ID re-render once they are known."
                 (event (if (assq 'content data) data `((content . ,data)))))
            (when (and room (consp data)
                       (not (neoment-room-creators-known room)))
-             (let ((creators (neoment-creators-from-create-event event))
-                   (room-type (neoment-room-type-from-create-content
-                               (alist-get 'content event))))
-               (setf (neoment-room-creators-known room) t)
-               (unless (equal room-type (neoment-room-room-type room))
-                 (setf (neoment-room-room-type room) room-type)
+             (let ((changed (neoment-events-apply-fetched-create room event)))
+               (when (plist-get changed :type-changed)
                  (neoment-rooms-schedule-refresh))
-               (unless (equal creators (neoment-room-creators room))
-                 (setf (neoment-room-creators room) creators)
+               (when (plist-get changed :creators-changed)
                  (neoment-room-refresh room-id))))))))
     (when (and room (null (neoment-room-power-levels room)))
       (neoment-api-request
@@ -2342,6 +2339,12 @@ the member, the user included, with `completing-read'."
   (neoment-room--ensure-room-buffer)
   (neoment-moderation-remove-avatar neoment--room-id))
 
+(defun neoment-room-set-join-rule ()
+  "Change who can join the room."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-set-join-rule neoment--room-id))
+
 (defun neoment-room--menu-room ()
   "Return the joined room the room command menu was opened from, or nil."
   (let ((buffer (if (buffer-live-p transient--original-buffer)
@@ -2391,6 +2394,11 @@ CHECK is called with the room and returns t or a refusal message."
   "Return non-nil when the user may change the avatar of the menu's room."
   (neoment-room--menu-allows-p
    (lambda (room) (neoment-room-can-send-state-p room "m.room.avatar"))))
+
+(defun neoment-room--may-set-join-rule-p ()
+  "Return non-nil when the user may change who can join the menu's room."
+  (neoment-room--menu-allows-p
+   (lambda (room) (neoment-room-can-send-state-p room "m.room.join_rules"))))
 
 (defun neoment-room-set-read-marker ()
   "Move the read marker to the message under the cursor.

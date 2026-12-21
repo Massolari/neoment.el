@@ -153,8 +153,12 @@ WIDTH is the window width.  EXPANDED shows the member list."
       (add (concat "Room Type: "
                    (cond ((and (not invited) (neoment-room-is-space room-id)) "Space")
                          ((and (not invited) (neoment-room-is-direct room)) "Direct Message")
-                         (t "Room")))
-           "")
+                         (t "Room"))))
+      (unless invited
+        (add (concat "Access: "
+                     (neoment-join-rules-access-label (neoment-room-join-rules room))
+                     (propertize " [J] change" 'face 'neoment-comment))))
+      (add "")
       (when (and topic (not (string-empty-p topic)))
         (add "Topic:")
         (dolist (line (split-string topic "\n"))
@@ -219,6 +223,7 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "I" #'neoment-room-info-invite
   "E" #'neoment-room-info-set-name
   "T" #'neoment-room-info-set-topic
+  "J" #'neoment-room-info-set-join-rule
   "q" #'neoment-room-info-quit
   "g" #'revert-buffer
   "f" #'neoment-pick-room
@@ -364,6 +369,10 @@ With BESIDE, use a 50-column window to the right."
           (when window (select-window window)))
       (switch-to-buffer buffer))
     (with-current-buffer buffer (neoment-room-info-render-buffer))
+    (when-let* ((room (neoment-has-room room-id)))
+      (unless (neoment-room-join-rules room)
+        (neoment-moderation-fetch-join-rules
+         room-id (lambda (_result) (neoment-room-info-refresh room-id)))))
     (when (neoment-has-room room-id)
       (neoment-moderation-fetch-members
        room-id (lambda (result)
@@ -484,6 +493,11 @@ Off a member line, read the member with `completing-read'."
   "Change the topic of the room."
   (interactive)
   (neoment-moderation-set-topic neoment--room-id))
+
+(defun neoment-room-info-set-join-rule ()
+  "Change who can join the room."
+  (interactive)
+  (neoment-moderation-set-join-rule neoment--room-id))
 
 (defun neoment-room-info-set-avatar ()
   "Set the room avatar from an image file."

@@ -1727,7 +1727,8 @@ list of questions asked, newest first, and `opened' the rooms opened."
   (should (eq (neoment-actions-test-menu-command "c") 'neoment-room-set-avatar))
   (should (eq (neoment-actions-test-menu-command "C")
               'neoment-room-set-avatar-from-clipboard))
-  (should (eq (neoment-actions-test-menu-command "D") 'neoment-room-remove-avatar)))
+  (should (eq (neoment-actions-test-menu-command "D") 'neoment-room-remove-avatar))
+  (should (eq (neoment-actions-test-menu-command "J") 'neoment-room-set-join-rule)))
 
 (ert-deftest neoment-actions-kick-sender-at-point ()
   (neoment-actions-test
@@ -1805,11 +1806,24 @@ list of questions asked, newest first, and `opened' the rooms opened."
     (should-not (neoment-room--may-set-name-p))
     (should-not (neoment-room--may-set-topic-p))
     (should-not (neoment-room--may-set-avatar-p))
+    (should-not (neoment-room--may-set-join-rule-p))
     ;; Unknown power levels allow every entry.
     (setf (neoment-room-power-levels room) nil)
     (should (neoment-room--may-kick-p))
     (should (neoment-room--may-set-topic-p))
-    (should (neoment-room--may-set-avatar-p))))
+    (should (neoment-room--may-set-avatar-p))
+    (should (neoment-room--may-set-join-rule-p))))
+
+(ert-deftest neoment-actions-change-join-rule-from-menu ()
+  (neoment-actions-test
+    (setf (neoment-room-room-version room) "10")
+    (setq neoment-actions-test--http (lambda (_) '(:ok ((join_rule . "invite")))))
+    (let (read)
+      (cl-letf (((symbol-function 'neoment--defer) (lambda (fn &rest args) (apply fn args)))
+                ((symbol-function 'completing-read)
+                 (lambda (prompt &rest _) (push prompt read) nil)))
+        (call-interactively (neoment-actions-test-menu-command "J")))
+      (should (equal read '("Who can join dev: "))))))
 
 (ert-deftest neoment-actions-redact-other-without-level ()
   (neoment-actions-test

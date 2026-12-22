@@ -116,7 +116,7 @@ A level the Required level change rule refuses SHALL show its refusal message an
 - **THEN** `You cannot change a level above your own (50)` is shown and no level is asked
 
 ### Requirement: Lowering the permissions level warning
-Before lowering the level of `Change permissions`, the client SHALL ask with `yes-or-no-p` (`Let members at level <n> change every permission in <room>? `). Answering no SHALL send nothing. Raising it SHALL not ask.
+Before a change that lowers the effective level of `Change permissions` (its `events` entry, else `state_default`), the client SHALL ask with `yes-or-no-p` `Let members at level <n> change every permission in <room>? `; before one that makes `users_default` (or 0) newly reach that level, it SHALL ask `Let every member change every permission in <room>? ` instead. Answering no SHALL send nothing. Other changes SHALL not ask.
 
 #### Scenario: Answer no
 - **WHEN** the user lowers `Change permissions` from 100 to 50 in `Dev` and answers `no`
@@ -126,8 +126,20 @@ Before lowering the level of `Change permissions`, the client SHALL ask with `ye
 - **WHEN** the user at level 100 raises `Change permissions` from 50 to 100
 - **THEN** no question is asked and the power levels are sent
 
+#### Scenario: Lowering state_default without a permissions entry
+- **WHEN** the content has `state_default` 100 and no `events` entry for `m.room.power_levels`, and the user lowers `Change other settings` to 50 in `Dev`
+- **THEN** `Let members at level 50 change every permission in Dev? ` is asked
+
+#### Scenario: Lowering state_default with a permissions entry
+- **WHEN** the content has `state_default` 100 and `events["m.room.power_levels"]` 100, and the user lowers `Change other settings` to 50
+- **THEN** no question is asked and the power levels are sent
+
+#### Scenario: Default level reaches the permissions level
+- **WHEN** `Change permissions` requires 50, `users_default` is 0, and the user sets `Default level for members` to 50 in `Dev`
+- **THEN** `Let every member change every permission in Dev? ` is asked
+
 ### Requirement: Toggle read-only
-Toggling read-only SHALL set `Send messages` to 50 when its level is at most `users_default` (or 0), and back to `users_default` (or 0) otherwise, with the request, limits and result of changing a required level, and no level prompt. On success it SHALL show `<room> is now read-only: only moderators can send messages` or `Everyone can send messages in <room> again`.
+Toggling read-only SHALL set `Send messages` to 50 when its level is at most `users_default` (or 0), and back to `users_default` (or 0) otherwise. The toggle uses the request, limits and result of changing a required level, and no level prompt. On success it SHALL show `<room> is now read-only: only moderators can send messages` or `Everyone can send messages in <room> again`.
 
 #### Scenario: Make a room read-only
 - **WHEN** `Send messages` requires 0, `users_default` is 0, and the user at level 100 toggles read-only in `News`
@@ -140,6 +152,13 @@ Toggling read-only SHALL set `Send messages` to 50 when its level is at most `us
 #### Scenario: Moderator below the read-only level
 - **WHEN** `Send messages` requires 100 and the user has level 50
 - **THEN** toggling read-only shows `You cannot change a level above your own (50)` and sends nothing
+
+### Requirement: Read-only with moderator members
+When `Send messages` requires at most `users_default` and `users_default` is 50 or more, toggling read-only SHALL show `Members already have moderator level in <room>` and send nothing, since setting 50 would restrict nobody.
+
+#### Scenario: Members already moderators
+- **WHEN** `Send messages` requires 0 and `users_default` is 50 in `News`
+- **THEN** toggling read-only shows `Members already have moderator level in News` and sends nothing
 
 ### Requirement: New power level shown at once
 After the server accepts a member's new power level, the client SHALL update the room's power levels and re-render its open room info buffer, without waiting for the sync.

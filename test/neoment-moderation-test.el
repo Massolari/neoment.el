@@ -4500,6 +4500,60 @@ They are those of the last address handler."
       (should (equal (neoment-moderation-test-sent-content)
                      "{\"events\":{\"m.room.power_levels\":50}}")))))
 
+;; With no `events' entry for `m.room.power_levels', lowering
+;; `state_default' lowers the level needed to change permissions too.
+(ert-deftest neoment-moderation-required-lower-state-default-warns ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"state_default\": 100}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)" :yes nil)
+        (neoment-moderation-set-required-level "!r:s" "Change other settings")
+        (should (equal (neoment-moderation-test-prompted 'yes-or-no-p)
+                       '("Let members at level 50 change every permission in Dev? "))))
+      (should-not (neoment-moderation-test-posts))))
+  ;; An `events' entry keeps the level: no question.
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"state_default\": 100,
+           \"events\": {\"m.room.power_levels\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)" :yes nil)
+        (neoment-moderation-set-required-level "!r:s" "Change other settings")
+        (should-not (neoment-moderation-test-prompted 'yes-or-no-p)))
+      (should (neoment-moderation-test-posts)))))
+
+(ert-deftest neoment-moderation-required-users-default-reaches-permissions ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"events\": {\"m.room.power_levels\": 50}}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)" :yes nil)
+        (neoment-moderation-set-required-level "!r:s" "Default level for members")
+        (should (equal (neoment-moderation-test-prompted 'yes-or-no-p)
+                       '("Let every member change every permission in Dev? "))))
+      (should-not (neoment-moderation-test-posts))))
+  ;; Confirmed, it is sent.
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"events\": {\"m.room.power_levels\": 50}}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)" :yes t)
+        (neoment-moderation-set-required-level "!r:s" "Default level for members"))
+      (should (equal (neoment-moderation-test-sent-content)
+                     (concat "{\"users\":{\"@me:s\":100},"
+                             "\"events\":{\"m.room.power_levels\":50},"
+                             "\"users_default\":100}")))))
+  ;; Below the level: no question.
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"events\": {\"m.room.power_levels\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)" :yes nil)
+        (neoment-moderation-set-required-level "!r:s" "Default level for members")
+        (should-not (neoment-moderation-test-prompted 'yes-or-no-p)))
+      (should (neoment-moderation-test-posts)))))
+
 (ert-deftest neoment-moderation-required-raise-permissions ()
   (neoment-moderation-test
     (neoment-test-with-http
@@ -4550,6 +4604,16 @@ They are those of the last address handler."
       (should (equal (neoment-moderation-test-sent-content)
                      "{\"users\":{\"@me:s\":100},\"users_default\":0,\"events_default\":0}")))
     (should (neoment-test-message-p "Everyone can send messages in News again"))))
+
+(ert-deftest neoment-moderation-read-only-members-already-moderators ()
+  (neoment-moderation-test
+    (setf (neoment-room-name room) "News")
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"users_default\": 50, \"events_default\": 0}")
+      (neoment-moderation-toggle-read-only "!r:s")
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "Members already have moderator level in News"))))
 
 (ert-deftest neoment-moderation-read-only-above-own ()
   (neoment-moderation-test

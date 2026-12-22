@@ -1359,22 +1359,35 @@ current addresses have been fetched.  An empty answer removes them all."
 
 (defun neoment-moderation--offer-publish-address (room-id alias)
   "Ask whether to publish the new address ALIAS of ROOM-ID, and do it.
-It is offered as the main address when the room has none, else as an
-alternative."
-  (when-let* ((room (neoment-has-room room-id)))
-    (let ((name (neoment-moderation--room-name room-id)))
-      (if (plist-get (neoment-room-canonical-alias room) :alias)
-          (when (y-or-n-p (format "Publish %s as an alternative address of %s? "
-                                  alias name))
-            (neoment-moderation-publish-address room-id alias))
-        (when (y-or-n-p (format "Make %s the main address of %s? " alias name))
-          (neoment-moderation-set-main-address room-id alias))))))
+The published addresses are fetched first, and the question is asked
+from what they are then: ALIAS is offered as the main address when the
+room has none, else as an alternative, so that an existing main address
+is never replaced."
+  (neoment-moderation--edit-published
+   room-id
+   (lambda (canonical _local)
+     (let ((name (neoment-moderation--room-name room-id))
+           (main (plist-get canonical :alias))
+           (alt (plist-get canonical :alt)))
+       (cond
+        ((neoment-moderation--published-p canonical alias)
+         (neoment-notify--message (format "%s is already published" alias))
+         nil)
+        (main
+         (and (y-or-n-p (format "Publish %s as an alternative address of %s? "
+                                alias name))
+              (list :alias main :alt (append alt (list alias)))))
+        (t
+         (and (y-or-n-p (format "Make %s the main address of %s? " alias name))
+              (list :alias alias :alt alt))))))))
 
 (defun neoment-moderation-add-address (room-id)
   "Add a local address to the joined room ROOM-ID.
 The localpart is read, and the address is created on the user's
-server.  When the user may change the published addresses, publishing
-the new address is offered."
+server.  When the local addresses were unknown, they are fetched
+afterwards.  When the user may change the published addresses, they are
+fetched and publishing the new address is offered: as the main address
+when the room has none, else as an alternative."
   (when (neoment-moderation--ensure-joined room-id)
     (let ((alias (format "#%s:%s" (neoment-read-alias-localpart "New address")
                          (neoment-api-server-name))))
@@ -1390,17 +1403,18 @@ the new address is offered."
               err (format "add the address %s" alias) nil room-id))
             (t
              (let ((room (neoment-has-room room-id)))
-               (when (and room (listp (neoment-room-local-aliases room)))
-                 (setf (neoment-room-local-aliases room)
-                       (sort (cons alias (remove alias (neoment-room-local-aliases room)))
-                             #'string<)))
+               (when room
+                 (if (listp (neoment-room-local-aliases room))
+                     (setf (neoment-room-local-aliases room)
+                           (sort (cons alias (remove alias (neoment-room-local-aliases room)))
+                                 #'string<))
+                   ;; Unknown local addresses: fetch them, the new one included.
+                   (neoment-moderation-fetch-local-addresses room-id)))
                (neoment-moderation--addresses-refresh room-id)
                (neoment-notify--message (format "Added %s" alias))
                (when (and room (neoment-room-can-send-state-p
                                 room "m.room.canonical_alias"))
-                 (neoment-moderation--prompt-later
-                  (lambda ()
-                    (neoment-moderation--offer-publish-address room-id alias)))))))))))))
+                 (neoment-moderation--offer-publish-address room-id alias)))))))))))
 
 (defun neoment-moderation--unpublish-removed (room-id alias)
   "Stop publishing the removed address ALIAS of ROOM-ID, when still published.

@@ -108,11 +108,15 @@ The Links section of a joined room SHALL end with `[RET] address actions [m] mai
 - **THEN** the line after `Room directory:` reads `[RET] address actions [m] main [p] alternatives [D] remove`
 
 ### Requirement: Address lines carry their address
-The `Main address:` line, when it shows an address, and every address line of the alternatives and local lists SHALL carry that address, so that address commands act on the line at point. Re-rendering SHALL keep point on the same line.
+The `Main address:` line, when it shows an address, and every address line of the alternatives and local lists SHALL carry that address, so that address commands act on the line at point. Re-rendering SHALL keep point on the line of the same address, in the same list when the address is still listed there, even when lines were added or removed above it.
 
 #### Scenario: Main address line
 - **WHEN** point is on `Main address: #dev:s` and the user presses `D`
 - **THEN** the removal acts on `#dev:s`
+
+#### Scenario: Point kept on an address after re-rendering
+- **WHEN** point is on the local address `#dev:s`, also the main address, and the buffer re-renders after alternative addresses were published
+- **THEN** point is on the local address line `#dev:s`
 
 ### Requirement: Addresses fetched on open
 Opening the room info of a joined room SHALL fetch its local addresses and directory visibility, and its published addresses when unknown (see `room-moderation`), re-rendering the buffer when each arrives.
@@ -126,15 +130,22 @@ Opening the room info of a joined room SHALL fetch its local addresses and direc
 - **THEN** no `m.room.canonical_alias` request is sent
 
 ### Requirement: Address keys
-`A` SHALL add a local address, `m` set the main address, `p` set the alternative addresses and `V` toggle the room directory, following `room-moderation`, from any line. `D` on an address line SHALL remove that address when it is a local address, and otherwise unpublish it.
+`A` SHALL add a local address, `m` set the main address, `p` set the alternative addresses and `V` toggle the room directory, following `room-moderation`, from any line. `D` on an address line SHALL remove that address when it is a local address, and otherwise ask `Unpublish the address <alias>? ` and unpublish it on yes.
 
 #### Scenario: Add from the info buffer
 - **WHEN** the user presses `A` in the room info of a joined room
 - **THEN** `New address: #` is read
 
 #### Scenario: Unpublish another server's address
-- **WHEN** the user presses `D` on the line of `#dev:other`, published but not a local address
-- **THEN** it is unpublished, after the permission check
+- **WHEN** the user presses `D` on the line of `#dev:other`, published but not a local address, and answers yes
+- **THEN** `Unpublish the address #dev:other? ` is asked and it is unpublished, after the permission check
+
+### Requirement: Address removal with unknown local addresses
+When the local addresses are unknown, `D` on an address line SHALL fetch them first and then decide between removing and unpublishing. When that fetch fails, `Failed to fetch the addresses of <room>: <error>` SHALL be shown and nothing done.
+
+#### Scenario: Unknown local addresses
+- **WHEN** the user presses `D` on the line of `#x:s` while the room's local addresses are unknown, and the fetch lists `#x:s`
+- **THEN** `Remove the address #x:s? ` is asked, not the unpublish question
 
 ### Requirement: Address actions with RET
 `RET` on an address line SHALL read an action with `completing-read` (`Action for <alias>: `) among those that apply: `Make main address` (not the main address), `Publish as alternative` (not published), `Unpublish` (published), `Remove address` (local), and `Copy address`, and run it on that address.

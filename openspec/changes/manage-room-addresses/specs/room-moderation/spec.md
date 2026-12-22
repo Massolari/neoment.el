@@ -60,14 +60,18 @@ Adding an address SHALL read a localpart with the prompt `New address: #` (a lea
 - **THEN** the localpart is asked again and nothing is sent
 
 ### Requirement: Add address result
-On success the address SHALL be added to the room's local addresses, the room info buffer re-rendered and `Added <alias>` shown. A `409` answer SHALL show `<alias> is already taken`; other errors SHALL follow Forbidden responses with the action `add the address <alias>`.
+On success the address SHALL be added to the room's local addresses when they are known, and the local addresses SHALL be fetched when they are unknown; the room info buffer SHALL be re-rendered and `Added <alias>` shown. A `409` answer SHALL show `<alias> is already taken`; other errors SHALL follow Forbidden responses with the action `add the address <alias>`.
 
 #### Scenario: Address taken
 - **WHEN** creating `#dev:s` answers `409`
 - **THEN** `#dev:s is already taken` is shown as an error
 
+#### Scenario: Unknown local addresses after adding
+- **WHEN** the user adds `#dev:s` to `Dev`, whose local addresses are unknown
+- **THEN** the local addresses are fetched and the room info buffer shows them, `#dev:s` included
+
 ### Requirement: Offer to publish a new address
-After an address is added, when the user may send `m.room.canonical_alias`, the client SHALL ask, from the command loop, `Make <alias> the main address of <room>? ` when the room has no main address, and otherwise `Publish <alias> as an alternative address of <room>? `. Yes SHALL publish it as for setting the main address or the alternatives.
+After an address is added, when the user may send `m.room.canonical_alias`, the client SHALL fetch the current published addresses as before setting them, then ask, from the command loop, `Make <alias> the main address of <room>? ` when they have no main address, and otherwise `Publish <alias> as an alternative address of <room>? `. Yes SHALL send them with the new main address, or with the new address appended to the alternatives.
 
 #### Scenario: First address becomes main
 - **WHEN** the user adds `#dev:s` to `Dev`, which has no main address, may send `m.room.canonical_alias`, and answers yes
@@ -76,6 +80,13 @@ After an address is added, when the user may send `m.room.canonical_alias`, the 
 #### Scenario: No permission to publish
 - **WHEN** the user adds an address to a room where they may not send `m.room.canonical_alias`
 - **THEN** no publishing question is asked
+
+### Requirement: Publishing question from fetched addresses
+The publishing question after adding an address SHALL be chosen from the freshly fetched published addresses, never from the recorded ones (unknown or stale), so that an existing main address is never replaced.
+
+#### Scenario: Stale record without a main address
+- **WHEN** the user adds `#dev:s` to `Dev`, recorded without a main address (or with unknown published addresses), but the fetch answers `{"alias":"#main:s"}`, and the user answers yes
+- **THEN** `Publish #dev:s as an alternative address of Dev? ` is asked and `m.room.canonical_alias` is sent with `alias` `#main:s` and `alt_aliases` `["#dev:s"]`
 
 ### Requirement: Remove a local address
 Removing an address SHALL take the address at point, else read one of the room's local addresses with `completing-read` (fetched first when unknown; `<room> has no local addresses` when there are none). It SHALL confirm with `Remove the address <alias>? ` and send `DELETE /directory/room/<alias>`.

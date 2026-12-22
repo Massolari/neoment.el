@@ -316,11 +316,12 @@ The `Links` section of a joined room shows the room's addresses: the `Main addre
 addresses:` that point to the room on your server, and whether the room is listed in your server's
 room directory (`Room directory:`). Opening the buffer fetches the local addresses and the directory
 status. `A` adds a local address (it asks for the part after `#`; the address is created on your
-server) and then offers to publish it, `m` chooses the main address and `p` the alternatives with
+server) and then offers to publish it (as the main address when the room has none, else as an
+alternative), `m` chooses the main address and `p` the alternatives with
 completion (any address can be typed), and `V` publishes the room in the room directory or removes
 it from there. On an address line, `RET` offers the actions for that address (make it the main
 address, publish it as an alternative or unpublish it, remove it, copy it) and `D` removes it when
-it is a local address, or else unpublishes it; off an address line `D` still removes the avatar.
+it is a local address, or else unpublishes it, after asking in both cases; off an address line `D` still removes the avatar.
 The published addresses are fetched again before every change, so a stale value is never sent back.
 
 | Key | Space buffer | Room information |

@@ -1395,6 +1395,7 @@ DELETE is passed on to `buffer-substring--filter'."
     ("i" "Info" neoment-room-show-info)
     ("N" "Notification settings" neoment-room-notification-settings)
     ("L" "Leave" neoment-room-leave)
+    ("@" "My profile here" neoment-room-my-profile-menu)
     ("g" "Refresh" revert-buffer)
     ("q" "Quit" neoment-room-quit)
     ("?" "Describe mode" describe-mode)]

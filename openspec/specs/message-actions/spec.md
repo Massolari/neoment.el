@@ -637,3 +637,14 @@ In the addresses menu, `m` and `p` SHALL be inapt when the user's power level do
 #### Scenario: Regular member's addresses menu
 - **WHEN** the user has level 0 in a room with default power levels and presses `M #`
 - **THEN** `m` and `p` are inapt and `a`, `D` and `v` are available
+
+### Requirement: My profile menu from the room command menu
+The *Room* group of the room command menu SHALL have `@` `My profile here`, opening a menu with `n` set my name here, `a` set my avatar here and `A` reset my avatar here, each acting on the room of the room buffer (see `user-profile`). The entries need no power level and are never inapt.
+
+#### Scenario: Set the room name from the menu
+- **WHEN** the user presses `M @ n` in the room buffer of the joined room `Dev`
+- **THEN** `Display name in Dev: ` is read
+
+#### Scenario: Reset the room avatar from the menu
+- **WHEN** the user presses `M @ A` in the room buffer of `Dev`
+- **THEN** `Use your profile avatar in Dev? ` is asked

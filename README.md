@@ -66,6 +66,9 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-profile-set-display-name` | Set your display name (an empty name removes it, after confirmation) |
 | `neoment-profile-set-avatar` | Set your avatar from an image file |
 | `neoment-profile-remove-avatar` | Remove your avatar, after confirmation |
+| `neoment-set-room-display-name` | Set your display name in the room of the current room or room information buffer (an empty name resets it to your profile name, after confirmation) |
+| `neoment-set-room-avatar` | Set your avatar in the room of the current buffer from an image file (with a prefix argument, reset it to your profile avatar) |
+| `neoment-reset-room-avatar` | Reset your avatar in the room of the current buffer to your profile avatar, after confirmation |
 
 ## Keys
 
@@ -126,7 +129,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `N` | `neoment-room-notification-settings` |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `!` (`neoment-room-toggle-read-only`, whether only moderators can send messages) and `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `!` (`neoment-room-toggle-read-only`, whether only moderators can send messages) and `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`); its *Room* group also has `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
 
 Moderation commands check your power level first and say which level they need, so `d`
 (`neoment-room-redact`) on someone else's message tells you when you may not redact it before
@@ -316,8 +319,12 @@ messages, notifying everyone with `@room`, changing the name, topic, avatar, oth
 permissions themselves), shown as `Admin (100)`, `Moderator (50)`, `Default (N)` or `Custom (N)`.
 `RET` on a permission line changes it, `S` changes a permission from any line (asking which one
 off a permission line), choosing the new level with completion, the current one as default; `!`
-toggles read-only, letting only moderators (level 50) send messages, or everyone again. The buffer
-re-renders after each sync that changed the room.
+toggles read-only, letting only moderators (level 50) send messages, or everyone again. The
+`My name here:` line of a joined room shows your display name in the room, followed by `(profile:
+<name>)` when it differs from your global profile name; `n` changes your name in the room and `M`
+your avatar there (`C-u M` resets it to your profile avatar), see
+[Profile](#profile-neoment-profile-mode-map). The buffer re-renders after each sync that changed
+the room.
 
 The `Links` section of a joined room shows the room's addresses: the `Main address:`, the
 `Alternative addresses:` (both published in the room's `m.room.canonical_alias`), the `Local
@@ -355,6 +362,8 @@ The published addresses are fetched again before every change, so a stale value 
 | `G` | | `neoment-room-info-toggle-guest-access` (whether guests can join) |
 | `S` | | `neoment-room-info-set-required-level` (the permission on the current line, or one read with completion) |
 | `!` | | `neoment-room-info-toggle-read-only` (whether only moderators can send messages) |
+| `n` | | `neoment-set-room-display-name` (your name in this room) |
+| `M` | | `neoment-set-room-avatar` (your avatar in this room; `C-u M` resets it to your profile avatar) |
 | `o` / `z` | `neoment-space-open-avatar` / `neoment-space-toggle-avatar-zoom` | `neoment-room-info-open-avatar` / `neoment-room-info-toggle-avatar-zoom` |
 | `O` / `C` / `D` | | `neoment-room-info-set-avatar` (from an image file) / `neoment-room-info-set-avatar-from-clipboard` / `neoment-room-info-remove-avatar` (on an address line, `D` removes or unpublishes that address) |
 | `q` | `neoment-space-quit` | `neoment-room-info-quit` |
@@ -455,6 +464,17 @@ the echo area; a refused one shows the server's error and keeps the old values. 
 display name change, the room list header and the rooms where you used your global name show
 the new name at once; room-specific nicknames are kept. The commands `neoment-profile-set-display-name`,
 `neoment-profile-set-avatar` and `neoment-profile-remove-avatar` work without the buffer.
+
+You can also go by a different name and avatar in one room (like Element's `/myroomnick` and
+`/myroomavatar`). In a room buffer or room information buffer, wherever point is,
+`neoment-set-room-display-name` sets your name in that room (the prompt starts with your current
+name there; an empty name resets it to your profile name, after confirmation),
+`neoment-set-room-avatar` sets your avatar there from an image file (with `C-u`, it resets it to
+your profile avatar) and `neoment-reset-room-avatar` resets the avatar. They are also `n` and `M`
+in the room information buffer and `M @` in a room buffer. Your current member event is fetched
+first and sent back with only the name or avatar changed. The room shows a new name at once; a
+refused change shows the server's error. Note that changing your global display name or avatar
+later makes the server replace the room name or avatar in every room.
 
 | Key | Command |
 | --- | --- |

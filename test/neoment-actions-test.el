@@ -1758,6 +1758,44 @@ list of questions asked, newest first, and `opened' the rooms opened."
   (should (eq (neoment-actions-test-address-menu-command "v")
               'neoment-room-toggle-directory)))
 
+(defun neoment-actions-test-my-profile-menu-command (key)
+  "Return the command of the `neoment-room-my-profile-menu' suffix on KEY."
+  (cadr (memq :command
+              (flatten-tree (transient-get-suffix 'neoment-room-my-profile-menu key)))))
+
+(ert-deftest neoment-room-menu-my-profile-key ()
+  (require 'neoment-profile)
+  (should (eq (neoment-actions-test-menu-command "@") 'neoment-room-my-profile-menu))
+  (should (eq (neoment-actions-test-my-profile-menu-command "n")
+              'neoment-set-room-display-name))
+  (should (eq (neoment-actions-test-my-profile-menu-command "a")
+              'neoment-set-room-avatar))
+  (should (eq (neoment-actions-test-my-profile-menu-command "A")
+              'neoment-reset-room-avatar))
+  ;; Never inapt.
+  (should-not (memq :inapt-if-not
+                    (flatten-tree (transient-get-suffix 'neoment-room-menu "@"))))
+  (dolist (key '("n" "a" "A"))
+    (should-not (memq :inapt-if-not
+                      (flatten-tree (transient-get-suffix
+                                     'neoment-room-my-profile-menu key))))))
+
+(ert-deftest neoment-actions-my-profile-from-menu ()
+  (require 'neoment-profile)
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) 'pending))
+    ;; M @ n reads the name in the room.
+    (let (prompts)
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (p &optional initial &rest _) (push (list p initial) prompts) "Me")))
+        (call-interactively (neoment-actions-test-my-profile-menu-command "n")))
+      (should (equal prompts '(("Display name in dev: " "Me")))))
+    ;; M @ A asks the reset question.
+    (let (asked)
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (q) (push q asked) nil)))
+        (call-interactively (neoment-actions-test-my-profile-menu-command "A")))
+      (should (equal asked '("Use your profile avatar in dev? "))))))
+
 (ert-deftest neoment-room-address-menu-inapt-entries ()
   (progn
     (dolist (key '("m" "p"))

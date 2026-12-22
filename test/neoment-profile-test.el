@@ -626,6 +626,475 @@ The prompts and the initial input are recorded in `prompts'."
           (neoment-quit))
         (should-not (buffer-live-p buffer))))))
 
+;;;; Room profile
+
+(defconst neoment-profile-test--member
+  "/_matrix/client/v3/rooms/%21dev%3As/state/m.room.member/%40me%3As"
+  "The path of @me:s's member state in !dev:s.")
+
+(defun neoment-profile-test--dev ()
+  "Create the joined room !dev:s named Dev and return its id."
+  (setf (neoment-room-name (neoment-get-room "!dev:s")) "Dev")
+  "!dev:s")
+
+(defmacro neoment-profile-test-in-room (mode &rest body)
+  "Run BODY in a buffer of major MODE showing !dev:s."
+  (declare (indent 1))
+  `(with-temp-buffer
+     (setq major-mode ,mode)
+     (setq neoment--room-id (neoment-profile-test--dev))
+     ,@body))
+
+(defun neoment-profile-test--member-put ()
+  "Return the JSON of the single member event PUT."
+  (let ((puts (neoment-profile-test--requests 'put neoment-profile-test--member)))
+    (should (= (length puts) 1))
+    (plist-get (car puts) :json)))
+
+(defun neoment-profile-test--same-alist (a b)
+  "Return non-nil when the alists A and B have the same entries."
+  (and (= (length a) (length b))
+       (seq-every-p (lambda (e) (member e b)) a)))
+
+;;;;; 2.1 Local room name
+
+(ert-deftest neoment-profile-apply-own-room-display-name ()
+  (neoment-profile-test nil
+    (let ((changed nil))
+      (add-hook 'neoment-client-room-changed-functions (lambda (id) (push id changed)))
+      (neoment-set-display-name "@me:s" "Me" 7)
+      (neoment-test-set-member-name "!dev:s" "@me:s" "Me" 10)
+      (neoment-test-set-member-name "!ops:s" "@me:s" "Me" 11)
+      (neoment-apply-own-room-display-name "!dev:s" "Captain")
+      (should (equal changed '("!dev:s")))
+      (should (equal (neoment-display-name "@me:s" "!dev:s") "Captain"))
+      (should (equal (neoment-display-name "@me:s" "!ops:s") "Me"))
+      (should (equal (neoment-display-name "@me:s") "Me"))
+      (should (equal (gethash "@me:s" (neoment-room-member-names (neoment-get-room "!dev:s")))
+                     '("Captain" . 10)))
+      ;; Sync still wins.
+      (neoment-events--store-member-name
+       (neoment-get-room "!dev:s")
+       (neoment-test-event "m.room.member" :sender "@me:s" :state-key "@me:s" :ts 20
+                           :content '((membership . "join") (displayname . "Other")))
+       nil)
+      (should (equal (neoment-display-name "@me:s" "!dev:s") "Other"))))
+  ;; No entry yet: timestamp 0.
+  (neoment-profile-test nil
+    (neoment-get-room "!dev:s")
+    (neoment-apply-own-room-display-name "!dev:s" "Captain")
+    (should (equal (gethash "@me:s" (neoment-room-member-names (neoment-get-room "!dev:s")))
+                   '("Captain" . 0)))))
+
+(ert-deftest neoment-profile-apply-own-room-display-name-sync-replaces ()
+  ;; A later member event from sync, with a newer timestamp, replaces the
+  ;; name set locally.
+  (neoment-profile-test nil
+    (neoment-set-display-name "@me:s" "Me" 1)
+    (neoment-test-set-member-name "!dev:s" "@me:s" "Me" 10)
+    (neoment-apply-own-room-display-name "!dev:s" "Captain")
+    (should (equal (neoment-display-name "@me:s" "!dev:s") "Captain"))
+    (neoment-test-with-http (lambda (_) 'pending)
+      (neoment-events-handle
+       (neoment-get-room "!dev:s")
+       (neoment-test-event "m.room.member" :sender "@me:s" :state-key "@me:s" :ts 30
+                           :content '((membership . "join") (displayname . "Skipper"))
+                           :unsigned '((prev_content . ((membership . "join")
+                                                        (displayname . "Me")))))))
+    (should (equal (gethash "@me:s" (neoment-room-member-names (neoment-get-room "!dev:s")))
+                   '("Skipper" . 30)))
+    (should (equal (neoment-display-name "@me:s" "!dev:s") "Skipper"))
+    ;; The global name is kept.
+    (should (equal (neoment-display-name "@me:s") "Me"))))
+
+;;;;; 2.2 Target room, member event update, errors
+
+(ert-deftest neoment-profile-room-target ()
+  (neoment-profile-test nil
+    ;; Outside a room buffer.
+    (with-temp-buffer
+      (dolist (command '(neoment-set-room-display-name neoment-set-room-avatar
+                         neoment-reset-room-avatar))
+        (should (commandp command))
+        (should (equal (cadr (should-error (funcall command) :type 'user-error))
+                       "Not in a room buffer"))))
+    ;; Invited room.
+    (neoment-get-invited-room "!inv:s")
+    (with-temp-buffer
+      (setq major-mode 'neoment-room-info-mode
+            neoment--room-id "!inv:s")
+      (neoment-profile-test-reading "X" t
+        (neoment-set-room-display-name)
+        (neoment-set-room-avatar)
+        (should-not prompts))
+      (should (neoment-test-message-p "Only available in joined rooms")))
+    ;; Not logged in.
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (setf (neoment-client-access-token neoment--client) nil)
+      (setq neoment-test--messages nil)
+      (neoment-profile-test-reading "X" t
+        (neoment-set-room-display-name)
+        (should-not prompts))
+      (should (neoment-test-message-p "Not logged in")))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-profile-room-target-from-room-info ()
+  (neoment-profile-test nil
+    (neoment-profile-test-in-room 'neoment-room-info-mode
+      (neoment-profile-test-reading "Captain" t
+        (neoment-set-room-display-name)
+        (should (equal (car prompts) '("Display name in Dev: " nil)))))))
+
+(ert-deftest neoment-profile-room-merge-member ()
+  (should (equal (neoment-profile--merge-member
+                  '((membership . "join") (displayname . "Me") (avatar_url . "mxc://s/a"))
+                  'displayname "Captain")
+                 '((membership . "join") (displayname . "Captain")
+                   (avatar_url . "mxc://s/a"))))
+  ;; Nil values are dropped, membership is kept as fetched, nil removes
+  ;; the key.
+  (should (equal (neoment-profile--merge-member
+                  '((membership . "join") (reason . nil) (displayname . "Me")
+                    (is_direct . t))
+                  'displayname nil)
+                 '((membership . "join") (is_direct . t))))
+  (should (equal (neoment-profile--merge-member nil 'avatar_url "mxc://s/x")
+                 '((avatar_url . "mxc://s/x"))))
+  ;; The input is not modified.
+  (let ((content (list (cons 'membership "join") (cons 'displayname "Me"))))
+    (neoment-profile--merge-member content 'displayname "X")
+    (should (equal content '((membership . "join") (displayname . "Me"))))))
+
+(ert-deftest neoment-profile-room-rename-keeps-avatar ()
+  (neoment-profile-test
+      (list (cons (cons 'get neoment-profile-test--member)
+                  '(:ok ((membership . "join") (displayname . "Me")
+                         (avatar_url . "mxc://s/a"))))
+            (cons (cons 'put neoment-profile-test--member) '(:ok nil)))
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-test-set-member-name "!dev:s" "@me:s" "Me" 10)
+      (neoment-profile-test-reading "  Captain " nil
+        (neoment-set-room-display-name)
+        (should (equal prompts '(("Display name in Dev: " "Me"))))))
+    ;; The user id is encoded in the path.
+    (should (seq-find (lambda (url) (string-suffix-p "/m.room.member/%40me%3As" url))
+                      (neoment-test-request-urls)))
+    (should (neoment-profile-test--same-alist
+             (neoment-profile-test--member-put)
+             '((membership . "join") (displayname . "Captain")
+               (avatar_url . "mxc://s/a"))))
+    (should (neoment-test-message-p "Display name in Dev set to Captain"))))
+
+(ert-deftest neoment-profile-room-member-not-found ()
+  ;; No member event: the user is not joined, and nothing is sent that
+  ;; would join the room again.
+  (neoment-profile-test
+      (list (cons (cons 'get neoment-profile-test--member)
+                  '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Not found")))
+            (cons (cons 'put neoment-profile-test--member) '(:ok nil)))
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-test-set-member-name "!dev:s" "@me:s" "Me" 10)
+      (neoment-profile-test-reading "Captain" nil
+        (neoment-set-room-display-name)))
+    (should (neoment-test-message-p
+             "Error setting display name in Dev: you are not joined"))
+    (should-not (neoment-profile-test--requests 'put neoment-profile-test--member))
+    (should (equal (neoment-display-name "@me:s" "!dev:s") "Me"))))
+
+(ert-deftest neoment-profile-room-member-not-joined ()
+  ;; Stale local state: the user left or was kicked meanwhile.
+  (dolist (membership '("leave" "ban" "invite"))
+    (neoment-profile-test
+        (list (cons (cons 'get neoment-profile-test--member)
+                    `(:ok ((membership . ,membership) (displayname . "Me"))))
+              (cons (cons 'put neoment-profile-test--member) '(:ok nil)))
+      (neoment-profile-test-in-room 'neoment-room-mode
+        (neoment-test-set-member-name "!dev:s" "@me:s" "Me" 10)
+        (neoment-profile-test-reading "Captain" nil
+          (neoment-set-room-display-name)))
+      (should (neoment-test-message-p
+               "Error setting display name in Dev: you are not joined"))
+      (should-not (neoment-profile-test--requests 'put neoment-profile-test--member))
+      (should (equal (neoment-display-name "@me:s" "!dev:s") "Me")))))
+
+(ert-deftest neoment-profile-room-avatar-reset-not-joined ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--get
+                  '(:ok ((displayname . "Me") (avatar_url . "mxc://s/global"))))
+            (cons (cons 'get neoment-profile-test--member)
+                  '(:ok ((membership . "leave") (avatar_url . "mxc://s/room"))))
+            (cons (cons 'put neoment-profile-test--member) '(:ok nil)))
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-profile-test-reading nil t
+        (neoment-reset-room-avatar)))
+    (should (neoment-test-message-p "Error setting avatar in Dev: you are not joined"))
+    (should-not (neoment-profile-test--requests 'put neoment-profile-test--member))))
+
+(ert-deftest neoment-profile-room-member-fetch-fails ()
+  (neoment-profile-test
+      (list (cons (cons 'get neoment-profile-test--member)
+                  '(:error (:status 500 :errcode "M_UNKNOWN" :error "Boom"))))
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-test-set-member-name "!dev:s" "@me:s" "Me" 10)
+      (neoment-profile-test-reading "Captain" nil
+        (neoment-set-room-display-name)))
+    (should (neoment-test-message-p "Error setting display name in Dev: Boom"))
+    (should-not (neoment-profile-test--requests 'put neoment-profile-test--member))
+    (should (equal (neoment-display-name "@me:s" "!dev:s") "Me"))))
+
+(ert-deftest neoment-profile-room-rename-forbidden ()
+  (neoment-profile-test
+      (list (cons (cons 'get neoment-profile-test--member)
+                  '(:ok ((membership . "join") (displayname . "Me"))))
+            (cons (cons 'put neoment-profile-test--member)
+                  '(:error (:status 403 :errcode "M_FORBIDDEN"
+                                    :error "You don't have permission"))))
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-test-set-member-name "!dev:s" "@me:s" "Me" 10)
+      (neoment-profile-test-reading "Captain" nil
+        (neoment-set-room-display-name)))
+    (should (neoment-test-message-p
+             "Error setting display name in Dev: You don't have permission"))
+    (should (equal (neoment-display-name "@me:s" "!dev:s") "Me"))))
+
+(ert-deftest neoment-profile-room-rename-late-response ()
+  (neoment-profile-test
+      (list (cons (cons 'get neoment-profile-test--member)
+                  '(:ok ((membership . "join") (displayname . "Me")))))
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-test-set-member-name "!dev:s" "@me:s" "Me" 10)
+      (neoment-profile-test-reading "Captain" nil
+        (neoment-set-room-display-name)))
+    (let ((request (car (neoment-profile-test--requests 'put neoment-profile-test--member))))
+      (should request)
+      (setq neoment-test--messages nil)
+      (neoment-client-reset "https://hs.example")
+      (setf (neoment-client-user-id neoment--client) "@me:s")
+      (funcall (plist-get request :callback) '(:ok nil))
+      (should-not (neoment-has-room "!dev:s"))
+      (should-not neoment-test--messages))))
+
+;;;;; 2.3 Room display name
+
+(ert-deftest neoment-profile-room-rename-local-update ()
+  (neoment-profile-test
+      (list (cons (cons 'get neoment-profile-test--member)
+                  '(:ok ((membership . "join") (displayname . "Me"))))
+            (cons (cons 'put neoment-profile-test--member) '(:ok nil)))
+    (neoment-set-display-name "@me:s" "Me" 1)
+    (neoment-test-set-member-name "!ops:s" "@me:s" "Me" 11)
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-test-set-member-name "!dev:s" "@me:s" "Me" 10)
+      (let ((refreshed nil))
+        (cl-letf (((symbol-function 'neoment-room-info-refresh)
+                   (lambda (id) (push id refreshed))))
+          (neoment-profile-test-reading "Captain" nil
+            (neoment-set-room-display-name)))
+        (should (member "!dev:s" refreshed))))
+    (should (equal (neoment-display-name "@me:s" "!dev:s") "Captain"))
+    (should (equal (neoment-display-name "@me:s" "!ops:s") "Me"))
+    (should (equal (neoment-display-name "@me:s") "Me"))))
+
+(ert-deftest neoment-profile-room-rename-prefill-global ()
+  (neoment-profile-test nil
+    (neoment-set-display-name "@me:s" "Me" 1)
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-profile-test-reading "Me" nil
+        (neoment-set-room-display-name)
+        (should (equal prompts '(("Display name in Dev: " "Me"))))))))
+
+(ert-deftest neoment-profile-room-rename-unchanged ()
+  (neoment-profile-test nil
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-test-set-member-name "!dev:s" "@me:s" "Captain" 10)
+      (neoment-profile-test-reading " Captain " nil
+        (neoment-set-room-display-name)))
+    (should (neoment-test-message-p "Display name unchanged"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-profile-room-rename-reset ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--get '(:ok ((displayname . "Me"))))
+            (cons (cons 'get neoment-profile-test--member)
+                  '(:ok ((membership . "join") (displayname . "Captain")
+                         (avatar_url . "mxc://s/a"))))
+            (cons (cons 'put neoment-profile-test--member) '(:ok nil)))
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-test-set-member-name "!dev:s" "@me:s" "Captain" 10)
+      (neoment-profile-test-reading "  " t
+        (neoment-set-room-display-name)
+        (should (member "Use your profile name in Dev? " prompts))))
+    (should (neoment-profile-test--requests 'get "/profile/%40me%3As"))
+    (should (neoment-profile-test--same-alist
+             (neoment-profile-test--member-put)
+             '((membership . "join") (displayname . "Me") (avatar_url . "mxc://s/a"))))
+    (should (neoment-test-message-p "Display name in Dev reset to your profile name"))
+    (should (equal (neoment-display-name "@me:s" "!dev:s") "Me"))))
+
+(ert-deftest neoment-profile-room-rename-reset-no-profile-name ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--get '(:ok nil))
+            (cons (cons 'get neoment-profile-test--member)
+                  '(:ok ((membership . "join") (displayname . "Captain"))))
+            (cons (cons 'put neoment-profile-test--member) '(:ok nil)))
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-test-set-member-name "!dev:s" "@me:s" "Captain" 10)
+      (neoment-profile-test-reading "" t
+        (neoment-set-room-display-name)))
+    (should (equal (neoment-profile-test--member-put) '((membership . "join"))))
+    (should (equal (neoment-display-name "@me:s" "!dev:s") "@me:s"))))
+
+(ert-deftest neoment-profile-room-rename-reset-declined ()
+  (neoment-profile-test nil
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-test-set-member-name "!dev:s" "@me:s" "Captain" 10)
+      (neoment-profile-test-reading "" nil
+        (neoment-set-room-display-name)))
+    (should (neoment-test-message-p "Operation canceled"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-profile-room-rename-reset-profile-fails ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--get
+                  '(:error (:status 500 :errcode "M_UNKNOWN" :error "Down"))))
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-test-set-member-name "!dev:s" "@me:s" "Captain" 10)
+      (neoment-profile-test-reading "" t
+        (neoment-set-room-display-name)))
+    (should (neoment-test-message-p "Error setting display name in Dev: Down"))
+    (should-not (neoment-profile-test--requests 'put neoment-profile-test--member))
+    (should (equal (neoment-display-name "@me:s" "!dev:s") "Captain"))))
+
+(ert-deftest neoment-profile-room-commands-document-override ()
+  (should (string-search "replace this room name"
+                         (documentation 'neoment-set-room-display-name)))
+  (should (string-search "replace this\nroom avatar"
+                         (documentation 'neoment-set-room-avatar)))
+  (should (string-search "replace the\navatar"
+                         (documentation 'neoment-reset-room-avatar))))
+
+;;;;; 2.4 Room avatar
+
+(defconst neoment-profile-test--upload
+  '(post . "/_matrix/media/v3/upload")
+  "The media upload request key.")
+
+(ert-deftest neoment-profile-room-set-avatar ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--upload '(:ok ((content_uri . "mxc://s/abc"))))
+            (cons (cons 'get neoment-profile-test--member)
+                  '(:ok ((membership . "join") (displayname . "Captain"))))
+            (cons (cons 'put neoment-profile-test--member) '(:ok nil)))
+    (let ((file (neoment-test-write-image
+                 (expand-file-name "me.png" user-emacs-directory) 'png))
+          (prompt nil)
+          (predicate nil))
+      (neoment-profile-test-in-room 'neoment-room-info-mode
+        (cl-letf (((symbol-function 'read-file-name)
+                   (lambda (p _dir _default mustmatch _initial pred)
+                     (should mustmatch)
+                     (setq prompt p predicate pred)
+                     file)))
+          (neoment-set-room-avatar)))
+      (should (equal prompt "Avatar image for Dev: "))
+      (should (eq predicate #'neoment-profile--image-candidate-p)))
+    (should (neoment-profile-test--same-alist
+             (neoment-profile-test--member-put)
+             '((membership . "join") (displayname . "Captain")
+               (avatar_url . "mxc://s/abc"))))
+    (should (neoment-test-message-p "Avatar in Dev updated"))))
+
+(ert-deftest neoment-profile-room-set-avatar-bad-files ()
+  (neoment-profile-test nil
+    (let ((text (expand-file-name "notes.txt" user-emacs-directory))
+          (missing (expand-file-name "missing.png" user-emacs-directory)))
+      (write-region "hello" nil text nil 'silent)
+      (neoment-profile-test-in-room 'neoment-room-mode
+        (dolist (file (list text missing))
+          (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) file)))
+            (neoment-set-room-avatar))))
+      (should (neoment-test-message-p (concat "Not an image file: " text)))
+      (should (neoment-test-message-p (concat "File does not exist: " missing)))
+      (should-not neoment-test--requests))))
+
+(ert-deftest neoment-profile-room-set-avatar-upload-fails ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--upload
+                  '(:error (:status 413 :errcode "M_TOO_LARGE" :error "File too large"))))
+    (let ((file (neoment-test-write-image
+                 (expand-file-name "me.png" user-emacs-directory) 'png)))
+      (neoment-profile-test-in-room 'neoment-room-mode
+        (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) file)))
+          (neoment-set-room-avatar))))
+    (should (neoment-test-message-p "Error uploading avatar: File too large"))
+    (should-not (neoment-profile-test--requests 'get neoment-profile-test--member))
+    (should-not (neoment-profile-test--requests 'put neoment-profile-test--member))))
+
+(ert-deftest neoment-profile-room-set-avatar-refused ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--upload '(:ok ((content_uri . "mxc://s/abc"))))
+            (cons (cons 'get neoment-profile-test--member) '(:ok ((membership . "join"))))
+            (cons (cons 'put neoment-profile-test--member)
+                  '(:error (:status 403 :errcode "M_FORBIDDEN" :error "Nope"))))
+    (let ((file (neoment-test-write-image
+                 (expand-file-name "me.png" user-emacs-directory) 'png)))
+      (neoment-profile-test-in-room 'neoment-room-mode
+        (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) file)))
+          (neoment-set-room-avatar))))
+    (should (neoment-test-message-p "Error setting avatar in Dev: Nope"))))
+
+(ert-deftest neoment-profile-room-reset-avatar-prefix ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--get
+                  '(:ok ((displayname . "Me") (avatar_url . "mxc://s/global"))))
+            (cons (cons 'get neoment-profile-test--member)
+                  '(:ok ((membership . "join") (displayname . "Captain")
+                         (avatar_url . "mxc://s/room"))))
+            (cons (cons 'put neoment-profile-test--member) '(:ok nil)))
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (cl-letf (((symbol-function 'read-file-name)
+                 (lambda (&rest _) (error "No file should be read"))))
+        (neoment-profile-test-reading nil t
+          (neoment-set-room-avatar '(4))
+          (should (equal prompts '("Use your profile avatar in Dev? "))))))
+    (should (neoment-profile-test--same-alist
+             (neoment-profile-test--member-put)
+             '((membership . "join") (displayname . "Captain")
+               (avatar_url . "mxc://s/global"))))
+    (should (neoment-test-message-p "Avatar in Dev reset to your profile avatar"))))
+
+(ert-deftest neoment-profile-room-reset-avatar-no-profile-avatar ()
+  (neoment-profile-test
+      (list (cons neoment-profile-test--get '(:ok ((displayname . "Me"))))
+            (cons (cons 'get neoment-profile-test--member)
+                  '(:ok ((membership . "join") (avatar_url . "mxc://s/room"))))
+            (cons (cons 'put neoment-profile-test--member) '(:ok nil)))
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-profile-test-reading nil t
+        (neoment-reset-room-avatar)))
+    (should (equal (neoment-profile-test--member-put) '((membership . "join"))))))
+
+(ert-deftest neoment-profile-room-reset-avatar-already ()
+  (dolist (case '(("mxc://s/global" . ((membership . "join") (avatar_url . "mxc://s/global")))
+                  (nil . ((membership . "join") (avatar_url . nil)))))
+    (neoment-profile-test
+        (list (cons neoment-profile-test--get
+                    `(:ok ((displayname . "Me") (avatar_url . ,(car case)))))
+              (cons (cons 'get neoment-profile-test--member) `(:ok ,(cdr case))))
+      (neoment-profile-test-in-room 'neoment-room-mode
+        (neoment-profile-test-reading nil t
+          (neoment-reset-room-avatar)))
+      (should (neoment-test-message-p "Already using your profile avatar"))
+      (should-not (neoment-profile-test--requests 'put neoment-profile-test--member)))))
+
+(ert-deftest neoment-profile-room-reset-avatar-declined ()
+  (neoment-profile-test nil
+    (neoment-profile-test-in-room 'neoment-room-mode
+      (neoment-profile-test-reading nil nil
+        (neoment-reset-room-avatar)))
+    (should (neoment-test-message-p "Operation canceled"))
+    (should-not neoment-test--requests)))
+
 ;;;; 5.1 Rename burst from sync
 
 (ert-deftest neoment-profile-rename-burst-no-notification ()

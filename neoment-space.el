@@ -339,12 +339,37 @@ hierarchy has not been loaded."
     (unless (neoment-faces-measure-window)
       (neoment-ui-schedule (current-buffer) #'neoment-space--render-in-window))))
 
+(defun neoment-space--start-line (pos)
+  "Return the line of POS, not counting an avatar line above it.
+The avatar line counts only when it is before the line of POS, so a
+POS on the avatar line itself gives the avatar line."
+  (let ((avatar-pos (neoment-space--avatar-pos))
+        (start (save-excursion (goto-char pos) (line-beginning-position))))
+    (- (line-number-at-pos pos)
+       (if (and avatar-pos (< avatar-pos start)) 1 0))))
+
+(defun neoment-space--start-line-pos (line)
+  "Return the start of LINE, as `neoment-space--start-line' counts it.
+LINE is clamped to the last line of the buffer."
+  (save-excursion
+    (goto-char (point-min))
+    (forward-line (1- line))
+    (let ((avatar-pos (neoment-space--avatar-pos)))
+      (when (and avatar-pos (< avatar-pos (point)))
+        (forward-line 1)))
+    (line-beginning-position)))
+
 (defun neoment-space--render-in-window ()
   "Render the current space buffer again in its window.
-Rendering in the window keeps its window point on the item.  When no
-window shows the buffer, render it plainly."
+Rendering in the window keeps its window point on the item, and the
+window start stays on the same line; the avatar line, removed and
+shown again by the render, is not counted.  When no window shows the
+buffer, render it plainly."
   (if-let* ((window (neoment-faces-measure-window)))
-      (with-selected-window window (neoment-space--render-buffer))
+      (with-selected-window window
+        (let ((start-line (neoment-space--start-line (window-start window))))
+          (neoment-space--render-buffer)
+          (set-window-start window (neoment-space--start-line-pos start-line) t)))
     (neoment-space--render-buffer)))
 
 (defun neoment-space--fetch-page (buffer space-id load from rooms sent)

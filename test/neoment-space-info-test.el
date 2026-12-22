@@ -2132,6 +2132,27 @@ The room is the first child of PARENT, or the last when APPEND."
         ;; Shown: nothing is scheduled.
         (should (= (hash-table-count neoment-ui--dirty) 0))))))
 
+(ert-deftest neoment-space-render-buffer-keeps-window-start ()
+  (neoment-space-test-dirty
+    (neoment-space-test-with-avatar "mxc://s/av" t '(:ok "/tmp/av.png")
+      (let ((window (get-buffer-window (current-buffer))))
+        (should (eq (neoment-faces-measure-window) window))
+        (should (= (neoment-space-test--avatar-count) 1))
+        (neoment-space-test-goto "sala-x")
+        (set-window-point window (point))
+        (let ((item (get-text-property (line-beginning-position) 'neoment-space-item)))
+          ;; Scrolled below the avatar line, on the avatar line, and at the top.
+          (dolist (line '(4 2 1))
+            (set-window-start window (save-excursion
+                                       (goto-char (point-min))
+                                       (forward-line (1- line))
+                                       (point)))
+            (neoment-space--render-in-window)
+            (should (= (neoment-space-test--avatar-count) 1))
+            (should (= (line-number-at-pos (window-start window)) line))
+            (should (equal (get-text-property (window-point window) 'neoment-space-item)
+                           item))))))))
+
 (ert-deftest neoment-space-render-buffer-hidden-schedules ()
   (neoment-space-test-dirty
     (neoment-space-test-with-avatar "mxc://s/av" t '(:ok "/tmp/av.png")

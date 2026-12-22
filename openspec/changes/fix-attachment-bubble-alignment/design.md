@@ -40,19 +40,23 @@ The attachment bubble shares its line with other text. On the first line of a me
 
 ### D1. A room helper that measures a bubble and wraps it
 
-Add `neoment-room--bubble (content &optional active)` to `neoment-room.el`. It does the following:
+Add `neoment-room--bubble (content &optional active extra)` to `neoment-room.el`. It does the following:
 
-1. finds the window as `neoment-room--reaction-line` does, `(car (get-buffer-window-list (current-buffer) nil t))`, and moves that lookup into a small helper, `neoment-room--measure-window`, which both use;
-2. calls `(neoment-faces-row-metrics content window)`;
-3. returns `(neoment-faces-bubble content active metrics window)`.
+1. finds the window as `neoment-room--reaction-line` does, `(car (get-buffer-window-list (current-buffer) nil t))`, and moves that lookup into a small helper, `neoment-room--measure-window`. The reaction line, `neoment-room--text-scaled` and `neoment-room--bubble-edges` use it too;
+2. calls `(neoment-faces-row-metrics (concat content extra) window face)`, where FACE is `neoment-bubble-active-content` with ACTIVE and `neoment-bubble-content` otherwise, so the content is measured in the face it is drawn in;
+3. returns `(neoment-faces-bubble content active metrics window)`. EXTRA is measured only; it is not part of the result.
 
-`neoment-room--attachment-bubble` and `neoment-room--thread-bubble` call it instead of `neoment-faces-bubble`. The properties they add (`neoment-decoration`, `neoment-attachment`, `neoment-thread-indicator`) stay as they are. `neoment-room--reaction-line` still measures the whole reaction line once, because several bubbles share that line. It uses the shared window helper.
+`neoment-room--attachment-bubble (attachment body &optional extra)` passes EXTRA through. It and `neoment-room--thread-bubble` call it instead of `neoment-faces-bubble`. The properties they add (`neoment-decoration`, `neoment-attachment`, `neoment-thread-indicator`) stay as they are. `neoment-room--reaction-line` still measures the whole reaction line once, because several bubbles share that line. It uses the shared window helper.
 
 *Alternative rejected:* calling `neoment-faces-row-metrics` inside `neoment-faces-bubble` whenever METRICS is nil. That would change every caller, including the rooms list, spaces and room info, and their render cost. It also loses the per-line measurement that reaction lines need.
 
-### D2. Measure the bubble content, not the whole line
+### D2. Measure the bubble content and the margin text on its row
 
-The other text on an attachment or thread line is drawn in the default font (margin anchor, `┃ `, ` (edited)`), and `neoment-faces-row-metrics` always includes the default font. Measuring CONTENT is therefore enough, and it can be done where the bubble is built, before the line is assembled in `neoment-room--message-lines`. A theme that gives `neoment-comment` or a sender face a larger `:height` or another family could make the line taller than measured. That case is listed under Risks.
+The `┃ ` prefix of a quoted bubble and the ` (edited)` suffix are drawn in the default font, which `neoment-faces-row-metrics` always includes, so they need not be measured. The margin anchor is different: it holds the sender's display name, and a name with an emoji (for example `Alice 🌸`) is drawn in the emoji font, which can make the glyph row taller than the bubble content alone. The margin is part of the same glyph row, so the caps would be short again.
+
+So `neoment-room--message-lines` passes the margin text, `neoment-room--margin-string`, as EXTRA to `neoment-room--attachment-bubble` when the bubble is the first line of the message, that is when there are no reply-quote lines above it and the message is not a state event (state events have no margin anchor). Under a reply quote the margin is on the first quote line, so EXTRA is nil. The thread indicator always comes after at least one body line, so it never shares a row with the margin anchor and is measured on its own.
+
+A theme that gives `neoment-comment` a larger `:height` or another family could still make the line taller than measured. That case is listed under Risks.
 
 ### D3. Re-render on a text-scale change for every capped bubble
 
@@ -62,11 +66,12 @@ The other text on an attachment or thread line is drawn in the default font (mar
 
 ### D4. Performance
 
-A GUI render now makes one `font-at` call per distinct character of each attachment and thread bubble, about 15–25 calls per bubble. `font-at` was measured in this Emacs at about 0.5 µs per call (2000 calls in 1.1 ms). Font extents are cached by `neoment-faces--font-extents`. Cap image specs are memoised. In terminal frames `neoment-faces-row-metrics` returns nil before probing any font. No extra cache is needed. `neoment-room--quote-text-lines` calls `neoment-room--attachment-bubble` only for its caption, so that measurement is wasted. It is cheap and is left as it is.
+A GUI render now makes one `font-at` call per distinct character of each attachment and thread bubble, about 15–25 calls per bubble. `font-at` was measured in this Emacs at about 0.5 µs per call (2000 calls in 1.1 ms). Font extents are cached by `neoment-faces--font-extents`. Cap image specs are memoised. In terminal frames `neoment-faces-row-metrics` returns nil before probing any font. No extra cache is needed. `neoment-room--quote-text-lines` needs only the caption of a quoted attachment, so the name and caption logic moves to `neoment-room--attachment-parts`, and the caption is read with `neoment-room--attachment-caption`, which builds and measures no bubble. A quoted attachment is therefore measured once, for its bubble line.
 
 ## Risks / Trade-offs
 
-- [Theme faces with a larger height on the bubble line, such as ` (edited)` or the margin sender face] → the caps can be shorter than the line, as they are today. Accepted: these faces normally keep the default family and height.
+- [Theme faces with a larger height on the bubble line, such as ` (edited)`] → the caps can be shorter than the line, as they are today. Accepted: these faces normally keep the default family and height. The margin text, sender face included, is measured (D2).
+- [The quoted bubble line gets `neoment-comment` added by `neoment-room--style-line`, but its content is measured in the plain bubble face] → a theme that gives `neoment-comment` another family or a larger height could make the quoted line taller than its caps. Accepted for the same reason.
 - [A text-scale change now also re-renders buffers that show attachments or threads but no reactions] → it is scheduled on idle, so a run of scale steps costs one render.
 - [No pixel verification in batch] → ERT tests stub `neoment-faces-row-metrics`, `display-graphic-p` and `image-type-available-p` and check the `display` properties. A manual GUI check is a task.
 

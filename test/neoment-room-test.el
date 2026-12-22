@@ -235,15 +235,20 @@
 (defvar neoment-room-test-measured nil
   "Strings measured inside `neoment-room-test-with-caps'.")
 
+(defvar neoment-room-test-measured-faces nil
+  "Faces the strings in `neoment-room-test-measured' were measured in.")
+
 (defmacro neoment-room-test-with-caps (metrics &rest body)
   "Run BODY in a stubbed graphic frame with SVG, measuring rows as METRICS.
 The strings measured by `neoment-faces-row-metrics' are pushed onto
 `neoment-room-test-measured', newest first."
   (declare (indent 1))
-  `(let ((neoment-room-test-measured nil))
+  `(let ((neoment-room-test-measured nil)
+         (neoment-room-test-measured-faces nil))
      (cl-letf (((symbol-function 'neoment-faces-row-metrics)
-                (lambda (string &rest _)
+                (lambda (string &optional _window face)
                   (push (substring-no-properties string) neoment-room-test-measured)
+                  (push face neoment-room-test-measured-faces)
                   ,metrics))
                ((symbol-function 'display-graphic-p) (lambda (&rest _) t))
                ((symbol-function 'image-type-available-p)
@@ -276,12 +281,54 @@ The strings measured by `neoment-faces-row-metrics' are pushed onto
                          (substring-no-properties (neoment-faces-bubble content))))
           (should (eq (get-text-property 0 'face bubble) 'neoment-bubble-border))
           (should (eq (get-text-property 1 'face bubble) 'neoment-bubble-content)))
+        ;; The content is measured in the bubble's content face.
+        (should (equal neoment-room-test-measured-faces '(neoment-bubble-content)))
         (should (eq (get-text-property 0 'face (neoment-room--bubble content t))
-                    'neoment-bubble-active-border)))
+                    'neoment-bubble-active-border))
+        (should (eq (car neoment-room-test-measured-faces)
+                    'neoment-bubble-active-content)))
+      ;; EXTRA, text on the same row, is measured but not returned.
+      (neoment-room-test-with-caps '(14 . 4)
+        (let ((bubble (neoment-room--bubble content nil "09:00:00 Alice 🌸 ")))
+          (should (equal neoment-room-test-measured
+                         (list (concat content "09:00:00 Alice 🌸 "))))
+          (should (equal (substring-no-properties bubble)
+                         (substring-no-properties (neoment-faces-bubble content))))))
       ;; Without metrics (a terminal), no display property.
       (neoment-room-test-with-caps nil
         (let ((bubble (neoment-room--bubble content)))
-          (should-not (text-property-not-all 0 (length bubble) 'display nil bubble)))))))
+          (should-not (text-property-not-all 0 (length bubble) 'display nil bubble))))
+      ;; Metrics but no SVG support: no display property either.
+      (neoment-room-test-with-caps '(14 . 4)
+        (cl-letf (((symbol-function 'image-type-available-p) #'ignore))
+          (let ((bubble (neoment-room--bubble content)))
+            (should neoment-room-test-measured)
+            (should-not (text-property-not-all 0 (length bubble) 'display nil bubble))))))))
+
+(ert-deftest neoment-room-attachment-bubble-measures-margin ()
+  (neoment-room-test
+    (neoment-test-set-member-name "!r:s" "@alice:s" "Alice 🌸")
+    (let* ((msg (neoment-room-test-msg
+                 room "$a" "@alice:s" "f" (neoment-room-test-ts 9 0 0)
+                 :attachment '(:type audio :filename "f" :duration 12000 :size 12288)))
+           (margin (substring-no-properties (neoment-room--margin-string room msg)))
+           (text (concat (neoment-icon 'audio) "  Audio: f │ 00:12 │ 12.00 KB")))
+      (should (string-search "Alice 🌸" margin))
+      (neoment-room-test-with-caps '(14 . 4)
+        (let ((first (car (car (neoment-room--message-lines room msg nil)))))
+          ;; The bubble is measured with the margin text on its row.
+          (should (equal neoment-room-test-measured (list (concat text margin))))
+          (should (neoment-room-test-cap-p first (1- (length first))))))
+      ;; Under a reply quote the bubble is not on the first row.
+      (let ((reply (neoment-room-test-msg
+                    room "$b" "@alice:s" "f" (neoment-room-test-ts 9 1 0)
+                    :attachment '(:type audio :filename "f" :duration 12000 :size 12288)
+                    :replying-to (copy-neoment-message
+                                  (neoment-room-test-msg room "$c" "@bob:s" "hi"
+                                                         (neoment-room-test-ts 8 0 0))))))
+        (neoment-room-test-with-caps '(14 . 4)
+          (neoment-room--message-lines room reply nil)
+          (should (equal neoment-room-test-measured (list text))))))))
 
 (ert-deftest neoment-room-attachment-bubble-cap-images ()
   (neoment-room-test
@@ -327,9 +374,13 @@ The strings measured by `neoment-faces-row-metrics' are pushed onto
                                (mapcar #'car (neoment-room--message-lines room reply nil))))))
       (neoment-room-test-with-caps '(14 . 4)
         (let* ((line (funcall quoted))
+               ;; Only the bubble is measured; the quote's caption is not.
+               (measured (seq-filter (lambda (s) (string-search "Audio" s))
+                                     neoment-room-test-measured))
                (start (string-search (car neoment-faces-bubble-edges-nerd) line))
                (end (string-search (cdr neoment-faces-bubble-edges-nerd) line)))
           (should line)
+          (should (= (length measured) 1))
           (should (neoment-room-test-cap-p line start))
           (should (neoment-room-test-cap-p line end))
           (should (equal (substring-no-properties line start (1+ end))

@@ -115,6 +115,62 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
       (should (equal (status 7200)
                      (concat "○ " (format-time-string "%H:%M" (- (truncate neoment-rooms-test-now) 7200))))))))
 
+;;;; User line bubble caps (#288)
+
+(defvar neoment-rooms-test-measured nil
+  "Strings measured inside `neoment-rooms-test-with-caps', newest first.")
+
+(defvar neoment-rooms-test-measured-faces nil
+  "Faces the strings in `neoment-rooms-test-measured' were measured in.")
+
+(defmacro neoment-rooms-test-with-caps (metrics &rest body)
+  "Run BODY in a stubbed graphic frame with SVG, measuring rows as METRICS."
+  (declare (indent 1))
+  `(let ((neoment-rooms-test-measured nil)
+         (neoment-rooms-test-measured-faces nil))
+     (cl-letf (((symbol-function 'neoment-faces-row-metrics)
+                (lambda (string &optional _window face)
+                  (push (substring-no-properties string) neoment-rooms-test-measured)
+                  (push face neoment-rooms-test-measured-faces)
+                  ,metrics))
+               ((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+               ((symbol-function 'image-type-available-p)
+                (lambda (type) (eq type 'svg)))
+               ((symbol-function 'default-font-width) (lambda () 8)))
+       ,@body)))
+
+(defun neoment-rooms-test-cap-p (string pos)
+  "Return non-nil when POS of STRING carries an SVG cap image 18 px tall."
+  (let ((img (get-text-property pos 'display string)))
+    (and (eq (car-safe img) 'image)
+         (eq (image-property img :type) 'svg)
+         (= (image-property img :height) 18))))
+
+(ert-deftest neoment-rooms-user-line-bubble-caps ()
+  (neoment-rooms-test
+    (neoment-set-display-name "@me:s" "Douglas" 1)
+    (neoment-set-presence "@me:s" '(:presence "online"))
+    (let* ((content " Douglas │ ● online ")
+           ;; The bubble is CONTENT and its two edge characters.
+           (end (+ (length content) 2)))
+      (neoment-rooms-test-with-caps '(14 . 4)
+        (let ((line (neoment-rooms--user-line neoment-rooms-test-now)))
+          ;; The content is measured with the sync status, in the content face.
+          (should (equal neoment-rooms-test-measured
+                         (list (concat content "  ● synced"))))
+          (should (equal neoment-rooms-test-measured-faces '(neoment-bubble-content)))
+          (should (neoment-rooms-test-cap-p line 0))
+          (should (neoment-rooms-test-cap-p line (1- end)))
+          (should-not (text-property-not-all 1 (1- end) 'display nil line))
+          (should-not (text-property-not-all end (length line) 'display nil line))
+          (should (equal (substring-no-properties line)
+                         (concat (car neoment-faces-bubble-edges-nerd) content
+                                 (cdr neoment-faces-bubble-edges-nerd) "  ● synced")))))
+      ;; Without metrics (a terminal), no display property.
+      (neoment-rooms-test-with-caps nil
+        (let ((line (neoment-rooms--user-line neoment-rooms-test-now)))
+          (should-not (text-property-not-all 0 (length line) 'display nil line)))))))
+
 ;;;; 4.2 Sections
 
 (ert-deftest neoment-rooms-sections-and-priority ()
@@ -1396,6 +1452,74 @@ which rooms are open by setting the variable `open'."
                  (lambda (room-ids &rest _) (setq ids room-ids))))
         (neoment-pick-room))
       (should (equal ids '("!notif:s" "!unread:s" "!read:s"))))))
+
+;;;; Re-render once shown and on text scale (#288)
+
+(defmacro neoment-rooms-test-dirty (&rest body)
+  "Run BODY in the rooms test env with a fresh dirty table and no timer.
+The room list buffer is bound to `buffer' and killed afterwards."
+  (declare (indent 0))
+  `(neoment-rooms-test
+     (neoment-rooms-test-room "!a:s" "alpha" :ago 1)
+     (let ((neoment-ui--dirty (make-hash-table :test 'eq))
+           (neoment-ui--timer nil)
+           (buffer (neoment-rooms--get-buffer)))
+       (cl-letf (((symbol-function 'run-with-idle-timer) (lambda (&rest _) 'timer)))
+         (unwind-protect
+             (save-window-excursion
+               (delete-other-windows)
+               ,@body)
+           (kill-buffer buffer))))))
+
+(ert-deftest neoment-rooms-refresh-hidden-schedules ()
+  (neoment-rooms-test-dirty
+    ;; Hidden: rendered, then scheduled once for when it is shown.
+    (neoment-rooms-refresh)
+    (neoment-rooms-refresh)
+    (should (= (hash-table-count neoment-ui--dirty) 1))
+    (should (eq (gethash buffer neoment-ui--dirty) #'neoment-rooms-refresh))
+    ;; Still hidden: the flush skips it.
+    (neoment-ui-flush)
+    (should (gethash buffer neoment-ui--dirty))
+    ;; Shown: the flush renders it and nothing is left.
+    (set-window-buffer (selected-window) buffer)
+    (neoment-ui-flush)
+    (should (= (hash-table-count neoment-ui--dirty) 0))
+    (with-current-buffer buffer
+      (should (string-search "alpha" (buffer-string))))
+    ;; Refreshing while shown schedules nothing.
+    (neoment-rooms-refresh)
+    (should (= (hash-table-count neoment-ui--dirty) 0))))
+
+(ert-deftest neoment-rooms-text-scaled ()
+  (neoment-rooms-test-dirty
+    (with-current-buffer buffer
+      (should (local-variable-p 'text-scale-mode-hook))
+      (should (memq #'neoment-rooms--text-scaled text-scale-mode-hook))
+      ;; No window: nothing is scheduled.
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+        (neoment-rooms--text-scaled))
+      (should (= (hash-table-count neoment-ui--dirty) 0)))
+    (set-window-buffer (selected-window) buffer)
+    (with-current-buffer buffer
+      ;; A terminal frame: nothing is scheduled.
+      (cl-letf (((symbol-function 'display-graphic-p) #'ignore))
+        (neoment-rooms--text-scaled))
+      (should (= (hash-table-count neoment-ui--dirty) 0))
+      ;; A graphic frame: one render, however many steps.
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+        (neoment-rooms--text-scaled)
+        (neoment-rooms--text-scaled))
+      (should (= (hash-table-count neoment-ui--dirty) 1))
+      (should (eq (gethash buffer neoment-ui--dirty) #'neoment-rooms-refresh))
+      ;; A real `text-scale-increase' runs the hook and schedules one render.
+      (clrhash neoment-ui--dirty)
+      (unwind-protect
+          (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+            (text-scale-increase 1))
+        (text-scale-set 0))
+      (should (= (hash-table-count neoment-ui--dirty) 1))
+      (should (eq (gethash buffer neoment-ui--dirty) #'neoment-rooms-refresh)))))
 
 (provide 'neoment-rooms-test)
 ;;; neoment-rooms-test.el ends here

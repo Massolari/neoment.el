@@ -247,11 +247,16 @@ recent activity comes first."
          (name (if user (neoment-display-name user) "Unknown"))
          (presence (or (plist-get (neoment-get-presence user) :presence) "offline"))
          (icon (pcase presence ("online" "●") ("unavailable" "◐") (_ "○")))
-         (sync (neoment-rooms--sync-status now)))
-    (concat (neoment-faces-bubble
-             (format " %s %s %s %s " name (neoment-icon 'vertical_bar) icon presence))
-            (propertize (format "  %s " (nth 0 sync)) 'face (nth 2 sync))
-            (propertize (nth 1 sync) 'face 'neoment-comment))))
+         (sync (neoment-rooms--sync-status now))
+         (sync-icon (format "  %s " (nth 0 sync)))
+         (sync-status (nth 1 sync)))
+    ;; The sync status shares the bubble's row, and its icon can come
+    ;; from a taller fallback font, so it is measured with the bubble.
+    (concat (neoment-faces-measured-bubble
+             (format " %s %s %s %s " name (neoment-icon 'vertical_bar) icon presence)
+             nil (concat sync-icon sync-status))
+            (propertize sync-icon 'face (nth 2 sync))
+            (propertize sync-status 'face 'neoment-comment))))
 
 (defun neoment-rooms--truncate (text width)
   "Return TEXT cut to WIDTH columns, ending in an ellipsis when cut."
@@ -492,11 +497,14 @@ Return nil when there is no header line at or before POS."
       section)))
 
 (defun neoment-rooms-refresh ()
-  "Re-render the room list buffer, keeping point on the same line."
+  "Re-render the room list buffer, keeping point on the same line.
+The width, the window point and start, and the user line bubble are
+taken from the window that shows the list, in any frame.  When none
+does, the list is rendered again once a window shows it."
   (let ((buffer (neoment-rooms--buffer)))
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
-        (let* ((window (get-buffer-window buffer))
+        (let* ((window (neoment-faces-measure-window))
                (key (neoment-rooms--line-key))
                (section (and (eq (car key) 'room)
                              (neoment-rooms--section-at (point))))
@@ -507,8 +515,7 @@ Return nil when there is no header line at or before POS."
                (column (current-column))
                (start-line (and window (line-number-at-pos (window-start window))))
                (inhibit-read-only t)
-               (neoment--bubble-edges (neoment-faces-bubble-edges
-                                       (and window (window-frame window)))))
+               (neoment--bubble-edges (neoment-faces-buffer-bubble-edges)))
           (erase-buffer)
           (insert (neoment-rooms-render
                    :width (if window (window-width window) (neoment-rooms--default-width))
@@ -520,14 +527,16 @@ Return nil when there is no header line at or before POS."
             (goto-char (point-min))
             (forward-line (1- line)))
           (move-to-column column)
-          (when window
-            (set-window-point window (point))
-            (when start-line
-              (set-window-start window (save-excursion
-                                         (goto-char (point-min))
-                                         (forward-line (1- start-line))
-                                         (point))
-                                t))))))))
+          (if window
+              (progn
+                (set-window-point window (point))
+                (when start-line
+                  (set-window-start window (save-excursion
+                                             (goto-char (point-min))
+                                             (forward-line (1- start-line))
+                                             (point))
+                                    t)))
+            (neoment-ui-schedule buffer #'neoment-rooms-refresh)))))))
 
 ;;;###autoload
 (defun neoment-rooms-quit ()
@@ -584,7 +593,17 @@ Return nil when there is no header line at or before POS."
     (display-line-numbers-mode -1))
   (hl-line-mode 1)
   (add-hook 'window-size-change-functions
-            (lambda (_) (neoment-rooms-refresh)) nil t))
+            (lambda (_) (neoment-rooms-refresh)) nil t)
+  (add-hook 'text-scale-mode-hook #'neoment-rooms--text-scaled nil t))
+
+(defun neoment-rooms--text-scaled ()
+  "Follow a `text-scale-mode' change of the room list buffer.
+When a graphic window shows it, schedule a refresh, so the user line
+bubble's cap images are measured at the new size; repeated scale steps
+cause one render."
+  (let ((window (neoment-faces-measure-window)))
+    (when (and window (display-graphic-p (window-frame window)))
+      (neoment-ui-schedule (current-buffer) #'neoment-rooms-refresh))))
 
 (defun neoment-rooms--get-buffer ()
   "Return the room list buffer, creating it."

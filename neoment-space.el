@@ -80,21 +80,25 @@ Preview bubble, except on the root line."
          (topic (alist-get 'topic room))
          (head (concat (make-string (* 2 level) ?\s) icon "  "))
          (title (format "%s (%d members)" name (or (alist-get 'num_joined_members room) 0)))
-         (joined (and (neoment-room-is-member-p id)
-                      (concat (neoment-faces-bubble "Joined") " ")))
-         (suggested (and (consp content) (eq (alist-get 'suggested content) t)
-                         (concat (neoment-faces-bubble "Suggested") " ")))
-         (preview (and (> level 0) (not is-space) (not joined)
-                       (eq (alist-get 'world_readable room) t)
-                       (concat (neoment-faces-bubble "Preview") " "))))
+         (topic-text (if (and (stringp topic) (not (string-empty-p topic)))
+                         (propertize (concat " - " (replace-regexp-in-string "\n\\(?:.\\|\n\\)*" "..." topic))
+                                     'face 'neoment-comment)
+                       ""))
+         rest joined suggested preview)
     (when is-space
       (setq head (propertize head 'face 'neoment-section-title)
             title (propertize title 'face 'neoment-section-title)))
-    (concat head (or joined "") (or suggested "") (or preview "") title
-            (if (and (stringp topic) (not (string-empty-p topic)))
-                (propertize (concat " - " (replace-regexp-in-string "\n\\(?:.\\|\n\\)*" "..." topic))
-                            'face 'neoment-comment)
-              ""))))
+    ;; Each bubble is measured with the rest of its line, which can hold
+    ;; glyphs taller than the default font, so its caps span the line.
+    (setq rest (concat head title topic-text)
+          joined (and (neoment-room-is-member-p id)
+                      (concat (neoment-faces-measured-bubble "Joined" nil rest) " "))
+          suggested (and (consp content) (eq (alist-get 'suggested content) t)
+                         (concat (neoment-faces-measured-bubble "Suggested" nil rest) " "))
+          preview (and (> level 0) (not is-space) (not joined)
+                       (eq (alist-get 'world_readable room) t)
+                       (concat (neoment-faces-measured-bubble "Preview" nil rest) " ")))
+    (concat head (or joined "") (or suggested "") (or preview "") title topic-text)))
 
 (defun neoment-space--string (value)
   "Return VALUE when it is a non-empty string, else nil."
@@ -292,7 +296,17 @@ in `neoment-space-mode' or the avatar is already shown."
   (setq-local buffer-undo-list t
               revert-buffer-function (lambda (&rest _) (neoment-space-reload)))
   (add-hook 'window-buffer-change-functions #'neoment-space--window-shown nil t)
+  (add-hook 'text-scale-mode-hook #'neoment-space--text-scaled nil t)
   (hl-line-mode 1))
+
+(defun neoment-space--text-scaled ()
+  "Follow a `text-scale-mode' change of the current space buffer.
+When a graphic window shows it, schedule a re-render from the cached
+hierarchy, so the bubbles' cap images are measured at the new size;
+repeated scale steps cause one render."
+  (let ((window (neoment-faces-measure-window)))
+    (when (and window (display-graphic-p (window-frame window)))
+      (neoment-ui-schedule (current-buffer) #'neoment-space--render-in-window))))
 
 (defun neoment-space--insert (text)
   "Replace the buffer text with TEXT, keeping point on the same item.
@@ -303,13 +317,60 @@ line of point is not counted, since TEXT has none."
   (let* ((avatar-pos (neoment-space--avatar-pos))
          (line (- (line-number-at-pos)
                   (if (and avatar-pos (< avatar-pos (line-beginning-position))) 1 0)))
-         (item (get-text-property (line-beginning-position) 'neoment-space-item))
-         (neoment--bubble-edges (neoment-faces-bubble-edges)))
+         (item (get-text-property (line-beginning-position) 'neoment-space-item)))
     (neoment-ui-replace-text
      text 'neoment-space-item
      (lambda (value) (list (plist-get value :room-id) (plist-get value :parent)))
      (and item (list (plist-get item :room-id) (plist-get item :parent)))
      line)))
+
+(defun neoment-space--render-buffer ()
+  "Render the current space buffer again from its cached hierarchy.
+No request is sent.  Point stays on its item, as `neoment-space--insert'
+keeps it, and the avatar is shown again.  The bubbles are measured in
+the window that shows the buffer, in any frame; when none does, the
+buffer is rendered again once a window shows it.  Do nothing while the
+hierarchy has not been loaded."
+  (when neoment-space--hierarchy
+    (let ((neoment--bubble-edges (neoment-faces-buffer-bubble-edges)))
+      (neoment-space--insert
+       (neoment-space-render neoment-space--id neoment-space--hierarchy)))
+    (neoment-space--fetch-avatar (current-buffer))
+    (unless (neoment-faces-measure-window)
+      (neoment-ui-schedule (current-buffer) #'neoment-space--render-in-window))))
+
+(defun neoment-space--start-line (pos)
+  "Return the line of POS, not counting an avatar line above it.
+The avatar line counts only when it is before the line of POS, so a
+POS on the avatar line itself gives the avatar line."
+  (let ((avatar-pos (neoment-space--avatar-pos))
+        (start (save-excursion (goto-char pos) (line-beginning-position))))
+    (- (line-number-at-pos pos)
+       (if (and avatar-pos (< avatar-pos start)) 1 0))))
+
+(defun neoment-space--start-line-pos (line)
+  "Return the start of LINE, as `neoment-space--start-line' counts it.
+LINE is clamped to the last line of the buffer."
+  (save-excursion
+    (goto-char (point-min))
+    (forward-line (1- line))
+    (let ((avatar-pos (neoment-space--avatar-pos)))
+      (when (and avatar-pos (< avatar-pos (point)))
+        (forward-line 1)))
+    (line-beginning-position)))
+
+(defun neoment-space--render-in-window ()
+  "Render the current space buffer again in its window.
+Rendering in the window keeps its window point on the item, and the
+window start stays on the same line; the avatar line, removed and
+shown again by the render, is not counted.  When no window shows the
+buffer, render it plainly."
+  (if-let* ((window (neoment-faces-measure-window)))
+      (with-selected-window window
+        (let ((start-line (neoment-space--start-line (window-start window))))
+          (neoment-space--render-buffer)
+          (set-window-start window (neoment-space--start-line-pos start-line) t)))
+    (neoment-space--render-buffer)))
 
 (defun neoment-space--fetch-page (buffer space-id load from rooms sent)
   "Fetch the hierarchy page of SPACE-ID starting at the token FROM.
@@ -341,13 +402,17 @@ load of BUFFER, or BUFFER was killed."
                (neoment-space--fetch-page buffer space-id load next rooms sent)
              (with-current-buffer buffer
                (setq neoment-space--hierarchy rooms)
-               (let ((neoment--bubble-edges (neoment-faces-bubble-edges)))
+               (let ((neoment--bubble-edges (neoment-faces-buffer-bubble-edges)))
                  (neoment-space--insert
                   (neoment-space-render space-id neoment-space--hierarchy)))
                (rename-buffer (neoment-space-buffer-name space-id neoment-space--hierarchy) t)
                (setq neoment-space--avatar
                      (neoment-space--avatar-url space-id neoment-space--hierarchy))
-               (neoment-space--fetch-avatar buffer)))))))))
+               (neoment-space--fetch-avatar buffer)
+               ;; Rendered while hidden: the bubbles were not measured
+               ;; in a window, so render again once one shows it.
+               (unless (neoment-faces-measure-window)
+                 (neoment-ui-schedule buffer #'neoment-space--render-in-window))))))))))
 
 (defun neoment-space--ensure-buffer ()
   "Signal a user error unless the current buffer shows a space."

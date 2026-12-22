@@ -126,7 +126,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `N` | `neoment-room-notification-settings` |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`) `J` (`neoment-room-set-join-rule`, who can join) and `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`) `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on) and `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`); entries your power level does not allow are greyed out |
 
 Moderation commands check your power level first and say which level they need, so `d`
 (`neoment-room-redact`) on someone else's message tells you when you may not redact it before
@@ -311,10 +311,25 @@ room's messages, and `H` changes it, choosing one of the four settings with comp
 only applies to messages sent from then on. The buffer re-renders after each sync that changed the
 room.
 
+The `Links` section of a joined room shows the room's addresses: the `Main address:`, the
+`Alternative addresses:` (both published in the room's `m.room.canonical_alias`), the `Local
+addresses:` that point to the room on your server, and whether the room is listed in your server's
+room directory (`Room directory:`). Opening the buffer fetches the local addresses and the directory
+status. `A` adds a local address (it asks for the part after `#`; the address is created on your
+server) and then offers to publish it, `m` chooses the main address and `p` the alternatives with
+completion (any address can be typed), and `V` publishes the room in the room directory or removes
+it from there. On an address line, `RET` offers the actions for that address (make it the main
+address, publish it as an alternative or unpublish it, remove it, copy it) and `D` removes it when
+it is a local address, or else unpublishes it; off an address line `D` still removes the avatar.
+The published addresses are fetched again before every change, so a stale value is never sent back.
+
 | Key | Space buffer | Room information |
 | --- | --- | --- |
-| `RET` | `neoment-space-enter` | `neoment-room-info-member-actions` (on a member line: choose an action for that member) |
-| `p` | `neoment-space-preview` | |
+| `RET` | `neoment-space-enter` | `neoment-room-info-member-actions` (on a member line: choose an action for that member; on an address line: `neoment-room-info-address-actions`) |
+| `p` | `neoment-space-preview` | `neoment-room-info-set-alt-addresses` |
+| `A` | | `neoment-room-info-add-address` |
+| `m` | | `neoment-room-info-set-main-address` |
+| `V` | | `neoment-room-info-toggle-directory` |
 | `TAB` | | `neoment-room-info-toggle-members` |
 | `a` | `neoment-space-add-room` | `neoment-room-info-toggle-favorite` |
 | `c r` | `neoment-space-create-room` | |
@@ -329,7 +344,7 @@ room.
 | `J` | | `neoment-room-info-set-join-rule` |
 | `H` | | `neoment-room-info-set-history-visibility` (who can read messages sent from now on) |
 | `o` / `z` | `neoment-space-open-avatar` / `neoment-space-toggle-avatar-zoom` | `neoment-room-info-open-avatar` / `neoment-room-info-toggle-avatar-zoom` |
-| `O` / `C` / `D` | | `neoment-room-info-set-avatar` (from an image file) / `neoment-room-info-set-avatar-from-clipboard` / `neoment-room-info-remove-avatar` |
+| `O` / `C` / `D` | | `neoment-room-info-set-avatar` (from an image file) / `neoment-room-info-set-avatar-from-clipboard` / `neoment-room-info-remove-avatar` (on an address line, `D` removes or unpublishes that address) |
 | `q` | `neoment-space-quit` | `neoment-room-info-quit` |
 | `g` | `revert-buffer` | `revert-buffer` |
 

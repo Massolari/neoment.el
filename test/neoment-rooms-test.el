@@ -1078,6 +1078,24 @@ which rooms are open by setting the variable `open'."
       (should (equal (neoment-room-aliases room) '("#dev:s")))
       (should (zerop (hash-table-count (neoment-room-messages room)))))))
 
+(ert-deftest neoment-rooms-refresh-state-alternatives-changed ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+      ;; The main address becomes an alternative: the flat list of
+      ;; aliases stays the same.
+      (setf (neoment-room-canonical-alias room) '(:alias "#dev:s" :alt ("#a:s"))
+            (neoment-room-aliases room) '("#dev:s" "#a:s"))
+      (neoment-test-with-http
+          (lambda (_) '(:ok (((type . "m.room.canonical_alias") (event_id . "$c")
+                              (sender . "@a:s") (state_key . "")
+                              (content . ((alt_aliases "#dev:s" "#a:s")))))))
+        (neoment-rooms-test-at "dev 1m"
+          (neoment-rooms-refresh-room-state)))
+      (should (equal (neoment-room-aliases room) '("#dev:s" "#a:s")))
+      (should (neoment-test-message-p "State updated for dev"))
+      (should (equal (neoment-room-canonical-alias room)
+                     '(:alias nil :alt ("#dev:s" "#a:s")))))))
+
 ;; `u' applies `m.room.avatar' (#75).
 (ert-deftest neoment-rooms-refresh-state-avatar-changed ()
   (neoment-rooms-test

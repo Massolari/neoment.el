@@ -1502,8 +1502,10 @@ The room is the first child of PARENT, or the last when APPEND."
                              ""
                              "── Links ──"
                              "Room ID: !r:s"
-                             "Aliases:"
-                             "  - #dev:s"
+                             "Main address: Unknown"
+                             "Local addresses: Unknown [A] add"
+                             "Room directory: Unknown [V] toggle"
+                             "[RET] address actions [m] main [p] alternatives [D] remove"
                              ""
                              "── Members (4) ── [Tab to expand]")))
         (should (eq (get-text-property (string-search "Favorite" text) 'face text)

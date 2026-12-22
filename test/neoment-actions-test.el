@@ -1732,6 +1732,33 @@ list of questions asked, newest first, and `opened' the rooms opened."
   (should (eq (neoment-actions-test-menu-command "H")
               'neoment-room-set-history-visibility)))
 
+(defun neoment-actions-test-address-menu-command (key)
+  "Return the command of the `neoment-room-address-menu' suffix on KEY."
+  (cadr (memq :command
+              (flatten-tree (transient-get-suffix 'neoment-room-address-menu key)))))
+
+(ert-deftest neoment-room-menu-addresses-key ()
+  (should (eq (neoment-actions-test-menu-command "#") 'neoment-room-address-menu))
+  (should (eq (neoment-actions-test-address-menu-command "a") 'neoment-room-add-address))
+  (should (eq (neoment-actions-test-address-menu-command "D")
+              'neoment-room-remove-address))
+  (should (eq (neoment-actions-test-address-menu-command "m")
+              'neoment-room-set-main-address))
+  (should (eq (neoment-actions-test-address-menu-command "p")
+              'neoment-room-set-alt-addresses))
+  (should (eq (neoment-actions-test-address-menu-command "v")
+              'neoment-room-toggle-directory)))
+
+(ert-deftest neoment-room-address-menu-inapt-entries ()
+  (progn
+    (dolist (key '("m" "p"))
+      (should (memq 'neoment-room--may-set-addresses-p
+                    (flatten-tree (transient-get-suffix 'neoment-room-address-menu key)))))
+    (dolist (key '("a" "D" "v"))
+      (should-not (memq :inapt-if-not
+                        (flatten-tree (transient-get-suffix
+                                       'neoment-room-address-menu key)))))))
+
 (ert-deftest neoment-actions-kick-sender-at-point ()
   (neoment-actions-test
     (neoment-actions-test-standard)
@@ -1810,13 +1837,36 @@ list of questions asked, newest first, and `opened' the rooms opened."
     (should-not (neoment-room--may-set-avatar-p))
     (should-not (neoment-room--may-set-join-rule-p))
     (should-not (neoment-room--may-set-history-visibility-p))
+    ;; Addresses menu: `m' and `p' are inapt.
+    (should-not (neoment-room--may-set-addresses-p))
     ;; Unknown power levels allow every entry.
     (setf (neoment-room-power-levels room) nil)
     (should (neoment-room--may-kick-p))
     (should (neoment-room--may-set-topic-p))
     (should (neoment-room--may-set-avatar-p))
     (should (neoment-room--may-set-join-rule-p))
-    (should (neoment-room--may-set-history-visibility-p))))
+    (should (neoment-room--may-set-history-visibility-p))
+    (should (neoment-room--may-set-addresses-p))))
+
+(ert-deftest neoment-actions-add-address-from-menu ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) 'pending))
+    (let (prompts)
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (p &rest _) (push p prompts) "dev")))
+        (call-interactively (neoment-actions-test-address-menu-command "a")))
+      (should (equal prompts '("New address: #")))
+      (should (string-search "/directory/room/%23dev%3As"
+                             (plist-get (car (last neoment-test--requests)) :url))))))
+
+(ert-deftest neoment-actions-toggle-directory-from-menu ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) '(:ok ((visibility . "private")))))
+    (let (asked)
+      (cl-letf (((symbol-function 'neoment--defer) (lambda (fn &rest args) (apply fn args)))
+                ((symbol-function 'y-or-n-p) (lambda (q) (push q asked) nil)))
+        (call-interactively (neoment-actions-test-address-menu-command "v")))
+      (should (equal asked '("Publish dev in the room directory of s? "))))))
 
 (ert-deftest neoment-actions-change-join-rule-from-menu ()
   (neoment-actions-test

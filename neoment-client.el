@@ -117,6 +117,14 @@ insertion order, oldest first."
   room-version                          ; nil = unknown, else a string
   history-visibility                    ; nil = unknown, else the string of
                                         ; `m.room.history_visibility'
+  canonical-alias                       ; nil = unknown, else plist, see
+                                        ; `neoment-canonical-alias-from-content'
+  ;; Local addresses (`GET /rooms/{roomId}/aliases'): `:unknown' until
+  ;; fetched, else a sorted list of strings.  In memory only.
+  (local-aliases :unknown)
+  ;; Room directory visibility: nil = unknown, else "public" or
+  ;; "private".  In memory only.
+  directory-visibility
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 
@@ -1037,6 +1045,45 @@ string and IDS the `room_id' strings of the `allow' entries whose
                                              (stringp (alist-get 'room_id entry))
                                              (alist-get 'room_id entry)))
                                       allow)))))))
+
+(defun neoment--alias-string (value)
+  "Return the string VALUE on one trimmed line, or nil when it is blank.
+A VALUE that is not a string counts as blank."
+  (and (stringp value)
+       (let ((trimmed (string-trim (replace-regexp-in-string "[\n\r]+" " " value))))
+         (and (not (string-empty-p trimmed)) trimmed))))
+
+(defun neoment-canonical-alias-from-content (content)
+  "Return the published addresses of the `m.room.canonical_alias' CONTENT.
+The result is a plist (:alias MAIN :alt ALTS): MAIN is the trimmed
+`alias' string, or nil when it is missing or blank, and ALTS the trimmed
+`alt_aliases' strings, blank and non-string entries dropped."
+  (let* ((content (and (consp content) content))
+         (alt (alist-get 'alt_aliases content)))
+    (list :alias (neoment--alias-string (alist-get 'alias content))
+          :alt (delq nil (mapcar #'neoment--alias-string
+                                 (cond ((vectorp alt) (append alt nil))
+                                       ((proper-list-p alt) alt)))))))
+
+(defun neoment-canonical-alias-list (canonical-alias)
+  "Return the addresses of CANONICAL-ALIAS, the main address first.
+CANONICAL-ALIAS is a plist of `neoment-canonical-alias-from-content'.
+The list is fresh: changing it leaves CANONICAL-ALIAS as it is."
+  (let ((main (plist-get canonical-alias :alias)))
+    (append (and main (list main)) (copy-sequence (plist-get canonical-alias :alt)))))
+
+(defun neoment-read-alias-localpart (label)
+  "Ask for the localpart of a room address with LABEL and return it.
+The prompt is \"LABEL: #\".  A leading `#' is dropped; a blank answer,
+or one with `:' or whitespace, is asked again."
+  (let ((prompt (concat label ": #"))
+        alias)
+    (while (let ((answer (string-trim (read-string prompt))))
+             (setq alias (string-trim (string-remove-prefix "#" answer)))
+             (or (string-empty-p alias)
+                 (string-match-p "[:[:space:]]" alias)))
+      (setq prompt (concat label " (no spaces or ':'): #")))
+    alias))
 
 (defconst neoment-join-rule-min-versions
   '(("knock" . 7) ("restricted" . 8) ("knock_restricted" . 10))

@@ -1320,9 +1320,17 @@ when a kept receipt changed in a tracked room."
 (defun neoment-events--aliases (content)
   "Return the non-empty aliases of the `m.room.canonical_alias' CONTENT.
 The canonical alias comes first, followed by the alternative aliases."
-  (delq nil (mapcar #'neoment-events--single-line
-                    (cons (alist-get 'alias content)
-                          (append (alist-get 'alt_aliases content) nil)))))
+  (neoment-canonical-alias-list (neoment-canonical-alias-from-content content)))
+
+(defun neoment-events-set-canonical-alias (room content)
+  "Record the `m.room.canonical_alias' CONTENT as the addresses of ROOM.
+Both the published addresses (`neoment-room-canonical-alias') and the
+flat alias list (`neoment-room-aliases') are set.  Return the list."
+  (let* ((canonical (neoment-canonical-alias-from-content content))
+         (aliases (neoment-canonical-alias-list canonical)))
+    (setf (neoment-room-canonical-alias room) canonical
+          (neoment-room-aliases room) aliases)
+    aliases))
 
 (defun neoment-events--handle-canonical-alias (room event &optional is-history)
   "Handle the `m.room.canonical_alias' EVENT of ROOM.
@@ -1331,11 +1339,11 @@ still added, but the aliases of ROOM are left unchanged.  The explicit
 name of ROOM is never changed: the display name derives the alias.
 No state message is added for an event of a state block."
   (let* ((content (alist-get 'content event))
-         (aliases (neoment-events--aliases content))
+         (aliases (if is-history
+                      (neoment-events--aliases content)
+                    (neoment-events-set-canonical-alias room content)))
          (sender (neoment-display-name (alist-get 'sender event)
                                       (neoment-room-id room))))
-    (unless is-history
-      (setf (neoment-room-aliases room) aliases))
     (neoment-events--add-state-message
      room event (if aliases
                     (format "%s set the room aliases to %s"

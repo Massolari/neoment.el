@@ -979,7 +979,8 @@ the joined room id before the room opens."
         (neoment-room-power-levels room) (neoment-room-creators room)
         (neoment-room-creators-known room) (neoment-room-room-type room)
         (neoment-room-room-version room) (neoment-room-join-rules room)
-        (neoment-room-history-visibility room)))
+        (neoment-room-history-visibility room)
+        (neoment-room-canonical-alias room)))
 
 (defun neoment-rooms-refresh-room-state ()
   "Fetch the state of the room at point again."

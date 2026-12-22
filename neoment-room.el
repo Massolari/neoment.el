@@ -1332,6 +1332,17 @@ DELETE is passed on to `buffer-substring--filter'."
   "+" #'neoment-room-set-power-level
   "M" #'neoment-room-menu)
 
+(transient-define-prefix neoment-room-address-menu ()
+  "Menu of the address commands of the room buffer's room."
+  ["Addresses"
+   ("a" "Add an address" neoment-room-add-address)
+   ("D" "Remove an address" neoment-room-remove-address)
+   ("m" "Set the main address" neoment-room-set-main-address
+    :inapt-if-not neoment-room--may-set-addresses-p)
+   ("p" "Set the alternative addresses" neoment-room-set-alt-addresses
+    :inapt-if-not neoment-room--may-set-addresses-p)
+   ("v" "Toggle the room directory" neoment-room-toggle-directory)])
+
 ;;;###autoload (autoload 'neoment-room-menu "neoment-room" nil t)
 (transient-define-prefix neoment-room-menu ()
   "Menu of the room buffer commands, under their usual keys."
@@ -1387,7 +1398,8 @@ DELETE is passed on to `buffer-substring--filter'."
     ("J" "Change who can join" neoment-room-set-join-rule
      :inapt-if-not neoment-room--may-set-join-rule-p)
     ("H" "Set history visibility" neoment-room-set-history-visibility
-     :inapt-if-not neoment-room--may-set-history-visibility-p)]
+     :inapt-if-not neoment-room--may-set-history-visibility-p)
+    ("#" "Addresses" neoment-room-address-menu)]
    ["Rooms"
     ("f" "Pick a room" neoment-pick-room)
     ("F" "Pick an open room" neoment-pick-open-room)
@@ -2377,6 +2389,36 @@ the member, the user included, with `completing-read'."
   (neoment-room--ensure-room-buffer)
   (neoment-moderation-set-history-visibility neoment--room-id))
 
+(defun neoment-room-add-address ()
+  "Add a local address to the room."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-add-address neoment--room-id))
+
+(defun neoment-room-remove-address ()
+  "Remove one of the room's local addresses, read with `completing-read'."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-remove-address neoment--room-id))
+
+(defun neoment-room-set-main-address ()
+  "Change the main address of the room."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-set-main-address neoment--room-id))
+
+(defun neoment-room-set-alt-addresses ()
+  "Change the alternative addresses of the room."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-set-alt-addresses neoment--room-id))
+
+(defun neoment-room-toggle-directory ()
+  "Publish the room in the room directory, or remove it from there."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-toggle-directory neoment--room-id))
+
 (defun neoment-room--menu-room ()
   "Return the joined room the room command menu was opened from, or nil."
   (let ((buffer (if (buffer-live-p transient--original-buffer)
@@ -2436,6 +2478,11 @@ CHECK is called with the room and returns t or a refusal message."
   "Return non-nil when the user may change the menu's room history visibility."
   (neoment-room--menu-allows-p
    (lambda (room) (neoment-room-can-send-state-p room "m.room.history_visibility"))))
+
+(defun neoment-room--may-set-addresses-p ()
+  "Return non-nil when the user may change the menu's room published addresses."
+  (neoment-room--menu-allows-p
+   (lambda (room) (neoment-room-can-send-state-p room "m.room.canonical_alias"))))
 
 (defun neoment-room-set-read-marker ()
   "Move the read marker to the message under the cursor.

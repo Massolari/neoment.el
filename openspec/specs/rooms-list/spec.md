@@ -226,6 +226,17 @@ In `neoment-rooms-mode`, these keys SHALL be bound:
 - **WHEN** the user presses `c s` in the rooms list, on any line
 - **THEN** the space creation prompts start, as with `C`
 
+### Requirement: Rooms list command menu key
+In `neoment-rooms-mode`, `M` SHALL open the Neoment command menu (`neoment-menu`) on any line, whatever room is at point. The key SHALL be bound in the room list keymap itself, so that `?` (`describe-mode`) lists it.
+
+#### Scenario: Open the command menu from the rooms list
+- **WHEN** the user presses `M` in the rooms list, with point on any line
+- **THEN** the Neoment command menu opens, whatever room is on the line, and its keys (for example `L` "Log out" or `j` "Join room, alias or user") can be pressed next
+
+#### Scenario: Key shown in the mode help
+- **WHEN** the user presses `?` in the rooms list
+- **THEN** the help lists `M` bound to `neoment-menu`
+
 ### Requirement: Room list navigation
 `n`/`p` SHALL move to the start of the next/previous line that has a room, a space or a section header, skipping preview and blank lines. With nothing further in that direction they SHALL show `No more rooms in this direction`.
 

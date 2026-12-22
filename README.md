@@ -45,7 +45,7 @@ The session is saved and restored the next time you run `M-x neoment`.
 | --- | --- |
 | `neoment` | Log in, or toggle the room list when logged in |
 | `neoment-command` | Run a subcommand chosen with completion |
-| `neoment-menu` | Transient menu of the commands below |
+| `neoment-menu` | Transient menu of the commands below; also `M` in the room list |
 | `neoment-join` | Join a room id or alias, or open/create a DM with a user id; offers a knock when the room requires one |
 | `neoment-knock` | Knock on a room id or alias with an optional reason; a member accepts by inviting you |
 | `neoment-create-room` | Create a room: name, topic, who can join (invite only or public), an address and room directory publication for a public room, and users to invite; all from the minibuffer. Created rooms are not encrypted; also `c r` in the room list, `create_room` in `neoment-command` and "Create a room" in `neoment-menu` |
@@ -92,6 +92,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `i` | `neoment-rooms-show-room-info` |
 | `N` | `neoment-rooms-room-notification-settings` |
 | `M-n` | `neoment-notification-settings` |
+| `M` | `neoment-menu` (menu of the Neoment commands) |
 | `P` | `neoment-rooms-show-profile` (your profile, next to the room list) |
 | `f` / `F` | `neoment-pick-room` / `neoment-pick-open-room` |
 | `/` | `neoment-room-directory` |

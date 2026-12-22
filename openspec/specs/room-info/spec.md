@@ -18,7 +18,7 @@ The buffer SHALL be named `*neoment-room-info: <Space/Name>*`, without the room 
 - **THEN** the buffer is named `*neoment-room-info: dev*`
 
 ### Requirement: Room info layout
-The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (16×8, GUI) or `No image`, with an open hint; `Room Type: Room|Space|Direct Message`; for a joined room, `Access: <access> [J] change`, `History: <label> [H] change` and `Guests: <label> [G] change`; `Topic:` (if any); `Space: <name>` (if any); `Status:` toggles; `── Links ──` with `Room ID:` followed, for a joined room, by its addresses (see Addresses in the Links section) and, for an invite, by `Aliases:`; and the members header.
+The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (16×8, GUI) or `No image`, with an open hint; `Room Type: Room|Space|Direct Message`; for a joined room, `Access: <access> [J] change`, `History: <label> [H] change` and `Guests: <label> [G] change`; `Topic:` (if any); `Space: <name>` (if any); `Status:` toggles; `── Links ──` with `Room ID:`, then the addresses (joined room, see Addresses in the Links section) or `Aliases:` (invite); and the members header.
 
 #### Scenario: Favourite room
 - **WHEN** the room is a favourite

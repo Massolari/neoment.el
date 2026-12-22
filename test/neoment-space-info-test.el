@@ -1726,6 +1726,132 @@ The room is the first child of PARENT, or the last when APPEND."
               (should (eq (window-buffer window) scratch))))
         (kill-buffer scratch)))))
 
+;;;; Room info status bubble caps
+
+(defvar neoment-space-test-measured nil
+  "Strings measured inside `neoment-space-test-with-caps', newest first.")
+
+(defvar neoment-space-test-measured-faces nil
+  "Faces the strings in `neoment-space-test-measured' were measured in.")
+
+(defmacro neoment-space-test-with-caps (metrics &rest body)
+  "Run BODY in a stubbed graphic frame with SVG, measuring rows as METRICS."
+  (declare (indent 1))
+  `(let ((neoment-space-test-measured nil)
+         (neoment-space-test-measured-faces nil))
+     (cl-letf (((symbol-function 'neoment-faces-row-metrics)
+                (lambda (string &optional _window face)
+                  (push (substring-no-properties string) neoment-space-test-measured)
+                  (push face neoment-space-test-measured-faces)
+                  ,metrics))
+               ((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+               ((symbol-function 'image-type-available-p)
+                (lambda (type) (eq type 'svg)))
+               ((symbol-function 'default-font-width) (lambda () 8)))
+       ,@body)))
+
+(defun neoment-space-test-cap-p (string pos)
+  "Return non-nil when POS of STRING carries an SVG cap image 18 px tall."
+  (let ((img (get-text-property pos 'display string)))
+    (and (eq (car-safe img) 'image)
+         (eq (image-property img :type) 'svg)
+         (= (image-property img :height) 18))))
+
+(ert-deftest neoment-room-info-status-bubble-caps ()
+  (neoment-space-test
+    (let* ((icon (neoment-icon 'favorite))
+           (content (format " %s %s " icon "Favorite"))
+           (hint "  [a] toggle")
+           (plain (neoment-room-info--status t icon "Favorite" "a"))
+           ;; The bubble is CONTENT and its two edge characters.
+           (end (+ (length content) 2)))
+      (neoment-space-test-with-caps '(14 . 4)
+        (let ((line (neoment-room-info--status t icon "Favorite" "a")))
+          ;; The content is measured with the hint, in the content face.
+          (should (equal neoment-space-test-measured (list (concat content hint))))
+          (should (equal neoment-space-test-measured-faces
+                         '(neoment-bubble-active-content)))
+          (should (neoment-space-test-cap-p line 0))
+          (should (neoment-space-test-cap-p line (1- end)))
+          (should-not (text-property-not-all 1 (1- end) 'display nil line))
+          (should-not (text-property-not-all end (length line) 'display nil line))
+          (should (equal (substring-no-properties line)
+                         (substring-no-properties plain)))))
+      ;; Without metrics (a terminal), no display property.
+      (neoment-space-test-with-caps nil
+        (let ((line (neoment-room-info--status t icon "Favorite" "a")))
+          (should-not (text-property-not-all 0 (length line) 'display nil line))))
+      ;; An inactive status has no bubble and nothing is measured.
+      (neoment-space-test-with-caps '(14 . 4)
+        (let ((line (neoment-room-info--status nil icon "Favorite" "a")))
+          (should-not neoment-space-test-measured)
+          (should-not (text-property-not-all 0 (length line) 'display nil line))
+          (should (eq (get-text-property 0 'face line) 'neoment-comment)))))))
+
+(defmacro neoment-space-test-info-buffer (&rest body)
+  "Run BODY with `buffer', a room info buffer of !r:s, and a fresh dirty table."
+  (declare (indent 0))
+  `(neoment-space-test
+     (setf (neoment-room-name (neoment-get-room "!r:s")) "dev")
+     (let ((neoment-ui--dirty (make-hash-table :test 'eq))
+           (neoment-ui--timer nil)
+           (buffer (generate-new-buffer " *neoment-test-info*")))
+       (with-current-buffer buffer
+         (neoment-room-info-mode)
+         (setq neoment--room-id "!r:s"))
+       (cl-letf (((symbol-function 'run-with-idle-timer) (lambda (&rest _) 'timer)))
+         (unwind-protect
+             (save-window-excursion
+               (delete-other-windows)
+               ,@body)
+           (kill-buffer buffer))))))
+
+(ert-deftest neoment-room-info-render-hidden-schedules ()
+  (neoment-space-test-info-buffer
+    ;; Hidden: rendered, then scheduled once for when it is shown.
+    (with-current-buffer buffer
+      (neoment-room-info-render-buffer)
+      (neoment-room-info-render-buffer))
+    (should (= (hash-table-count neoment-ui--dirty) 1))
+    (should (eq (gethash buffer neoment-ui--dirty) #'neoment-room-info--render-in-window))
+    ;; Still hidden: the flush skips it.
+    (neoment-ui-flush)
+    (should (gethash buffer neoment-ui--dirty))
+    ;; Shown: the flush renders it in its window and nothing is left.
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t)) (erase-buffer)))
+    (set-window-buffer (selected-window) buffer)
+    (neoment-ui-flush)
+    (should (= (hash-table-count neoment-ui--dirty) 0))
+    (should (with-current-buffer buffer
+              (string-search "Status:" (buffer-string))))
+    ;; Rendering while shown schedules nothing.
+    (with-current-buffer buffer (neoment-room-info-render-buffer))
+    (should (= (hash-table-count neoment-ui--dirty) 0))))
+
+(ert-deftest neoment-room-info-text-scaled ()
+  (neoment-space-test-info-buffer
+    (with-current-buffer buffer
+      (should (local-variable-p 'text-scale-mode-hook))
+      (should (memq #'neoment-room-info--text-scaled text-scale-mode-hook))
+      ;; No window: nothing is scheduled.
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+        (neoment-room-info--text-scaled))
+      (should (= (hash-table-count neoment-ui--dirty) 0)))
+    (set-window-buffer (selected-window) buffer)
+    (with-current-buffer buffer
+      ;; A terminal frame: nothing is scheduled.
+      (cl-letf (((symbol-function 'display-graphic-p) #'ignore))
+        (neoment-room-info--text-scaled))
+      (should (= (hash-table-count neoment-ui--dirty) 0))
+      ;; A graphic frame: one render, however many steps.
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+        (neoment-room-info--text-scaled)
+        (neoment-room-info--text-scaled))
+      (should (= (hash-table-count neoment-ui--dirty) 1))
+      (should (eq (gethash buffer neoment-ui--dirty)
+                  #'neoment-room-info--render-in-window)))))
+
 ;;;; Hierarchy pagination
 
 (defconst neoment-space-test-page-one

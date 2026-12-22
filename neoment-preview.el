@@ -136,7 +136,7 @@ Nothing is sent to the previewed room from this buffer.
   "Re-render the current preview buffer, keeping point.
 Nothing is sent: no read marker or receipt."
   (when neoment-preview--room
-    (let ((neoment--bubble-edges (neoment-room--bubble-edges)))
+    (let ((neoment--bubble-edges (neoment-faces-buffer-bubble-edges)))
       (neoment-room--rerender
        (neoment-room-render-room neoment-preview--room nil t)))))
 

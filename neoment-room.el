@@ -208,26 +208,6 @@ the empty string."
        (neoment-markdown-from-html (neoment-message-formatted-content message))
      (or (neoment-message-content message) ""))))
 
-(defun neoment-room--measure-window ()
-  "Return the window a bubble of the current buffer is measured in, or nil.
-This is the first window showing the buffer, in any frame."
-  (car (get-buffer-window-list (current-buffer) nil t)))
-
-(defun neoment-room--bubble (content &optional active extra)
-  "Return CONTENT wrapped in bubble edges, as `neoment-faces-bubble' does.
-With ACTIVE, use the active bubble faces.  CONTENT, followed by EXTRA
-when non-nil, is measured with `neoment-faces-row-metrics' in
-`neoment-room--measure-window' and the bubble's content face, so in a
-graphic frame that can show SVG images the caps span the line's full
-height.  EXTRA is other text drawn on the same glyph row, such as the
-margin anchor of a message's first line; it is not part of the result.
-The text and faces are the same either way."
-  (let* ((window (neoment-room--measure-window))
-         (metrics (neoment-faces-row-metrics
-                   (if extra (concat content extra) content) window
-                   (if active 'neoment-bubble-active-content 'neoment-bubble-content))))
-    (neoment-faces-bubble content active metrics window)))
-
 (defun neoment-room--attachment-parts (attachment body)
   "Return (NAME-PART . CAPTION) for ATTACHMENT with message BODY.
 NAME-PART is the \": NAME\" shown in the bubble, or the empty string.
@@ -253,7 +233,7 @@ CAPTION is nil when there is none."
 (defun neoment-room--attachment-bubble (attachment body &optional extra)
   "Return (BUBBLE . CAPTION) for ATTACHMENT with message BODY.
 CAPTION is nil when there is none.  EXTRA is other text on the
-bubble's glyph row, measured with it, as in `neoment-room--bubble'."
+bubble's glyph row, measured with it, as in `neoment-faces-measured-bubble'."
   (let* ((parts (neoment-room--attachment-parts attachment body))
          (name-part (car parts))
          (caption (cdr parts)))
@@ -270,7 +250,7 @@ bubble's glyph row, measured with it, as in `neoment-room--bubble'."
               ('video (concat (neoment-icon 'video) "  Video" name-part sep duration sep size))
               ('location (concat (neoment-icon 'location) "  Location"))
               (_ (concat (neoment-icon 'file) "  File" name-part)))))
-      (cons (propertize (neoment-room--bubble text nil extra) 'neoment-decoration t
+      (cons (propertize (neoment-faces-measured-bubble text nil extra) 'neoment-decoration t
                         'neoment-attachment t)
             caption))))
 
@@ -802,7 +782,7 @@ every bubble span the line's full height."
                                      (format " %d" (length entries))
                                    "")))))
                (neoment-message-reactions message)))
-             (window (neoment-room--measure-window))
+             (window (neoment-faces-measure-window))
              (metrics (neoment-faces-row-metrics
                        (mapconcat #'caddr items "") window)))
         (mapconcat
@@ -827,7 +807,7 @@ every bubble span the line's full height."
 
 (defun neoment-room--thread-bubble (count)
   "Return the thread indicator bubble for COUNT replies."
-  (propertize (neoment-room--bubble
+  (propertize (neoment-faces-measured-bubble
                (format "%s %d %s" (neoment-icon 'reply) count
                        (if (= count 1) "reply" "replies")))
               'neoment-decoration t 'neoment-thread-indicator t))
@@ -1529,7 +1509,7 @@ reaction, attachment or thread indicator bubbles, schedule a
 re-render, so their cap images are measured at the new size; repeated
 scale steps cause one render, and point and window starts are kept."
   (neoment-room--scale-margin)
-  (let ((window (neoment-room--measure-window)))
+  (let ((window (neoment-faces-measure-window)))
     (when (and window (display-graphic-p (window-frame window))
                (seq-some (lambda (prop)
                            (text-property-not-all (point-min) (point-max) prop nil))
@@ -1696,15 +1676,10 @@ inline images are placed through `neoment-room-image-function'."
       (set-window-start w (neoment-room--start-position start) t)
       (set-window-point w (neoment-room--anchor-position pt)))))
 
-(defun neoment-room--bubble-edges ()
-  "Return the bubble edges for the frame showing the current buffer."
-  (let ((window (neoment-room--measure-window)))
-    (neoment-faces-bubble-edges (and window (window-frame window)))))
-
 (defun neoment-room-render-buffer ()
   "Re-render the current room buffer, keeping point and window starts."
   (when (and neoment--room-id (neoment-has-room neoment--room-id))
-    (let ((neoment--bubble-edges (neoment-room--bubble-edges)))
+    (let ((neoment--bubble-edges (neoment-faces-buffer-bubble-edges)))
       (when (and (eq (current-buffer) (window-buffer (selected-window)))
                  (not neoment-room--skip-mark-read))
         (if neoment--thread-root-id

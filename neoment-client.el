@@ -109,6 +109,7 @@ insertion order, oldest first."
   (sender-faces (make-hash-table :test 'equal))
   power-levels                          ; nil = unknown, else plist, see
                                         ; `neoment-power-levels-from-content'
+                                        ; (`:notifications' included)
   creators                              ; user ids of a version 12+ room
   creators-known                        ; non-nil once `m.room.create' was seen
   room-type                             ; `type' of `m.room.create', e.g. "m.space"
@@ -977,11 +978,12 @@ Entries whose level is not a power level are dropped."
 (defun neoment-power-levels-from-content (content)
   "Return the power levels of the `m.room.power_levels' CONTENT.
 The result is a plist (:users ALIST :users-default N :events ALIST
-:events-default N :state-default N :invite N :kick N :ban N :redact N),
-whose alists map strings to integers.  Values that are not power levels
-are absent, except the ones with a Matrix default, which take it when
-CONTENT has no valid value: `:state-default' 50, `:invite' 0, `:kick'
-50, `:ban' 50 and `:redact' 50.  Even an empty CONTENT gives a plist,
+:events-default N :state-default N :invite N :kick N :ban N :redact N
+:notifications ALIST), whose alists map strings to integers.  Values
+that are not power levels are absent, except the ones with a Matrix
+default, which take it when CONTENT has no valid value: `:state-default'
+50, `:invite' 0, `:kick' 50, `:ban' 50, `:redact' 50 and the \"room\"
+entry of `:notifications' 50.  Even an empty CONTENT gives a plist,
 which means known power levels."
   (let ((content (and (consp content) content)))
     (cl-flet ((level (key default)
@@ -994,7 +996,18 @@ which means known power levels."
             :invite (level 'invite 0)
             :kick (level 'kick 50)
             :ban (level 'ban 50)
-            :redact (level 'redact 50)))))
+            :redact (level 'redact 50)
+            :notifications
+            (let ((notifications (neoment--power-level-map
+                                  (alist-get 'notifications content))))
+              (if (assoc "room" notifications)
+                  notifications
+                (append notifications (list (cons "room" 50)))))))))
+
+(defun neoment--levels-notification-level (levels key)
+  "Return the level LEVELS require for the notification KEY, a string.
+It is nil when LEVELS have no level for KEY."
+  (cdr (assoc key (plist-get levels :notifications))))
 
 (defun neoment-creators-from-create-event (event)
   "Return the privileged creators of the `m.room.create' EVENT.
@@ -1373,6 +1386,31 @@ checks.  Unknown power levels allow it."
               (neoment-member-label target room-id)))
      ((and level (> level own))
       (format "You cannot give a power level above your own (%d)" own))
+     (t t))))
+
+(defun neoment-room-can-set-required-level-p (room current new &optional levels)
+  "Return t when the user may change a level required in ROOM.
+Otherwise return a refusal message.  CURRENT is the level the action
+requires now and NEW the level asked for, each a number or nil.  The
+checks use LEVELS, parsed power levels, when non-nil, else those of
+ROOM.  The user needs to be allowed to send `m.room.power_levels', and
+neither CURRENT nor NEW may be above the user's own level.  A creator
+user has no limit.  A nil CURRENT or NEW skips its check.  Unknown
+power levels allow it."
+  (let* ((levels (or levels (neoment-room-power-levels room)))
+         (own (neoment--levels-member-level levels (neoment-room-creators room)
+                                            (neoment-user-id)))
+         (required (neoment--levels-state-level levels "m.room.power_levels")))
+    (cond
+     ((null levels) t)
+     ((neoment--level< own required)
+      (format "You need power level %d to change permissions in %s"
+              required (neoment-room-display-name (neoment-room-id room))))
+     ((eq own 'creator) t)
+     ((and current (> current own))
+      (format "You cannot change a level above your own (%d)" own))
+     ((and new (> new own))
+      (format "You cannot set a level above your own (%d)" own))
      (t t))))
 
 (provide 'neoment-client)

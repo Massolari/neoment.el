@@ -1508,6 +1508,10 @@ The room is the first child of PARENT, or the last when APPEND."
                              "Room directory: Unknown [V] toggle"
                              "[RET] address actions [m] main [p] alternatives [D] remove"
                              ""
+                             "── Permissions ──"
+                             "[RET] change [S] change a permission [!] toggle read-only"
+                             "Permissions unknown"
+                             ""
                              "── Members (4) ── [Tab to expand]")))
         (should (eq (get-text-property (string-search "Favorite" text) 'face text)
                     'neoment-bubble-active-content))
@@ -1549,6 +1553,64 @@ The room is the first child of PARENT, or the last when APPEND."
       (should (member "Room avatar [o] open with attachment handler"
                       (split-string (substring-no-properties text) "\n")))
       (should (get-text-property (string-search "Room avatar" text) 'neoment-avatar text)))))
+
+(defun neoment-space-test--permission-lines (room-id)
+  "Return the lines of the Permissions section of ROOM-ID, header excluded."
+  (let ((lines (split-string (substring-no-properties
+                              (neoment-room-info-render room-id))
+                             "\n")))
+    (seq-take-while (lambda (line) (not (string-empty-p line)))
+                    (cddr (member "── Permissions ──" lines)))))
+
+(ert-deftest neoment-room-info-permissions-default-levels ()
+  (neoment-space-test
+    (let ((room (neoment-get-room "!r:s")))
+      (setf (neoment-room-power-levels room)
+            (neoment-power-levels-from-content
+             '((users_default . 0) (events_default . 0))))
+      (let ((lines (neoment-space-test--permission-lines "!r:s")))
+        (should (equal lines
+                       '("Default level for members: Default (0)"
+                         "Send messages: Default (0)"
+                         "Invite users: Default (0)"
+                         "Kick users: Moderator (50)"
+                         "Ban users: Moderator (50)"
+                         "Remove others' messages: Moderator (50)"
+                         "Notify everyone (@room): Moderator (50)"
+                         "Change the name: Moderator (50)"
+                         "Change the topic: Moderator (50)"
+                         "Change the avatar: Moderator (50)"
+                         "Change who can join: Moderator (50)"
+                         "Change history visibility: Moderator (50)"
+                         "Change guest access: Moderator (50)"
+                         "Change addresses: Moderator (50)"
+                         "Change other settings: Moderator (50)"
+                         "Change permissions: Moderator (50)"))))
+      (let* ((text (neoment-room-info-render "!r:s"))
+             (pos (string-search "Ban users:" text)))
+        (should (equal (get-text-property pos 'neoment-permission text) "Ban users"))
+        (should (eq (get-text-property (string-search "── Permissions" text) 'face text)
+                    'neoment-section-title))
+        (should (eq (get-text-property (string-search "[RET] change" text) 'face text)
+                    'neoment-comment))))))
+
+(ert-deftest neoment-room-info-permissions-read-only ()
+  (neoment-space-test
+    (setf (neoment-room-power-levels (neoment-get-room "!r:s"))
+          (neoment-power-levels-from-content '((events_default . 50))))
+    (should (member "Send messages: Moderator (50)"
+                    (neoment-space-test--permission-lines "!r:s")))))
+
+(ert-deftest neoment-room-info-permissions-unknown ()
+  (neoment-space-test
+    (neoment-get-room "!r:s")
+    (should (equal (neoment-space-test--permission-lines "!r:s")
+                   '("Permissions unknown")))))
+
+(ert-deftest neoment-room-info-permissions-of-invite ()
+  (neoment-space-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+    (should-not (string-search "Permissions" (neoment-room-info-render "!i:s")))))
 
 (ert-deftest neoment-room-info-history-line ()
   (neoment-space-test

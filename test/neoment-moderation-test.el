@@ -210,6 +210,52 @@ unless BODY installs its own handler.  Functions deferred with
     (should (equal (neoment-room-can-set-level-p room "@b:s" 0)
                    "You cannot change the power level of @b:s: their power level is not lower than yours"))))
 
+;;;; Required level change rule
+
+(ert-deftest neoment-moderation-required-level-new-above-own ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels
+     room "{\"users\": {\"@me:s\": 50}, \"events\": {\"m.room.power_levels\": 50}}")
+    (should (equal (neoment-room-can-set-required-level-p room 50 100)
+                   "You cannot set a level above your own (50)"))))
+
+(ert-deftest neoment-moderation-required-level-current-above-own ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels
+     room "{\"users\": {\"@me:s\": 50}, \"ban\": 100,
+            \"events\": {\"m.room.power_levels\": 50}}")
+    (should (equal (neoment-room-can-set-required-level-p room 100 nil)
+                   "You cannot change a level above your own (50)"))
+    (should (equal (neoment-room-can-set-required-level-p room 100 0)
+                   "You cannot change a level above your own (50)"))))
+
+(ert-deftest neoment-moderation-required-level-needs-state-level ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels
+     room "{\"users\": {\"@me:s\": 50}, \"events\": {\"m.room.power_levels\": 100}}")
+    (should (equal (neoment-room-can-set-required-level-p room nil nil)
+                   "You need power level 100 to change permissions in Dev"))))
+
+(ert-deftest neoment-moderation-required-level-creator ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"ban\": 100}")
+    (setf (neoment-room-creators room) '("@me:s"))
+    (should (eq (neoment-room-can-set-required-level-p room 100 150) t))))
+
+(ert-deftest neoment-moderation-required-level-unknown-levels ()
+  (neoment-moderation-test
+    (should-not (neoment-room-power-levels room))
+    (should (eq (neoment-room-can-set-required-level-p room 100 150) t))))
+
+(ert-deftest neoment-moderation-required-level-given-levels ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (should (eq (neoment-room-can-set-required-level-p
+                 room 50 50
+                 (neoment-power-levels-from-content
+                  (neoment-json-decode "{\"users\": {\"@me:s\": 100}}")))
+                t))))
+
 ;;;; Cached moderation levels
 
 (defun neoment-moderation-test-round-trip (room)
@@ -1087,6 +1133,48 @@ Other requests get PUT-RESULT, or success."
         (should-not (neoment-moderation-test-prompted 'yes-or-no-p)))
       (should (neoment-moderation-test-posts)))))
 
+(defmacro neoment-moderation-test-accepting-defaults (&rest body)
+  "Run BODY answering `completing-read' and `read-number' with their defaults.
+The arguments of the reads are in `reads', newest first, each
+\(FN PROMPT DEFAULT); `yes-or-no-p' answers no."
+  (declare (indent 0))
+  `(let (reads)
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (prompt _collection &optional _pred _require _initial _hist def
+                                &rest _)
+                  (push (list 'completing-read prompt def) reads)
+                  def))
+               ((symbol-function 'read-number)
+                (lambda (prompt &optional def &rest _)
+                  (push (list 'read-number prompt def) reads)
+                  def))
+               ((symbol-function 'yes-or-no-p) #'ignore))
+       ,@body)))
+
+(ert-deftest neoment-moderation-set-level-current-as-default ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100, \"@b:s\": 50}}")
+      (neoment-moderation-test-accepting-defaults
+        (neoment-moderation-set-power-level "!r:s" "@b:s")
+        (should (equal reads '((completing-read "Power level for @b:s (now 50): "
+                                                "Moderator (50)")))))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "@b:s already has power level 50"))))
+
+(ert-deftest neoment-moderation-set-level-custom-default ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100, \"@b:s\": 25}}")
+      (neoment-moderation-test-accepting-defaults
+        (neoment-moderation-set-power-level "!r:s" "@b:s")
+        (should (equal (reverse reads)
+                       '((completing-read "Power level for @b:s (now 25): " "Custom...")
+                         (read-number "Power level: " 25)))))
+      (should-not (neoment-moderation-test-posts)))))
+
 (defmacro neoment-moderation-test-deferring (&rest body)
   "Run BODY collecting functions passed to `neoment--defer'.
 They are in `deferred', oldest first, and do not run on their own."
@@ -1574,6 +1662,8 @@ Return how many times the cleanup ran."
                       #'neoment-moderation-set-join-rule
                       #'neoment-moderation-set-history-visibility
                       #'neoment-moderation-set-guest-access
+                      #'neoment-moderation-set-required-level
+                      #'neoment-moderation-toggle-read-only
                       #'neoment-moderation-add-address))
       (setq neoment-test--messages nil)
       (neoment-moderation-test-answering '()
@@ -1808,6 +1898,8 @@ reads stay in `neoment-moderation-test--history-reads' after BODY."
 
 (ert-deftest neoment-moderation-info-shows-fetched-value-after-cancel ()
   (neoment-moderation-test
+    ;; Known power levels: opening the buffer does not fetch them.
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}}")
     (neoment-test-with-http (neoment-moderation-test-history-answer-get
                              '(:ok ((history_visibility . "invited"))))
       (neoment-moderation-test-info-buffer
@@ -2109,6 +2201,25 @@ reads stay in `neoment-moderation-test--history-reads' after BODY."
   (goto-char (point-min))
   (search-forward text)
   (forward-line 0))
+
+(ert-deftest neoment-moderation-set-level-refreshes-room-info ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}}")
+    (neoment-moderation-test-info-buffer
+      (should (member "  - Bob (@b:s)"
+                      (split-string (buffer-substring-no-properties
+                                     (point-min) (point-max))
+                                    "\n")))
+      (neoment-test-with-http
+          (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+        (neoment-moderation-test-answering '(:choice "Moderator (50)")
+          (neoment-moderation-set-power-level "!r:s" "@b:s")))
+      (should (member "  - Bob (@b:s) [Mod]"
+                      (split-string (buffer-substring-no-properties
+                                     (point-min) (point-max))
+                                    "\n"))))))
 
 (ert-deftest neoment-moderation-info-kick-from-line ()
   (neoment-moderation-test
@@ -2518,6 +2629,8 @@ The members fetch finds nobody and other requests succeed."
 
 (ert-deftest neoment-moderation-info-shows-fetched-guest-access-after-cancel ()
   (neoment-moderation-test
+    ;; Known power levels: opening the buffer does not fetch them.
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}}")
     (neoment-test-with-http (neoment-moderation-test-guest-answer-get
                              '(:ok ((guest_access . "can_join"))))
       (neoment-moderation-test-info-buffer
@@ -4049,6 +4162,605 @@ They are those of the last address handler."
           (should (equal (plist-get (neoment-moderation-test-address-read 'y-or-n-p)
                                     :prompt)
                          "Remove the avatar of Dev? ")))))))
+
+;;;; Permissions
+
+(defun neoment-moderation-test-permission (label)
+  "Return the permission LABEL, failing when there is none."
+  (or (neoment-moderation--permission label)
+      (error "No permission %s" label)))
+
+(defun neoment-moderation-test-permission-level (label json)
+  "Return the level of the permission LABEL under the content JSON."
+  (neoment-moderation--permission-level
+   (neoment-moderation-test-permission label)
+   (neoment-power-levels-from-content (neoment-json-decode json))))
+
+(ert-deftest neoment-moderation-permissions-order ()
+  (should (equal (mapcar (lambda (p) (plist-get p :label)) neoment-moderation-permissions)
+                 '("Default level for members" "Send messages" "Invite users"
+                   "Kick users" "Ban users" "Remove others' messages"
+                   "Notify everyone (@room)" "Change the name" "Change the topic"
+                   "Change the avatar" "Change who can join"
+                   "Change history visibility" "Change guest access"
+                   "Change addresses" "Change other settings"
+                   "Change permissions"))))
+
+(ert-deftest neoment-moderation-permissions-moderation-keys ()
+  (dolist (pair '(("Default level for members" . (top users_default))
+                  ("Invite users" . (top invite))
+                  ("Kick users" . (top kick))
+                  ("Ban users" . (top ban))
+                  ("Remove others' messages" . (top redact))
+                  ("Notify everyone (@room)" . (notifications "room"))
+                  ("Change other settings" . (top state_default))))
+    (should (equal (plist-get (neoment-moderation-test-permission (car pair)) :key)
+                   (cdr pair)))))
+
+(ert-deftest neoment-moderation-permissions-state-keys ()
+  (dolist (pair '(("Change the name" . "m.room.name")
+                  ("Change the topic" . "m.room.topic")
+                  ("Change the avatar" . "m.room.avatar")
+                  ("Change who can join" . "m.room.join_rules")
+                  ("Change history visibility" . "m.room.history_visibility")
+                  ("Change guest access" . "m.room.guest_access")
+                  ("Change addresses" . "m.room.canonical_alias")
+                  ("Change permissions" . "m.room.power_levels")))
+    (should (equal (plist-get (neoment-moderation-test-permission (car pair)) :key)
+                   (list 'event (cdr pair))))))
+
+(ert-deftest neoment-moderation-permission-messages-without-entry ()
+  (let* ((content (neoment-json-decode "{\"events_default\": 0}"))
+         (target (neoment-moderation--permission-target
+                  (neoment-moderation-test-permission "Send messages") content)))
+    (should (equal target '(top events_default)))
+    (should (equal (neoment-json-encode
+                    (neoment-moderation--content-with-permission content target 50))
+                   "{\"events_default\":50}"))))
+
+(ert-deftest neoment-moderation-permission-messages-with-entry ()
+  (let* ((content (neoment-json-decode
+                   "{\"events_default\": 0, \"events\": {\"m.room.message\": 10}}"))
+         (target (neoment-moderation--permission-target
+                  (neoment-moderation-test-permission "Send messages") content)))
+    (should (equal target '(event "m.room.message")))
+    (should (equal (neoment-json-encode
+                    (neoment-moderation--content-with-permission content target 50))
+                   "{\"events_default\":0,\"events\":{\"m.room.message\":50}}"))
+    (should (equal (neoment-moderation-test-permission-level
+                    "Send messages"
+                    "{\"events_default\": 0, \"events\": {\"m.room.message\": 10}}")
+                   10))))
+
+(ert-deftest neoment-moderation-permission-state-without-entry ()
+  (should (equal (neoment-moderation-test-permission-level
+                  "Change the topic" "{\"state_default\": 75}")
+                 75)))
+
+(ert-deftest neoment-moderation-permission-empty-content ()
+  (should (equal (neoment-moderation-test-permission-level "Kick users" "{}") 50))
+  (should (equal (neoment-moderation-test-permission-level "Invite users" "{}") 0))
+  (should (equal (neoment-moderation-test-permission-level "Default level for members" "{}")
+                 0))
+  (should (equal (neoment-moderation-test-permission-level "Send messages" "{}") 0))
+  (should (equal (neoment-moderation-test-permission-level "Notify everyone (@room)" "{}")
+                 50))
+  (should (equal (neoment-moderation-test-permission-level "Change other settings" "{}")
+                 50)))
+
+(ert-deftest neoment-moderation-level-labels ()
+  (should (equal (neoment-moderation-level-label 0 0) "Default (0)"))
+  (should (equal (neoment-moderation-level-label 0 nil) "Default (0)"))
+  (should (equal (neoment-moderation-level-label 75 0) "Custom (75)"))
+  (should (equal (neoment-moderation-level-label 100 0) "Admin (100)"))
+  (should (equal (neoment-moderation-level-label 50 50) "Moderator (50)"))
+  (should (equal (neoment-moderation-level-label 10 10) "Default (10)")))
+
+(ert-deftest neoment-moderation-permission-keeps-other-keys ()
+  (let ((content (neoment-json-decode
+                  "{\"ban\": 75, \"users\": {\"@me:s\": 100},
+                    \"events\": {\"m.room.name\": 50}}")))
+    (should (equal (neoment-json-encode
+                    (neoment-moderation--content-with-permission
+                     content '(notifications "room") 100))
+                   (concat "{\"ban\":75,\"users\":{\"@me:s\":100},"
+                           "\"events\":{\"m.room.name\":50},"
+                           "\"notifications\":{\"room\":100}}")))
+    ;; The fetched content is not modified.
+    (should-not (assq 'notifications content))))
+
+(ert-deftest neoment-moderation-permission-new-events-entry ()
+  (let ((content (neoment-json-decode
+                  "{\"events\": {\"m.room.name\": 50, \"m.room.topic\": 0}, \"kick\": 50}")))
+    (should (equal (neoment-json-encode
+                    (neoment-moderation--content-with-permission
+                     content '(event "m.room.avatar") 100))
+                   (concat "{\"events\":{\"m.room.name\":50,\"m.room.topic\":0,"
+                           "\"m.room.avatar\":100},\"kick\":50}")))))
+
+;;;; Change a required level
+
+(ert-deftest neoment-moderation-required-kick-admin ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-answering
+          (list :choice (lambda (prompt collection)
+                          (should (equal prompt "Required level for Kick users (default Moderator (50)): "))
+                          (should (equal collection '("Admin (100)" "Moderator (50)"
+                                                      "Default (0)" "Custom...")))
+                          "Admin (100)"))
+        (neoment-moderation-set-required-level "!r:s" "Kick users"))
+      (let ((put (car (neoment-moderation-test-posts))))
+        (should (eq (plist-get put :method) 'put))
+        (should (equal (plist-get put :url)
+                       (neoment-moderation-test-url "state" "m.room.power_levels" ""))))
+      (should (equal (neoment-moderation-test-sent-content)
+                     "{\"users\":{\"@me:s\":100},\"kick\":100}")))))
+
+(ert-deftest neoment-moderation-required-current-as-default ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-accepting-defaults
+        (neoment-moderation-set-required-level "!r:s" "Ban users")
+        (should (equal (cl-third (car reads)) "Moderator (50)")))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "Ban users already needs Moderator (50)"))))
+
+(ert-deftest neoment-moderation-required-custom ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Custom..." :number 25)
+        (neoment-moderation-set-required-level "!r:s" "Remove others' messages")
+        (should (equal (neoment-moderation-test-prompted 'read-number) '("Level: "))))
+      (should (equal (neoment-moderation-test-sent-content)
+                     "{\"users\":{\"@me:s\":100},\"redact\":25}")))))
+
+(ert-deftest neoment-moderation-required-custom-default ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"kick\": 75}")
+      (neoment-moderation-test-accepting-defaults
+        (neoment-moderation-set-required-level "!r:s" "Kick users")
+        (should (equal (reverse reads)
+                       '((completing-read
+                          "Required level for Kick users (default Custom...): "
+                          "Custom...")
+                         (read-number "Level: " 75)))))
+      (should-not (neoment-moderation-test-posts)))))
+
+(ert-deftest neoment-moderation-required-pick-permission ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}, \"kick\": 75}")
+    (let (table)
+      (neoment-test-with-http
+          (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+        (neoment-moderation-test-answering
+            (list :choice (lambda (prompt collection)
+                            (if (equal prompt "Change permission: ")
+                                (progn (setq table collection) "Invite users")
+                              "Moderator (50)")))
+          (neoment-moderation-set-required-level "!r:s")
+          (should (equal (neoment-moderation-test-prompted 'completing-read)
+                         '("Change permission: "
+                           "Required level for Invite users (default Default (0)): ")))))
+      (should (equal (all-completions "" table)
+                     (mapcar (lambda (p) (plist-get p :label))
+                             neoment-moderation-permissions)))
+      (let* ((metadata (completion-metadata "" table nil))
+             (annotate (completion-metadata-get metadata 'annotation-function)))
+        (should (eq (completion-metadata-get metadata 'display-sort-function)
+                    #'identity))
+        (should (equal (funcall annotate "Kick users") "  Custom (75)"))
+        (should (equal (funcall annotate "Invite users") "  Default (0)"))))
+    (should (neoment-test-message-p "Invite users now needs Moderator (50) in Dev"))))
+
+(ert-deftest neoment-moderation-required-regular-member ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"events\": {\"m.room.power_levels\": 100}}")
+    (neoment-moderation-test-answering '(:choice "Kick users")
+      (neoment-moderation-set-required-level "!r:s")
+      (neoment-moderation-toggle-read-only "!r:s")
+      (should-not neoment-moderation-test--prompts))
+    (should-not neoment-test--requests)
+    (should (equal neoment-test--messages
+                   (make-list 2 "[Neoment] You need power level 100 to change permissions in Dev")))))
+
+(ert-deftest neoment-moderation-required-keeps-other-content ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"ban\": 75, \"users\": {\"@me:s\": 100}, \"events\": {\"m.room.name\": 50}}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)")
+        (neoment-moderation-set-required-level "!r:s" "Notify everyone (@room)"))
+      (should (equal (neoment-moderation-test-sent-content)
+                     (concat "{\"ban\":75,\"users\":{\"@me:s\":100},"
+                             "\"events\":{\"m.room.name\":50},"
+                             "\"notifications\":{\"room\":100}}"))))))
+
+(ert-deftest neoment-moderation-required-new-events-entry ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"events\": {\"m.room.name\": 50}}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)")
+        (neoment-moderation-set-required-level "!r:s" "Change the avatar"))
+      (should (equal (neoment-moderation-test-sent-content)
+                     (concat "{\"users\":{\"@me:s\":100},"
+                             "\"events\":{\"m.room.name\":50,\"m.room.avatar\":100}}"))))))
+
+(ert-deftest neoment-moderation-required-404 ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-levels-handler '(:error (:status 404)))
+      (neoment-moderation-test-answering '(:choice "Admin (100)")
+        (neoment-moderation-set-required-level "!r:s" "Kick users")
+        (should-not (neoment-moderation-test-prompted 'completing-read)))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "Dev has no power levels to change"))))
+
+(ert-deftest neoment-moderation-required-fetch-error ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler '(:error (:error "Connection refused")))
+      (neoment-moderation-set-required-level "!r:s" "Kick users"))
+    (should (neoment-test-message-p "Failed to change permissions: Connection refused"))))
+
+(ert-deftest neoment-moderation-required-success ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}}")
+    (neoment-moderation-test-info-buffer
+      (neoment-test-with-http
+          (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+        (neoment-moderation-test-answering '(:choice "Moderator (50)")
+          (neoment-moderation-set-required-level "!r:s" "Invite users")))
+      (should (member "Invite users: Moderator (50)"
+                      (split-string (buffer-substring-no-properties
+                                     (point-min) (point-max))
+                                    "\n"))))
+    (should (neoment-test-message-p "Invite users now needs Moderator (50) in Dev"))
+    (should (equal (plist-get (neoment-room-power-levels room) :invite) 50))))
+
+(ert-deftest neoment-moderation-required-server-refuses ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}}"
+         '(:error (:status 403 :errcode "M_FORBIDDEN" :error "Not allowed")))
+      (neoment-moderation-test-answering '(:choice "Admin (100)")
+        (neoment-moderation-set-required-level "!r:s" "Kick users")))
+    (should (neoment-test-message-p "Not allowed to change permissions in Dev: Not allowed"))
+    (should-not (neoment-room-power-levels room))))
+
+(ert-deftest neoment-moderation-required-same-level ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)")
+        (neoment-moderation-set-required-level "!r:s" "Kick users"))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "Kick users already needs Moderator (50)"))))
+
+(ert-deftest neoment-moderation-required-choice-above-own ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 50}, \"events\": {\"m.room.power_levels\": 50}}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)")
+        (neoment-moderation-set-required-level "!r:s" "Invite users"))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "You cannot set a level above your own (50)"))))
+
+(ert-deftest neoment-moderation-required-current-above-own ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 50}, \"state_default\": 50,
+           \"events\": {\"m.room.power_levels\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)")
+        (neoment-moderation-set-required-level "!r:s" "Change permissions")
+        (should-not neoment-moderation-test--prompts))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "You need power level 100 to change permissions in Dev")))
+  ;; Allowed to send power levels, but the permission is above the user.
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 50}, \"ban\": 100,
+           \"events\": {\"m.room.power_levels\": 50}}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)")
+        (neoment-moderation-set-required-level "!r:s" "Ban users")
+        (should-not neoment-moderation-test--prompts))
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "You cannot change a level above your own (50)"))))
+
+(ert-deftest neoment-moderation-required-lower-permissions-declined ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"events\": {\"m.room.power_levels\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)" :yes nil)
+        (neoment-moderation-set-required-level "!r:s" "Change permissions")
+        (should (equal (neoment-moderation-test-prompted 'yes-or-no-p)
+                       '("Let members at level 50 change every permission in Dev? "))))
+      (should-not (neoment-moderation-test-posts)))))
+
+(ert-deftest neoment-moderation-required-lower-permissions-confirmed ()
+  (neoment-moderation-test
+    (setf (neoment-room-creators room) '("@me:s"))
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"events\": {\"m.room.power_levels\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)" :yes t)
+        (neoment-moderation-set-required-level "!r:s" "Change permissions")
+        ;; Creators are asked too.
+        (should (neoment-moderation-test-prompted 'yes-or-no-p)))
+      (should (equal (neoment-moderation-test-sent-content)
+                     "{\"events\":{\"m.room.power_levels\":50}}")))))
+
+;; With no `events' entry for `m.room.power_levels', lowering
+;; `state_default' lowers the level needed to change permissions too.
+(ert-deftest neoment-moderation-required-lower-state-default-warns ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"state_default\": 100}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)" :yes nil)
+        (neoment-moderation-set-required-level "!r:s" "Change other settings")
+        (should (equal (neoment-moderation-test-prompted 'yes-or-no-p)
+                       '("Let members at level 50 change every permission in Dev? "))))
+      (should-not (neoment-moderation-test-posts))))
+  ;; An `events' entry keeps the level: no question.
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"state_default\": 100,
+           \"events\": {\"m.room.power_levels\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)" :yes nil)
+        (neoment-moderation-set-required-level "!r:s" "Change other settings")
+        (should-not (neoment-moderation-test-prompted 'yes-or-no-p)))
+      (should (neoment-moderation-test-posts)))))
+
+(ert-deftest neoment-moderation-required-users-default-reaches-permissions ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"events\": {\"m.room.power_levels\": 50}}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)" :yes nil)
+        (neoment-moderation-set-required-level "!r:s" "Default level for members")
+        (should (equal (neoment-moderation-test-prompted 'yes-or-no-p)
+                       '("Let every member change every permission in Dev? "))))
+      (should-not (neoment-moderation-test-posts))))
+  ;; Confirmed, it is sent.
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"events\": {\"m.room.power_levels\": 50}}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)" :yes t)
+        (neoment-moderation-set-required-level "!r:s" "Default level for members"))
+      (should (equal (neoment-moderation-test-sent-content)
+                     (concat "{\"users\":{\"@me:s\":100},"
+                             "\"events\":{\"m.room.power_levels\":50},"
+                             "\"users_default\":100}")))))
+  ;; Below the level: no question.
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"events\": {\"m.room.power_levels\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Moderator (50)" :yes nil)
+        (neoment-moderation-set-required-level "!r:s" "Default level for members")
+        (should-not (neoment-moderation-test-prompted 'yes-or-no-p)))
+      (should (neoment-moderation-test-posts)))))
+
+(ert-deftest neoment-moderation-required-raise-permissions ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"events\": {\"m.room.power_levels\": 50}}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)" :yes nil)
+        (neoment-moderation-set-required-level "!r:s" "Change permissions")
+        (should-not (neoment-moderation-test-prompted 'yes-or-no-p)))
+      (should (equal (neoment-moderation-test-sent-content)
+                     "{\"users\":{\"@me:s\":100},\"events\":{\"m.room.power_levels\":100}}")))))
+
+(ert-deftest neoment-moderation-required-prompt-deferred ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+      (neoment-moderation-test-answering '(:choice "Admin (100)")
+        (neoment-moderation-test-deferring
+          (neoment-moderation-set-required-level "!r:s" "Kick users")
+          (should-not neoment-moderation-test--prompts)
+          (should (= (length deferred) 1))
+          (funcall (car deferred))))
+      (should (neoment-moderation-test-posts)))))
+
+;;;; Read-only
+
+(ert-deftest neoment-moderation-make-read-only ()
+  (neoment-moderation-test
+    (setf (neoment-room-name room) "News")
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"users_default\": 0, \"events_default\": 0}")
+      (neoment-moderation-test-answering '()
+        (neoment-moderation-toggle-read-only "!r:s")
+        (should-not neoment-moderation-test--prompts))
+      (should (equal (neoment-moderation-test-sent-content)
+                     "{\"users\":{\"@me:s\":100},\"users_default\":0,\"events_default\":50}")))
+    (should (neoment-test-message-p
+             "News is now read-only: only moderators can send messages"))
+    (should (equal (plist-get (neoment-room-power-levels room) :events-default) 50))))
+
+(ert-deftest neoment-moderation-leave-read-only ()
+  (neoment-moderation-test
+    (setf (neoment-room-name room) "News")
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"users_default\": 0, \"events_default\": 50}")
+      (neoment-moderation-toggle-read-only "!r:s")
+      (should (equal (neoment-moderation-test-sent-content)
+                     "{\"users\":{\"@me:s\":100},\"users_default\":0,\"events_default\":0}")))
+    (should (neoment-test-message-p "Everyone can send messages in News again"))))
+
+(ert-deftest neoment-moderation-read-only-members-already-moderators ()
+  (neoment-moderation-test
+    (setf (neoment-room-name room) "News")
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"users_default\": 50, \"events_default\": 0}")
+      (neoment-moderation-toggle-read-only "!r:s")
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "Members already have moderator level in News"))))
+
+(ert-deftest neoment-moderation-read-only-above-own ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 50}, \"events_default\": 100,
+           \"events\": {\"m.room.power_levels\": 50}}")
+      (neoment-moderation-toggle-read-only "!r:s")
+      (should-not (neoment-moderation-test-posts)))
+    (should (neoment-test-message-p "You cannot change a level above your own (50)"))))
+
+(ert-deftest neoment-moderation-read-only-message-entry ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"events_default\": 0,
+           \"events\": {\"m.room.message\": 0}}")
+      (neoment-moderation-toggle-read-only "!r:s")
+      (should (equal (neoment-moderation-test-sent-content)
+                     (concat "{\"users\":{\"@me:s\":100},\"events_default\":0,"
+                             "\"events\":{\"m.room.message\":50}}"))))))
+
+(ert-deftest neoment-moderation-read-only-custom-default ()
+  ;; `users_default' 10: read-only goes to 50 and back to 10.
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-levels-handler
+         "{\"users\": {\"@me:s\": 100}, \"users_default\": 10, \"events_default\": 50}")
+      (neoment-moderation-toggle-read-only "!r:s")
+      (should (equal (neoment-moderation-test-sent-content)
+                     "{\"users\":{\"@me:s\":100},\"users_default\":10,\"events_default\":10}")))))
+
+(ert-deftest neoment-moderation-read-only-of-invite ()
+  (neoment-moderation-test
+    (neoment-moderation-test-answering '()
+      (neoment-moderation-toggle-read-only "!invite:s")
+      (neoment-moderation-set-required-level "!invite:s")
+      (should-not neoment-moderation-test--prompts))
+    (should-not neoment-test--requests)
+    (should (neoment-test-message-p "Only available in joined rooms"))))
+
+;;;; Permissions in the room info buffer
+
+(defun neoment-moderation-test-line-text ()
+  "Return the text of the current line, without properties."
+  (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
+
+(ert-deftest neoment-moderation-info-ret-on-permission ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}}")
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "Ban users:")
+      (neoment-test-with-http
+          (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+        (neoment-moderation-test-answering '(:choice "Admin (100)")
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "RET"))
+          (should (equal (neoment-moderation-test-prompted 'completing-read)
+                         '("Required level for Ban users (default Moderator (50)): "))))
+        (should (equal (neoment-moderation-test-sent-content)
+                       "{\"users\":{\"@me:s\":100},\"ban\":100}"))))))
+
+(ert-deftest neoment-moderation-info-rerender-keeps-permission-line ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}}")
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "Invite users:")
+      (neoment-test-with-http
+          (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+        (neoment-moderation-test-answering '(:choice "Moderator (50)")
+          ;; New addresses above the section move its lines down.
+          (setf (neoment-room-local-aliases room) '("#a:s" "#b:s"))
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "S"))))
+      (should (equal (neoment-moderation-test-line-text) "Invite users: Moderator (50)"))
+      (neoment-room-info-render-buffer)
+      (should (equal (neoment-moderation-test-line-text) "Invite users: Moderator (50)")))))
+
+(ert-deftest neoment-moderation-info-s-off-permission-line ()
+  (neoment-moderation-test
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "Room ID:")
+      (neoment-moderation-test-answering '(:choice nil)
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "S"))
+        (should (equal (neoment-moderation-test-prompted 'completing-read)
+                       '("Change permission: ")))))))
+
+(ert-deftest neoment-moderation-info-toggle-read-only ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}}")
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "Room ID:")
+      (neoment-test-with-http
+          (neoment-moderation-test-levels-handler "{\"users\": {\"@me:s\": 100}}")
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "!"))
+        (should (equal (neoment-moderation-test-sent-content)
+                       "{\"users\":{\"@me:s\":100},\"events_default\":50}")))
+      (should (string-search "Send messages: Moderator (50)" (buffer-string))))
+    (should (neoment-test-message-p
+             "Dev is now read-only: only moderators can send messages"))))
+
+(ert-deftest neoment-moderation-info-read-only-of-invite ()
+  (neoment-moderation-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+    (save-window-excursion
+      (let ((buffer (neoment-room-info-open "!i:s")))
+        (unwind-protect
+            (with-current-buffer buffer
+              (neoment-moderation-test-answering '()
+                (call-interactively (keymap-lookup neoment-room-info-mode-map "!"))
+                (should-not neoment-moderation-test--prompts)))
+          (kill-buffer buffer))))
+    (should (neoment-test-message-p "Only available in joined rooms"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-info-fetches-unknown-power-levels ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (lambda (req)
+          (if (string-search "m.room.power_levels" (plist-get req :url))
+              '(:ok ((kick . 75)))
+            'pending))
+      (neoment-moderation-test-info-buffer
+        (should (seq-some (lambda (url) (string-search "m.room.power_levels" url))
+                          (neoment-test-request-urls)))
+        (should (string-search "Kick users: Custom (75)" (buffer-string)))))))
+
+(ert-deftest neoment-moderation-info-known-power-levels-not-fetched ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (neoment-moderation-test-info-buffer
+      (should-not (seq-some (lambda (url) (string-search "m.room.power_levels" url))
+                            (neoment-test-request-urls))))))
+
+(ert-deftest neoment-moderation-info-ret-off-member-and-permission ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "Room ID:")
+      (neoment-moderation-test-answering '()
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "RET"))
+        (should-not neoment-moderation-test--prompts))
+      (should (neoment-test-message-p "No member on this line")))))
+
+(ert-deftest neoment-moderation-info-permission-keys ()
+  (should (eq (keymap-lookup neoment-room-info-mode-map "S")
+              'neoment-room-info-set-required-level))
+  (should (eq (keymap-lookup neoment-room-info-mode-map "!")
+              'neoment-room-info-toggle-read-only)))
 
 (provide 'neoment-moderation-test)
 ;;; neoment-moderation-test.el ends here

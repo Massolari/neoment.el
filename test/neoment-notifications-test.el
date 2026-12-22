@@ -338,6 +338,22 @@ Each event is (ID BODY TS) for a message from Alice, or (redact ID TS)."
     (neoment-notify-room-counts-changed room 0 0 1 0)
     (should (equal sent '(("[dev] Alice" "hi"))))))
 
+;; An attachment with an empty body names the attachment (#277).
+(ert-deftest neoment-notif-attachment-body ()
+  (dolist (case '((t "" (:type image) "Sticker")
+                  (nil "" (:type video :filename "") "Video")
+                  (nil "" (:type image :filename "cat.png") "cat.png")
+                  (nil "look" (:type image :filename "cat.png") "look")))
+    (pcase-let ((`(,sticker ,content ,attachment ,body) case))
+      (neoment-notif-decision-test
+        (neoment-notify-clear-candidates)
+        (let ((msg (neoment-notif-test-message "$1" "@alice:s" content 1)))
+          (setf (neoment-message-is-sticker msg) sticker
+                (neoment-message-attachment msg) attachment)
+          (neoment-notify-add-candidate room msg))
+        (neoment-notify-room-counts-changed room 0 0 1 0)
+        (should (equal sent `(("[dev] Alice" ,body))))))))
+
 (ert-deftest neoment-notif-decisions ()
   ;; Rising count with a candidate.
   (neoment-notif-decision-test

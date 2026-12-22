@@ -186,7 +186,10 @@ NEW-NOTIFICATIONS and NEW-HIGHLIGHTS the counts after it."
              (neoment-notify--title
               room-name (neoment-display-name (neoment-message-sender msg)
                                               room-id))
-             (or (neoment-message-content msg) ""))
+             (let ((content (or (neoment-message-content msg) "")))
+               (if (string-empty-p content)
+                   (or (neoment-message-attachment-label msg) "")
+                 content)))
           (neoment-notify--send room-name "New notification"))))))
 
 ;;;; Default handlers

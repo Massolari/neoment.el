@@ -477,6 +477,22 @@ being tracked, and their timestamps can still be looked up."
   (or (plist-get (neoment-message-edit-data message) :id)
       (neoment-message-id message)))
 
+(defun neoment-message-attachment-label (message)
+  "Return the text naming the attachment of MESSAGE, or nil without one.
+It is the attachment's file name when that is a non-empty string, else
+\"Sticker\" for a sticker, else a word for the attachment's type."
+  (when-let* ((attachment (neoment-message-attachment message)))
+    (let ((filename (plist-get attachment :filename)))
+      (cond
+       ((and (stringp filename) (not (string-empty-p filename))) filename)
+       ((neoment-message-is-sticker message) "Sticker")
+       (t (pcase (plist-get attachment :type)
+            ('image "Image")
+            ('audio "Audio")
+            ('video "Video")
+            ('location "Location")
+            (_ "File")))))))
+
 (defun neoment-room--activity-newer-p (activity timestamp age)
   "Return non-nil when TIMESTAMP and AGE are newer than ACTIVITY.
 Newer means a greater timestamp, or an equal one with a smaller age."

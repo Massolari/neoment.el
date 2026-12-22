@@ -1896,6 +1896,18 @@ reads stay in `neoment-moderation-test--history-reads' after BODY."
         (should (equal (all-completions "" table) '("Allowed" "Forbidden")))
         (should (equal (cddr read) '(t "Forbidden")))))))
 
+;; The prompt names the join rule briefly: no parentheses, no spaces.
+(ert-deftest neoment-moderation-join-rule-short-labels ()
+  (dolist (case '(("public" . "Public")
+                  ("invite" . "Invite only")
+                  ("knock" . "Ask to join")
+                  ("restricted" . "Space members")
+                  ("knock_restricted" . "Space members or ask to join")
+                  ("private" . "private")))
+    (should (equal (neoment-moderation--join-rule-short-label
+                    (list :rule (car case) :allow '("!space:s")))
+                   (cdr case)))))
+
 (ert-deftest neoment-moderation-guest-access-prompt-invite-only ()
   (neoment-moderation-test
     (setf (neoment-room-join-rules room) '(:rule "invite" :allow nil))
@@ -1903,7 +1915,16 @@ reads stay in `neoment-moderation-test--history-reads' after BODY."
     (neoment-moderation-test-history-answer 'default
       (neoment-moderation-set-guest-access "!r:s")
       (should (equal (car (car neoment-moderation-test--history-reads))
-                     "Guests can join only while the room is public (now: Invite only). Guest access (default Forbidden): ")))))
+                     "Guests can join without an invite only while the room is public (now: Invite only). Guest access (default Forbidden): ")))))
+
+(ert-deftest neoment-moderation-guest-access-prompt-restricted ()
+  (neoment-moderation-test
+    (setf (neoment-room-join-rules room) '(:rule "restricted" :allow ("!space:s")))
+    (setf (neoment-room-guest-access room) "forbidden")
+    (neoment-moderation-test-history-answer 'default
+      (neoment-moderation-set-guest-access "!r:s")
+      (should (equal (car (car neoment-moderation-test--history-reads))
+                     "Guests can join without an invite only while the room is public (now: Space members). Guest access (default Forbidden): ")))))
 
 (ert-deftest neoment-moderation-guest-access-prompt-unknown-join-rules ()
   (neoment-moderation-test
@@ -1911,7 +1932,7 @@ reads stay in `neoment-moderation-test--history-reads' after BODY."
     (neoment-moderation-test-history-answer 'default
       (neoment-moderation-set-guest-access "!r:s")
       (should (equal (car (car neoment-moderation-test--history-reads))
-                     "Guests can join only while the room is public. Guest access (default Allowed): ")))))
+                     "Guests can join without an invite only while the room is public. Guest access (default Allowed): ")))))
 
 (ert-deftest neoment-moderation-guest-access-custom-value ()
   (neoment-moderation-test
@@ -1922,7 +1943,7 @@ reads stay in `neoment-moderation-test--history-reads' after BODY."
         (neoment-moderation-set-guest-access "!r:s"))
       (let ((read (car neoment-moderation-test--history-reads)))
         (should (equal (car read)
-                       "Guests can join only while the room is public (now: Public (anyone can join)). Guest access: "))
+                       "Guests can join without an invite only while the room is public (now: Public). Guest access: "))
         (should (equal (all-completions "" (nth 1 read)) '("Allowed" "Forbidden")))
         (should-not (nth 3 read)))
       ;; Empty guest access answer without a default: nothing is sent.
@@ -2469,7 +2490,7 @@ The members fetch finds nobody and other requests succeed."
       (neoment-moderation-test-history-answer 'default
         (call-interactively (keymap-lookup neoment-room-info-mode-map "G")))
       (should (equal (car (car neoment-moderation-test--history-reads))
-                     "Guests can join only while the room is public. Guest access (default Forbidden): ")))))
+                     "Guests can join without an invite only while the room is public. Guest access (default Forbidden): ")))))
 
 (ert-deftest neoment-moderation-info-guest-access-on-invite ()
   (neoment-moderation-test

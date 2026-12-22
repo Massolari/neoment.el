@@ -29,8 +29,8 @@
 ;; supports; the restricted rules also take the spaces whose members may
 ;; join, and a room made public is offered for the room directory.  The
 ;; history visibility is read from four choices and the guest access
-;; from two (guests only get in while the room is public); when either
-;; is not known yet, it is fetched before the prompt.  The room buffer
+;; from two (guests only get in without an invite while the room is
+;; public); when either is not known yet, it is fetched before the prompt.  The room buffer
 ;; and the room info buffer call these functions.
 
 ;;; Code:
@@ -765,15 +765,30 @@ first, and the choice is read once it arrives."
     ("forbidden" . "Forbidden"))
   "Guest access values of a room and their labels, as (VALUE . LABEL).")
 
+(defun neoment-moderation--join-rule-short-label (join-rules)
+  "Return a short label of the join rule of JOIN-RULES.
+JOIN-RULES is a plist of `neoment-join-rules-from-content'.  Unlike
+`neoment-join-rules-access-label' it has no parentheses and does not
+list the allowed spaces; another rule is returned as it is."
+  (let ((rule (plist-get join-rules :rule)))
+    (pcase rule
+      ("public" "Public")
+      ("invite" "Invite only")
+      ("knock" "Ask to join")
+      ("restricted" "Space members")
+      ("knock_restricted" "Space members or ask to join")
+      (_ (format "%s" rule)))))
+
 (defun neoment-moderation--guest-access-prompt (room)
   "Return the question of the guest access prompt for ROOM.
-It names the room's current access when its join rules are known."
+It names the room's current join rule when its join rules are known."
   (let ((join-rules (neoment-room-join-rules room)))
     (if join-rules
-        (format "Guests can join only while the room is public (now: %s). \
-Guest access"
-                (neoment-join-rules-access-label join-rules))
-      "Guests can join only while the room is public. Guest access")))
+        (format "Guests can join without an invite only while the room is \
+public (now: %s). Guest access"
+                (neoment-moderation--join-rule-short-label join-rules))
+      "Guests can join without an invite only while the room is public. \
+Guest access")))
 
 (defconst neoment-moderation--guest-access-setting
   (list :type "m.room.guest_access" :key 'guest_access
@@ -803,9 +818,9 @@ result plist, see `neoment-moderation--fetch-state-choice'."
 (defun neoment-moderation-set-guest-access (room-id)
   "Change whether guest accounts may join the joined room ROOM-ID.
 Reads `Allowed' or `Forbidden' with `completing-read', the current
-value as default.  Guests only get in while the room is public, which
-the prompt says.  When the current value is not known it is fetched
-first, and the choice is read once it arrives."
+value as default.  Guests only get in without an invite while the room
+is public, which the prompt says.  When the current value is not known
+it is fetched first, and the choice is read once it arrives."
   (neoment-moderation--set-state-choice
    room-id neoment-moderation--guest-access-setting))
 

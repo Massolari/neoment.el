@@ -310,7 +310,8 @@ a room made public is offered for the room directory. The `History:` line shows 
 room's messages, and `H` changes it, choosing one of the four settings with completion; the change
 only applies to messages sent from then on. The `Guests:` line shows whether guest accounts may
 join, and `G` switches it between `Allowed` and `Forbidden` with completion; guests only get in
-while the room is public. The buffer re-renders after each sync that changed the room.
+without an invite while the room is public. The buffer re-renders after each sync that changed the
+room.
 
 | Key | Space buffer | Room information |
 | --- | --- | --- |

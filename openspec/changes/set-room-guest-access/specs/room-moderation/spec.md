@@ -29,19 +29,26 @@ Set guest access SHALL read `Allowed` or `Forbidden`, in this order, with `compl
 - **THEN** the completion UI offers `Allowed`, `Forbidden` in this order
 
 ### Requirement: Guest access prompt explains the join rule
-The prompt of set guest access SHALL say that guests can only join a public room. When the room's join rules are known it SHALL be `Guests can join only while the room is public (now: <access>). Guest access (default <label>): `, `<access>` being the room info `Access:` wording of the join rules; while they are unknown it SHALL be `Guests can join only while the room is public. Guest access (default <label>): `. With no default the `(default <label>)` part SHALL be left out.
+The prompt of set guest access SHALL be `Guests can join without an invite only while the room is public (now: <access>). Guest access (default <label>): ` when the room's join rules are known, `<access>` being the short join rule label, and `Guests can join without an invite only while the room is public. Guest access (default <label>): ` while they are unknown. With no default the `(default <label>)` part SHALL be left out.
 
 #### Scenario: Prompt of an invite-only room
 - **WHEN** the room's join rule is `invite`, its guest access is `forbidden` and the user runs set guest access
-- **THEN** the prompt is `Guests can join only while the room is public (now: Invite only). Guest access (default Forbidden): `
+- **THEN** the prompt is `Guests can join without an invite only while the room is public (now: Invite only). Guest access (default Forbidden): `
 
 #### Scenario: Prompt with unknown join rules
 - **WHEN** the room's join rules are unknown, its guest access is `can_join` and the user runs set guest access
-- **THEN** the prompt is `Guests can join only while the room is public. Guest access (default Allowed): `
+- **THEN** the prompt is `Guests can join without an invite only while the room is public. Guest access (default Allowed): `
 
 #### Scenario: Current guest access outside the two choices
 - **WHEN** the guest access is `org.example.custom`, the join rule is `public` and the user runs set guest access
-- **THEN** the prompt is `Guests can join only while the room is public (now: Public (anyone can join)). Guest access: ` and both labels are offered
+- **THEN** the prompt is `Guests can join without an invite only while the room is public (now: Public). Guest access: ` and both labels are offered
+
+### Requirement: Short join rule label in the guest access prompt
+The join rule named in the guest access prompt SHALL be a short label with no parentheses and no list of spaces: `Public` for `public`, `Invite only` for `invite`, `Ask to join` for `knock`, `Space members` for `restricted`, `Space members or ask to join` for `knock_restricted`, and any other rule as it is.
+
+#### Scenario: Prompt of a space-restricted room
+- **WHEN** the room's join rule is `restricted` with allowed spaces, its guest access is `forbidden` and the user runs set guest access
+- **THEN** the prompt is `Guests can join without an invite only while the room is public (now: Space members). Guest access (default Forbidden): `
 
 ### Requirement: Unchanged guest access reported
 When the answer is the current value, or empty with no default, set guest access SHALL send nothing and show `Guest access unchanged: <label of the current value>`.

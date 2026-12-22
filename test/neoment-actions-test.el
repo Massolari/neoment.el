@@ -1860,7 +1860,7 @@ read messages sent from now on? (default Members, all history): ")))
                    (setq prompt p)
                    def)))
         (call-interactively (neoment-actions-test-menu-command "G")))
-      (should (equal prompt "Guests can join only while the room is public. \
+      (should (equal prompt "Guests can join without an invite only while the room is public. \
 Guest access (default Forbidden): ")))
     ;; Accepting the default, the current value, sends nothing.
     (should-not neoment-test--requests)

@@ -523,7 +523,7 @@ Off a member line, read the member with `completing-read'."
 
 (defun neoment-room-info-toggle-guest-access ()
   "Change whether guest accounts may join the room.
-Guests only get in while the room is public."
+Guests only get in without an invite while the room is public."
   (interactive)
   (neoment-moderation-set-guest-access neoment--room-id))
 

@@ -2381,7 +2381,7 @@ the member, the user included, with `completing-read'."
 
 (defun neoment-room-toggle-guest-access ()
   "Change whether guest accounts may join the room.
-Guests only get in while the room is public."
+Guests only get in without an invite while the room is public."
   (interactive)
   (neoment-room--ensure-room-buffer)
   (neoment-moderation-set-guest-access neoment--room-id))

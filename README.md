@@ -498,13 +498,17 @@ shows a mark column, the session name, its device id, when it was last seen (loc
 from which IP. Your current session is first and reads `(this session)`; the others follow,
 most recently seen first. Every key acts on the session on the line at point.
 
-Logging out other sessions asks you to prove who you are again. With a password account, the
-password is read with hidden input, sent once and then cleared; it is never stored. With a
-Single Sign-On account, the server's authentication page opens in the browser (over SSH, its URL
-is shown) and Emacs asks you to confirm once you are done. With an account that logged in with
-OAuth, `d` and `x` open the server's account management page instead, where you log the
-sessions out; press `g` afterwards. Your current session cannot be logged out from this buffer:
-use `neoment-logout`.
+Logging out other sessions asks you to prove who you are again. When the server offers more
+than one way (for example password or Single Sign-On), you pick one in the minibuffer; the
+server's first choice is the default. With a password, it is read with hidden input, sent once
+and then cleared; it is never stored. With Single Sign-On, the server's authentication page
+opens in the browser (over SSH, or when no browser opens, its URL is shown and copied to the
+kill ring) and Emacs asks you to confirm once you are done. With an account that logged in with
+OAuth, `d` and `x` open the server's account management page instead, on the session (or the
+session list) when the server supports it, where you log the sessions out; press `g`
+afterwards. Your current session cannot be logged out from this buffer: use `neoment-logout`.
+After logging out or switching accounts the buffer reads `Not logged in`; press `g` once logged
+in again.
 
 | Key | Command |
 | --- | --- |

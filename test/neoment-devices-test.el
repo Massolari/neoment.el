@@ -167,7 +167,11 @@ PROPS keys: :flows (list of stage lists), :completed, :session and
   (should-not (neoment-devices-test-metadata '(:ok ((issuer . "https://auth.example/")))))
   (should-not (neoment-devices-test-metadata
                '(:ok ((account_management_uri . "javascript:alert(1)")))))
-  (should-not (neoment-devices-test-metadata '(:error (:status 404)))))
+  (should (equal (neoment-devices-test-metadata '(:error (:status 404)))
+                 '(:error "HTTP 404")))
+  (should (equal (neoment-devices-test-metadata
+                  '(:error (:error "Could not connect" :network t)))
+                 '(:error "Could not connect"))))
 
 (ert-deftest neoment-devices-account-management-url ()
   (should (equal (neoment-auth-account-management-url
@@ -177,7 +181,14 @@ PROPS keys: :flows (list of stage lists), :completed, :session and
                   "https://a.example/account?x=1" "org.matrix.sessions_list")
                  "https://a.example/account?x=1&action=org.matrix.sessions_list"))
   (should (equal (neoment-auth-account-management-url "https://a.example/" nil)
-                 "https://a.example/")))
+                 "https://a.example/"))
+  ;; The query goes before the fragment.
+  (should (equal (neoment-auth-account-management-url
+                  "https://a.example/account#/sessions" "org.matrix.devices_list")
+                 "https://a.example/account?action=org.matrix.devices_list#/sessions"))
+  (should (equal (neoment-auth-account-management-url
+                  "https://a.example/account?x=1#top" "org.matrix.device_view" "D")
+                 "https://a.example/account?x=1&action=org.matrix.device_view&device_id=D#top")))
 
 ;;;; User-Interactive Auth
 
@@ -245,13 +256,60 @@ PROPS keys: :flows (list of stage lists), :completed, :session and
     (should-not stage-calls)
     (should (= (length neoment-test--requests) 1))))
 
-(ert-deftest neoment-uia-first-supported-flow ()
+(defmacro neoment-devices-test-picking (answer &rest body)
+  "Run BODY with `completing-read' evaluating ANSWER.
+`picks' holds the (PROMPT COLLECTION REQUIRE-MATCH DEFAULT) of each
+call; in ANSWER, `default' is the default offered."
+  (declare (indent 1))
+  `(let ((picks nil))
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (prompt collection &optional _pred require-match _initial _hist
+                                default &rest _)
+                  (push (list prompt (mapcar #'car collection) require-match default)
+                        picks)
+                  (ignore default)
+                  ,answer)))
+       ,@body)))
+
+(ert-deftest neoment-uia-single-flow-no-choice ()
+  (neoment-devices-test-uia (list (neoment-devices-test-401
+                                   :flows '(("m.login.recaptcha") ("m.login.password")
+                                            ("m.login.password" "m.login.sso")))
+                                  '(:ok nil))
+    (neoment-devices-test-picking (error "Should not ask")
+      (neoment-devices-test-run-uia (lambda (r) (setq result r)))
+      (should-not picks)
+      (should (equal (mapcar #'car stage-calls) '("m.login.password")))
+      (should (equal result '(:ok nil))))))
+
+(ert-deftest neoment-uia-choose-between-flows ()
   (neoment-devices-test-uia (list (neoment-devices-test-401
                                    :flows '(("m.login.recaptcha") ("m.login.sso")
                                             ("m.login.password")))
                                   '(:ok nil))
-    (neoment-devices-test-run-uia (lambda (r) (setq result r)))
-    (should (equal (mapcar #'car stage-calls) '("m.login.sso")))))
+    (neoment-devices-test-picking "Password"
+      (neoment-devices-test-run-uia (lambda (r) (setq result r)))
+      (should (equal picks '(("Authenticate with: " ("Single Sign-On" "Password")
+                              t "Single Sign-On"))))
+      (should (equal (mapcar #'car stage-calls) '("m.login.password")))
+      (should (equal result '(:ok nil))))))
+
+(ert-deftest neoment-uia-choose-default-first ()
+  (neoment-devices-test-uia (list (neoment-devices-test-401
+                                   :flows '(("m.login.sso") ("m.login.password")))
+                                  '(:ok nil))
+    (neoment-devices-test-picking default
+      (neoment-devices-test-run-uia (lambda (r) (setq result r)))
+      (should (equal (mapcar #'car stage-calls) '("m.login.sso"))))))
+
+(ert-deftest neoment-uia-choose-quit-cancels ()
+  (neoment-devices-test-uia (list (neoment-devices-test-401
+                                   :flows '(("m.login.sso") ("m.login.password"))))
+    (neoment-devices-test-picking (signal 'quit nil)
+      (neoment-devices-test-run-uia (lambda (r) (setq result r)))
+      (should (equal result neoment-uia-canceled))
+      (should-not stage-calls)
+      (should (= (length neoment-test--requests) 1)))))
 
 (ert-deftest neoment-uia-wrong-password ()
   (neoment-devices-test-uia (list (neoment-devices-test-401 :flows '(("m.login.password")))
@@ -382,25 +440,37 @@ PROPS keys: :flows (list of stage lists), :completed, :session and
                    "{\"devices\":[\"A\"],\"auth\":{\"session\":\"S 1\"}}"))))
 
 (ert-deftest neoment-uia-sso-over-ssh ()
-  (neoment-devices-test-sso t
-      (list (neoment-devices-test-401 :flows '(("m.login.sso"))) '(:ok nil))
-    (setenv "SSH_CONNECTION" "1.2.3.4 22 5.6.7.8 22")
-    (neoment-devices-test-run-uia (lambda (r) (setq result r)))
-    (should-not browsed)
-    (should (seq-some (lambda (m)
-                        (string-search
-                         "https://hs.example/_matrix/client/v3/auth/m.login.sso/fallback/web?session=S"
-                         m))
-                      neoment-test--messages))))
+  (let ((kill-ring nil) (kill-ring-yank-pointer nil) (interprogram-cut-function nil))
+    (neoment-devices-test-sso t
+        (list (neoment-devices-test-401 :flows '(("m.login.sso"))) '(:ok nil))
+      (setenv "SSH_CONNECTION" "1.2.3.4 22 5.6.7.8 22")
+      (neoment-devices-test-run-uia (lambda (r) (setq result r)))
+      (should-not browsed)
+      (should (neoment-test-message-p
+               (concat "Open this URL in your browser to authenticate (copied to the kill ring):\n"
+                       "https://hs.example/_matrix/client/v3/auth/m.login.sso/fallback/web?session=S")))
+      (should (equal (car kill-ring)
+                     "https://hs.example/_matrix/client/v3/auth/m.login.sso/fallback/web?session=S")))))
 
 (ert-deftest neoment-uia-sso-browser-error ()
-  (neoment-devices-test-sso t
-      (list (neoment-devices-test-401 :flows '(("m.login.sso"))) '(:ok nil))
-    (cl-letf (((symbol-function 'browse-url) (lambda (&rest _) (error "No browser"))))
-      (neoment-devices-test-run-uia (lambda (r) (setq result r))))
-    (should (seq-some (lambda (m) (string-search "fallback/web?session=S" m))
-                      neoment-test--messages))
-    (should (equal result '(:ok nil)))))
+  (let ((kill-ring nil) (kill-ring-yank-pointer nil) (interprogram-cut-function nil))
+    (neoment-devices-test-sso t
+        (list (neoment-devices-test-401 :flows '(("m.login.sso"))) '(:ok nil))
+      (cl-letf (((symbol-function 'browse-url) (lambda (&rest _) (error "No browser"))))
+        (neoment-devices-test-run-uia (lambda (r) (setq result r))))
+      (should (seq-some (lambda (m) (and (string-search "fallback/web?session=S" m)
+                                         (string-search "(copied to the kill ring)" m)))
+                        neoment-test--messages))
+      (should (string-suffix-p "fallback/web?session=S" (car kill-ring)))
+      (should (equal result '(:ok nil))))))
+
+(ert-deftest neoment-uia-sso-browser-opened-not-copied ()
+  (let ((kill-ring nil) (kill-ring-yank-pointer nil) (interprogram-cut-function nil))
+    (neoment-devices-test-sso t
+        (list (neoment-devices-test-401 :flows '(("m.login.sso"))) '(:ok nil))
+      (neoment-devices-test-run-uia (lambda (r) (setq result r)))
+      (should browsed)
+      (should-not kill-ring))))
 
 (ert-deftest neoment-uia-sso-declined ()
   (neoment-devices-test-sso nil
@@ -477,6 +547,19 @@ PROPS keys: :flows (list of stage lists), :completed, :session and
                            (neoment-devices-test-line text "A")))
     (should-not (string-search (make-string 31 ?x) text))))
 
+(ert-deftest neoment-devices-render-control-characters ()
+  (let* ((text (neoment-devices-render
+                (list (neoment-devices-test-device "A\nB" "Evil\nname\r\tx" 5 "1.2.3.4\n")
+                      (neoment-devices-test-device "C" "\n\n"))
+                "X" nil)))
+    (should (= (length (split-string text "\n")) 2))
+    (should (equal (neoment-devices-test-ids text) '("A\nB" "C")))
+    (let ((line (neoment-devices-test-line text "A\nB")))
+      (should (string-search "Evil name  x" line))
+      (should (string-search "A B" line))
+      (should (string-search "1.2.3.4 " line)))
+    (should (string-search "Unnamed session" (neoment-devices-test-line text "C")))))
+
 (ert-deftest neoment-devices-render-empty ()
   (should (equal (neoment-devices-render nil "X" nil) "No sessions")))
 
@@ -510,7 +593,9 @@ PROPS keys: :flows (list of stage lists), :completed, :session and
     (funcall (plist-get (car neoment-test--requests) :callback)
              '(:error (:status 500)))
     (should (equal (buffer-string)
-                   "Could not load sessions: HTTP 500; press g to try again"))))
+                   "Could not load sessions: HTTP 500; press g to try again"))
+    ;; No misleading count after a failed load.
+    (should (string-prefix-p "[r] rename" (neoment-devices--header)))))
 
 (ert-deftest neoment-devices-refresh-keeps-point ()
   (neoment-devices-test (neoment-devices-test-handler)
@@ -541,6 +626,42 @@ PROPS keys: :flows (list of stage lists), :completed, :session and
       (should-not (get-buffer neoment-devices-buffer-name))
       (should-not neoment-test--messages))))
 
+(ert-deftest neoment-devices-client-reset-clears-buffer ()
+  (neoment-devices-test (lambda (_) 'pending)
+    (neoment-devices-test-open)
+    (let ((pending (plist-get (car neoment-test--requests) :callback)))
+      (funcall pending (neoment-devices-test-list-ok))
+      (neoment-devices-refresh)
+      (setq pending (plist-get (cadr neoment-test--requests) :callback))
+      (neoment-devices-test-goto "NEW")
+      (neoment-devices-mark)
+      (should neoment-devices--marked)
+      ;; Logout or account switch.
+      (neoment-client-reset "https://hs.example")
+      (should-not neoment-devices--devices)
+      (should-not neoment-devices--marked)
+      (should (equal (buffer-string) "Not logged in"))
+      (should (string-prefix-p "[r] rename" (neoment-devices--header)))
+      ;; The reply of the previous account's load is dropped.
+      (funcall pending (neoment-devices-test-list-ok))
+      (should (equal (buffer-string) "Not logged in"))
+      ;; Nothing to act on: d and x send nothing.
+      (let ((asked nil))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (setq asked t) t)))
+          (neoment-devices-delete)
+          (neoment-devices-delete-marked))
+        (should-not asked))
+      (should-not (neoment-devices-test-requests "/delete_devices"))
+      ;; g sends nothing while logged out.
+      (neoment-devices-refresh)
+      (should (= (length neoment-test--requests) 2))
+      (should (equal (buffer-string) "Not logged in")))))
+
+(ert-deftest neoment-devices-client-reset-without-buffer ()
+  (neoment-devices-test (lambda (_) 'pending)
+    (neoment-client-reset "https://hs.example")
+    (should-not (get-buffer neoment-devices-buffer-name))))
+
 (ert-deftest neoment-devices-marks-pruned ()
   (let ((lists (list (neoment-devices-test-list)
                      (list (neoment-devices-test-device "NEW")))))
@@ -566,6 +687,26 @@ PROPS keys: :flows (list of stage lists), :completed, :session and
     (should (equal (get-text-property (point) 'neoment-device) "OLD"))
     (neoment-devices-test-goto "NEW")
     (should (string-prefix-p "  " (neoment-test-display-current-line)))))
+
+(ert-deftest neoment-devices-unmark ()
+  (neoment-devices-test (neoment-devices-test-handler)
+    (neoment-devices-test-open)
+    (setq neoment-devices--marked '("NEW" "OLD"))
+    (neoment-devices--render-buffer)
+    (neoment-devices-test-goto "NEW")
+    (should (string-prefix-p "* " (neoment-test-display-current-line)))
+    (execute-kbd-macro "u")
+    (should (equal neoment-devices--marked '("OLD")))
+    (should (equal (get-text-property (point) 'neoment-device) "OLD"))
+    (neoment-devices-test-goto "NEW")
+    (should (string-prefix-p "  " (neoment-test-display-current-line)))
+    (neoment-devices-test-goto "OLD")
+    (should (string-prefix-p "* " (neoment-test-display-current-line)))
+    ;; Unmarking an unmarked line changes nothing and still moves.
+    (neoment-devices-test-goto "NEW")
+    (execute-kbd-macro "u")
+    (should (equal neoment-devices--marked '("OLD")))
+    (should (equal (get-text-property (point) 'neoment-device) "OLD"))))
 
 (ert-deftest neoment-devices-mark-current ()
   (neoment-devices-test (neoment-devices-test-handler)
@@ -656,6 +797,39 @@ PROPS keys: :flows (list of stage lists), :completed, :session and
       (should (equal browsed
                      '("https://auth.example/account?action=org.matrix.sessions_list"))))))
 
+(defun neoment-devices-test-rename-oauth (actions)
+  "Return the URL opened when renaming NEW fails on OAuth with ACTIONS."
+  (let ((browsed nil))
+    (neoment-devices-test
+        (neoment-devices-test-handler
+         '(:error (:status 400 :errcode "M_UNRECOGNIZED" :error "Unrecognized"))
+         `(:ok ((account_management_uri . "https://auth.example/account")
+                (account_management_actions_supported . ,actions))))
+      (setf (neoment-client-refresh neoment--client) '(:kind "oauth"))
+      (neoment-devices-test-open)
+      (neoment-devices-test-goto "NEW")
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "X"))
+                ((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                ((symbol-function 'browse-url) (lambda (url &rest _) (push url browsed))))
+        (neoment-devices-rename))
+      (should (neoment-test-message-p
+               "Rename the session on the page that opened, then press g to refresh")))
+    (car browsed)))
+
+(ert-deftest neoment-devices-rename-oauth-actions ()
+  (should (equal (neoment-devices-test-rename-oauth
+                  '("org.matrix.session_view" "org.matrix.device_view"
+                    "org.matrix.devices_list"))
+                 "https://auth.example/account?action=org.matrix.device_view&device_id=NEW"))
+  (should (equal (neoment-devices-test-rename-oauth
+                  '("org.matrix.session_view" "org.matrix.sessions_list"))
+                 "https://auth.example/account?action=org.matrix.session_view&device_id=NEW"))
+  (should (equal (neoment-devices-test-rename-oauth
+                  '("org.matrix.sessions_list" "org.matrix.devices_list"))
+                 "https://auth.example/account?action=org.matrix.devices_list"))
+  (should (equal (neoment-devices-test-rename-oauth nil)
+                 "https://auth.example/account")))
+
 ;;;; Log out
 
 (ert-deftest neoment-devices-delete-confirmed ()
@@ -672,6 +846,27 @@ PROPS keys: :flows (list of stage lists), :completed, :session and
       (should (equal (neoment-devices-test-body (car requests)) "{\"devices\":[\"NEW\"]}")))
     (should (neoment-test-message-p "Session logged out"))
     (should (= (length (neoment-devices-test-requests "/v3/devices")) 2))))
+
+(ert-deftest neoment-devices-delete-point-when-gone ()
+  (let ((lists (list (neoment-devices-test-list)
+                     (seq-remove (lambda (d) (equal (alist-get 'device_id d) "NEW"))
+                                 (neoment-devices-test-list)))))
+    (neoment-devices-test
+        (lambda (args)
+          (if (string-suffix-p "/v3/devices" (plist-get args :url))
+              (neoment-devices-test-list-ok (pop lists))
+            '(:ok nil)))
+      (neoment-devices-test-open)
+      (neoment-devices-test-goto "NEW")
+      (should (= (line-number-at-pos) 2))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+        (execute-kbd-macro "d"))
+      (should (neoment-test-message-p "Session logged out"))
+      (should (equal (neoment-devices-test-ids (buffer-string))
+                     (list neoment-devices-test-current "OLD" "NONE")))
+      ;; NEW is gone: point stays on the same line number.
+      (should (= (line-number-at-pos) 2))
+      (should (equal (get-text-property (point) 'neoment-device) "OLD")))))
 
 (ert-deftest neoment-devices-delete-declined ()
   (neoment-devices-test (neoment-devices-test-handler '(:ok nil))
@@ -780,6 +975,38 @@ PROPS keys: :flows (list of stage lists), :completed, :session and
                    '("https://auth.example/account?action=org.matrix.session_end&device_id=NEW")))
     (should (neoment-test-message-p
              "Log out the session on the page that opened, then press g to refresh"))))
+
+(ert-deftest neoment-devices-oauth-delete-stable-action ()
+  (neoment-devices-test-oauth
+      '(:ok ((account_management_uri . "https://auth.example/account")
+             (account_management_actions_supported
+              . ("org.matrix.session_end" "org.matrix.device_delete"
+                 "org.matrix.devices_list"))))
+    (neoment-devices-test-goto "NEW")
+    (neoment-devices-delete)
+    (should (equal browsed
+                   '("https://auth.example/account?action=org.matrix.device_delete&device_id=NEW")))))
+
+(ert-deftest neoment-devices-oauth-delete-marked-stable-action ()
+  (neoment-devices-test-oauth
+      '(:ok ((account_management_uri . "https://auth.example/account")
+             (account_management_actions_supported
+              . ("org.matrix.sessions_list" "org.matrix.devices_list"))))
+    (neoment-devices-test-goto "NEW")
+    (neoment-devices-mark)
+    (neoment-devices-delete-marked)
+    (should (equal browsed
+                   '("https://auth.example/account?action=org.matrix.devices_list")))
+    (should (neoment-test-message-p
+             "Log out the sessions on the page that opened, then press g to refresh"))))
+
+(ert-deftest neoment-devices-oauth-metadata-unreachable ()
+  (neoment-devices-test-oauth '(:error (:error "Could not connect" :network t))
+    (neoment-devices-test-goto "NEW")
+    (neoment-devices-delete)
+    (should-not browsed)
+    (should (neoment-test-message-p "Could not reach the server: Could not connect"))
+    (should-not (neoment-test-message-p "The server did not say where to manage sessions"))))
 
 (ert-deftest neoment-devices-oauth-delete-marked ()
   (neoment-devices-test-oauth

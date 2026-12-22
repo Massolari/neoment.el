@@ -65,14 +65,22 @@ dropped.")
 
 ;;;; Rendering
 
+(defun neoment-devices--clean (text)
+  "Return TEXT with its control characters replaced by spaces.
+Server-provided text goes through it before it is shown, so a newline
+in it cannot break the one line per session layout."
+  (replace-regexp-in-string "[[:cntrl:]\177\u0085\u2028\u2029]" " " text t t))
+
 (defun neoment-devices--id (device)
   "Return the device id of DEVICE."
   (alist-get 'device_id device))
 
 (defun neoment-devices--name (device)
-  "Return the display name of DEVICE, or nil when it has none."
+  "Return the display name of DEVICE, cleaned, or nil when it has none."
   (let ((name (alist-get 'display_name device)))
-    (and (stringp name) (not (string-empty-p (string-trim name))) name)))
+    (and (stringp name)
+         (let ((clean (neoment-devices--clean name)))
+           (and (not (string-empty-p (string-trim clean))) clean)))))
 
 (defun neoment-devices--last-seen (device)
   "Return the last seen time of DEVICE in milliseconds, or nil."
@@ -125,20 +133,24 @@ marked device ids.  Each line carries the device id in its
                                                    sorted))))
            (id-width (apply #'max 0 (mapcar (lambda (d)
                                               (string-width
-                                               (neoment-devices--id d)))
+                                               (neoment-devices--clean
+                                                (neoment-devices--id d))))
                                             sorted))))
       (mapconcat
        (lambda (device)
          (let* ((id (neoment-devices--id device))
                 (ip (alist-get 'last_seen_ip device))
-                (ip (if (and (stringp ip) (not (string-empty-p ip))) ip "-")))
+                (ip (if (and (stringp ip) (not (string-empty-p ip)))
+                        (neoment-devices--clean ip)
+                      "-")))
            (propertize
             (concat (if (member id marked) "*" " ")
                     " "
                     (truncate-string-to-width (neoment-devices--label device)
                                               name-width nil ?\s "…")
                     "  "
-                    (propertize (truncate-string-to-width id id-width nil ?\s)
+                    (propertize (truncate-string-to-width
+                                 (neoment-devices--clean id) id-width nil ?\s)
                                 'face 'neoment-comment)
                     "  "
                     (truncate-string-to-width
@@ -158,9 +170,13 @@ marked device ids.  Each line carries the device id in its
   (format "%d session%s" n (if (= n 1) "" "s")))
 
 (defun neoment-devices--header ()
-  "Return the header line of the sessions buffer."
-  (concat (neoment-devices--count (length neoment-devices--devices))
-          " — [r] rename [d] log out [m] mark [u] unmark [x] log out marked [g] refresh"))
+  "Return the header line of the sessions buffer.
+The number of sessions is left out until a load succeeded."
+  (concat (if (or neoment-devices--failed
+                  (and neoment-devices--loading (null neoment-devices--devices)))
+              ""
+            (concat (neoment-devices--count (length neoment-devices--devices)) " — "))
+          "[r] rename [d] log out [m] mark [u] unmark [x] log out marked [g] refresh"))
 
 (defun neoment-devices--current-id ()
   "Return the device id of this session, or nil."
@@ -213,15 +229,38 @@ BUFFER was killed."
       (neoment-devices--render-buffer))))
 
 (defun neoment-devices--reload (buffer)
-  "Start a new load of the sessions BUFFER."
+  "Start a new load of the sessions BUFFER.
+Not logged in, the buffer shows `Not logged in' and nothing is sent."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (let ((load (cl-incf neoment-devices--load)))
-        (setq neoment-devices--loading t
-              neoment-devices--failed nil)
-        (neoment-devices--render-buffer)
-        (neoment-api-devices
-         (lambda (result) (neoment-devices--handle buffer load result)))))))
+        (if (not (neoment-logged-in-p))
+            (setq neoment-devices--devices nil
+                  neoment-devices--marked nil
+                  neoment-devices--loading nil
+                  neoment-devices--failed "Not logged in")
+          (setq neoment-devices--loading t
+                neoment-devices--failed nil)
+          (neoment-api-devices
+           (lambda (result) (neoment-devices--handle buffer load result))))
+        (neoment-devices--render-buffer)))))
+
+(defun neoment-devices--clear-state ()
+  "Forget the sessions of the previous account, if the buffer is open.
+The listed sessions and marks are dropped, replies to earlier loads are
+ignored and the buffer shows `Not logged in', so no key can act on the
+device ids of another account."
+  (when-let* ((buffer (get-buffer neoment-devices-buffer-name)))
+    (with-current-buffer buffer
+      (when (derived-mode-p 'neoment-devices-mode)
+        (cl-incf neoment-devices--load)
+        (setq neoment-devices--devices nil
+              neoment-devices--marked nil
+              neoment-devices--loading nil
+              neoment-devices--failed "Not logged in")
+        (neoment-devices--render-buffer)))))
+
+(add-hook 'neoment-client-reset-hook #'neoment-devices--clear-state)
 
 (defun neoment-devices--ensure-buffer ()
   "Signal a user error unless the current buffer is the sessions buffer."
@@ -279,24 +318,56 @@ the browser cannot be opened, the URL is shown instead."
                 (error-message-string err) what url)
         'warn)))))
 
-(defun neoment-devices--open-account-page (action device-id what)
-  "Open the account management page with ACTION for DEVICE-ID.
-ACTION and DEVICE-ID are added only when the server lists ACTION as
-supported; otherwise the bare page opens.  WHAT is passed to
+(defconst neoment-devices--delete-actions
+  '(("org.matrix.device_delete" . t) ("org.matrix.session_end" . t))
+  "Account page actions that log out one session, preferred first.
+Each element is (ACTION . WITH-DEVICE-ID).  The stable names of the
+Matrix spec come before the unstable MSC4191 ones.")
+
+(defconst neoment-devices--list-actions
+  '(("org.matrix.devices_list") ("org.matrix.sessions_list"))
+  "Account page actions that list the sessions, preferred first.")
+
+(defconst neoment-devices--view-actions
+  (append '(("org.matrix.device_view" . t) ("org.matrix.session_view" . t))
+          neoment-devices--list-actions)
+  "Account page actions that show one session, preferred first.
+The list actions are the fallback.")
+
+(defun neoment-devices--account-page-url (info candidates device-id)
+  "Return the account page URL of INFO for the first supported action.
+CANDIDATES is a list of (ACTION . WITH-DEVICE-ID); the first ACTION
+of CANDIDATES that the :actions of INFO lists is added, with DEVICE-ID
+when WITH-DEVICE-ID is non-nil.  When none is listed the bare :uri is
+returned."
+  (let ((uri (plist-get info :uri))
+        (candidate (seq-find (lambda (c) (member (car c) (plist-get info :actions)))
+                             candidates)))
+    (if candidate
+        (neoment-auth-account-management-url
+         uri (car candidate) (and (cdr candidate) device-id))
+      uri)))
+
+(defun neoment-devices--open-account-page (candidates device-id what)
+  "Open the account management page for DEVICE-ID.
+CANDIDATES and DEVICE-ID are passed to
+`neoment-devices--account-page-url'.  WHAT is passed to
 `neoment-devices--browse'."
   (let ((client neoment--client))
     (neoment-auth-get-account-management
      (neoment-client-homeserver client)
      (lambda (info)
        (when (eq client neoment--client)
-         (if (null info)
-             (neoment-notify--error "The server did not say where to manage sessions")
-           (let ((uri (plist-get info :uri)))
-             (neoment-devices--browse
-              (if (member action (plist-get info :actions))
-                  (neoment-auth-account-management-url uri action device-id)
-                uri)
-              what))))))))
+         (cond
+          ((plist-get info :error)
+           (neoment-notify--error
+            (concat "Could not reach the server: " (plist-get info :error))))
+          ((null info)
+           (neoment-notify--error "The server did not say where to manage sessions"))
+          (t
+           (neoment-devices--browse
+            (neoment-devices--account-page-url info candidates device-id)
+            what))))))))
 
 ;;;; Commands
 
@@ -338,7 +409,8 @@ supported; otherwise the bare page opens.  WHAT is passed to
         (neoment-notify--error neoment-devices--no-session)
       (let* ((id (neoment-devices--id device))
              (name (string-trim
-                    (read-string (format "New name for %s: " id)
+                    (read-string (format "New name for %s: "
+                                         (neoment-devices--clean id))
                                  (neoment-devices--name device)))))
         (if (string-empty-p name)
             (neoment-devices--cancel)
@@ -359,7 +431,7 @@ supported; otherwise the bare page opens.  WHAT is passed to
                           (when (and (eq client neoment--client)
                                      (neoment-devices--confirm "Open the account page? "))
                             (neoment-devices--open-account-page
-                             "org.matrix.sessions_list" nil "rename the session"))))))
+                             neoment-devices--view-actions id "rename the session"))))))
                  (neoment-notify--message "Session renamed")
                  (neoment-devices--reload buffer))))))))))
 
@@ -398,11 +470,13 @@ The current session is logged out with `neoment-logout' instead."
        "This is the current session; use neoment-logout to log it out"))
      ((not (neoment-devices--confirm
             (format "Log out the session %s (%s)? "
-                    (neoment-devices--label device) (neoment-devices--id device))))
+                    (neoment-devices--label device)
+                    (neoment-devices--clean (neoment-devices--id device)))))
       (neoment-devices--cancel))
      ((neoment-devices--oauth-p)
       (neoment-devices--open-account-page
-       "org.matrix.session_end" (neoment-devices--id device) "log out the session"))
+       neoment-devices--delete-actions (neoment-devices--id device)
+       "log out the session"))
      (t
       (neoment-devices--delete (list (neoment-devices--id device))
                                "Session logged out"
@@ -427,7 +501,7 @@ The current session is logged out with `neoment-logout' instead."
       (neoment-devices--cancel))
      ((neoment-devices--oauth-p)
       (neoment-devices--open-account-page
-       "org.matrix.sessions_list" nil "log out the sessions"))
+       neoment-devices--list-actions nil "log out the sessions"))
      (t
       (neoment-devices--delete ids (concat count " logged out")
                                "Could not log out the sessions: ")))))

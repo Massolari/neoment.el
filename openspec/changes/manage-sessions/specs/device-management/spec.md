@@ -21,8 +21,15 @@ Lets the user see every session (device) logged in to the account, rename them, 
 - **WHEN** the user is not logged in and runs `neoment-devices`
 - **THEN** `Not logged in` is shown and no sessions buffer is created
 
+### Requirement: Sessions buffer after logout
+After a client reset (logout, account switch) an open sessions buffer SHALL drop its sessions, marks and pending replies and show `Not logged in`, so no key acts on another account's sessions. Refreshing while not logged in SHALL send nothing.
+
+#### Scenario: Logout with the buffer open
+- **WHEN** sessions are listed and marked and the client is reset, then the earlier load's reply arrives and the user presses `d` and `x`
+- **THEN** the buffer shows `Not logged in`, nothing is marked, the reply is ignored and no `delete_devices` request is sent
+
 ### Requirement: Session lines
-Each session SHALL have one line: a mark column (`*` when marked, else a space), the display name (`Unnamed session` when it has none), the device id, the last seen time as `YYYY-MM-DD HH:MM` local time (`never` when unknown) and the last seen IP (`-` when unknown). The current session's line SHALL also read `(this session)`. Each line SHALL carry its device id so every key acts on the line at point.
+Each session SHALL have one line: a mark column (`*` when marked, else a space), the display name (`Unnamed session` when it has none), the device id, the last seen time as `YYYY-MM-DD HH:MM` local time (`never` when unknown) and the last seen IP (`-` when unknown). The current session's line SHALL also read `(this session)`. Control characters in server text SHALL be shown as spaces. Each line SHALL carry its device id so every key acts on the line at point.
 
 #### Scenario: Line contents
 - **WHEN** the server lists device `ABC` named `Laptop` last seen from `10.0.0.1`
@@ -32,12 +39,16 @@ Each session SHALL have one line: a mark column (`*` when marked, else a space),
 - **WHEN** a device has no display name, no `last_seen_ts` and no `last_seen_ip`
 - **THEN** its line shows `Unnamed session`, `never` and `-`
 
+#### Scenario: Name with a newline
+- **WHEN** a device's display name is `Evil\nname`
+- **THEN** its line shows `Evil name` and the session still takes one line
+
 #### Scenario: Current session label
 - **WHEN** the client's device id is `emacs-matrix-client` and the server lists it
 - **THEN** that line reads `(this session)` and no other line does
 
 ### Requirement: Session order
-The current session SHALL be the first line. The other sessions SHALL follow by `last_seen_ts`, newest first; sessions without a last seen time SHALL come last, and ties SHALL be ordered by device id. The header line SHALL show the number of sessions and the keys.
+The current session SHALL be the first line. The other sessions SHALL follow by `last_seen_ts`, newest first; sessions without a last seen time SHALL come last, and ties SHALL be ordered by device id. The header line SHALL show the keys, preceded by the number of sessions once a load succeeded.
 
 #### Scenario: Order
 - **WHEN** the server lists `OLD` (seen 2026-01-01), the current session, `NEW` (seen 2026-12-01) and `NONE` (never seen)
@@ -49,6 +60,10 @@ Refreshing or re-rendering the buffer SHALL keep point on the line of the same d
 #### Scenario: Refresh keeps point
 - **WHEN** point is on `NEW` and the user presses `g`
 - **THEN** after the reload point is on `NEW`
+
+#### Scenario: Logged-out session disappears
+- **WHEN** point is on `NEW`, the second line, and `d` logs it out
+- **THEN** after the reload point is on the second line, now `OLD`
 
 #### Scenario: Removed session loses its mark
 - **WHEN** `OLD` is marked and a reload no longer lists it
@@ -99,8 +114,8 @@ Refreshing or re-rendering the buffer SHALL keep point on the line of the same d
 - **THEN** `NEW` shows `*` and point is on the next line
 
 #### Scenario: Unmark
-- **WHEN** `NEW` is marked, point is on it and the user presses `u`
-- **THEN** `NEW` no longer shows `*`
+- **WHEN** `NEW` and `OLD` are marked, point is on `NEW` and the user presses `u`
+- **THEN** `NEW` no longer shows `*`, `OLD` still does and point is on the next line
 
 ### Requirement: Log out marked sessions
 `x` SHALL ask `Log out N sessions? ` and on yes send a single `POST /_matrix/client/v3/delete_devices` with every marked device id, through User-Interactive Auth, then clear the marks, show `N sessions logged out` and reload. With no marks it SHALL show `No sessions marked` and send nothing.
@@ -114,11 +129,19 @@ Refreshing or re-rendering the buffer SHALL keep point on the line of the same d
 - **THEN** `No sessions marked` is shown and no request is sent
 
 ### Requirement: Sessions of an OAuth account
-When the session logged in with OAuth, `d` and `x` SHALL NOT send `delete_devices`. They SHALL open the account management page from `account_management_uri` of `GET /_matrix/client/v1/auth_metadata`: with `action=org.matrix.session_end&device_id=ID` for `d` and `action=org.matrix.sessions_list` for `x`, each only when that action is listed as supported, else the bare URI.
+When the session logged in with OAuth, `d` and `x` SHALL NOT send `delete_devices`. They SHALL open `account_management_uri` of `GET /_matrix/client/v1/auth_metadata` with the first supported action: for `d` `org.matrix.device_delete` then `org.matrix.session_end`, with `device_id=ID`; for `x` `org.matrix.devices_list` then `org.matrix.sessions_list`; else the bare URI. A failed metadata request SHALL show `Could not reach the server: <error>`.
 
 #### Scenario: Log out one session on OAuth
 - **WHEN** the session is an OAuth session, the metadata lists `org.matrix.session_end`, and the user confirms `d` on `ABC`
 - **THEN** the browser opens `account_management_uri` with `action=org.matrix.session_end` and `device_id=ABC`, and no `delete_devices` request is sent
+
+#### Scenario: Stable action preferred
+- **WHEN** the metadata lists both `org.matrix.session_end` and `org.matrix.device_delete` and the user confirms `d` on `ABC`
+- **THEN** the browser opens `account_management_uri` with `action=org.matrix.device_delete` and `device_id=ABC`
+
+#### Scenario: Server unreachable
+- **WHEN** the metadata request fails with a network error
+- **THEN** `Could not reach the server: <error>` is shown and no browser is started
 
 #### Scenario: Action not supported
 - **WHEN** the metadata lists no supported actions and the user confirms `d`
@@ -129,15 +152,22 @@ When the session logged in with OAuth, `d` and `x` SHALL NOT send `delete_device
 - **THEN** `The server did not say where to manage sessions` is shown
 
 ### Requirement: Account page opening
-Opening the account page SHALL show `Log out the session on the page that opened, then press g to refresh`. Over SSH, or when the browser cannot be opened, it SHALL show the URL instead. When renaming fails on an OAuth session, the user SHALL be asked `Open the account page? ` and on yes the page SHALL open.
+Opening the account page SHALL show `<What> on the page that opened, then press g to refresh`, What being `Log out the session` (`d`), `Log out the sessions` (`x`) or `Rename the session`. Over SSH, or when the browser cannot be opened, it SHALL show the URL instead.
 
 #### Scenario: Remote session
 - **WHEN** Emacs runs over SSH and an OAuth session's `d` is confirmed
 - **THEN** no browser is started and the message shows the account page URL
 
+### Requirement: Account page after a refused rename
+When renaming fails on an OAuth session, the user SHALL be asked `Open the account page? `. On yes the page SHALL open with the first supported of `org.matrix.device_view` and `org.matrix.session_view` (with `device_id`), else of `org.matrix.devices_list` and `org.matrix.sessions_list`, else the bare URI.
+
 #### Scenario: Rename refused on OAuth
 - **WHEN** an OAuth session's rename request fails with `M_UNRECOGNIZED`
 - **THEN** the error is shown and `Open the account page? ` is asked
+
+#### Scenario: View action
+- **WHEN** the metadata lists `org.matrix.device_view`, renaming `ABC` failed and the user answers yes
+- **THEN** the browser opens `account_management_uri` with `action=org.matrix.device_view` and `device_id=ABC`
 
 ### Requirement: Sessions buffer keys
 The sessions buffer SHALL bind `r`, `d`, `m`, `u`, `x`, `g` (refresh), `q` (quit window), `n`/`p` (next/previous line) and `?` (key help), in a keymap derived from `special-mode`. Replies arriving after the buffer was killed, after a newer load, or after logout SHALL have no effect.

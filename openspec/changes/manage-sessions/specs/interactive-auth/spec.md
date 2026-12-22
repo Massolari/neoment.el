@@ -29,11 +29,15 @@ When a resent request returns 401 with `flows` and its `completed` list did not 
 - **THEN** the caller gets `Authentication was not completed` and no new prompt opens
 
 ### Requirement: Flow choice
-The client SHALL use the first flow, in the server's order, whose stages are all supported (`m.login.password`, `m.login.sso`) and that starts with the stages listed in `completed`. When no flow qualifies it SHALL fail with `The server asks for an authentication this client does not support: <stages>`.
+A flow SHALL be usable when all its stages are supported (`m.login.password`, `m.login.sso`) and it starts with the stages in `completed`. When the usable flows have different next stages, the user SHALL pick one with completion, requiring a match, the first in the server's order being the default; `C-g` SHALL cancel. With one next stage it SHALL be used without asking. With no usable flow the client SHALL fail with `The server asks for an authentication this client does not support: <stages>`.
 
-#### Scenario: Prefer the first supported flow
+#### Scenario: Pick between password and SSO
 - **WHEN** `flows` is `[{"stages": ["m.login.recaptcha"]}, {"stages": ["m.login.sso"]}, {"stages": ["m.login.password"]}]`
-- **THEN** the SSO stage is used
+- **THEN** the user is asked to pick `Single Sign-On` or `Password`, `Single Sign-On` being the default, and the picked stage is used
+
+#### Scenario: One usable flow
+- **WHEN** `flows` is `[{"stages": ["m.login.recaptcha"]}, {"stages": ["m.login.password"]}]`
+- **THEN** the password stage runs without asking which method to use
 
 #### Scenario: Unsupported stages only
 - **WHEN** `flows` is `[{"stages": ["m.login.email.identity"]}]`
@@ -55,14 +59,14 @@ The password stage SHALL read the password with hidden input (`Password for <use
 - **THEN** nothing is resent and `Operation canceled` is shown
 
 ### Requirement: Password confidentiality
-The password MUST NOT be stored in any variable that outlives the request, in a file, in the minibuffer history or in a message. The client SHALL clear the password string once the reply to the request carrying it arrived.
+The password MUST NOT be stored in any variable that outlives the request, in a file, in the minibuffer history or in a message. The client SHALL clear the password string once the reply to the request carrying it arrived; if that reply never arrives because the client was reset, the string is left to garbage collection.
 
 #### Scenario: Not kept
 - **WHEN** a password stage finished
 - **THEN** no Neoment variable and no saved file contains the password
 
 ### Requirement: SSO fallback stage
-The SSO stage SHALL open `<homeserver>/_matrix/client/v3/auth/m.login.sso/fallback/web?session=S` in the browser (over SSH, or when the browser fails, show the URL), then ask `Finished authenticating in the browser? `. A yes SHALL resend with `auth` `{"session": S}`; a no SHALL cancel with `Operation canceled`.
+The SSO stage SHALL open `<homeserver>/_matrix/client/v3/auth/m.login.sso/fallback/web?session=S` in the browser (over SSH, or when the browser fails, show the URL, copy it to the kill ring and say `(copied to the kill ring)`), then ask `Finished authenticating in the browser? `. A yes SHALL resend with `auth` `{"session": S}`; a no SHALL cancel with `Operation canceled`.
 
 #### Scenario: SSO completed
 - **WHEN** the SSO stage runs and the user answers yes
@@ -70,7 +74,7 @@ The SSO stage SHALL open `<homeserver>/_matrix/client/v3/auth/m.login.sso/fallba
 
 #### Scenario: SSO over SSH
 - **WHEN** Emacs runs over SSH and the SSO stage runs
-- **THEN** no browser is started and the message shows the fallback URL
+- **THEN** no browser is started, the message shows the fallback URL and the URL is the newest kill ring entry
 
 #### Scenario: SSO declined
 - **WHEN** the user answers no

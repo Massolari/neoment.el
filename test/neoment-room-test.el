@@ -2378,6 +2378,33 @@ The paths requested are collected in `requests'; refreshed room ids in
       (neoment-room--fetch-power-levels "!r:s")
       (should (equal (neoment-room-room-version room) "9")))))
 
+(ert-deftest neoment-moderation-fetch-power-levels-callback ()
+  (neoment-room-test
+    (let ((info-refreshed nil)
+          (called 0))
+      (cl-letf (((symbol-function 'neoment-room-info-refresh)
+                 (lambda (room-id) (push room-id info-refreshed))))
+        (neoment-room-test-with-api (lambda (_) '(:ok ((kick . 75))))
+          (neoment-moderation-fetch-power-levels "!r:s" (lambda () (cl-incf called)))
+          (should (equal (mapcar #'car requests) (list neoment-room-test-power-path)))
+          (should (equal (plist-get (neoment-room-power-levels room) :kick) 75))
+          (should (equal info-refreshed '("!r:s")))
+          (should (= called 1))
+          ;; Known now: nothing is fetched, nothing is called.
+          (setq requests nil)
+          (neoment-moderation-fetch-power-levels "!r:s" (lambda () (cl-incf called)))
+          (should-not requests)
+          (should (= called 1))))
+      ;; A failed fetch calls nothing.
+      (setf (neoment-room-power-levels room) nil)
+      (setq info-refreshed nil)
+      (cl-letf (((symbol-function 'neoment-room-info-refresh)
+                 (lambda (room-id) (push room-id info-refreshed))))
+        (neoment-room-test-with-api (lambda (_) '(:error (:status 500 :error "Oops")))
+          (neoment-moderation-fetch-power-levels "!r:s" (lambda () (cl-incf called)))
+          (should-not info-refreshed)
+          (should (= called 1)))))))
+
 (ert-deftest neoment-room-fetch-power-levels-404 ()
   (neoment-room-test
     (neoment-room-test-with-api

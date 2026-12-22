@@ -1121,7 +1121,8 @@ and UPDATED to the ids `neoment-sync-process' returned."
     (let ((levels (neoment-room-power-levels
                    (neoment-sync-test-cache-room
                     "{\"id\": \"!r:s\", \"power_levels\":
-                       {\"state_default\": 0, \"redact\": 50}}"))))
+                       {\"state_default\": 0, \"redact\": 50,
+                        \"notifications\": {\"room\": 50}}}"))))
       (should levels)
       (should (equal (plist-get levels :state-default) 0)))))
 

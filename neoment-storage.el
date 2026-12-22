@@ -392,7 +392,9 @@ Entries that are not well formed are skipped."
 All keys are always written, so that empty but known power levels do
 not decode to nil.  `state_default', `invite', `kick', `ban' and
 `redact' are always numbers (their Matrix defaults when LEVELS has
-none): the presence of `redact' marks a cache that knows them all."
+none): the presence of `redact' marks a cache that knows them all.
+`notifications' always holds `room' (50 when LEVELS has none): its
+presence marks a cache that knows the notification levels."
   (if (null levels)
       :null
     `((users . ,(plist-get levels :users))
@@ -403,7 +405,11 @@ none): the presence of `redact' marks a cache that knows them all."
       (invite . ,(or (plist-get levels :invite) 0))
       (kick . ,(or (plist-get levels :kick) 50))
       (ban . ,(or (plist-get levels :ban) 50))
-      (redact . ,(or (plist-get levels :redact) 50)))))
+      (redact . ,(or (plist-get levels :redact) 50))
+      (notifications . ,(let ((notifications (plist-get levels :notifications)))
+                          (if (assoc "room" notifications)
+                              notifications
+                            (append notifications (list (cons "room" 50)))))))))
 
 (defun neoment-storage--room-name-from-json (data)
   "Return the explicit name of the room in DATA, or its id when it has none.
@@ -456,13 +462,15 @@ aliases is then treated as no explicit name."
                                      :invited (alist-get 'invited summary))))
                ;; A cache from an older version has no power_levels key,
                ;; or power levels without state_default or without the
-               ;; moderation levels (marked by redact), whose real
-               ;; values are not known; null means unknown.  All of
-               ;; them load as unknown, and are fetched again.
+               ;; moderation levels (marked by redact) or without the
+               ;; notification levels (marked by notifications), whose
+               ;; real values are not known; null means unknown.  All
+               ;; of them load as unknown, and are fetched again.
                :power-levels (let ((levels (alist-get 'power_levels data)))
                                (and (consp levels)
                                     (assq 'state_default levels)
                                     (assq 'redact levels)
+                                    (assq 'notifications levels)
                                     (neoment-power-levels-from-content levels)))
                :creators (cl-remove-if-not #'stringp (alist-get 'creators data))
                ;; A cache from an older version has no creators_known

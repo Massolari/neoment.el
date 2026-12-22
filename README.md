@@ -126,7 +126,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `N` | `neoment-room-notification-settings` |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`) `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join) and `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `!` (`neoment-room-toggle-read-only`, whether only moderators can send messages) and `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`); entries your power level does not allow are greyed out |
 
 Moderation commands check your power level first and say which level they need, so `d`
 (`neoment-room-redact`) on someone else's message tells you when you may not redact it before
@@ -310,8 +310,14 @@ a room made public is offered for the room directory. The `History:` line shows 
 room's messages, and `H` changes it, choosing one of the four settings with completion; the change
 only applies to messages sent from then on. The `Guests:` line shows whether guest accounts may
 join, and `G` switches it between `Allowed` and `Forbidden` with completion; guests only get in
-without an invite while the room is public. The buffer re-renders after each sync that changed the
-room.
+without an invite while the room is public. The `Permissions` section of a joined room lists the
+power level each action needs (sending messages, inviting, kicking, banning, removing others'
+messages, notifying everyone with `@room`, changing the name, topic, avatar, other settings or the
+permissions themselves), shown as `Admin (100)`, `Moderator (50)`, `Default (N)` or `Custom (N)`.
+`RET` on a permission line changes it, `S` changes a permission from any line (asking which one
+off a permission line), choosing the new level with completion, the current one as default; `!`
+toggles read-only, letting only moderators (level 50) send messages, or everyone again. The buffer
+re-renders after each sync that changed the room.
 
 The `Links` section of a joined room shows the room's addresses: the `Main address:`, the
 `Alternative addresses:` (both published in the room's `m.room.canonical_alias`), the `Local
@@ -328,7 +334,7 @@ The published addresses are fetched again before every change, so a stale value 
 
 | Key | Space buffer | Room information |
 | --- | --- | --- |
-| `RET` | `neoment-space-enter` | `neoment-room-info-member-actions` (on a member line: choose an action for that member; on an address line: `neoment-room-info-address-actions`) |
+| `RET` | `neoment-space-enter` | `neoment-room-info-member-actions` (on a member line: choose an action for that member; on an address line: `neoment-room-info-address-actions`; on a permission line: `neoment-room-info-set-required-level`) |
 | `p` | `neoment-space-preview` | `neoment-room-info-set-alt-addresses` |
 | `A` | | `neoment-room-info-add-address` |
 | `m` | | `neoment-room-info-set-main-address` |
@@ -347,6 +353,8 @@ The published addresses are fetched again before every change, so a stale value 
 | `J` | | `neoment-room-info-set-join-rule` |
 | `H` | | `neoment-room-info-set-history-visibility` (who can read messages sent from now on) |
 | `G` | | `neoment-room-info-toggle-guest-access` (whether guests can join) |
+| `S` | | `neoment-room-info-set-required-level` (the permission on the current line, or one read with completion) |
+| `!` | | `neoment-room-info-toggle-read-only` (whether only moderators can send messages) |
 | `o` / `z` | `neoment-space-open-avatar` / `neoment-space-toggle-avatar-zoom` | `neoment-room-info-open-avatar` / `neoment-room-info-toggle-avatar-zoom` |
 | `O` / `C` / `D` | | `neoment-room-info-set-avatar` (from an image file) / `neoment-room-info-set-avatar-from-clipboard` / `neoment-room-info-remove-avatar` (on an address line, `D` removes or unpublishes that address) |
 | `q` | `neoment-space-quit` | `neoment-room-info-quit` |

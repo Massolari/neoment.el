@@ -20,23 +20,27 @@
 ;;; Commentary:
 
 ;; Moderation and administration of a joined room: invite, kick, ban
-;; and unban users, change a member's power level, and change the
-;; room's name, topic, avatar, join rule, history visibility and guest
-;; access.  Each action checks the user's power level first, then
-;; prompts, sends the request and reports the result.  The avatar is set
-;; from an image file or the clipboard image, which is uploaded first, or
-;; removed.  The join rule is chosen among those the room version
-;; supports; the restricted rules also take the spaces whose members may
-;; join, and a room made public is offered for the room directory.  The
-;; history visibility is read from four choices and the guest access
-;; from two (guests only get in without an invite while the room is
-;; public); when either is not known yet, it is fetched before the
-;; prompt.  Local addresses are added on the user's server and removed;
-;; the published addresses (the main address and the alternatives of
-;; `m.room.canonical_alias') are fetched before every change, so that a
-;; stale value is never sent back.  The room can be published in, or
-;; removed from, the room directory of the user's server.  The room
-;; buffer and the room info buffer call these functions.
+;; and unban users, change a member's power level, change the level
+;; the room requires for each action (its permissions) or make it
+;; read-only, and change the room's name, topic, avatar, join rule,
+;; history visibility and guest access.  Each action checks the user's
+;; power level first, then prompts, sends the request and reports the
+;; result.  The avatar is set from an image file or the clipboard
+;; image, which is uploaded first, or removed.  The join rule is
+;; chosen among those the room version supports; the restricted rules
+;; also take the spaces whose members may join, and a room made public
+;; is offered for the room directory.  Power levels and permissions
+;; are changed on the power-levels content fetched just before, with
+;; only the changed key edited.  The history visibility is read from
+;; four choices and the guest access from two (guests only get in
+;; without an invite while the room is public); when either is not
+;; known yet, it is fetched before the prompt.  Local addresses are
+;; added on the user's server and removed; the published addresses
+;; (the main address and the alternatives of `m.room.canonical_alias')
+;; are fetched before every change, so that a stale value is never
+;; sent back.  The room can be published in, or removed from, the room
+;; directory of the user's server.  The room buffer and the room info
+;; buffer call these functions.
 
 ;;; Code:
 
@@ -413,19 +417,35 @@ offered."
 
 ;;;; Power levels
 
-(defun neoment-moderation--read-level (label current default)
-  "Read the new power level of the member LABEL, now at CURRENT.
-DEFAULT is the room's `users_default'.  Return an integer, or nil."
-  (let* ((choices `(("Admin (100)" . 100)
-                    ("Moderator (50)" . 50)
-                    (,(format "Default (%d)" default) . ,default)
-                    ("Custom..." . custom)))
-         (choice (completing-read (format "Power level for %s (now %d): "
-                                          label current)
-                                  (mapcar #'car choices) nil t))
+(defun neoment-moderation--level-choices (default)
+  "Return the power level choices, DEFAULT being the room's `users_default'.
+The result is an alist (LABEL . LEVEL), LEVEL being `custom' for
+`Custom...'."
+  `(("Admin (100)" . 100)
+    ("Moderator (50)" . 50)
+    (,(format "Default (%d)" default) . ,default)
+    ("Custom..." . custom)))
+
+(defun neoment-moderation--level-default (current default)
+  "Return the choice offered as default for a level now at CURRENT.
+It is the label of the choice whose level is CURRENT, else `Custom...'.
+DEFAULT is the room's `users_default'."
+  (or (car (rassoc current (neoment-moderation--level-choices default)))
+      "Custom..."))
+
+(defun neoment-moderation--read-level (prompt custom-prompt current default)
+  "Read a power level with PROMPT, the level now being CURRENT.
+The choices are `Admin (100)', `Moderator (50)', `Default (DEFAULT)'
+and `Custom...', DEFAULT being the room's `users_default'.  The
+default choice is the one whose level is CURRENT, else `Custom...'.
+`Custom...' reads an integer with CUSTOM-PROMPT, CURRENT as default.
+Return an integer, or nil."
+  (let* ((choices (neoment-moderation--level-choices default))
+         (def (neoment-moderation--level-default current default))
+         (choice (completing-read prompt (mapcar #'car choices) nil t nil nil def))
          (level (cdr (assoc choice choices))))
     (if (eq level 'custom)
-        (let ((n (read-number "Power level: ")))
+        (let ((n (read-number custom-prompt (and (numberp current) current))))
           (if (integerp n)
               n
             (neoment-notify--error (format "Not an integer: %s" n))
@@ -484,7 +504,9 @@ content fetched from the server."
       (let* ((current (neoment--levels-member-level levels creators user-id))
              (own (neoment--levels-member-level levels creators (neoment-user-id)))
              (default (or (plist-get levels :users-default) 0))
-             (level (neoment-moderation--read-level label current default)))
+             (level (neoment-moderation--read-level
+                     (format "Power level for %s (now %d): " label current)
+                     "Power level: " current default)))
         (cond
          ((null level) nil)
          ((= level current)
@@ -507,7 +529,9 @@ content fetched from the server."
                  (when-let* ((room (neoment-has-room room-id)))
                    (setf (neoment-room-power-levels room)
                          (neoment-power-levels-from-content new))
-                   (neoment-client-mark-room-changed room-id))
+                   (neoment-client-mark-room-changed room-id)
+                   (when (fboundp 'neoment-room-info-refresh)
+                     (neoment-room-info-refresh room-id)))
                  (neoment-notify--message
                   (format "Set the power level of %s to %d in %s"
                           label level room-name))))))))))))
@@ -546,6 +570,322 @@ content has arrived."
                     (when-let* ((room (neoment-has-room room-id)))
                       (neoment-moderation--apply-level
                        room room-id user (and (consp content) content)))))))))))))))
+
+;;;; Power levels fetch
+
+(defun neoment-moderation-fetch-power-levels (room-id &optional callback)
+  "Fetch the power levels of the joined room ROOM-ID when they are unknown.
+A `404' records empty power levels, whose `:state-default' is 0, as the
+room has no power-levels event; other errors leave them unknown,
+silently.  An answer arriving after a sync already set them is
+dropped.  Once the power levels are recorded, the room info buffer of
+ROOM-ID re-renders and CALLBACK, when non-nil, is called with no
+argument."
+  (let ((room (neoment-has-room room-id)))
+    (when (and room (null (neoment-room-power-levels room)))
+      (neoment-api-request
+       'get (neoment-api-room-path room-id "state" "m.room.power_levels" "")
+       :callback
+       (lambda (result)
+         (let ((room (neoment-has-room room-id))
+               (err (plist-get result :error)))
+           (when (and room (null (neoment-room-power-levels room))
+                      (or (not err) (eql (plist-get err :status) 404)))
+             (setf (neoment-room-power-levels room)
+                   (if err
+                       ;; No power-levels event: state events need 0.
+                       (plist-put (neoment-power-levels-from-content nil)
+                                  :state-default 0)
+                     (neoment-power-levels-from-content (plist-get result :ok))))
+             (when (fboundp 'neoment-room-info-refresh)
+               (neoment-room-info-refresh room-id))
+             (when callback (funcall callback)))))))))
+
+;;;; Permissions
+
+(defconst neoment-moderation-permissions
+  '((:label "Default level for members" :key (top users_default))
+    (:label "Send messages" :key messages)
+    (:label "Invite users" :key (top invite))
+    (:label "Kick users" :key (top kick))
+    (:label "Ban users" :key (top ban))
+    (:label "Remove others' messages" :key (top redact))
+    (:label "Notify everyone (@room)" :key (notifications "room"))
+    (:label "Change the name" :key (event "m.room.name"))
+    (:label "Change the topic" :key (event "m.room.topic"))
+    (:label "Change the avatar" :key (event "m.room.avatar"))
+    (:label "Change who can join" :key (event "m.room.join_rules"))
+    (:label "Change history visibility" :key (event "m.room.history_visibility"))
+    (:label "Change guest access" :key (event "m.room.guest_access"))
+    (:label "Change addresses" :key (event "m.room.canonical_alias"))
+    (:label "Change other settings" :key (top state_default))
+    (:label "Change permissions" :key (event "m.room.power_levels")))
+  "The permissions of a room, in display order.
+Each is a plist (:label LABEL :key KEY).  KEY is the power-levels key
+the permission edits: (top SYMBOL) for a top-level key, (event TYPE)
+for the `events' entry of the state event TYPE, (notifications KEY)
+for a `notifications' entry, or `messages' for the level needed to send
+messages (see `neoment-moderation--permission-target').")
+
+(defun neoment-moderation--permission (label)
+  "Return the permission whose label is LABEL, or nil."
+  (seq-find (lambda (permission) (equal (plist-get permission :label) label))
+            neoment-moderation-permissions))
+
+(defun neoment-moderation-level-label (level users-default)
+  "Return the label of the required LEVEL.
+It is `Admin (100)' for 100, `Moderator (50)' for 50, `Default (N)'
+when LEVEL equals USERS-DEFAULT (0 when nil), else `Custom (N)'."
+  (cond
+   ((eql level 100) "Admin (100)")
+   ((eql level 50) "Moderator (50)")
+   ((eql level (or users-default 0)) (format "Default (%d)" level))
+   (t (format "Custom (%d)" level))))
+
+(defconst neoment-moderation--top-level-keys
+  '((users_default :users-default 0)
+    (events_default :events-default 0)
+    (state_default :state-default 50)
+    (invite :invite 0)
+    (kick :kick 50)
+    (ban :ban 50)
+    (redact :redact 50))
+  "Top-level power-levels keys: (KEY PLIST-KEY DEFAULT).
+PLIST-KEY is the key of the parsed power levels, see
+`neoment-power-levels-from-content'; DEFAULT the Matrix default.")
+
+(defun neoment-moderation--permission-level (permission levels)
+  "Return the level PERMISSION requires under the parsed power LEVELS.
+An absent key gives its Matrix default; an absent `events' entry gives
+the `state_default' level."
+  (pcase (plist-get permission :key)
+    ('messages (neoment--levels-event-level levels "m.room.message"))
+    (`(top ,key)
+     (pcase-let ((`(,plist-key ,default)
+                  (alist-get key neoment-moderation--top-level-keys)))
+       (or (plist-get levels plist-key) default)))
+    (`(event ,type) (neoment--levels-state-level levels type))
+    (`(notifications ,key)
+     (or (neoment--levels-notification-level levels key) 50))))
+
+(defun neoment-moderation--permission-target (permission content)
+  "Return the power-levels key PERMISSION edits in CONTENT.
+CONTENT is the parsed `m.room.power_levels' content.  The `messages'
+key of `Send messages' resolves to (event \"m.room.message\") when the
+`events' of CONTENT have that entry, else to (top events_default).
+Other keys are returned as they are."
+  (let ((key (plist-get permission :key)))
+    (if (eq key 'messages)
+        (let ((events (alist-get 'events content)))
+          (if (and (consp events) (assq 'm.room.message events))
+              '(event "m.room.message")
+            '(top events_default)))
+      key)))
+
+(defun neoment-moderation--alist-with (alist key value)
+  "Return a copy of ALIST with KEY set to VALUE.
+An existing entry keeps its place; a new one goes at the end."
+  (let ((alist (copy-alist (and (consp alist) alist))))
+    (if (assq key alist)
+        (progn (setcdr (assq key alist) value) alist)
+      (append alist (list (cons key value))))))
+
+(defun neoment-moderation--content-with-permission (content target level)
+  "Return a copy of the power levels CONTENT with TARGET set to LEVEL.
+TARGET is a key from `neoment-moderation--permission-target'.  Every
+other key is kept as it was, in its place; a new key goes at the end."
+  (pcase target
+    (`(top ,key) (neoment-moderation--alist-with content key level))
+    (`(,(and object (or 'event 'notifications)) ,name)
+     (let ((field (if (eq object 'event) 'events 'notifications)))
+       (neoment-moderation--alist-with
+        content field
+        (neoment-moderation--alist-with (alist-get field content)
+                                        (intern name) level))))))
+
+(defun neoment-moderation--permission-table (levels)
+  "Return a completion table over the permission labels.
+The candidates keep their list order and are annotated with their
+current level label under the parsed power LEVELS, when known."
+  (let ((labels (mapcar (lambda (permission) (plist-get permission :label))
+                        neoment-moderation-permissions))
+        (annotate
+         (lambda (label)
+           (let ((permission (neoment-moderation--permission label)))
+             (if (and levels permission)
+                 (concat "  " (neoment-moderation-level-label
+                               (neoment-moderation--permission-level permission levels)
+                               (plist-get levels :users-default)))
+               "")))))
+    (lambda (string pred action)
+      (if (eq action 'metadata)
+          `(metadata (display-sort-function . identity)
+                     (cycle-sort-function . identity)
+                     (annotation-function . ,annotate))
+        (complete-with-action action labels string pred)))))
+
+(defun neoment-moderation--permissions-warning (old new room-name)
+  "Return the question to ask before sending NEW, or nil.
+OLD and NEW are the `m.room.power_levels' contents before and after
+the change, in the room named ROOM-NAME.  The question is asked when
+`users_default' newly reaches the level that changing permissions
+requires, which lets every member change them, or when that level
+drops, whichever key gives it."
+  (let* ((old-levels (neoment-power-levels-from-content old))
+         (new-levels (neoment-power-levels-from-content new))
+         (old-level (neoment--levels-state-level old-levels "m.room.power_levels"))
+         (new-level (neoment--levels-state-level new-levels "m.room.power_levels"))
+         (old-default (or (plist-get old-levels :users-default) 0))
+         (new-default (or (plist-get new-levels :users-default) 0)))
+    (cond
+     ((and (>= new-default new-level) (< old-default old-level))
+      (format "Let every member change every permission in %s? " room-name))
+     ((< new-level old-level)
+      (format "Let members at level %d change every permission in %s? "
+              new-level room-name)))))
+
+(defun neoment-moderation--send-required-level (room-id permission new level done)
+  "Send the power levels content NEW, PERMISSION set to LEVEL, in ROOM-ID.
+On success, update the room's power levels, re-render its room info
+buffer and show the message DONE returns, called with LEVEL and the
+new `users_default'."
+  (neoment-api-send-state
+   room-id "m.room.power_levels" "" new
+   (lambda (result)
+     (if-let* ((err (plist-get result :error)))
+         (neoment-moderation--report-error err "change permissions" nil room-id)
+       (let ((levels (neoment-power-levels-from-content new)))
+         (when-let* ((room (neoment-has-room room-id)))
+           (setf (neoment-room-power-levels room) levels)
+           (neoment-client-mark-room-changed room-id)
+           (when (fboundp 'neoment-room-info-refresh)
+             (neoment-room-info-refresh room-id)))
+         (neoment-notify--message
+          (if done
+              (funcall done level (plist-get levels :users-default))
+            (format "%s now needs %s in %s"
+                    (plist-get permission :label)
+                    (neoment-moderation-level-label
+                     level (plist-get levels :users-default))
+                    (neoment-moderation--room-name room-id)))))))))
+
+(defun neoment-moderation--apply-required-level (room room-id permission content choose done)
+  "Choose and send the level PERMISSION requires in ROOM.
+ROOM-ID is the id of ROOM, CONTENT the `m.room.power_levels' content
+fetched from the server.  See `neoment-moderation--change-required-level'
+for CHOOSE and DONE."
+  (let* ((levels (neoment-power-levels-from-content content))
+         (default (or (plist-get levels :users-default) 0))
+         (label (plist-get permission :label))
+         (target (neoment-moderation--permission-target permission content))
+         (current (neoment-moderation--permission-level permission levels)))
+    (when (neoment-moderation--allowed-p
+           (neoment-room-can-set-required-level-p room current nil levels))
+      (let ((level (funcall choose current default)))
+        (cond
+         ((null level) nil)
+         ((= level current)
+          (neoment-notify--message
+           (format "%s already needs %s" label
+                   (neoment-moderation-level-label current default))))
+         ((not (neoment-moderation--allowed-p
+                (neoment-room-can-set-required-level-p room current level levels)))
+          nil)
+         (t
+          (let* ((new (neoment-moderation--content-with-permission
+                       content target level))
+                 (question (neoment-moderation--permissions-warning
+                            content new (neoment-moderation--room-name room-id))))
+            (when (or (null question) (yes-or-no-p question))
+              (neoment-moderation--send-required-level
+               room-id permission new level done)))))))))
+
+(defun neoment-moderation--change-required-level (room-id permission choose done)
+  "Change the level PERMISSION requires in the joined room ROOM-ID.
+PERMISSION is an entry of `neoment-moderation-permissions'.  The
+current power levels content is fetched first; the checks use it, and
+only the permission's key changes in the content sent back.  CHOOSE is
+called from the command loop with the current level and the room's
+`users_default' (0 when absent), and returns the new level or nil to
+cancel.  DONE, when non-nil, is called on success with the new level
+and `users_default', and returns the message to show."
+  (neoment-api-request
+   'get (neoment-api-room-path room-id "state" "m.room.power_levels" "")
+   :callback
+   (lambda (result)
+     (let ((err (plist-get result :error))
+           (room (neoment-has-room room-id)))
+       (cond
+        ((null room) nil)
+        ((eql (plist-get err :status) 404)
+         (neoment-notify--error
+          (format "%s has no power levels to change"
+                  (neoment-moderation--room-name room-id))))
+        (err (neoment-moderation--report-error err "change permissions" nil room-id))
+        (t
+         (let ((content (plist-get result :ok)))
+           (neoment-moderation--prompt-later
+            (lambda ()
+              (when-let* ((room (neoment-has-room room-id)))
+                (neoment-moderation--apply-required-level
+                 room room-id permission (and (consp content) content)
+                 choose done)))))))))))
+
+(defun neoment-moderation--required-level-room (room-id)
+  "Return the joined room ROOM-ID when the user may change its permissions.
+Otherwise show why and return nil."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (and (neoment-moderation--allowed-p
+          (neoment-room-can-set-required-level-p room nil nil))
+         room)))
+
+(defun neoment-moderation-set-required-level (room-id &optional permission)
+  "Change the level a permission requires in the joined room ROOM-ID.
+PERMISSION is the label of an entry of `neoment-moderation-permissions';
+when nil, it is read with `completing-read', each candidate annotated
+with its current level.  The new level is read with `completing-read',
+the current one as default."
+  (when-let* ((room (neoment-moderation--required-level-room room-id)))
+    (let* ((label (or permission
+                      (completing-read
+                       "Change permission: "
+                       (neoment-moderation--permission-table
+                        (neoment-room-power-levels room))
+                       nil t)))
+           (permission (neoment-moderation--permission label)))
+      (if (null permission)
+          (neoment-notify--error (format "Unknown permission: %s" label))
+        (neoment-moderation--change-required-level
+         room-id permission
+         (lambda (current default)
+           (neoment-moderation--read-level
+            (format-prompt (format "Required level for %s" label)
+                           (neoment-moderation--level-default current default))
+            "Level: " current default))
+         nil)))))
+
+(defun neoment-moderation-toggle-read-only (room-id)
+  "Toggle whether only moderators can send messages in ROOM-ID.
+When `Send messages' requires at most `users_default', it is set to 50;
+otherwise back to `users_default'.  When `users_default' is already 50
+or more, setting 50 would restrict nobody, so nothing is sent."
+  (when (neoment-moderation--required-level-room room-id)
+    (let ((room-name (neoment-moderation--room-name room-id)))
+      (neoment-moderation--change-required-level
+       room-id (neoment-moderation--permission "Send messages")
+       (lambda (current default)
+         (cond
+          ((> current default) default)
+          ((>= default 50)
+           (neoment-notify--error
+            (format "Members already have moderator level in %s" room-name))
+           nil)
+          (t 50)))
+       (lambda (level default)
+         (if (> level (or default 0))
+             (format "%s is now read-only: only moderators can send messages"
+                     room-name)
+           (format "Everyone can send messages in %s again" room-name)))))))
 
 ;;;; Room settings
 

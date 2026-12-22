@@ -1850,6 +1850,14 @@ The room is the first child of PARENT, or the last when APPEND."
         (neoment-room-info--text-scaled))
       (should (= (hash-table-count neoment-ui--dirty) 1))
       (should (eq (gethash buffer neoment-ui--dirty)
+                  #'neoment-room-info--render-in-window))
+      ;; A real `text-scale-increase' runs the hook and schedules one render.
+      (clrhash neoment-ui--dirty)
+      (unwind-protect
+          (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+            (text-scale-increase 1))
+        (text-scale-set 0))
+      (should (eq (gethash buffer neoment-ui--dirty)
                   #'neoment-room-info--render-in-window)))))
 
 ;;;; Hierarchy pagination

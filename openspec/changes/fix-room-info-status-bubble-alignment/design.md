@@ -58,13 +58,13 @@ The callers in `neoment-room.el` (`neoment-room--attachment-bubble`, `neoment-ro
 
 ### D3. The render uses the measure window everywhere
 
-`neoment-room-info-render-buffer` takes its window from `neoment-faces-measure-window` instead of `get-buffer-window`, and binds `neoment--bubble-edges` to `(neoment-faces-buffer-bubble-edges)`. The width passed to the renderer and the GUI check for the avatar download use that same window. So the bubble edges, the cap metrics and the layout width all come from one window, in any frame.
+`neoment-room-info-render-buffer` takes its window from `neoment-faces-measure-window` instead of `get-buffer-window`, and binds `neoment--bubble-edges` to `(neoment-faces-buffer-bubble-edges)`. The width passed to the renderer and the GUI check for the avatar download use that same window. `neoment-room-info--show-avatar` also sizes the downloaded avatar for `neoment-faces-measure-window`, so the avatar appears when the info buffer is shown in another frame. So the bubble edges, the cap metrics and the layout width all come from one window, in any frame.
 
 ### D4. Render again once the buffer is shown
 
 When `neoment-room-info-render-buffer` finds no window showing the buffer, it calls `(neoment-ui-schedule (current-buffer) #'neoment-room-info--render-in-window)` after it renders. The flush skips the buffer while it is hidden. The global window-buffer-change hook renders it as soon as a window shows it, and then the measure window exists, so nothing more is scheduled. Several hidden refreshes coalesce into one entry, and a buffer killed while hidden is dropped by the flush.
 
-`neoment-room-info--render-in-window` renders the current buffer inside its measure window with `with-selected-window`, and renders it plainly when there is no window. This is the body of `neoment-room-info-refresh`, which now calls it. Rendering in the window matters because the flush uses `with-current-buffer`. When the info window is not the selected one, `erase-buffer` would otherwise move its window point to the top. Inside the window, point is restored by the existing member, address and line logic, which is the window point.
+`neoment-room-info--render-in-window` renders the current buffer inside its measure window with `with-selected-window`, and renders it plainly when there is no window. This is the body of `neoment-room-info-refresh`, which now calls it. The callback of the asynchronous tag toggle (`a`, `l`) calls it too, for the same reason. Rendering in the window matters because the flush uses `with-current-buffer`. When the info window is not the selected one, `erase-buffer` would otherwise move its window point to the top. Inside the window, point is restored by the existing member, address and line logic, which is the window point.
 
 As a side effect, a buffer rendered while hidden in a GUI session now downloads its avatar when it is shown. Today the avatar download is skipped when there is no window, and nothing retries it.
 

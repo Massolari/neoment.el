@@ -25,8 +25,8 @@ None.
 
 ## Impact
 
-- `neoment-faces.el`: two new public functions, the measure window lookup and the measured bubble. They are moved from `neoment-room.el`.
-- `neoment-room.el`: callers of `neoment-room--bubble` and `neoment-room--measure-window` (attachment bubble, thread bubble, reaction line, `neoment-room--text-scaled`, `neoment-room--bubble-edges`) use the shared functions. The two private functions are removed.
-- `neoment-room-info.el`: `neoment-room-info--status`, `neoment-room-info-render-buffer`, `neoment-room-info-mode` (two buffer-local hooks), and a helper that renders in the buffer's window.
+- `neoment-faces.el`: three new public functions, `neoment-faces-measure-window`, `neoment-faces-measured-bubble` and `neoment-faces-buffer-bubble-edges`. They are moved from `neoment-room.el`.
+- `neoment-room.el`: callers of `neoment-room--bubble`, `neoment-room--measure-window` and `neoment-room--bubble-edges` (attachment bubble, thread bubble, reaction line, `neoment-room--text-scaled`, `neoment-room-render-buffer`) and `neoment-preview.el` use the shared functions. The three private functions are removed.
+- `neoment-room-info.el`: `neoment-room-info--status`, `neoment-room-info-render-buffer`, `neoment-room-info-mode` (one buffer-local hook, `text-scale-mode-hook`), `neoment-room-info--show-avatar`, the tag toggle callback, and a helper that renders in the buffer's window. Rendering a hidden buffer again when it is shown is handled by the existing global `neoment-ui` window-buffer-change hook.
 - Tests: `test/neoment-room-test.el` (the bubble tests follow the moved helper), `test/neoment-space-info-test.el` (room info tests).
 - Bubbles in the rooms list and space buffers are not changed.

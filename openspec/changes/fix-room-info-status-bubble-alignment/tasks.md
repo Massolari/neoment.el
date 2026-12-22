@@ -14,10 +14,11 @@
 
 - [x] 3.1 Add `neoment-room-info--render-in-window`: render the current buffer inside `neoment-faces-measure-window` with `with-selected-window`, or plainly when there is none. Make `neoment-room-info-refresh` call it in the buffer (design D4). Verify that `neoment-rooms-refresh-state-room-info-keeps-window-line` in `test/neoment-rooms-test.el` still passes.
 - [x] 3.2 In `neoment-room-info-render-buffer`, take the window from `neoment-faces-measure-window`, bind `neoment--bubble-edges` to `(neoment-faces-buffer-bubble-edges)`, and use that window for the width and the avatar GUI check (design D3). When there is no window, call `(neoment-ui-schedule (current-buffer) #'neoment-room-info--render-in-window)` after rendering (design D4). Verify with an ERT test, binding `neoment-ui--dirty` to a fresh table and stubbing `run-with-idle-timer`. Rendering a hidden info buffer leaves exactly one dirty entry, with `neoment-room-info--render-in-window`. Rendering it while a window shows it leaves none. After `neoment-ui-flush` with the buffer shown, the entry is gone and the buffer was rendered.
+- [x] 3.3 Make `neoment-room-info--show-avatar` size the avatar for `neoment-faces-measure-window`, and make the tag toggle callback (`a`, `l`) re-render with `neoment-room-info--render-in-window` (design D3, D4).
 
 ## 4. Text scale (neoment-room-info.el)
 
-- [x] 4.1 Add `neoment-room-info--text-scaled`, which schedules `neoment-room-info--render-in-window` with `neoment-ui-schedule` when `neoment-faces-measure-window` is in a graphic frame. Add it to the buffer-local `text-scale-mode-hook` in `neoment-room-info-mode` (design D5). Verify with an ERT test: the hook is installed buffer-locally, a graphic frame (`display-graphic-p` stubbed) schedules one render, a terminal frame or no window schedules nothing.
+- [x] 4.1 Add `neoment-room-info--text-scaled`, which schedules `neoment-room-info--render-in-window` with `neoment-ui-schedule` when `neoment-faces-measure-window` is in a graphic frame. Add it to the buffer-local `text-scale-mode-hook` in `neoment-room-info-mode` (design D5). Verify with an ERT test: the hook is installed buffer-locally, a graphic frame (`display-graphic-p` stubbed) schedules one render, a terminal frame or no window schedules nothing. Also verify that a real `text-scale-increase` in the shown buffer runs the hook and schedules one render.
 
 ## 5. Integration checks
 

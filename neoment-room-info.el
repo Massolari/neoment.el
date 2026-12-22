@@ -312,8 +312,9 @@ cause one render."
       (neoment-ui-schedule (current-buffer) #'neoment-room-info--render-in-window))))
 
 (defun neoment-room-info--show-avatar (file)
-  "Display the avatar FILE under the title of the current buffer."
-  (let* ((window (get-buffer-window (current-buffer)))
+  "Display the avatar FILE under the title of the current buffer.
+It is sized for the window that shows the buffer, in any frame."
+  (let* ((window (neoment-faces-measure-window))
          (size (and window (neoment-media-avatar-size
                             window neoment-room-info--avatar-zoomed)))
          (image (and size
@@ -559,7 +560,7 @@ With BESIDE, use a 50-column window to the right."
          tag room-id
          (lambda ()
            (when (buffer-live-p buffer)
-             (with-current-buffer buffer (neoment-room-info-render-buffer)))))))))
+             (with-current-buffer buffer (neoment-room-info--render-in-window)))))))))
 
 (defun neoment-room-info-toggle-favorite ()
   "Toggle whether the room is a favourite."

@@ -92,6 +92,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `i` | `neoment-rooms-show-room-info` |
 | `N` | `neoment-rooms-room-notification-settings` |
 | `M-n` | `neoment-notification-settings` |
+| `M` | `neoment-menu` (menu of the Neoment commands) |
 | `P` | `neoment-rooms-show-profile` (your profile, next to the room list) |
 | `f` / `F` | `neoment-pick-room` / `neoment-pick-open-room` |
 | `/` | `neoment-room-directory` |

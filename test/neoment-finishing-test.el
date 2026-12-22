@@ -57,6 +57,10 @@
   (should (eq (keymap-lookup neoment-rooms-mode-map "C") 'neoment-create-space))
   (should (eq (keymap-lookup neoment-rooms-mode-map "c s") 'neoment-create-space)))
 
+(ert-deftest neoment-rooms-list-menu-key ()
+  (should (eq (keymap-lookup neoment-rooms-mode-map "M") 'neoment-menu))
+  (should (commandp (keymap-lookup neoment-rooms-mode-map "M"))))
+
 (ert-deftest neoment-menu-create-space-key ()
   (let ((suffix (transient-get-suffix 'neoment-menu "C")))
     (should suffix)

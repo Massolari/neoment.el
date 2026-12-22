@@ -538,6 +538,7 @@ Return nil when there is no header line at or before POS."
     (message "Operation canceled")))
 
 (declare-function neoment-quit "neoment")
+(declare-function neoment-menu "neoment")
 
 (defvar-keymap neoment-rooms-create-map
   :doc "Keymap of the creation commands of `neoment-rooms-mode'."
@@ -565,6 +566,7 @@ Return nil when there is no header line at or before POS."
   "N" #'neoment-rooms-room-notification-settings
   "P" #'neoment-rooms-show-profile
   "M-n" #'neoment-notification-settings
+  "M" #'neoment-menu
   "r" #'neoment-rooms-toggle-read
   "s" #'neoment-rooms-change-status
   "u" #'neoment-rooms-refresh-room-state

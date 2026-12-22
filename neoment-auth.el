@@ -31,6 +31,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'url-util)
 (require 'neoment-config)
 (require 'neoment-client)
 (require 'neoment-http)
@@ -153,6 +154,47 @@ available."
                   :registration-endpoint (alist-get 'registration_endpoint data)
                   :revocation-endpoint
                   (and (neoment-auth-http-url-p revocation) revocation)))))))))
+
+(defun neoment-auth-get-account-management (homeserver callback)
+  "Fetch where the account of HOMESERVER is managed.
+CALLBACK receives (:uri URI :actions ACTIONS), URI being the http(s)
+`account_management_uri' of the OAuth metadata and ACTIONS the list of
+`account_management_actions_supported' strings; nil when the server
+names no such page; or (:error MESSAGE) when the request failed."
+  (neoment-http-request
+   :url (concat homeserver "/_matrix/client/v1/auth_metadata")
+   :connect-timeout 5 :timeout 10
+   :callback
+   (lambda (result)
+     (if-let* ((err (plist-get result :error)))
+         (funcall callback (list :error (neoment-http-error-message err)))
+       (let* ((data (plist-get result :ok))
+              (uri (and (listp data) (alist-get 'account_management_uri data)))
+              (actions (and (listp data)
+                            (alist-get 'account_management_actions_supported data))))
+         (funcall callback
+                  (and (neoment-auth-http-url-p uri)
+                       (list :uri uri
+                             :actions (and (listp actions)
+                                           (seq-filter #'stringp actions))))))))))
+
+(defun neoment-auth-account-management-url (uri action &optional device-id)
+  "Return the account management URI with ACTION and DEVICE-ID added.
+ACTION and DEVICE-ID are left out when nil.  They are appended with
+\"?\", or \"&\" when URI already has a query, before any fragment."
+  (let ((params (delq nil (list (and action
+                                     (concat "action=" (url-hexify-string action)))
+                                (and device-id
+                                     (concat "device_id="
+                                             (url-hexify-string device-id)))))))
+    (if (null params)
+        uri
+      (let* ((hash (string-search "#" uri))
+             (base (if hash (substring uri 0 hash) uri))
+             (fragment (if hash (substring uri hash) "")))
+        (concat base (if (string-search "?" base) "&" "?")
+                (string-join params "&")
+                fragment)))))
 
 (defun neoment-auth-get-login-flows (homeserver callback)
   "Find the login methods HOMESERVER offers.

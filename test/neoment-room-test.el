@@ -273,7 +273,7 @@ The strings measured by `neoment-faces-row-metrics' are pushed onto
   (neoment-room-test
     (let ((content "  Audio: f │ 00:12 │ 12.00 KB"))
       (neoment-room-test-with-caps '(14 . 4)
-        (let ((bubble (neoment-room--bubble content)))
+        (let ((bubble (neoment-faces-measured-bubble content)))
           ;; CONTENT is measured without the edges.
           (should (equal neoment-room-test-measured (list content)))
           (should (neoment-room-test-capped-p bubble))
@@ -283,25 +283,25 @@ The strings measured by `neoment-faces-row-metrics' are pushed onto
           (should (eq (get-text-property 1 'face bubble) 'neoment-bubble-content)))
         ;; The content is measured in the bubble's content face.
         (should (equal neoment-room-test-measured-faces '(neoment-bubble-content)))
-        (should (eq (get-text-property 0 'face (neoment-room--bubble content t))
+        (should (eq (get-text-property 0 'face (neoment-faces-measured-bubble content t))
                     'neoment-bubble-active-border))
         (should (eq (car neoment-room-test-measured-faces)
                     'neoment-bubble-active-content)))
       ;; EXTRA, text on the same row, is measured but not returned.
       (neoment-room-test-with-caps '(14 . 4)
-        (let ((bubble (neoment-room--bubble content nil "09:00:00 Alice 🌸 ")))
+        (let ((bubble (neoment-faces-measured-bubble content nil "09:00:00 Alice 🌸 ")))
           (should (equal neoment-room-test-measured
                          (list (concat content "09:00:00 Alice 🌸 "))))
           (should (equal (substring-no-properties bubble)
                          (substring-no-properties (neoment-faces-bubble content))))))
       ;; Without metrics (a terminal), no display property.
       (neoment-room-test-with-caps nil
-        (let ((bubble (neoment-room--bubble content)))
+        (let ((bubble (neoment-faces-measured-bubble content)))
           (should-not (text-property-not-all 0 (length bubble) 'display nil bubble))))
       ;; Metrics but no SVG support: no display property either.
       (neoment-room-test-with-caps '(14 . 4)
         (cl-letf (((symbol-function 'image-type-available-p) #'ignore))
-          (let ((bubble (neoment-room--bubble content)))
+          (let ((bubble (neoment-faces-measured-bubble content)))
             (should neoment-room-test-measured)
             (should-not (text-property-not-all 0 (length bubble) 'display nil bubble))))))))
 

@@ -66,7 +66,8 @@
   "Return a status line for LABEL with ICON, toggled by KEY, ACTIVE or not."
   (let ((hint (propertize (format "  [%s] toggle" key) 'face 'neoment-comment)))
     (concat (if active
-                (neoment-faces-bubble (format " %s %s " icon label) t)
+                ;; The hint shares the bubble's row, so it is measured too.
+                (neoment-faces-measured-bubble (format " %s %s " icon label) t hint)
               (propertize (format "  %s %s " icon label) 'face 'neoment-comment))
             hint)))
 
@@ -327,11 +328,22 @@ WIDTH is the window width.  EXPANDED shows the member list."
 \\{neoment-room-info-mode-map}"
   (setq-local buffer-undo-list t
               revert-buffer-function (lambda (&rest _) (neoment-room-info-render-buffer)))
+  (add-hook 'text-scale-mode-hook #'neoment-room-info--text-scaled nil t)
   (visual-line-mode 1))
 
+(defun neoment-room-info--text-scaled ()
+  "Follow a `text-scale-mode' change of the current room info buffer.
+When a graphic window shows it, schedule a re-render, so the status
+bubbles' cap images are measured at the new size; repeated scale steps
+cause one render."
+  (let ((window (neoment-faces-measure-window)))
+    (when (and window (display-graphic-p (window-frame window)))
+      (neoment-ui-schedule (current-buffer) #'neoment-room-info--render-in-window))))
+
 (defun neoment-room-info--show-avatar (file)
-  "Display the avatar FILE under the title of the current buffer."
-  (let* ((window (get-buffer-window (current-buffer)))
+  "Display the avatar FILE under the title of the current buffer.
+It is sized for the window that shows the buffer, in any frame."
+  (let* ((window (neoment-faces-measure-window))
          (size (and window (neoment-media-avatar-size
                             window neoment-room-info--avatar-zoomed)))
          (image (and size
@@ -452,15 +464,18 @@ to take the first line carrying ALIAS.  Return non-nil when found."
   "Re-render the current room information buffer.
 Point stays on the line of the member, address or permission it was
 on, when it is still listed, and otherwise on the same line number,
-the avatar image line left out; see `neoment-room-info--logical-line'."
-  (let* ((window (get-buffer-window (current-buffer)))
+the avatar image line left out; see `neoment-room-info--logical-line'.
+The bubbles and the width are measured in the window that shows the
+buffer, in any frame.  When none does, the buffer is rendered again
+once a window shows it."
+  (let* ((window (neoment-faces-measure-window))
          (line (neoment-room-info--logical-line))
          (member (neoment-room-info--line-member))
          (address (neoment-room-info--line-address))
          (section (and address (neoment-room-info--line-address-section)))
          (permission (neoment-room-info--line-permission))
          (inhibit-read-only t)
-         (neoment--bubble-edges (neoment-faces-bubble-edges)))
+         (neoment--bubble-edges (neoment-faces-buffer-bubble-edges)))
     (when (neoment-room-info--room neoment--room-id)
       (erase-buffer)
       (insert (neoment-room-info-render neoment--room-id
@@ -484,7 +499,17 @@ the avatar image line left out; see `neoment-room-info--logical-line'."
                     (when (and (plist-get result :ok) (buffer-live-p buffer)
                                (equal avatar (neoment-room-info--avatar-url room-id)))
                       (with-current-buffer buffer
-                        (neoment-room-info--show-avatar (plist-get result :ok)))))))))))
+                        (neoment-room-info--show-avatar (plist-get result :ok))))))))
+      (unless window
+        (neoment-ui-schedule (current-buffer) #'neoment-room-info--render-in-window)))))
+
+(defun neoment-room-info--render-in-window ()
+  "Re-render the current room information buffer in its window.
+Rendering in the window keeps its window point on the line.  When no
+window shows the buffer, render it plainly."
+  (if-let* ((window (neoment-faces-measure-window)))
+      (with-selected-window window (neoment-room-info-render-buffer))
+    (neoment-room-info-render-buffer)))
 
 (defun neoment-room-info--avatar-url (room-id)
   "Return the current avatar URL of ROOM-ID, joined or invited, or nil."
@@ -508,10 +533,7 @@ the avatar image line left out; see `neoment-room-info--logical-line'."
   "Re-render the room information buffer of ROOM-ID, if one is open."
   (let ((buffer (neoment-room-info--buffer room-id)))
     (when (buffer-live-p buffer)
-      ;; Render in the buffer's window, so its window point keeps the line.
-      (if-let* ((window (get-buffer-window buffer t)))
-          (with-selected-window window (neoment-room-info-render-buffer))
-        (with-current-buffer buffer (neoment-room-info-render-buffer))))))
+      (with-current-buffer buffer (neoment-room-info--render-in-window)))))
 
 (defun neoment-room-info-open (room-id &optional beside)
   "Show information about ROOM-ID.
@@ -580,7 +602,7 @@ With BESIDE, use a 50-column window to the right."
          tag room-id
          (lambda ()
            (when (buffer-live-p buffer)
-             (with-current-buffer buffer (neoment-room-info-render-buffer)))))))))
+             (with-current-buffer buffer (neoment-room-info--render-in-window)))))))))
 
 (defun neoment-room-info-toggle-favorite ()
   "Toggle whether the room is a favourite."

@@ -434,5 +434,30 @@ way."
                                  (car metrics) (cdr metrics))))))
     (concat left (propertize content 'face inner) right)))
 
+(defun neoment-faces-measure-window ()
+  "Return the window a bubble of the current buffer is measured in, or nil.
+This is the first window showing the buffer, in any frame."
+  (car (get-buffer-window-list (current-buffer) nil t)))
+
+(defun neoment-faces-measured-bubble (content &optional active extra)
+  "Return CONTENT wrapped in bubble edges, as `neoment-faces-bubble' does.
+With ACTIVE, use the active bubble faces.  CONTENT, followed by EXTRA
+when non-nil, is measured with `neoment-faces-row-metrics' in
+`neoment-faces-measure-window' and the bubble's content face, so in a
+graphic frame that can show SVG images the caps span the line's full
+height.  EXTRA is other text drawn on the same glyph row, such as the
+margin anchor of a message's first line; it is not part of the result.
+The text and faces are the same either way."
+  (let* ((window (neoment-faces-measure-window))
+         (metrics (neoment-faces-row-metrics
+                   (if extra (concat content extra) content) window
+                   (if active 'neoment-bubble-active-content 'neoment-bubble-content))))
+    (neoment-faces-bubble content active metrics window)))
+
+(defun neoment-faces-buffer-bubble-edges ()
+  "Return the bubble edges for the frame showing the current buffer."
+  (let ((window (neoment-faces-measure-window)))
+    (neoment-faces-bubble-edges (and window (window-frame window)))))
+
 (provide 'neoment-faces)
 ;;; neoment-faces.el ends here

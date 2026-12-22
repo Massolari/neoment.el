@@ -53,6 +53,7 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-create-space` | Create a private (invite only) or public space; also `C` or `c s` in the room list, `create_space` in `neoment-command` and "Create a space" in `neoment-menu` |
 | `neoment-preview-room` | Read the recent messages of a room id or alias without joining it, and join it from there |
 | `neoment-logout` | Log out and delete the saved session |
+| `neoment-devices` | List the account's sessions; rename them and log out the others; also `devices` in `neoment-command` and "Sessions" (`D`) in `neoment-menu` |
 | `neoment-pick-room` | Pick a room and open it |
 | `neoment-pick-open-room` | Pick one of the rooms open in buffers |
 | `neoment-sync-start` | Start the sync loop |
@@ -488,6 +489,34 @@ later makes the server replace the room name or avatar in every room.
 | `q` | `neoment-profile-quit` |
 | `?` | `describe-mode` |
 
+### Sessions (`neoment-devices-mode-map`)
+
+`neoment-devices` (also `devices` in `neoment-command` and "Sessions" (`D`) in the Session
+column of `neoment-menu`, next to "Log out") lists every session (device) logged in to your
+account in a `*neoment: sessions*` buffer next to the room list, reloaded each time it opens. Each line
+shows a mark column, the session name, its device id, when it was last seen (local time) and
+from which IP. Your current session is first and reads `(this session)`; the others follow,
+most recently seen first. Every key acts on the session on the line at point.
+
+Logging out other sessions asks you to prove who you are again. With a password account, the
+password is read with hidden input, sent once and then cleared; it is never stored. With a
+Single Sign-On account, the server's authentication page opens in the browser (over SSH, its URL
+is shown) and Emacs asks you to confirm once you are done. With an account that logged in with
+OAuth, `d` and `x` open the server's account management page instead, where you log the
+sessions out; press `g` afterwards. Your current session cannot be logged out from this buffer:
+use `neoment-logout`.
+
+| Key | Command |
+| --- | --- |
+| `r` | `neoment-devices-rename` (also works on the current session) |
+| `d` | `neoment-devices-delete`: log out the session, after confirmation |
+| `m` / `u` | `neoment-devices-mark` / `neoment-devices-unmark`, then move to the next line |
+| `x` | `neoment-devices-delete-marked`: log out every marked session in one request, after one confirmation |
+| `g` | `neoment-devices-refresh` |
+| `n` / `p` | `next-line` / `previous-line` |
+| `q` | `quit-window` |
+| `?` | `describe-mode` |
+
 ### Evil
 
 No evil bindings are shipped. Configure the states yourself, for example:
@@ -496,7 +525,8 @@ No evil bindings are shipped. Configure the states yourself, for example:
 (with-eval-after-load 'evil
   (dolist (mode '(neoment-rooms-mode neoment-room-mode neoment-space-mode
                   neoment-room-info-mode neoment-room-directory-mode
-                  neoment-preview-mode neoment-profile-mode))
+                  neoment-preview-mode neoment-profile-mode
+                  neoment-devices-mode))
     (evil-set-initial-state mode 'emacs)))
 ```
 

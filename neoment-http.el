@@ -1009,5 +1009,18 @@ or (:error ERR)."
                           (list :ok (alist-get 'capabilities
                                                (plist-get result :ok))))))))
 
+(defun neoment-api-devices (callback)
+  "Fetch the sessions (devices) of the account.
+CALLBACK receives the result, whose `devices' lists them."
+  (neoment-api-request 'get "/_matrix/client/v3/devices" :callback callback))
+
+(defun neoment-api-rename-device (device-id name callback)
+  "Set the display name of the session DEVICE-ID to NAME.
+CALLBACK receives the result."
+  (neoment-api-request
+   'put (concat "/_matrix/client/v3/devices/" (neoment-api-encode device-id))
+   :json `((display_name . ,name))
+   :callback callback))
+
 (provide 'neoment-http)
 ;;; neoment-http.el ends here

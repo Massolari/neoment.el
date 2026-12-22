@@ -1572,7 +1572,8 @@ Return how many times the cleanup ran."
                       #'neoment-moderation-set-avatar-from-clipboard
                       #'neoment-moderation-remove-avatar
                       #'neoment-moderation-set-join-rule
-                      #'neoment-moderation-set-history-visibility))
+                      #'neoment-moderation-set-history-visibility
+                      #'neoment-moderation-set-guest-access))
       (setq neoment-test--messages nil)
       (neoment-moderation-test-answering '()
         (funcall fn "!invite:s")
@@ -1821,6 +1822,214 @@ reads stay in `neoment-moderation-test--history-reads' after BODY."
         (should-not (neoment-moderation-test-history-put))
         (should (string-search "History: Members, since they were invited [H] change"
                                (buffer-string)))))))
+
+;;;; Guest access (issue #260)
+
+(defun neoment-moderation-test-guest-put ()
+  "Return the captured `m.room.guest_access' PUT, or nil."
+  (seq-find (lambda (r) (and (eq (plist-get r :method) 'put)
+                             (string-search "m.room.guest_access"
+                                            (plist-get r :url))))
+            neoment-test--requests))
+
+(defun neoment-moderation-test-guest-gets ()
+  "Return the captured `m.room.guest_access' GETs."
+  (seq-filter (lambda (r) (and (eq (plist-get r :method) 'get)
+                               (string-search "m.room.guest_access"
+                                              (plist-get r :url))))
+              neoment-test--requests))
+
+(ert-deftest neoment-moderation-guest-access-labels ()
+  (should (equal neoment-moderation-guest-access-choices
+                 '(("can_join" . "Allowed") ("forbidden" . "Forbidden"))))
+  ;; Label of can_join.
+  (should (equal (neoment-moderation-guest-access-label "can_join") "Allowed"))
+  (should (equal (neoment-moderation-guest-access-label "forbidden") "Forbidden"))
+  ;; Label of another guest access value.
+  (should (equal (neoment-moderation-guest-access-label "org.example.custom")
+                 "org.example.custom"))
+  (should (equal (neoment-moderation-guest-access-label nil) "Unknown")))
+
+(ert-deftest neoment-moderation-guest-access-allow ()
+  (neoment-moderation-test
+    (setf (neoment-room-guest-access room) "forbidden")
+    (let (changed)
+      (add-hook 'neoment-client-room-changed-functions
+                (lambda (room-id) (push room-id changed)))
+      (neoment-test-with-http #'neoment-moderation-test-ok
+        (neoment-moderation-test-history-answer "Allowed"
+          (neoment-moderation-set-guest-access "!r:s"))
+        (should-not (neoment-moderation-test-guest-gets))
+        (let ((req (neoment-moderation-test-guest-put)))
+          (should (equal (plist-get req :url)
+                         "https://hs.example/_matrix/client/v3/rooms/%21r%3As/state/m.room.guest_access/"))
+          (should (equal (neoment-json-encode (plist-get req :json))
+                         "{\"guest_access\":\"can_join\"}"))))
+      (should (equal changed '("!r:s"))))
+    (should (equal (neoment-room-guest-access room) "can_join"))
+    (should (neoment-test-message-p "Guest access changed: Allowed"))))
+
+(ert-deftest neoment-moderation-guest-access-forbid ()
+  (neoment-moderation-test
+    (setf (neoment-room-guest-access room) "can_join")
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-history-answer "Forbidden"
+        (neoment-moderation-set-guest-access "!r:s"))
+      (should (equal (neoment-json-encode
+                      (plist-get (neoment-moderation-test-guest-put) :json))
+                     "{\"guest_access\":\"forbidden\"}")))
+    (should (equal (neoment-room-guest-access room) "forbidden"))
+    (should (neoment-test-message-p "Guest access changed: Forbidden"))))
+
+(ert-deftest neoment-moderation-guest-access-choices-keep-order ()
+  (neoment-moderation-test
+    (setf (neoment-room-guest-access room) "forbidden")
+    (neoment-moderation-test-history-answer 'default
+      (neoment-moderation-set-guest-access "!r:s")
+      (let* ((read (car neoment-moderation-test--history-reads))
+             (table (nth 1 read))
+             (metadata (completion-metadata "" table nil)))
+        (should (eq (completion-metadata-get metadata 'display-sort-function)
+                    #'identity))
+        (should (eq (completion-metadata-get metadata 'cycle-sort-function)
+                    #'identity))
+        (should (equal (all-completions "" table) '("Allowed" "Forbidden")))
+        (should (equal (cddr read) '(t "Forbidden")))))))
+
+;; The prompt names the join rule briefly: no parentheses, no spaces.
+(ert-deftest neoment-moderation-join-rule-short-labels ()
+  (dolist (case '(("public" . "Public")
+                  ("invite" . "Invite only")
+                  ("knock" . "Ask to join")
+                  ("restricted" . "Space members")
+                  ("knock_restricted" . "Space members or ask to join")
+                  ("private" . "private")))
+    (should (equal (neoment-moderation--join-rule-short-label
+                    (list :rule (car case) :allow '("!space:s")))
+                   (cdr case)))))
+
+(ert-deftest neoment-moderation-guest-access-prompt-invite-only ()
+  (neoment-moderation-test
+    (setf (neoment-room-join-rules room) '(:rule "invite" :allow nil))
+    (setf (neoment-room-guest-access room) "forbidden")
+    (neoment-moderation-test-history-answer 'default
+      (neoment-moderation-set-guest-access "!r:s")
+      (should (equal (car (car neoment-moderation-test--history-reads))
+                     "Guests can join without an invite only while the room is public (now: Invite only). Guest access (default Forbidden): ")))))
+
+(ert-deftest neoment-moderation-guest-access-prompt-restricted ()
+  (neoment-moderation-test
+    (setf (neoment-room-join-rules room) '(:rule "restricted" :allow ("!space:s")))
+    (setf (neoment-room-guest-access room) "forbidden")
+    (neoment-moderation-test-history-answer 'default
+      (neoment-moderation-set-guest-access "!r:s")
+      (should (equal (car (car neoment-moderation-test--history-reads))
+                     "Guests can join without an invite only while the room is public (now: Space members). Guest access (default Forbidden): ")))))
+
+(ert-deftest neoment-moderation-guest-access-prompt-unknown-join-rules ()
+  (neoment-moderation-test
+    (setf (neoment-room-guest-access room) "can_join")
+    (neoment-moderation-test-history-answer 'default
+      (neoment-moderation-set-guest-access "!r:s")
+      (should (equal (car (car neoment-moderation-test--history-reads))
+                     "Guests can join without an invite only while the room is public. Guest access (default Allowed): ")))))
+
+(ert-deftest neoment-moderation-guest-access-custom-value ()
+  (neoment-moderation-test
+    (setf (neoment-room-join-rules room) '(:rule "public" :allow nil))
+    (setf (neoment-room-guest-access room) "org.example.custom")
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-history-answer 'default
+        (neoment-moderation-set-guest-access "!r:s"))
+      (let ((read (car neoment-moderation-test--history-reads)))
+        (should (equal (car read)
+                       "Guests can join without an invite only while the room is public (now: Public). Guest access: "))
+        (should (equal (all-completions "" (nth 1 read)) '("Allowed" "Forbidden")))
+        (should-not (nth 3 read)))
+      ;; Empty guest access answer without a default: nothing is sent.
+      (should-not neoment-test--requests))
+    (should (neoment-test-message-p "Guest access unchanged: org.example.custom"))))
+
+(ert-deftest neoment-moderation-guest-access-default-sends-nothing ()
+  (neoment-moderation-test
+    (setf (neoment-room-guest-access room) "forbidden")
+    (neoment-test-with-http #'neoment-moderation-test-ok
+      (neoment-moderation-test-history-answer 'default
+        (neoment-moderation-set-guest-access "!r:s"))
+      (should-not neoment-test--requests))
+    (should (equal (neoment-room-guest-access room) "forbidden"))
+    (should (neoment-test-message-p "Guest access unchanged: Forbidden"))))
+
+(ert-deftest neoment-moderation-guest-access-level-too-low ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"state_default\": 50}")
+    (neoment-moderation-test-history-answer "Allowed"
+      (neoment-moderation-set-guest-access "!r:s")
+      (should-not neoment-moderation-test--history-reads))
+    (should-not neoment-test--requests)
+    (should (neoment-test-message-p
+             "You need power level 50 to change guest access in Dev"))))
+
+(ert-deftest neoment-moderation-guest-access-forbidden ()
+  (neoment-moderation-test
+    (setf (neoment-room-guest-access room) "forbidden")
+    (neoment-test-with-http
+        (lambda (_) '(:error (:status 403 :errcode "M_FORBIDDEN"
+                                      :error "Insufficient power level")))
+      (neoment-moderation-test-history-answer "Allowed"
+        (neoment-moderation-set-guest-access "!r:s")))
+    (should (eq (neoment-test-message-level
+                 "[Neoment] Not allowed to change guest access in Dev: Insufficient power level")
+                'error))
+    (should (equal (neoment-room-guest-access room) "forbidden"))))
+
+(ert-deftest neoment-moderation-guest-access-fetched-before-prompt ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (lambda (req)
+          (if (eq (plist-get req :method) 'get)
+              '(:ok ((guest_access . "can_join")))
+            '(:ok ((event_id . "$e")))))
+      (neoment-moderation-test-history-answer 'default
+        (neoment-moderation-set-guest-access "!r:s"))
+      (should (equal (plist-get (car (neoment-moderation-test-guest-gets)) :url)
+                     (neoment-moderation-test-url "state" "m.room.guest_access" "")))
+      (should (equal (nth 3 (car neoment-moderation-test--history-reads)) "Allowed"))
+      (should-not (neoment-moderation-test-guest-put)))
+    (should (equal (neoment-room-guest-access room) "can_join"))))
+
+(ert-deftest neoment-moderation-guest-access-fetch-404 ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (lambda (_) '(:error (:status 404 :errcode "M_NOT_FOUND" :error "none")))
+      (neoment-moderation-test-history-answer 'default
+        (neoment-moderation-set-guest-access "!r:s"))
+      (should (equal (nth 3 (car neoment-moderation-test--history-reads))
+                     "Forbidden")))
+    (should (equal (neoment-room-guest-access room) "forbidden"))
+    (should (equal neoment-test--messages
+                   '("[Neoment] Guest access unchanged: Forbidden")))))
+
+(ert-deftest neoment-moderation-guest-access-fetch-fails ()
+  (neoment-moderation-test
+    (neoment-test-with-http (lambda (_) '(:error (:error "timeout")))
+      (neoment-moderation-test-history-answer "Allowed"
+        (neoment-moderation-set-guest-access "!r:s")
+        (should-not neoment-moderation-test--history-reads))
+      (should-not (neoment-moderation-test-guest-put)))
+    (should-not (neoment-room-guest-access room))
+    (should (neoment-test-message-p "Failed to read guest access: timeout"))))
+
+(ert-deftest neoment-moderation-guest-access-fetch-keeps-sync-value ()
+  (neoment-moderation-test
+    (let ((callback nil))
+      (cl-letf (((symbol-function 'neoment-api-request)
+                 (lambda (_method _path &rest args)
+                   (setq callback (plist-get args :callback)))))
+        (neoment-moderation--fetch-guest-access "!r:s" #'ignore))
+      (setf (neoment-room-guest-access room) "can_join")
+      (funcall callback '(:ok ((guest_access . "forbidden")))))
+    (should (equal (neoment-room-guest-access room) "can_join"))))
 
 ;;;; Room info buffer
 
@@ -2220,6 +2429,109 @@ The members fetch finds nobody and other requests succeed."
           (call-interactively (keymap-lookup neoment-room-info-mode-map "H"))))
       (should (string-search "History: Members, since they joined [H] change"
                              (buffer-string))))))
+
+(defun neoment-moderation-test-guest-answer-get (guest-result)
+  "Return a handler answering the guest access GET with GUEST-RESULT.
+The members fetch finds nobody and other requests succeed."
+  (lambda (req)
+    (let ((url (plist-get req :url)))
+      (cond ((string-search "m.room.guest_access" url)
+             (if (eq (plist-get req :method) 'get)
+                 guest-result
+               '(:ok ((event_id . "$e")))))
+            ((string-search "/members" url) '(:ok ((chunk))))
+            (t '(:ok ((event_id . "$e"))))))))
+
+(ert-deftest neoment-moderation-info-fetches-unknown-guest-access ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-guest-answer-get
+                             '(:ok ((guest_access . "can_join"))))
+      (neoment-moderation-test-info-buffer
+        (should (equal (length (neoment-moderation-test-guest-gets)) 1))
+        (should (equal (plist-get (car (neoment-moderation-test-guest-gets)) :url)
+                       (neoment-moderation-test-url "state" "m.room.guest_access" "")))
+        (should (string-search "Guests: Allowed [G] change" (buffer-string)))))
+    (should (equal (neoment-room-guest-access room) "can_join"))))
+
+(ert-deftest neoment-moderation-info-guest-access-404 ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-guest-answer-get
+                             '(:error (:status 404 :errcode "M_NOT_FOUND" :error "x")))
+      (neoment-moderation-test-info-buffer
+        (should (string-search "Guests: Forbidden [G] change" (buffer-string)))))
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-moderation-info-guest-access-error-silent ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-guest-answer-get
+                             '(:error (:error "timeout")))
+      (neoment-moderation-test-info-buffer
+        (should (string-search "Guests: Unknown [G] change" (buffer-string)))))
+    (should-not (neoment-room-guest-access room))
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-moderation-info-known-guest-access-not-fetched ()
+  (neoment-moderation-test
+    (setf (neoment-room-guest-access room) "forbidden")
+    (neoment-test-with-http (neoment-moderation-test-guest-answer-get
+                             '(:ok ((guest_access . "can_join"))))
+      (neoment-moderation-test-info-buffer
+        (should-not (neoment-moderation-test-guest-gets))
+        (should (string-search "Guests: Forbidden [G] change" (buffer-string)))))))
+
+(ert-deftest neoment-moderation-info-guest-access-key ()
+  (should (eq (keymap-lookup neoment-room-info-mode-map "G")
+              'neoment-room-info-toggle-guest-access))
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (setf (neoment-room-guest-access room) "forbidden")
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "- @b:s")
+      (neoment-moderation-test-history-answer 'default
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "G")))
+      (should (equal (car (car neoment-moderation-test--history-reads))
+                     "Guests can join without an invite only while the room is public. Guest access (default Forbidden): ")))))
+
+(ert-deftest neoment-moderation-info-guest-access-on-invite ()
+  (neoment-moderation-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+    (save-window-excursion
+      (let ((buffer (neoment-room-info-open "!i:s")))
+        (unwind-protect
+            (with-current-buffer buffer
+              (neoment-moderation-test-history-answer "Allowed"
+                (call-interactively (keymap-lookup neoment-room-info-mode-map "G"))
+                (should-not neoment-moderation-test--history-reads)))
+          (kill-buffer buffer))))
+    (should (neoment-test-message-p "Only available in joined rooms"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-info-after-guest-access-change ()
+  (neoment-moderation-test
+    (setf (neoment-room-guest-access room) "forbidden")
+    (neoment-moderation-test-info-buffer
+      (neoment-test-with-http #'neoment-moderation-test-ok
+        (neoment-moderation-test-history-answer "Allowed"
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "G"))))
+      (should (string-search "Guests: Allowed [G] change" (buffer-string))))))
+
+(ert-deftest neoment-moderation-info-shows-fetched-guest-access-after-cancel ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-guest-answer-get
+                             '(:ok ((guest_access . "can_join"))))
+      (neoment-moderation-test-info-buffer
+        ;; Unknown again, as when opening the buffer failed to fetch it.
+        (setf (neoment-room-guest-access room) nil)
+        (neoment-room-info-render-buffer)
+        (should (string-search "Guests: Unknown [G] change" (buffer-string)))
+        ;; The command fetches the value and the user cancels the prompt.
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (&rest _) (signal 'quit nil))))
+          (condition-case nil
+              (call-interactively (keymap-lookup neoment-room-info-mode-map "G"))
+            (quit nil)))
+        (should-not (neoment-moderation-test-guest-put))
+        (should (string-search "Guests: Allowed [G] change" (buffer-string)))))))
 
 (ert-deftest neoment-moderation-info-sync-kick-re-renders ()
   (neoment-moderation-test

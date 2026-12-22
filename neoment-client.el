@@ -117,6 +117,8 @@ insertion order, oldest first."
   room-version                          ; nil = unknown, else a string
   history-visibility                    ; nil = unknown, else the string of
                                         ; `m.room.history_visibility'
+  guest-access                          ; nil = unknown, else the string of
+                                        ; `m.room.guest_access'
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 

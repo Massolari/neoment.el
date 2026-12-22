@@ -131,6 +131,31 @@ properties, and ends with the member's role label, if any."
   "[RET] address actions [m] main [p] alternatives [D] remove"
   "Hint line shown at the end of the Links section of a joined room.")
 
+(defconst neoment-room-info--permissions-hint
+  "[RET] change [S] change a permission [!] toggle read-only"
+  "Hint line shown under the Permissions header.")
+
+(defun neoment-room-info--permissions (room)
+  "Return the lines of the Permissions section of the joined ROOM.
+Each permission line carries the permission label as its
+`neoment-permission' property.  Unknown power levels give
+`Permissions unknown'."
+  (let ((levels (neoment-room-power-levels room)))
+    (append
+     (list (propertize "── Permissions ──" 'face 'neoment-section-title)
+           (propertize neoment-room-info--permissions-hint 'face 'neoment-comment))
+     (if (null levels)
+         (list "Permissions unknown")
+       (mapcar (lambda (permission)
+                 (let ((label (plist-get permission :label)))
+                   (propertize
+                    (format "%s: %s" label
+                            (neoment-moderation-level-label
+                             (neoment-moderation--permission-level permission levels)
+                             (plist-get levels :users-default)))
+                    'neoment-permission label)))
+               neoment-moderation-permissions)))))
+
 (defun neoment-room-info--address-line (text alias)
   "Return the line TEXT carrying ALIAS as its `neoment-address' property."
   (propertize text 'neoment-address alias))
@@ -235,7 +260,9 @@ WIDTH is the window width.  EXPANDED shows the member list."
           (when aliases
             (add "Aliases:")
             (dolist (alias aliases) (add (concat "  - " alias))))
-        (apply #'add (neoment-room-info--links room)))
+        (apply #'add (neoment-room-info--links room))
+        (add "")
+        (apply #'add (neoment-room-info--permissions room)))
       (add "")
       (if (not expanded)
           (add (propertize (format "── Members (%d) ── [Tab to expand]" (length members))
@@ -286,6 +313,8 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "J" #'neoment-room-info-set-join-rule
   "H" #'neoment-room-info-set-history-visibility
   "G" #'neoment-room-info-toggle-guest-access
+  "S" #'neoment-room-info-set-required-level
+  "!" #'neoment-room-info-toggle-read-only
   "q" #'neoment-room-info-quit
   "g" #'revert-buffer
   "f" #'neoment-pick-room
@@ -368,6 +397,15 @@ Return non-nil when found."
       (forward-line 0)
       t)))
 
+(defun neoment-room-info--goto-permission (label)
+  "Move to the line of the permission LABEL, when it is shown.
+Return non-nil when found."
+  (when-let* ((found (text-property-any (point-min) (point-max)
+                                        'neoment-permission label)))
+    (goto-char found)
+    (forward-line 0)
+    t))
+
 (defun neoment-room-info--goto-address-in-section (alias label)
   "Move to the line of the address ALIAS under the line starting with LABEL.
 The section is the lines after LABEL that carry an address, so the same
@@ -412,15 +450,15 @@ to take the first line carrying ALIAS.  Return non-nil when found."
 
 (defun neoment-room-info-render-buffer ()
   "Re-render the current room information buffer.
-Point stays on the line of the member or address it was on, when that
-member or address is still listed, and otherwise on the same line
-number, the avatar image line left out; see
-`neoment-room-info--logical-line'."
+Point stays on the line of the member, address or permission it was
+on, when it is still listed, and otherwise on the same line number,
+the avatar image line left out; see `neoment-room-info--logical-line'."
   (let* ((window (get-buffer-window (current-buffer)))
          (line (neoment-room-info--logical-line))
          (member (neoment-room-info--line-member))
          (address (neoment-room-info--line-address))
          (section (and address (neoment-room-info--line-address-section)))
+         (permission (neoment-room-info--line-permission))
          (inhibit-read-only t)
          (neoment--bubble-edges (neoment-faces-bubble-edges)))
     (when (neoment-room-info--room neoment--room-id)
@@ -430,7 +468,8 @@ number, the avatar image line left out; see
                                         :expanded neoment-room-info--members-expanded))
       (goto-char (point-min))
       (unless (or (and member (neoment-room-info--goto-member member))
-                  (and address (neoment-room-info--goto-line-address address section)))
+                  (and address (neoment-room-info--goto-line-address address section))
+                  (and permission (neoment-room-info--goto-permission permission)))
         (forward-line (1- line)))
       (setq neoment-room-info--avatar-shown nil)
       (let ((avatar (neoment-room-info--avatar-url neoment--room-id))
@@ -513,7 +552,10 @@ With BESIDE, use a 50-column window to the right."
       (neoment-moderation-fetch-local-addresses room-id)
       (neoment-moderation-fetch-directory-visibility room-id)
       (unless (neoment-room-canonical-alias room)
-        (neoment-moderation-fetch-canonical-alias room-id)))
+        (neoment-moderation-fetch-canonical-alias room-id))
+      ;; Re-renders this buffer once recorded.
+      (unless (neoment-room-power-levels room)
+        (neoment-moderation-fetch-power-levels room-id)))
     buffer))
 
 ;;;; Actions
@@ -665,6 +707,24 @@ is unpublished.  Elsewhere the room avatar is removed, after confirming."
       (neoment-room-info--remove-or-unpublish neoment--room-id alias)
     (neoment-moderation-remove-avatar neoment--room-id)))
 
+;;;; Permissions
+
+(defun neoment-room-info--line-permission ()
+  "Return the label of the permission on the current line, or nil."
+  (get-text-property (line-beginning-position) 'neoment-permission))
+
+(defun neoment-room-info-set-required-level ()
+  "Change the level the permission on the current line requires.
+Off a permission line, read the permission with `completing-read'."
+  (interactive)
+  (neoment-moderation-set-required-level neoment--room-id
+                                         (neoment-room-info--line-permission)))
+
+(defun neoment-room-info-toggle-read-only ()
+  "Toggle whether only moderators can send messages in the room."
+  (interactive)
+  (neoment-moderation-toggle-read-only neoment--room-id))
+
 ;;;; Addresses
 
 (defun neoment-room-info--line-address ()
@@ -796,13 +856,17 @@ room id and USER-ID."
   "Choose an action for the member or address on the current line.
 The actions offered depend on the member's membership; they are read
 with `completing-read'.  On an address line, the address actions are
-offered instead, see `neoment-room-info-address-actions'."
+offered instead, see `neoment-room-info-address-actions'.  On a
+permission line, that permission is changed, see
+`neoment-room-info-set-required-level'."
   (interactive)
   (let ((member (neoment-room-info--line-member))
         (room-id neoment--room-id))
     (cond
      ((neoment-room-info--line-address)
       (neoment-room-info-address-actions))
+     ((neoment-room-info--line-permission)
+      (neoment-room-info-set-required-level))
      ((null member)
       (neoment-notify--message "No member on this line"))
      (t

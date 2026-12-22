@@ -6247,7 +6247,8 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                      \"events\": {\"m.reaction\": 0}, \"events_default\": 20}"))
                  '(:users (("@me:s" . 50)) :users-default 10
                    :events (("m.reaction" . 0)) :events-default 20
-                   :state-default 50 :invite 0 :kick 50 :ban 50 :redact 50))))
+                   :state-default 50 :invite 0 :kick 50 :ban 50 :redact 50
+                   :notifications (("room" . 50))))))
 
 (ert-deftest neoment-power-levels-normalize-string-levels ()
   (should (equal (neoment-power-levels-from-content
@@ -6255,7 +6256,8 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                    "{\"users\": {\"@me:s\": \"50\"}, \"events_default\": \"-5\"}"))
                  '(:users (("@me:s" . 50)) :users-default nil
                    :events nil :events-default -5 :state-default 50
-                   :invite 0 :kick 50 :ban 50 :redact 50))))
+                   :invite 0 :kick 50 :ban 50 :redact 50
+                   :notifications (("room" . 50))))))
 
 (ert-deftest neoment-power-levels-normalize-padded-string-levels ()
   (should (equal (neoment-power-levels-from-content
@@ -6263,7 +6265,8 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                    "{\"users\": {\"@me:s\": \" 50 \"}, \"events_default\": \"\\t60\\n\"}"))
                  '(:users (("@me:s" . 50)) :users-default nil
                    :events nil :events-default 60 :state-default 50
-                   :invite 0 :kick 50 :ban 50 :redact 50))))
+                   :invite 0 :kick 50 :ban 50 :redact 50
+                   :notifications (("room" . 50))))))
 
 (ert-deftest neoment-power-levels-normalize-malformed-levels ()
   (should (equal (neoment-power-levels-from-content
@@ -6273,7 +6276,8 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                      \"events_default\": {\"x\": 1}}"))
                  '(:users (("@c:s" . 7)) :users-default nil
                    :events nil :events-default nil :state-default 50
-                   :invite 0 :kick 50 :ban 50 :redact 50))))
+                   :invite 0 :kick 50 :ban 50 :redact 50
+                   :notifications (("room" . 50))))))
 
 (ert-deftest neoment-power-levels-normalize-empty-content ()
   (let ((levels (neoment-power-levels-from-content nil)))
@@ -6281,7 +6285,8 @@ Each element of EDITS is (ID BODY TS).  Return the room."
     (should (equal levels '(:users nil :users-default nil
                             :events nil :events-default nil
                             :state-default 50
-                            :invite 0 :kick 50 :ban 50 :redact 50)))))
+                            :invite 0 :kick 50 :ban 50 :redact 50
+                            :notifications (("room" . 50)))))))
 
 (ert-deftest neoment-power-levels-state-default-integer ()
   (should (equal (plist-get (neoment-power-levels-from-content
@@ -6315,6 +6320,26 @@ Each element of EDITS is (ID BODY TS).  Return the room."
     (should (equal (plist-get levels :kick) 75))
     (should (equal (plist-get levels :ban) 100))
     (should (equal (plist-get levels :redact) 50))))
+
+(ert-deftest neoment-power-levels-room-notification-level ()
+  (let ((levels (neoment-power-levels-from-content
+                 (neoment-events-test-json "{\"notifications\": {\"room\": 25}}"))))
+    (should (equal (neoment--levels-notification-level levels "room") 25))))
+
+(ert-deftest neoment-power-levels-missing-notifications ()
+  (let ((levels (neoment-power-levels-from-content
+                 (neoment-events-test-json "{\"ban\": 50}"))))
+    (should (equal (neoment--levels-notification-level levels "room") 50))))
+
+(ert-deftest neoment-power-levels-malformed-notification-level ()
+  (let ((levels (neoment-power-levels-from-content
+                 (neoment-events-test-json "{\"notifications\": {\"room\": \"all\"}}"))))
+    (should (equal (neoment--levels-notification-level levels "room") 50))))
+
+(ert-deftest neoment-power-levels-empty-notification-default ()
+  (should (equal (neoment--levels-notification-level
+                  (neoment-power-levels-from-content nil) "room")
+                 50)))
 
 (ert-deftest neoment-power-levels-malformed-moderation-level ()
   (let ((levels (neoment-power-levels-from-content
@@ -6713,7 +6738,8 @@ Each element of EDITS is (ID BODY TS).  Return the room."
     (let ((restored (neoment-events-test-round-trip room)))
       (should (equal (neoment-room-power-levels restored)
                      '(:users nil :users-default nil :events nil :events-default nil
-                       :state-default 50 :invite 0 :kick 50 :ban 50 :redact 50))))))
+                       :state-default 50 :invite 0 :kick 50 :ban 50 :redact 50
+                       :notifications (("room" . 50))))))))
 
 (ert-deftest neoment-storage-unknown-power-levels-saved-as-null ()
   (neoment-events-test
@@ -6727,6 +6753,28 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                      (neoment-json-decode "{\"id\": \"!r:s\"}"))))
       (should-not (neoment-room-power-levels restored))
       (should-not (neoment-room-creators restored)))))
+
+(ert-deftest neoment-storage-notification-levels-round-trip ()
+  (neoment-events-test
+    (neoment-events-test-levels
+     (neoment-events-test-json "{\"notifications\": {\"room\": 100}}"))
+    (let ((restored (neoment-events-test-round-trip room)))
+      (should (equal (neoment--levels-notification-level
+                      (neoment-room-power-levels restored) "room")
+                     100)))))
+
+(ert-deftest neoment-storage-older-cache-without-notification-levels ()
+  (neoment-events-test
+    (let ((restored (neoment-storage--room-from-json
+                     (neoment-json-decode
+                      "{\"id\": \"!r:s\",
+                        \"power_levels\": {\"state_default\": 50, \"redact\": 50}}"))))
+      (should-not (neoment-room-power-levels restored))
+      (setf (neoment-room-creators-known restored) t)
+      (puthash "!r:s" restored (neoment-client-rooms neoment--client))
+      (neoment-room--fetch-power-levels "!r:s")
+      (should (seq-some (lambda (url) (string-search "m.room.power_levels" url))
+                        (neoment-test-request-urls))))))
 
 (ert-deftest neoment-storage-creators-round-trip ()
   (neoment-events-test
@@ -6747,7 +6795,8 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                      (neoment-json-decode
                       "{\"id\": \"!r:s\",
                         \"power_levels\": {\"events_default\": 50, \"state_default\": 50,
-                                         \"redact\": 50},
+                                         \"redact\": 50,
+                                         \"notifications\": {\"room\": 50}},
                         \"creators\": []}"))))
       (should (neoment-room-power-levels restored))
       (should-not (neoment-room-creators-known restored)))))

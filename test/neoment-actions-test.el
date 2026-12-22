@@ -1732,7 +1732,14 @@ list of questions asked, newest first, and `opened' the rooms opened."
   (should (eq (neoment-actions-test-menu-command "H")
               'neoment-room-set-history-visibility))
   (should (eq (neoment-actions-test-menu-command "G")
-              'neoment-room-toggle-guest-access)))
+              'neoment-room-toggle-guest-access))
+  (should (eq (neoment-actions-test-menu-command "S")
+              'neoment-room-set-required-level))
+  (should (eq (neoment-actions-test-menu-command "!")
+              'neoment-room-toggle-read-only))
+  (dolist (key '("S" "!"))
+    (should (memq 'neoment-room--may-set-required-level-p
+                  (flatten-tree (transient-get-suffix 'neoment-room-menu key))))))
 
 (defun neoment-actions-test-address-menu-command (key)
   "Return the command of the `neoment-room-address-menu' suffix on KEY."
@@ -1840,6 +1847,7 @@ list of questions asked, newest first, and `opened' the rooms opened."
     (should-not (neoment-room--may-set-join-rule-p))
     (should-not (neoment-room--may-set-history-visibility-p))
     (should-not (neoment-room--may-set-guest-access-p))
+    (should-not (neoment-room--may-set-required-level-p))
     ;; Addresses menu: `m' and `p' are inapt.
     (should-not (neoment-room--may-set-addresses-p))
     ;; Unknown power levels allow every entry.
@@ -1850,6 +1858,7 @@ list of questions asked, newest first, and `opened' the rooms opened."
     (should (neoment-room--may-set-join-rule-p))
     (should (neoment-room--may-set-history-visibility-p))
     (should (neoment-room--may-set-guest-access-p))
+    (should (neoment-room--may-set-required-level-p))
     (should (neoment-room--may-set-addresses-p))))
 
 (ert-deftest neoment-actions-add-address-from-menu ()
@@ -1915,6 +1924,34 @@ Guest access (default Forbidden): ")))
     ;; Accepting the default, the current value, sends nothing.
     (should-not neoment-test--requests)
     (should (neoment-test-message-p "Guest access unchanged: Forbidden"))))
+
+(ert-deftest neoment-actions-change-permission-from-menu ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) 'pending))
+    (let (read)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (prompt &rest _) (push prompt read) "Kick users")))
+        (call-interactively (neoment-actions-test-menu-command "S")))
+      (should (equal read '("Change permission: ")))
+      (should (string-search "/rooms/%21r%3As/state/m.room.power_levels"
+                             (plist-get (car (last neoment-test--requests)) :url))))))
+
+(ert-deftest neoment-actions-toggle-read-only-from-menu ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http
+          (lambda (req)
+            (if (eq (plist-get req :method) 'get)
+                '(:ok ((users . ((@me:s . 100)))))
+              '(:ok ((event_id . "$e"))))))
+    (cl-letf (((symbol-function 'neoment--defer) (lambda (fn &rest args) (apply fn args))))
+      (call-interactively (neoment-actions-test-menu-command "!")))
+    (let ((put (car (last neoment-test--requests))))
+      (should (eq (plist-get put :method) 'put))
+      (should (string-search "/rooms/%21r%3As/state/m.room.power_levels"
+                             (plist-get put :url)))
+      (should (equal (alist-get 'events_default (plist-get put :json)) 50)))
+    (should (neoment-test-message-p
+             "dev is now read-only: only moderators can send messages"))))
 
 (ert-deftest neoment-actions-redact-other-without-level ()
   (neoment-actions-test

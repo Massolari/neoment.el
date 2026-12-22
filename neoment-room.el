@@ -1441,6 +1441,10 @@ DELETE is passed on to `buffer-substring--filter'."
      :inapt-if-not neoment-room--may-set-history-visibility-p)
     ("G" "Set guest access" neoment-room-toggle-guest-access
      :inapt-if-not neoment-room--may-set-guest-access-p)
+    ("S" "Permissions" neoment-room-set-required-level
+     :inapt-if-not neoment-room--may-set-required-level-p)
+    ("!" "Toggle read-only" neoment-room-toggle-read-only
+     :inapt-if-not neoment-room--may-set-required-level-p)
     ("#" "Addresses" neoment-room-address-menu)]
    ["Rooms"
     ("f" "Pick a room" neoment-pick-room)
@@ -1954,7 +1958,8 @@ seen yet, and the power levels when they are unknown.  A `404' for the
 power levels records empty power levels, whose `:state-default' is 0,
 as the room has no power-levels event; other errors leave them
 unknown, silently.  Data arriving after a sync already set them is
-dropped.  The buffers of ROOM-ID re-render once they are known."
+dropped.  The buffers of ROOM-ID re-render once they are known.  The
+power levels are fetched by `neoment-moderation-fetch-power-levels'."
   (let ((room (neoment-has-room room-id)))
     (when (and room (not (neoment-room-creators-known room)))
       ;; The creators include the create event's sender, so ask for the
@@ -1975,22 +1980,9 @@ dropped.  The buffers of ROOM-ID re-render once they are known."
                  (neoment-rooms-schedule-refresh))
                (when (plist-get changed :creators-changed)
                  (neoment-room-refresh room-id))))))))
-    (when (and room (null (neoment-room-power-levels room)))
-      (neoment-api-request
-       'get (neoment-api-room-path room-id "state" "m.room.power_levels" "")
-       :callback
-       (lambda (result)
-         (let ((room (neoment-has-room room-id))
-               (err (plist-get result :error)))
-           (when (and room (null (neoment-room-power-levels room))
-                      (or (not err) (eql (plist-get err :status) 404)))
-             (setf (neoment-room-power-levels room)
-                   (if err
-                       ;; No power-levels event: state events need 0.
-                       (plist-put (neoment-power-levels-from-content nil)
-                                  :state-default 0)
-                     (neoment-power-levels-from-content (plist-get result :ok))))
-             (neoment-room-refresh room-id))))))))
+    (when room
+      (neoment-moderation-fetch-power-levels
+       room-id (lambda () (neoment-room-refresh room-id))))))
 
 (defun neoment-room--setup-buffer (buffer room-id &optional thread-root-id initial)
   "Prepare BUFFER for ROOM-ID (or its THREAD-ROOT-ID) with INITIAL text."
@@ -2471,6 +2463,19 @@ Guests only get in without an invite while the room is public."
   (neoment-room--ensure-room-buffer)
   (neoment-moderation-set-guest-access neoment--room-id))
 
+(defun neoment-room-set-required-level ()
+  "Change the level the room requires for an action.
+The permission and its new level are read with `completing-read'."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-set-required-level neoment--room-id))
+
+(defun neoment-room-toggle-read-only ()
+  "Toggle whether only moderators can send messages in the room."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-toggle-read-only neoment--room-id))
+
 (defun neoment-room--menu-room ()
   "Return the joined room the room command menu was opened from, or nil."
   (let ((buffer (if (buffer-live-p transient--original-buffer)
@@ -2540,6 +2545,11 @@ CHECK is called with the room and returns t or a refusal message."
   "Return non-nil when the user may change the menu's room guest access."
   (neoment-room--menu-allows-p
    (lambda (room) (neoment-room-can-send-state-p room "m.room.guest_access"))))
+
+(defun neoment-room--may-set-required-level-p ()
+  "Return non-nil when the user may change the menu's room permissions."
+  (neoment-room--menu-allows-p
+   (lambda (room) (neoment-room-can-set-required-level-p room nil nil))))
 
 (defun neoment-room-set-read-marker ()
   "Move the read marker to the message under the cursor.

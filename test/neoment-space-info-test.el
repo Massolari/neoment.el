@@ -2074,6 +2074,146 @@ The room is the first child of PARENT, or the last when APPEND."
       (should (eq (gethash buffer neoment-ui--dirty)
                   #'neoment-room-info--render-in-window)))))
 
+;;;; Space badge caps and re-render (#288)
+
+(ert-deftest neoment-space-room-line-bubble-caps ()
+  (neoment-space-test
+    (puthash "@me:s" t (neoment-room-members (neoment-get-room "!geral:s")))
+    (let* ((room '((room_id . "!geral:s") (name . "geral") (num_joined_members . 80)
+                   (topic . "chat")))
+           (content '((via "s") (suggested . t)))
+           (plain (neoment-space--room-line room 1 content))
+           (rest (concat "  " (neoment-icon 'room) "  geral (80 members) - chat")))
+      (neoment-space-test-with-caps '(14 . 4)
+        (let* ((line (neoment-space--room-line room 1 content))
+               (joined (1- (string-search "Joined" line)))
+               (suggested (1- (string-search "Suggested" line)))
+               (caps (list joined (+ joined 7) suggested (+ suggested 10))))
+          ;; Each bubble word is measured with the rest of the line.
+          (should (equal neoment-space-test-measured
+                         (list (concat "Suggested" rest) (concat "Joined" rest))))
+          (should (equal neoment-space-test-measured-faces
+                         '(neoment-bubble-content neoment-bubble-content)))
+          (dolist (pos caps)
+            (should (neoment-space-test-cap-p line pos)))
+          (dotimes (pos (length line))
+            (unless (memq pos caps)
+              (should-not (get-text-property pos 'display line))))
+          (should (equal (substring-no-properties line)
+                         (substring-no-properties plain)))))
+      ;; Without metrics (a terminal), no display property.
+      (neoment-space-test-with-caps nil
+        (let ((line (neoment-space--room-line room 1 content)))
+          (should-not (text-property-not-all 0 (length line) 'display nil line)))))))
+
+(defmacro neoment-space-test-dirty (&rest body)
+  "Run BODY with a fresh dirty table and no idle timer."
+  (declare (indent 0))
+  `(let ((neoment-ui--dirty (make-hash-table :test 'eq))
+         (neoment-ui--timer nil))
+     (cl-letf (((symbol-function 'run-with-idle-timer) (lambda (&rest _) 'timer)))
+       ,@body)))
+
+(ert-deftest neoment-space-render-buffer-from-cache ()
+  (neoment-space-test-dirty
+    (neoment-space-test-with-avatar "mxc://s/av" t '(:ok "/tmp/av.png")
+      (let ((requests (length neoment-test--requests)))
+        (neoment-space-test-goto "sala-x")
+        (let ((item (get-text-property (line-beginning-position) 'neoment-space-item)))
+          (should (equal (plist-get item :room-id) "!x:s"))
+          ;; Two re-renders in a row: no request, point on its item, one avatar.
+          (dotimes (_ 2)
+            (neoment-space--render-in-window)
+            (should (= (length neoment-test--requests) requests))
+            (should (= (neoment-space-test--avatar-count) 1))
+            (should (equal (get-text-property (line-beginning-position) 'neoment-space-item)
+                           item))
+            (should (equal (neoment-space-test--lines) (neoment-space-test-layout rooms)))))
+        ;; Shown: nothing is scheduled.
+        (should (= (hash-table-count neoment-ui--dirty) 0))))))
+
+(ert-deftest neoment-space-render-buffer-hidden-schedules ()
+  (neoment-space-test-dirty
+    (neoment-space-test-with-avatar "mxc://s/av" t '(:ok "/tmp/av.png")
+      (neoment-space-test-with-other-buffer
+        (set-window-buffer (get-buffer-window (current-buffer)) other)
+        (neoment-space--render-in-window)
+        (should (= (hash-table-count neoment-ui--dirty) 1))
+        (should (eq (gethash (current-buffer) neoment-ui--dirty)
+                    #'neoment-space--render-in-window))))))
+
+(ert-deftest neoment-space-render-buffer-loading ()
+  (neoment-space-test-dirty
+    (with-temp-buffer
+      (neoment-space-mode)
+      (setq neoment-space--id "!sp:s")
+      (let ((inhibit-read-only t)) (insert "Loading space..."))
+      (neoment-space--render-in-window)
+      (should (equal (buffer-string) "Loading space..."))
+      (should (= (hash-table-count neoment-ui--dirty) 0)))))
+
+(ert-deftest neoment-space-loaded-hidden-schedules ()
+  (neoment-space-test-dirty
+    (neoment-space-test-with-avatar "mxc://s/av" t '(:ok "/tmp/av.png")
+      ;; Loaded while shown: nothing is scheduled.
+      (should (= (hash-table-count neoment-ui--dirty) 0))
+      (neoment-space-test-with-other-buffer
+        (let ((window (neoment-space-test--render-hidden other))
+              (buffer (current-buffer))
+              (count (neoment-space-test-hierarchy-count)))
+          ;; Loaded while hidden: one render waits for a window.
+          (should (= (hash-table-count neoment-ui--dirty) 1))
+          (should (eq (gethash buffer neoment-ui--dirty)
+                      #'neoment-space--render-in-window))
+          ;; Still hidden: the flush skips it.
+          (neoment-ui-flush)
+          (should (gethash buffer neoment-ui--dirty))
+          ;; Shown: the flush renders it from the cache, with no request.
+          (let ((inhibit-read-only t)) (erase-buffer))
+          (set-window-buffer window buffer)
+          (neoment-ui-flush)
+          (should (= (hash-table-count neoment-ui--dirty) 0))
+          (should (= (neoment-space-test-hierarchy-count) count))
+          (should (= (neoment-space-test--avatar-count) 1))
+          (should (equal (neoment-space-test--lines) (neoment-space-test-layout rooms))))))))
+
+(ert-deftest neoment-space-text-scaled ()
+  (neoment-space-test-dirty
+    (let ((buffer (generate-new-buffer " *neoment-test-space*")))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (with-current-buffer buffer
+              (neoment-space-mode)
+              (should (local-variable-p 'text-scale-mode-hook))
+              (should (memq #'neoment-space--text-scaled text-scale-mode-hook))
+              ;; No window: nothing is scheduled.
+              (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+                (neoment-space--text-scaled))
+              (should (= (hash-table-count neoment-ui--dirty) 0)))
+            (set-window-buffer (selected-window) buffer)
+            (with-current-buffer buffer
+              ;; A terminal frame: nothing is scheduled.
+              (cl-letf (((symbol-function 'display-graphic-p) #'ignore))
+                (neoment-space--text-scaled))
+              (should (= (hash-table-count neoment-ui--dirty) 0))
+              ;; A graphic frame: one render, however many steps.
+              (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+                (neoment-space--text-scaled)
+                (neoment-space--text-scaled))
+              (should (= (hash-table-count neoment-ui--dirty) 1))
+              (should (eq (gethash buffer neoment-ui--dirty)
+                          #'neoment-space--render-in-window))
+              ;; A real `text-scale-increase' runs the hook.
+              (clrhash neoment-ui--dirty)
+              (unwind-protect
+                  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+                    (text-scale-increase 1))
+                (text-scale-set 0))
+              (should (eq (gethash buffer neoment-ui--dirty)
+                          #'neoment-space--render-in-window))))
+        (kill-buffer buffer)))))
+
 ;;;; Hierarchy pagination
 
 (defconst neoment-space-test-page-one

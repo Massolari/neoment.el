@@ -316,7 +316,9 @@ join, and `G` switches it between `Allowed` and `Forbidden` with completion; gue
 without an invite while the room is public. The `Permissions` section of a joined room lists the
 power level each action needs (sending messages, inviting, kicking, banning, removing others'
 messages, notifying everyone with `@room`, changing the name, topic, avatar, other settings or the
-permissions themselves), shown as `Admin (100)`, `Moderator (50)`, `Default (N)` or `Custom (N)`.
+permissions themselves), shown as `Admin (100)`, `Moderator (50)`, `Default (N)` or `Custom (N)`;
+it starts with a `Your level:` line showing your own level in the room in the same format
+(`Creator` for a room creator).
 `RET` on a permission line changes it, `S` changes a permission from any line (asking which one
 off a permission line), choosing the new level with completion, the current one as default; `!`
 toggles read-only, letting only moderators (level 50) send messages, or everyone again. The

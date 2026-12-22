@@ -4254,7 +4254,8 @@ They are those of the last address handler."
   (should (equal (neoment-moderation-level-label 75 0) "Custom (75)"))
   (should (equal (neoment-moderation-level-label 100 0) "Admin (100)"))
   (should (equal (neoment-moderation-level-label 50 50) "Moderator (50)"))
-  (should (equal (neoment-moderation-level-label 10 10) "Default (10)")))
+  (should (equal (neoment-moderation-level-label 10 10) "Default (10)"))
+  (should (equal (neoment-moderation-level-label 'creator 0) "Creator")))
 
 (ert-deftest neoment-moderation-permission-keeps-other-keys ()
   (let ((content (neoment-json-decode
@@ -4755,6 +4756,36 @@ They are those of the last address handler."
         (call-interactively (keymap-lookup neoment-room-info-mode-map "RET"))
         (should-not neoment-moderation-test--prompts))
       (should (neoment-test-message-p "No member on this line")))))
+
+(ert-deftest neoment-moderation-info-s-on-own-level-line ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}}")
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "Your level:")
+      (neoment-moderation-test-answering '(:choice nil)
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "S"))
+        (should (equal (neoment-moderation-test-prompted 'completing-read)
+                       '("Change permission: ")))))))
+
+(ert-deftest neoment-moderation-info-ret-on-own-level-line ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "Your level:")
+      (neoment-moderation-test-answering '()
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "RET"))
+        (should-not neoment-moderation-test--prompts))
+      (should (neoment-test-message-p "No member on this line")))))
+
+(ert-deftest neoment-moderation-info-own-level-follows-change ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (neoment-moderation-test-info-buffer
+      (should (string-search "Your level: Default (0)" (buffer-string)))
+      (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 50}}")
+      (neoment-room-info-render-buffer)
+      (should (string-search "Your level: Moderator (50)" (buffer-string)))
+      (should-not (string-search "Your level: Default (0)" (buffer-string))))))
 
 (ert-deftest neoment-moderation-info-permission-keys ()
   (should (eq (keymap-lookup neoment-room-info-mode-map "S")

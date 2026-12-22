@@ -1571,7 +1571,8 @@ The room is the first child of PARENT, or the last when APPEND."
              '((users_default . 0) (events_default . 0))))
       (let ((lines (neoment-space-test--permission-lines "!r:s")))
         (should (equal lines
-                       '("Default level for members: Default (0)"
+                       '("Your level: Default (0)"
+                         "Default level for members: Default (0)"
                          "Send messages: Default (0)"
                          "Invite users: Default (0)"
                          "Kick users: Moderator (50)"
@@ -1590,6 +1591,9 @@ The room is the first child of PARENT, or the last when APPEND."
       (let* ((text (neoment-room-info-render "!r:s"))
              (pos (string-search "Ban users:" text)))
         (should (equal (get-text-property pos 'neoment-permission text) "Ban users"))
+        (let ((own (string-search "Your level:" text)))
+          (should-not (text-property-not-all own (string-search "\n" text own)
+                                             'neoment-permission nil text)))
         (should (eq (get-text-property (string-search "── Permissions" text) 'face text)
                     'neoment-section-title))
         (should (eq (get-text-property (string-search "[RET] change" text) 'face text)
@@ -1606,7 +1610,40 @@ The room is the first child of PARENT, or the last when APPEND."
   (neoment-space-test
     (neoment-get-room "!r:s")
     (should (equal (neoment-space-test--permission-lines "!r:s")
-                   '("Permissions unknown")))))
+                   '("Permissions unknown")))
+    (should-not (string-search "Your level:" (neoment-room-info-render "!r:s")))))
+
+(defun neoment-space-test--own-level-line (room-id)
+  "Return the first line of the Permissions section of ROOM-ID."
+  (car (neoment-space-test--permission-lines room-id)))
+
+(ert-deftest neoment-room-info-own-level-moderator ()
+  (neoment-space-test
+    (setf (neoment-room-power-levels (neoment-get-room "!r:s"))
+          (neoment-power-levels-from-content
+           (neoment-json-decode "{\"users\": {\"@me:s\": 50}}")))
+    (should (equal (neoment-space-test--own-level-line "!r:s")
+                   "Your level: Moderator (50)"))))
+
+(ert-deftest neoment-room-info-own-level-custom ()
+  (neoment-space-test
+    (setf (neoment-room-power-levels (neoment-get-room "!r:s"))
+          (neoment-power-levels-from-content
+           (neoment-json-decode "{\"users_default\": 0, \"users\": {\"@me:s\": 75}}")))
+    (should (equal (neoment-space-test--own-level-line "!r:s")
+                   "Your level: Custom (75)"))))
+
+(ert-deftest neoment-room-info-own-level-creator ()
+  (neoment-space-test
+    (let ((room (neoment-get-room "!r:s")))
+      (setf (neoment-room-power-levels room)
+            (neoment-power-levels-from-content
+             (neoment-json-decode "{\"users_default\": 0}"))
+            (neoment-room-room-version room) "12"
+            (neoment-room-creators room) '("@me:s")
+            (neoment-room-creators-known room) t)
+      (should (equal (neoment-space-test--own-level-line "!r:s")
+                     "Your level: Creator")))))
 
 (ert-deftest neoment-room-info-permissions-of-invite ()
   (neoment-space-test

@@ -140,24 +140,29 @@ properties, and ends with the member's role label, if any."
 
 (defun neoment-room-info--permissions (room)
   "Return the lines of the Permissions section of the joined ROOM.
-Each permission line carries the permission label as its
-`neoment-permission' property.  Unknown power levels give
-`Permissions unknown'."
+The section starts with a `Your level:' line giving the user's own
+level, which is not a permission line.  Each permission line carries
+the permission label as its `neoment-permission' property.  Unknown
+power levels give `Permissions unknown' only."
   (let ((levels (neoment-room-power-levels room)))
     (append
      (list (propertize "── Permissions ──" 'face 'neoment-section-title)
            (propertize neoment-room-info--permissions-hint 'face 'neoment-comment))
      (if (null levels)
          (list "Permissions unknown")
-       (mapcar (lambda (permission)
-                 (let ((label (plist-get permission :label)))
-                   (propertize
-                    (format "%s: %s" label
-                            (neoment-moderation-level-label
-                             (neoment-moderation--permission-level permission levels)
-                             (plist-get levels :users-default)))
-                    'neoment-permission label)))
-               neoment-moderation-permissions)))))
+       (cons
+        (concat "Your level: "
+                (neoment-moderation-level-label (neoment-room-user-level room)
+                                                (plist-get levels :users-default)))
+        (mapcar (lambda (permission)
+                  (let ((label (plist-get permission :label)))
+                    (propertize
+                     (format "%s: %s" label
+                             (neoment-moderation-level-label
+                              (neoment-moderation--permission-level permission levels)
+                              (plist-get levels :users-default)))
+                     'neoment-permission label)))
+                neoment-moderation-permissions))))))
 
 (defun neoment-room-info--address-line (text alias)
   "Return the line TEXT carrying ALIAS as its `neoment-address' property."

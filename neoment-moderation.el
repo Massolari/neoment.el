@@ -633,10 +633,12 @@ messages (see `neoment-moderation--permission-target').")
             neoment-moderation-permissions))
 
 (defun neoment-moderation-level-label (level users-default)
-  "Return the label of the required LEVEL.
-It is `Admin (100)' for 100, `Moderator (50)' for 50, `Default (N)'
-when LEVEL equals USERS-DEFAULT (0 when nil), else `Custom (N)'."
+  "Return the label of the power LEVEL.
+It is `Creator' for the symbol `creator', `Admin (100)' for 100,
+`Moderator (50)' for 50, `Default (N)' when LEVEL equals USERS-DEFAULT
+\(0 when nil), else `Custom (N)'."
   (cond
+   ((eq level 'creator) "Creator")
    ((eql level 100) "Admin (100)")
    ((eql level 50) "Moderator (50)")
    ((eql level (or users-default 0)) (format "Default (%d)" level))

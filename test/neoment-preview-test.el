@@ -487,6 +487,77 @@ Each must signal `Not in a room buffer' before asking anything."
       (should-not (neoment-preview-test-requests "/messages"))
       (should-not (neoment-preview-test-buffer)))))
 
+(defconst neoment-preview-test--busy
+  "not opened: minibuffer is busy; preview it again"
+  "End of the message shown when a preview meets a busy minibuffer.")
+
+(defun neoment-preview-test-busy-p (name)
+  "Return non-nil when the busy-minibuffer message naming NAME was shown."
+  (neoment-test-message-p (format "Preview of %s %s" name neoment-preview-test--busy)))
+
+(defun neoment-preview-test-hide (buffer)
+  "Show another buffer in the windows of BUFFER; return that buffer."
+  (let ((other (get-buffer-create " *neoment-preview-test-other*")))
+    (dolist (window (get-buffer-window-list buffer nil t))
+      (set-window-buffer window other))
+    (should-not (get-buffer-window buffer t))
+    other))
+
+;; The first page arrives in a server reply: no preview buffer is
+;; created over a busy minibuffer.
+(ert-deftest neoment-preview-command-first-page-minibuffer-busy ()
+  (neoment-preview-test
+    (let ((window (selected-window)))
+      (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+        (should-not (neoment-preview-test-open)))
+      (should (neoment-preview-test-requests "/messages"))
+      (should (eq (selected-window) window))
+      (should-not (neoment-preview-room-get "!r:s"))
+      (should (neoment-preview-test-busy-p "Emacs")))))
+
+(ert-deftest neoment-preview-reload-hidden-minibuffer-busy ()
+  (neoment-preview-test
+    (let* ((buffer (neoment-preview-test-open))
+           (other (neoment-preview-test-hide buffer))
+           (window (selected-window)))
+      (unwind-protect
+          (progn
+            (neoment-preview-test-route
+             "/room_summary/" (neoment-preview-test-summary :name "Emacs" :world-readable t)
+             "/messages" (neoment-preview-test-page
+                          "t9" (list (neoment-preview-test-message "$9" "@b:s" "newest" 9000))))
+            (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+              (with-current-buffer buffer
+                (call-interactively (keymap-lookup neoment-preview-mode-map "g"))))
+            (should (buffer-live-p buffer))
+            (should (string-search "newest" (neoment-preview-test-text buffer)))
+            (should-not (get-buffer-window buffer t))
+            (should (eq (selected-window) window))
+            (should (neoment-preview-test-busy-p "Emacs")))
+        (kill-buffer other)))))
+
+(ert-deftest neoment-preview-command-alias-to-preview-minibuffer-busy ()
+  (neoment-preview-test
+    (let* ((buffer (neoment-preview-test-open))
+           (other (neoment-preview-test-hide buffer))
+           (window (selected-window)))
+      (unwind-protect
+          (progn
+            (setq neoment-test--requests nil)
+            (neoment-preview-test-route
+             "/directory/room/" '(:ok ((room_id . "!r:s") (servers "s")))
+             "/room_summary/" (neoment-preview-test-summary :name "Emacs" :world-readable t)
+             "/messages" (neoment-preview-test-page "t1"))
+            (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+              (neoment-preview-room "#emacs:s"))
+            (should (neoment-preview-test-requests "/directory/room/"))
+            (should-not (neoment-preview-test-requests "/room_summary/"))
+            (should-not (neoment-preview-test-requests "/messages"))
+            (should-not (get-buffer-window buffer t))
+            (should (eq (selected-window) window))
+            (should (neoment-preview-test-busy-p "#emacs:s")))
+        (kill-buffer other)))))
+
 ;; The alias resolves in a server reply: a joined room it names is not
 ;; opened over a busy minibuffer.
 (ert-deftest neoment-preview-command-alias-to-joined-room-minibuffer-busy ()
@@ -747,6 +818,35 @@ QUESTION is the expected question, the default cannot-preview one when nil."
     (setq neoment-test--requests nil)
     (neoment-preview-test-answer-question ?c)
     (should-not neoment-test--requests)))
+
+(defun neoment-preview-test-question-busy ()
+  "Run the deferred question with the minibuffer busy; no question may be asked."
+  (setq neoment-test--requests nil)
+  (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () 'window))
+            ((symbol-function 'read-multiple-choice)
+             (lambda (&rest _) (ert-fail "Question asked over a busy minibuffer"))))
+    (should (= (length neoment-preview-test--deferred) 1))
+    (let ((deferred (pop neoment-preview-test--deferred)))
+      (apply (car deferred) (cdr deferred))))
+  (should-not neoment-test--requests))
+
+(ert-deftest neoment-preview-cannot-preview-minibuffer-busy ()
+  ;; Not world readable: the alias names the room.
+  (neoment-preview-test
+    (neoment-preview-test-route
+     "/room_summary/" (neoment-preview-test-summary :alias "#r:s" :world-readable :false
+                                                    :rule "public"))
+    (neoment-preview-room "!r:s")
+    (neoment-preview-test-question-busy)
+    (should (neoment-preview-test-busy-p "#r:s")))
+  ;; Refused messages, no alias: the room id names it.
+  (neoment-preview-test
+    (neoment-preview-test-open
+     (neoment-preview-test-summary :world-readable t)
+     '(:error (:status 403 :errcode "M_FORBIDDEN" :error "Forbidden")))
+    (neoment-preview-test-question-busy)
+    (should (neoment-preview-test-busy-p "!r:s"))
+    (should-not (neoment-preview-test-buffer))))
 
 (ert-deftest neoment-preview-other-errors ()
   (neoment-preview-test

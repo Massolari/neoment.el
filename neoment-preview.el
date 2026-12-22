@@ -178,7 +178,9 @@ exists, since they are keyed by room id and are that room's too."
   "Say that ROOM-ID cannot be previewed and offer to join or knock.
 The choices are Join and Cancel, or Knock and Cancel when JOIN-RULE is
 `knock'.  Joins and knocks go through the servers VIA; ALIAS names the
-room.  QUESTION replaces the default `neoment-preview--cannot-preview'."
+room.  QUESTION replaces the default `neoment-preview--cannot-preview'.
+Callbacks of server replies defer `neoment-preview--offer-join-when-free'
+instead, which skips the question while the minibuffer is busy."
   (let* ((knock (equal join-rule "knock"))
          (answer (car (read-multiple-choice
                        (or question neoment-preview--cannot-preview)
@@ -189,6 +191,24 @@ room.  QUESTION replaces the default `neoment-preview--cannot-preview'."
       (neoment-rooms-join-or-knock room-id :alias alias :join-rule join-rule
                                    :via via :confirmed t
                                    :on-joined #'neoment-preview--kill-buffers))))
+
+(defun neoment-preview--minibuffer-busy-p (name)
+  "Return non-nil, saying so, when the minibuffer is busy.
+For callbacks of server replies that would show a preview or ask a
+question: when the minibuffer is active, a message naming the room NAME
+says the preview was not opened and to preview it again."
+  (when (active-minibuffer-window)
+    (neoment-notify--message
+     (format "Preview of %s not opened: minibuffer is busy; preview it again" name))
+    t))
+
+(defun neoment-preview--offer-join-when-free (room-id &optional via join-rule alias question)
+  "Call `neoment-preview-offer-join' unless the minibuffer is busy.
+ROOM-ID, VIA, JOIN-RULE, ALIAS and QUESTION are passed on.  For
+callbacks of server replies, deferred so the check runs when the
+question would be asked."
+  (unless (neoment-preview--minibuffer-busy-p (or alias room-id))
+    (neoment-preview-offer-join room-id via join-rule alias question)))
 
 (defun neoment-preview--kill-buffers (room-id)
   "Kill the preview buffers of ROOM-ID."
@@ -208,14 +228,31 @@ room.  QUESTION replaces the default `neoment-preview--cannot-preview'."
   "Show the preview ROOM of ROOM-ID in BUFFER.
 When BUFFER is nil, a live preview buffer of ROOM-ID is reused, or a
 new one created.  VIA, JOIN-RULE and ALIAS are kept for joining.
-Return the buffer."
+When the minibuffer is busy, a buffer that would have to be displayed is
+not: a new one is not created (return nil), and a hidden one is
+refreshed but stays hidden.  Return the buffer."
   ;; Another load of the same room may have created its preview while
   ;; this one was in flight: reuse that buffer.
   (let* ((buffer (or buffer (car (neoment-preview--buffers room-id))))
          (new (null buffer))
-         (buffer (or buffer
-                     (generate-new-buffer
-                      (format "*neoment-preview: %s*" (neoment-room-name room))))))
+         (display (or new (not (get-buffer-window buffer t))))
+         (busy (and display
+                    (neoment-preview--minibuffer-busy-p (neoment-room-name room)))))
+    (if (and new busy)
+        (progn
+          (neoment-preview--drop-room room)
+          nil)
+      (neoment-preview--install buffer room-id room via join-rule alias
+                                (and display (not busy))))))
+
+(defun neoment-preview--install (buffer room-id room via join-rule alias display)
+  "Install the preview ROOM of ROOM-ID in BUFFER and render it.
+BUFFER nil means a new one.  VIA, JOIN-RULE and ALIAS are kept for
+joining.  When DISPLAY is non-nil, BUFFER is shown in the target window.
+Return the buffer."
+  (let ((buffer (or buffer
+                    (generate-new-buffer
+                     (format "*neoment-preview: %s*" (neoment-room-name room))))))
     (with-current-buffer buffer
       (unless (eq major-mode 'neoment-preview-mode)
         (neoment-preview-mode))
@@ -232,13 +269,9 @@ Return the buffer."
             neoment-preview--alias alias)
       (neoment-client-add-preview-room room)
       (rename-buffer (format "*neoment-preview: %s*" (neoment-room-name room)) t))
-    (if new
-        (progn
-          (select-window (neoment-rooms-target-window))
-          (switch-to-buffer buffer))
-      (unless (get-buffer-window buffer t)
-        (select-window (neoment-rooms-target-window))
-        (switch-to-buffer buffer)))
+    (when display
+      (select-window (neoment-rooms-target-window))
+      (switch-to-buffer buffer))
     (with-current-buffer buffer
       (neoment-preview--render)
       (goto-char (point-max))
@@ -270,7 +303,8 @@ room summary, or nil.  VIA, JOIN-RULE and ALIAS are kept for joining."
            ;; A room the summary calls world readable is refused only
            ;; when the homeserver doesn't hold it; without that word the
            ;; refusal may have other causes, so the question stays general.
-           (neoment--defer #'neoment-preview-offer-join room-id via join-rule alias
+           (neoment--defer #'neoment-preview--offer-join-when-free
+                           room-id via join-rule alias
                            (and (eq (alist-get 'world_readable summary) t)
                                 neoment-preview--not-on-server)))
           (err (neoment-preview--failed (or alias room-id) err))
@@ -302,7 +336,8 @@ and ALIAS come from the opener; the summary fills in those missing."
            (when (neoment-rooms-open-room-when-free room-id nil (or alias target))
              (neoment-notify--message (format "Room %s already joined. Opening..." target))))
           ((eq (alist-get 'world_readable summary) :false)
-           (neoment--defer #'neoment-preview-offer-join room-id via join-rule alias))
+           (neoment--defer #'neoment-preview--offer-join-when-free
+                           room-id via join-rule alias))
           (t (neoment-preview--fetch-messages buffer room-id summary via
                                               join-rule alias))))))))
 
@@ -358,11 +393,13 @@ opens, and a space opens in the space buffer."
                    (let* ((room-id (car (plist-get result :ok)))
                           (via (delete-dups (append via (cdr (plist-get result :ok)))))
                           (existing (car (neoment-preview--buffers room-id))))
-                     (if existing
-                         (neoment-preview--reload-existing existing via join-rule
-                                                           (or alias target))
+                     (cond
+                      ((not existing)
                        (neoment-preview--load-room nil target room-id via join-rule
-                                                   (or alias target))))))))))))))))
+                                                   (or alias target)))
+                      ((not (neoment-preview--minibuffer-busy-p (or alias target)))
+                       (neoment-preview--reload-existing existing via join-rule
+                                                         (or alias target)))))))))))))))))
 
 ;;;; Commands
 

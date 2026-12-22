@@ -3065,19 +3065,48 @@ PREV-NAME, when non-nil, is the previous join's display name."
 
 (ert-deftest neoment-events-own-rename-updates-profile-name ()
   ;; A rename from another client reaches the header, which uses the
-  ;; global name (#35 review).
+  ;; global name (#35 review): the stale cached name is forgotten and
+  ;; fetched again, never set from the member event (#266).
   (neoment-events-test
     (neoment-events-test-profile "@me:s" '(:ok ((displayname . "Old Me"))))
     (should (equal (neoment-display-name "@me:s") "Old Me"))
     (neoment-events-handle room (neoment-events-test-join "@me:s" "New Me" 100 "Old Me"))
+    (should-not (gethash "@me:s" (neoment-client-display-names neoment--client)))
+    (should (equal (neoment-display-name "@me:s" "!r:s") "New Me"))
+    ;; Looking the name up fetches it again.
+    (neoment-test-with-http (lambda (_) '(:ok ((displayname . "New Me"))))
+      (neoment-display-name "@me:s")
+      (should (seq-find (lambda (url) (string-search "/profile/" url))
+                        (neoment-test-request-urls))))
     (should (equal (neoment-display-name "@me:s") "New Me"))
     ;; History never changes it.
     (neoment-events-handle-multiple
      room (list (neoment-events-test-join "@me:s" "Ancient Me" 50)) t)
-    (should (equal (neoment-display-name "@me:s") "New Me"))
-    ;; Nor does an older live event.
-    (neoment-events-handle room (neoment-events-test-join "@me:s" "Older Me" 60))
     (should (equal (neoment-display-name "@me:s") "New Me"))))
+
+(ert-deftest neoment-events-own-rename-fetches-profile ()
+  (neoment-events-test
+    (neoment-events-test-profile "@me:s" '(:ok ((displayname . "Old Me"))))
+    (neoment-test-with-http (lambda (_) 'pending)
+      (neoment-events-handle room (neoment-events-test-join "@me:s" "New Me" 100 "Old Me"))
+      ;; The rooms list header asks for the global name: it is fetched.
+      (should (equal (neoment-display-name "@me:s") "@me:s"))
+      (should (seq-find (lambda (url) (string-search "/profile/%40me%3As" url))
+                        (neoment-test-request-urls))))))
+
+(ert-deftest neoment-events-own-room-nickname-keeps-global-name ()
+  (neoment-events-test
+    (neoment-events-test-profile "@me:s" '(:ok ((displayname . "Me"))))
+    (neoment-test-with-http (lambda (_) '(:ok ((displayname . "Me"))))
+      (neoment-events-handle room (neoment-events-test-join "@me:s" "Captain" 100 "Me"))
+      (should (equal (neoment-display-name "@me:s" "!r:s") "Captain"))
+      ;; The header and rooms without a room name use the profile name,
+      ;; fetched again on the first lookup.
+      (neoment-display-name "@me:s")
+      (should (equal (neoment-display-name "@me:s") "Me"))
+      (should (equal (neoment-display-name "@me:s" "!other:s") "Me"))
+      (should (equal (gethash "@me:s" (neoment-client-display-names neoment--client))
+                     '("Me" . 0))))))
 
 (ert-deftest neoment-events-removed-name-forgets-cached-profile ()
   ;; A live removal must not fall back to the cached, now stale, profile

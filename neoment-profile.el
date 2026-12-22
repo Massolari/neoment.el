@@ -31,6 +31,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'image-file)
+(require 'transient)
 (require 'neoment-config)
 (require 'neoment-faces)
 (require 'neoment-client)
@@ -39,6 +40,8 @@
 (require 'neoment-notify)
 (require 'neoment-media)
 (require 'neoment-rooms)
+(require 'neoment-moderation)
+(require 'neoment-room-info)
 
 (defconst neoment-profile-buffer-name "*neoment-profile*"
   "Name of the profile buffer.")
@@ -79,10 +82,11 @@ previous account."
 
 ;;;; Requests
 
-(defun neoment-profile--fetch (&optional callback)
+(defun neoment-profile--fetch (&optional callback error-prefix)
   "Fetch the profile of the logged-in user, then re-render the buffer.
 On success, CALLBACK is called with no arguments.  On failure the
-previous profile is kept and the error is shown."
+previous profile is kept and the error is shown after ERROR-PREFIX,
+`Error loading profile: ' by default."
   (let ((client neoment--client))
     (neoment-api-request
      'get (neoment-profile--path)
@@ -93,7 +97,7 @@ previous profile is kept and the error is shown."
              (progn
                (unless (neoment-profile--get :loaded)
                  (neoment-profile--put :failed t))
-               (neoment-notify--error (concat "Error loading profile: "
+               (neoment-notify--error (concat (or error-prefix "Error loading profile: ")
                                               (neoment-http-error-message err)))
                (neoment-profile--refresh-buffer))
            (let ((data (plist-get result :ok)))
@@ -238,6 +242,254 @@ confirmation."
   "Remove the avatar of the logged-in user, after confirmation."
   (interactive)
   (neoment-profile--with-profile #'neoment-profile--remove-avatar))
+
+;;;; Room profile
+
+;; The user's display name and avatar in one room: the `displayname'
+;; and `avatar_url' of the user's own `m.room.member' state event there.
+
+(defun neoment-profile--room-target ()
+  "Return the joined room id of the current room or room info buffer.
+Outside those buffers signal `Not in a room buffer'.  Without a session
+show `Not logged in', and in an invited or previewed room `Only
+available in joined rooms'; both return nil."
+  (unless (and (memq major-mode '(neoment-room-mode neoment-room-info-mode))
+               neoment--room-id)
+    (user-error "Not in a room buffer"))
+  (cond
+   ((not (neoment-logged-in-p))
+    (neoment-notify--error "Not logged in")
+    nil)
+   ((neoment-moderation--ensure-joined neoment--room-id)
+    neoment--room-id)))
+
+(defun neoment-profile--member-path (room-id)
+  "Return the path of the logged-in user's member state in ROOM-ID."
+  (format "/_matrix/client/v3/rooms/%s/state/m.room.member/%s"
+          (neoment-api-encode room-id) (neoment-api-encode (neoment-user-id))))
+
+(defun neoment-profile--merge-member (content key value)
+  "Return the member CONTENT alist with KEY set to VALUE.
+A nil VALUE removes KEY.  Keys whose value is nil (a decoded JSON null
+or empty array) are dropped, as they would be sent as objects;
+`membership' becomes `join'; every other key is kept."
+  (let ((merged (seq-remove (lambda (entry) (null (cdr entry)))
+                            (copy-alist (and (consp content) content)))))
+    (setf (alist-get 'membership merged) "join")
+    (setf (alist-get key merged nil 'remove) value)
+    merged))
+
+(defun neoment-profile--fetch-member (room-id error-prefix callback)
+  "Fetch the logged-in user's member event content in ROOM-ID.
+CALLBACK is called with the content alist; a missing event gives nil.
+Other errors are shown after ERROR-PREFIX.  A response that arrives
+after a client reset is ignored."
+  (let ((client neoment--client))
+    (neoment-api-request
+     'get (neoment-profile--member-path room-id)
+     :callback
+     (lambda (result)
+       (when (eq client neoment--client)
+         (let ((err (plist-get result :error)))
+           (cond
+            ((and err (equal (plist-get err :errcode) "M_NOT_FOUND"))
+             (funcall callback nil))
+            (err
+             (neoment-notify--error (concat error-prefix
+                                            (neoment-http-error-message err))))
+            (t (funcall callback (plist-get result :ok))))))))))
+
+(defun neoment-profile--put-member (room-id content key value error-prefix
+                                            on-success)
+  "Send CONTENT with KEY set to VALUE as the user's member event in ROOM-ID.
+A nil VALUE removes KEY, see `neoment-profile--merge-member'.
+ON-SUCCESS is called with no arguments when the server accepts it;
+otherwise ERROR-PREFIX followed by the error is shown.  A response that
+arrives after a client reset is ignored."
+  (let ((client neoment--client))
+    (neoment-api-request
+     'put (neoment-profile--member-path room-id)
+     :json (neoment-profile--merge-member content key value)
+     :callback
+     (lambda (result)
+       (when (eq client neoment--client)
+         (if-let* ((err (plist-get result :error)))
+             (neoment-notify--error (concat error-prefix
+                                            (neoment-http-error-message err)))
+           (funcall on-success)))))))
+
+(defun neoment-profile--update-member (room-id key value error-prefix on-success)
+  "Set KEY of the user's member event in ROOM-ID to VALUE (nil removes it).
+The current event is fetched first and sent back with only KEY changed.
+ON-SUCCESS is called with no arguments once the server accepts it;
+errors are shown after ERROR-PREFIX."
+  (neoment-profile--fetch-member
+   room-id error-prefix
+   (lambda (content)
+     (neoment-profile--put-member room-id content key value error-prefix
+                                  on-success))))
+
+(defun neoment-profile--name-error (room-id)
+  "Return the prefix of room display name errors in ROOM-ID."
+  (format "Error setting display name in %s: " (neoment-room-display-name room-id)))
+
+(defun neoment-profile--avatar-error (room-id)
+  "Return the prefix of room avatar errors in ROOM-ID."
+  (format "Error setting avatar in %s: " (neoment-room-display-name room-id)))
+
+(defun neoment-profile--room-name-applied (room-id name message)
+  "Show NAME as the user's name in ROOM-ID at once, then show MESSAGE."
+  (neoment-apply-own-room-display-name room-id name)
+  (neoment-room-info-refresh room-id)
+  (neoment-notify--message message))
+
+(defun neoment-profile--current-room-name (room-id)
+  "Return the logged-in user's room-specific name in ROOM-ID, or nil."
+  (neoment--room-member-name (neoment-user-id) room-id))
+
+(defun neoment-profile--cached-global-name ()
+  "Return the cached global display name of the logged-in user, or nil."
+  (let ((name (car (gethash (neoment-user-id)
+                            (neoment-client-display-names neoment--client)))))
+    (and (stringp name) name)))
+
+(defun neoment-profile--set-room-display-name (room-id input)
+  "Set the user's display name in ROOM-ID to INPUT, trimmed.
+An empty INPUT resets it to the profile name after confirmation."
+  (let ((name (string-trim input))
+        (room-name (neoment-room-display-name room-id))
+        (error-prefix (neoment-profile--name-error room-id)))
+    (cond
+     ((equal name (neoment-profile--current-room-name room-id))
+      (neoment-notify--message "Display name unchanged"))
+     ((not (string-empty-p name))
+      (neoment-profile--update-member
+       room-id 'displayname name error-prefix
+       (lambda ()
+         (neoment-profile--room-name-applied
+          room-id name (format "Display name in %s set to %s" room-name name)))))
+     ((not (y-or-n-p (format "Use your profile name in %s? " room-name)))
+      (neoment-notify--message "Operation canceled"))
+     (t
+      (neoment-profile--fetch
+       (lambda ()
+         (let ((profile-name (neoment-profile--get :displayname)))
+           (neoment-profile--update-member
+            room-id 'displayname profile-name error-prefix
+            (lambda ()
+              (neoment-profile--room-name-applied
+               room-id profile-name
+               (format "Display name in %s reset to your profile name"
+                       room-name))))))
+       error-prefix)))))
+
+(defun neoment-profile--set-room-avatar (room-id file)
+  "Upload the image FILE and make it the user's avatar in ROOM-ID."
+  (let ((file (expand-file-name file))
+        (room-name (neoment-room-display-name room-id)))
+    (cond
+     ((not (file-regular-p file))
+      (neoment-notify--error (concat "File does not exist: " file)))
+     ((not (string-prefix-p "image/" (neoment-media-mimetype file)))
+      (neoment-notify--error (concat "Not an image file: " file)))
+     (t
+      (let ((client neoment--client))
+        (neoment-media-upload
+         file
+         (lambda (result)
+           (when (eq client neoment--client)
+             (if-let* ((err (plist-get result :error)))
+                 (neoment-notify--error (concat "Error uploading avatar: "
+                                                (neoment-http-error-message err)))
+               (neoment-profile--update-member
+                room-id 'avatar_url (plist-get (plist-get result :ok) :url)
+                (neoment-profile--avatar-error room-id)
+                (lambda ()
+                  (neoment-room-info-refresh room-id)
+                  (neoment-notify--message
+                   (format "Avatar in %s updated" room-name)))))))))))))
+
+(defun neoment-profile--reset-room-avatar (room-id)
+  "Reset the user's avatar in ROOM-ID to the profile avatar, after confirmation."
+  (let ((room-name (neoment-room-display-name room-id))
+        (error-prefix (neoment-profile--avatar-error room-id)))
+    (if (not (y-or-n-p (format "Use your profile avatar in %s? " room-name)))
+        (neoment-notify--message "Operation canceled")
+      (neoment-profile--fetch
+       (lambda ()
+         (let ((avatar (neoment-profile--get :avatar-url)))
+           (neoment-profile--fetch-member
+            room-id error-prefix
+            (lambda (content)
+              (if (equal (neoment-profile--string
+                          (neoment-json-get content 'avatar_url))
+                         avatar)
+                  (neoment-notify--message "Already using your profile avatar")
+                (neoment-profile--put-member
+                 room-id content 'avatar_url avatar error-prefix
+                 (lambda ()
+                   (neoment-room-info-refresh room-id)
+                   (neoment-notify--message
+                    (format "Avatar in %s reset to your profile avatar"
+                            room-name)))))))))
+       error-prefix))))
+
+;;;###autoload
+(defun neoment-set-room-display-name ()
+  "Set your display name in the room of the current buffer.
+Works in a room buffer or a room information buffer, wherever point is.
+The prompt starts with your current name in the room; an empty name
+resets it to your profile name, after confirmation.
+
+Changing your global profile name later (`neoment-profile-set-display-name'
+or another client) makes the server replace this room name in every
+room."
+  (interactive)
+  (when-let* ((room-id (neoment-profile--room-target)))
+    (neoment-profile--set-room-display-name
+     room-id
+     (read-string (format "Display name in %s: " (neoment-room-display-name room-id))
+                  (or (neoment-profile--current-room-name room-id)
+                      (neoment-profile--cached-global-name))))))
+
+;;;###autoload
+(defun neoment-set-room-avatar (&optional reset)
+  "Set your avatar in the room of the current buffer from an image file.
+Works in a room buffer or a room information buffer, wherever point is.
+With a prefix argument RESET, reset it to your profile avatar instead,
+see `neoment-reset-room-avatar'.
+
+Changing your global profile avatar later makes the server replace this
+room avatar in every room."
+  (interactive "P")
+  (if reset
+      (neoment-reset-room-avatar)
+    (when-let* ((room-id (neoment-profile--room-target)))
+      (neoment-profile--set-room-avatar
+       room-id
+       (read-file-name (format "Avatar image for %s: "
+                               (neoment-room-display-name room-id))
+                       nil nil t nil #'neoment-profile--image-candidate-p)))))
+
+;;;###autoload
+(defun neoment-reset-room-avatar ()
+  "Reset your avatar in the room of the current buffer to your profile avatar.
+Works in a room buffer or a room information buffer, wherever point is,
+after confirmation.
+
+Changing your global profile avatar later makes the server replace the
+avatar in every room."
+  (interactive)
+  (when-let* ((room-id (neoment-profile--room-target)))
+    (neoment-profile--reset-room-avatar room-id)))
+
+;;;###autoload (autoload 'neoment-room-my-profile-menu "neoment-profile" nil t)
+(transient-define-prefix neoment-room-my-profile-menu ()
+  "Menu of your own name and avatar in the room of the current buffer."
+  ["My profile here"
+   ("n" "Set my name here" neoment-set-room-display-name)
+   ("a" "Set my avatar here" neoment-set-room-avatar)
+   ("A" "Reset my avatar here" neoment-reset-room-avatar)])
 
 ;;;; Rendering
 

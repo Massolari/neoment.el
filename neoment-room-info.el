@@ -38,6 +38,8 @@
 (require 'neoment-moderation)
 
 (declare-function neoment-join "neoment-room" (target))
+(declare-function neoment-set-room-display-name "neoment-profile" ())
+(declare-function neoment-set-room-avatar "neoment-profile" (&optional reset))
 
 (defvar-local neoment-room-info--members-expanded nil
   "Non-nil when the member list is expanded.")
@@ -196,6 +198,24 @@ Address lines carry their address as the `neoment-address' property."
       (add (hint neoment-room-info--addresses-hint)))
     (nreverse lines)))
 
+(defun neoment-room-info--my-name-line (room-id)
+  "Return the `My name here:' line of the joined room ROOM-ID.
+It shows the user's name in the room, then the global profile name when
+the room has its own, different, name.  An unknown global name is
+fetched; the room info buffers re-render once it arrives."
+  (let* ((user (neoment-user-id))
+         (room-name (neoment--room-member-name user room-id))
+         (entry (and user (gethash user (neoment-client-display-names neoment--client))))
+         (global (and (stringp (car entry)) (car entry))))
+    (unless entry
+      ;; Starts the profile fetch.
+      (neoment-display-name user))
+    (concat "My name here: " (or room-name global user)
+            (if (and room-name global (not (equal room-name global)))
+                (propertize (format " (profile: %s)" global) 'face 'neoment-comment)
+              "")
+            (propertize " [n] change [M] avatar" 'face 'neoment-comment))))
+
 (cl-defun neoment-room-info-render (room-id &key (width 50) expanded)
   "Return the room information text of ROOM-ID.
 WIDTH is the window width.  EXPANDED shows the member list."
@@ -237,7 +257,8 @@ WIDTH is the window width.  EXPANDED shows the member list."
         (add (concat "Guests: "
                      (neoment-moderation-guest-access-label
                       (neoment-room-guest-access room))
-                     (propertize " [G] change" 'face 'neoment-comment))))
+                     (propertize " [G] change" 'face 'neoment-comment)))
+        (add (neoment-room-info--my-name-line room-id)))
       (add "")
       (when (and topic (not (string-empty-p topic)))
         (add "Topic:")
@@ -316,6 +337,8 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "G" #'neoment-room-info-toggle-guest-access
   "S" #'neoment-room-info-set-required-level
   "!" #'neoment-room-info-toggle-read-only
+  "n" #'neoment-set-room-display-name
+  "M" #'neoment-set-room-avatar
   "q" #'neoment-room-info-quit
   "g" #'revert-buffer
   "f" #'neoment-pick-room
@@ -534,6 +557,15 @@ window shows the buffer, render it plainly."
   (let ((buffer (neoment-room-info--buffer room-id)))
     (when (buffer-live-p buffer)
       (with-current-buffer buffer (neoment-room-info--render-in-window)))))
+
+(defun neoment-room-info-schedule-refresh (&optional room-id)
+  "Schedule a re-render of the room information buffer of ROOM-ID.
+When ROOM-ID is nil, schedule every open room information buffer."
+  (dolist (buffer (buffer-list))
+    (when (and (eq (buffer-local-value 'major-mode buffer) 'neoment-room-info-mode)
+               (or (null room-id)
+                   (equal (buffer-local-value 'neoment--room-id buffer) room-id)))
+      (neoment-ui-schedule buffer #'neoment-room-info--render-in-window))))
 
 (defun neoment-room-info-open (room-id &optional beside)
   "Show information about ROOM-ID.

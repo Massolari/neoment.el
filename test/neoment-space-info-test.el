@@ -1493,7 +1493,8 @@ The room is the first child of PARENT, or the last when APPEND."
                              "Room Type: Room"
                              "Access: Invite only [J] change"
                              "History: Unknown [H] change"
-                             "Guests: Unknown [G] change" ""
+                             "Guests: Unknown [G] change"
+                             "My name here: Me [n] change [M] avatar" ""
                              "Topic:" "Daily" ""
                              "Space: Neovim Brasil" ""
                              "Status:"
@@ -1650,6 +1651,120 @@ The room is the first child of PARENT, or the last when APPEND."
     ;; No guests line for an invite.
     (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
     (should-not (string-search "Guests:" (neoment-room-info-render "!i:s")))))
+
+;;;; My name line (#266)
+
+(defun neoment-space-test--my-name-line (room-id)
+  "Return the rendered `My name here:' line of ROOM-ID, or nil."
+  (seq-find (lambda (line) (string-prefix-p "My name here:" line))
+            (split-string (substring-no-properties (neoment-room-info-render room-id))
+                          "\n")))
+
+(ert-deftest neoment-room-info-my-name-line ()
+  (neoment-space-test
+    (setf (neoment-room-name (neoment-get-room "!r:s")) "Dev")
+    ;; Same name as the profile.
+    (neoment-set-display-name "@me:s" "Me" 0)
+    (neoment-test-set-member-name "!r:s" "@me:s" "Me")
+    (should (equal (neoment-space-test--my-name-line "!r:s")
+                   "My name here: Me [n] change [M] avatar"))
+    ;; Room nickname.
+    (neoment-test-set-member-name "!r:s" "@me:s" "Captain" 2)
+    (should (equal (neoment-space-test--my-name-line "!r:s")
+                   "My name here: Captain (profile: Me) [n] change [M] avatar"))
+    (let ((text (neoment-room-info-render "!r:s")))
+      (should (eq (get-text-property (string-search "(profile: Me)" text) 'face text)
+                  'neoment-comment))
+      (should (eq (get-text-property (string-search "[n] change" text) 'face text)
+                  'neoment-comment))
+      (should-not (get-text-property (string-search "Captain" text) 'face text)))
+    ;; It follows the Guests: line.
+    (let ((lines (split-string (substring-no-properties (neoment-room-info-render "!r:s"))
+                               "\n")))
+      (should (string-prefix-p "My name here:"
+                               (cadr (cl-member "Guests:" lines :test #'string-prefix-p)))))
+    ;; No room name: the global name, without a suffix.
+    (remhash "@me:s" (neoment-room-member-names (neoment-get-room "!r:s")))
+    (should (equal (neoment-space-test--my-name-line "!r:s")
+                   "My name here: Me [n] change [M] avatar"))
+    ;; Nothing known: the user id.
+    (neoment-forget-display-name "@me:s")
+    (should (equal (neoment-space-test--my-name-line "!r:s")
+                   "My name here: @me:s [n] change [M] avatar"))
+    ;; No line for an invite.
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+    (should-not (neoment-space-test--my-name-line "!i:s"))))
+
+(ert-deftest neoment-room-info-my-name-line-fetches-global ()
+  (neoment-space-test
+    (neoment-events-reset-caches)
+    (neoment-test-set-member-name "!r:s" "@me:s" "Captain")
+    (should (equal (neoment-space-test--my-name-line "!r:s")
+                   "My name here: Captain [n] change [M] avatar"))
+    (should (seq-find (lambda (url) (string-search "/profile/%40me%3As" url))
+                      (neoment-test-request-urls)))))
+
+(ert-deftest neoment-room-info-my-name-line-rerenders-on-fetch ()
+  (require 'neoment)
+  (neoment-space-test-info-buffer
+    (let ((neoment-client-room-changed-functions (list #'neoment--room-changed)))
+      (neoment-events-reset-caches)
+      (neoment-test-set-member-name "!r:s" "@me:s" "Captain")
+      (set-window-buffer (selected-window) buffer)
+      (let ((request nil))
+        (neoment-test-with-http (lambda (args) (setq request args) 'pending)
+          (with-current-buffer buffer (neoment-room-info-render-buffer))
+          (should request))
+        (with-current-buffer buffer
+          (should (string-search "My name here: Captain [n]" (buffer-string))))
+        ;; The profile fetch lands: the buffer re-renders with the suffix.
+        (funcall (plist-get request :callback) '(:ok ((displayname . "Me"))))
+        (neoment-ui-flush)
+        (with-current-buffer buffer
+          (should (string-search "My name here: Captain (profile: Me) [n]"
+                                 (buffer-string))))))))
+
+(ert-deftest neoment-room-info-room-profile-keys ()
+  (require 'neoment-profile)
+  (should (eq (keymap-lookup neoment-room-info-mode-map "n") 'neoment-set-room-display-name))
+  (should (eq (keymap-lookup neoment-room-info-mode-map "M") 'neoment-set-room-avatar))
+  (neoment-space-test-info-buffer
+    (setf (neoment-room-name (neoment-get-room "!r:s")) "Dev")
+    (puthash "@bob:s" t (neoment-room-members (neoment-get-room "!r:s")))
+    (with-current-buffer buffer
+      (neoment-room-info-render-buffer)
+      ;; From a member line.
+      (neoment-room-info-toggle-members)
+      (goto-char (point-max))
+      (let ((prompts nil))
+        (cl-letf (((symbol-function 'read-string)
+                   (lambda (prompt &rest _) (push prompt prompts) "")))
+          (cl-letf (((symbol-function 'y-or-n-p) #'ignore))
+            (call-interactively (keymap-lookup neoment-room-info-mode-map "n"))))
+        (should (equal prompts '("Display name in Dev: "))))
+      ;; C-u M asks the reset question and reads no file.
+      (let ((prompts nil)
+            (current-prefix-arg '(4)))
+        (cl-letf (((symbol-function 'read-file-name)
+                   (lambda (&rest _) (error "No file should be read")))
+                  ((symbol-function 'y-or-n-p)
+                   (lambda (prompt) (push prompt prompts) nil)))
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "M")))
+        (should (equal prompts '("Use your profile avatar in Dev? ")))))))
+
+(ert-deftest neoment-room-info-room-profile-keys-invite ()
+  (require 'neoment-profile)
+  (neoment-space-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+    (save-window-excursion
+      (let ((buffer (neoment-room-info-open "!i:s")))
+        (unwind-protect
+            (with-current-buffer buffer
+              (cl-letf (((symbol-function 'read-file-name)
+                         (lambda (&rest _) (error "No file should be read"))))
+                (call-interactively (keymap-lookup neoment-room-info-mode-map "M")))
+              (should (neoment-test-message-p "Only available in joined rooms")))
+          (kill-buffer buffer))))))
 
 ;; The member list uses the names in the room (#35).
 (ert-deftest neoment-room-info-members-use-room-name ()

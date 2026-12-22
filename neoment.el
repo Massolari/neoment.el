@@ -70,11 +70,13 @@ The room information buffers of ROOM-IDS re-render too."
     (neoment-room-info-refresh room-id)))
 
 (defun neoment--room-changed (room-id)
-  "Re-render the buffers of ROOM-ID, or of every room when nil."
+  "Re-render the buffers of ROOM-ID, or of every room when nil.
+Room information buffers included."
   (if room-id
       (progn (neoment-room-refresh room-id)
              (neoment-rooms-schedule-refresh))
-    (neoment-room-refresh-all)))
+    (neoment-room-refresh-all))
+  (neoment-room-info-schedule-refresh room-id))
 
 (defun neoment--current-room ()
   "Return the room id shown in the selected window, or nil."

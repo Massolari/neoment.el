@@ -545,6 +545,19 @@ replaces these names."
             (puthash user (cons name (cdr entry)) members))))
       (neoment-client-mark-room-changed nil))))
 
+(defun neoment-apply-own-room-display-name (room-id name)
+  "Apply NAME as the logged-in user's name in the joined room ROOM-ID.
+NAME is a string, or nil for no room name.  Only that room changes: the
+global profile name and other rooms are kept.  The stored timestamp is
+kept (0 when none), so a later member event from sync still replaces
+the name."
+  (when-let* ((user (neoment-user-id))
+              (room (neoment-has-room room-id)))
+    (let* ((members (neoment-room-member-names room))
+           (entry (gethash user members)))
+      (puthash user (cons (and (stringp name) name) (or (cdr entry) 0)) members)
+      (neoment-client-mark-room-changed room-id))))
+
 (defun neoment-room-set-member-name (room user-id name timestamp)
   "Record NAME as the display name of USER-ID in ROOM at TIMESTAMP.
 A NAME that is not a string clears the room name.  Older entries never

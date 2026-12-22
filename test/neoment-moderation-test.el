@@ -1573,7 +1573,8 @@ Return how many times the cleanup ran."
                       #'neoment-moderation-remove-avatar
                       #'neoment-moderation-set-join-rule
                       #'neoment-moderation-set-history-visibility
-                      #'neoment-moderation-set-guest-access))
+                      #'neoment-moderation-set-guest-access
+                      #'neoment-moderation-add-address))
       (setq neoment-test--messages nil)
       (neoment-moderation-test-answering '()
         (funcall fn "!invite:s")
@@ -3066,6 +3067,988 @@ success)."
     (neoment-moderation-test-info-buffer
       (should-not (seq-some (lambda (url) (string-search "m.room.join_rules" url))
                             (neoment-test-request-urls))))))
+
+;;;; Addresses (issue #261)
+
+(defconst neoment-moderation-test-hs "https://hs.example/_matrix/client/v3"
+  "Client API URL prefix of the test homeserver.")
+
+(defun neoment-moderation-test-alias-url (alias)
+  "Return the URL of the room address ALIAS in the room directory."
+  (concat neoment-moderation-test-hs "/directory/room/" (url-hexify-string alias)))
+
+(defconst neoment-moderation-test-canonical-url
+  (concat "https://hs.example"
+          (neoment-api-room-path "!r:s" "state" "m.room.canonical_alias" ""))
+  "URL of the `m.room.canonical_alias' state of !r:s.")
+
+(defconst neoment-moderation-test-visibility-url
+  (concat neoment-moderation-test-hs "/directory/list/room/%21r%3As")
+  "URL of the room directory visibility of !r:s.")
+
+(defvar neoment-moderation-test--address-requests nil
+  "Requests answered by the last `neoment-moderation-test-address-handler'.")
+
+(defun neoment-moderation-test-address-handler (&rest props)
+  "Return a request handler for the address requests.
+PROPS answer each request: :canonical the canonical alias GET (default
+404), :local the local addresses GET (default none), :visibility the
+directory visibility GET (default private), :create the address PUT,
+:delete the address DELETE, :publish the canonical alias PUT and
+:directory the directory PUT (default success).  Other requests stay
+pending.  Requests are also recorded in
+`neoment-moderation-test--address-requests', which outlives BODY."
+  (setq neoment-moderation-test--address-requests nil)
+  (lambda (req)
+    (setq neoment-moderation-test--address-requests
+          (append neoment-moderation-test--address-requests (list req)))
+    (let ((url (plist-get req :url))
+          (method (plist-get req :method)))
+      (cond
+       ((equal url neoment-moderation-test-canonical-url)
+        (if (eq method 'get)
+            (or (plist-get props :canonical)
+                '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Not found")))
+          (or (plist-get props :publish) '(:ok ((event_id . "$e"))))))
+       ((string-suffix-p "/aliases" url)
+        (or (plist-get props :local) '(:ok ((aliases)))))
+       ((equal url neoment-moderation-test-visibility-url)
+        (if (eq method 'get)
+            (or (plist-get props :visibility) '(:ok ((visibility . "private"))))
+          (or (plist-get props :directory) '(:ok nil))))
+       ((string-search "/directory/room/" url)
+        (if (eq method 'put)
+            (or (plist-get props :create) '(:ok nil))
+          (or (plist-get props :delete) '(:ok nil))))
+       ((string-search "/members" url) '(:ok ((chunk))))
+       (t 'pending)))))
+
+(defvar neoment-moderation-test--address-reads nil
+  "Reads during `neoment-moderation-test-addresses', oldest first.
+Each is a plist (:fn FN :prompt P :candidates C :default D).")
+
+(defmacro neoment-moderation-test-addresses (answers &rest body)
+  "Run BODY answering the prompts from the plist ANSWERS.
+:string is a list of answers to `read-string', used in turn; :choice
+answers `completing-read' (a string, or `default' for its default),
+:multi (a list) `completing-read-multiple' and :yn `y-or-n-p'."
+  (declare (indent 1))
+  `(let ((neoment-moderation-test--address-reads nil)
+         (answers ,answers))
+     (cl-flet ((record (fn prompt &optional collection default)
+                 (setq neoment-moderation-test--address-reads
+                       (append neoment-moderation-test--address-reads
+                               (list (list :fn fn :prompt prompt
+                                           :candidates (and collection
+                                                            (all-completions "" collection))
+                                           :default default))))))
+       (cl-letf (((symbol-function 'read-string)
+                  (lambda (prompt &rest _)
+                    (record 'read-string prompt)
+                    (pop (plist-get answers :string))))
+                 ((symbol-function 'completing-read)
+                  (lambda (prompt collection &optional _pred _req _initial _hist default
+                                  &rest _)
+                    (record 'completing-read prompt collection default)
+                    (let ((a (plist-get answers :choice)))
+                      (if (eq a 'default) (or default "") a))))
+                 ((symbol-function 'completing-read-multiple)
+                  (lambda (prompt collection &optional _pred _req initial &rest _)
+                    (record 'completing-read-multiple prompt collection initial)
+                    (plist-get answers :multi)))
+                 ((symbol-function 'y-or-n-p)
+                  (lambda (prompt)
+                    (record 'y-or-n-p prompt)
+                    (plist-get answers :yn))))
+         ,@body))))
+
+(defun neoment-moderation-test-address-read (fn)
+  "Return the first read recorded with FN."
+  (seq-find (lambda (r) (eq (plist-get r :fn) fn))
+            neoment-moderation-test--address-reads))
+
+(defun neoment-moderation-test-requests-to (url &optional method)
+  "Return the requests to URL, with METHOD when non-nil.
+They are those of the last address handler."
+  (seq-filter (lambda (r) (and (equal (plist-get r :url) url)
+                               (or (null method) (eq (plist-get r :method) method))))
+              neoment-moderation-test--address-requests))
+
+(defun neoment-moderation-test-published ()
+  "Return the JSON bodies of the canonical alias PUTs."
+  (mapcar (lambda (r) (neoment-json-encode (plist-get r :json)))
+          (neoment-moderation-test-requests-to
+           neoment-moderation-test-canonical-url 'put)))
+
+(defun neoment-moderation-test-admin (room)
+  "Make the user an admin of ROOM."
+  (neoment-moderation-test-levels room "{\"users\": {\"@me:s\": 100}}"))
+
+;;;; API
+
+(ert-deftest neoment-moderation-api-address-requests ()
+  (neoment-moderation-test
+    (neoment-api-room-aliases "!r:s" #'ignore)
+    (neoment-api-create-alias "#dev:s" "!r:s" #'ignore)
+    (neoment-api-delete-alias "#dev:s" #'ignore)
+    (neoment-api-room-visibility "!r:s" #'ignore)
+    (pcase-let ((`(,aliases ,create ,delete ,visibility) neoment-test--requests))
+      (should (eq (plist-get aliases :method) 'get))
+      (should (equal (plist-get aliases :url) (neoment-moderation-test-url "aliases")))
+      (should (eq (plist-get create :method) 'put))
+      (should (equal (plist-get create :url)
+                     (concat neoment-moderation-test-hs "/directory/room/%23dev%3As")))
+      (should (equal (neoment-json-encode (plist-get create :json))
+                     "{\"room_id\":\"!r:s\"}"))
+      (should (eq (plist-get delete :method) 'delete))
+      (should (equal (plist-get delete :url)
+                     (concat neoment-moderation-test-hs "/directory/room/%23dev%3As")))
+      (should (eq (plist-get visibility :method) 'get))
+      (should (equal (plist-get visibility :url) neoment-moderation-test-visibility-url)))))
+
+;;;; Fetches
+
+(ert-deftest neoment-moderation-fetch-local-addresses-sorted ()
+  (neoment-moderation-test
+    (should (eq (neoment-room-local-aliases room) :unknown))
+    (let (got)
+      (neoment-test-with-http (lambda (_) '(:ok ((aliases "#dev:s" "#a:s"))))
+        (neoment-moderation-fetch-local-addresses "!r:s" (lambda (r) (setq got r))))
+      (should (plist-get got :ok)))
+    (should (equal (neoment-room-local-aliases room) '("#a:s" "#dev:s")))))
+
+(ert-deftest neoment-moderation-fetch-canonical-alias-404 ()
+  (neoment-moderation-test
+    (let ((count (hash-table-count (neoment-room-messages room))))
+      (neoment-test-with-http (neoment-moderation-test-address-handler)
+        (neoment-moderation-fetch-canonical-alias "!r:s"))
+      (should (equal (neoment-room-canonical-alias room) '(:alias nil :alt nil)))
+      (should (= count (hash-table-count (neoment-room-messages room)))))))
+
+(ert-deftest neoment-moderation-fetch-canonical-alias-success ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#dev:s") (alt_aliases "#d:s"))))
+      (neoment-moderation-fetch-canonical-alias "!r:s"))
+    (should (equal (neoment-room-canonical-alias room) '(:alias "#dev:s" :alt ("#d:s"))))
+    (should (equal (neoment-room-aliases room) '("#dev:s" "#d:s")))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-moderation-fetch-directory-visibility-public ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler :visibility '(:ok ((visibility . "public"))))
+      (neoment-moderation-fetch-directory-visibility "!r:s"))
+    (should (equal (neoment-room-directory-visibility room) "public"))))
+
+(ert-deftest neoment-moderation-address-fetch-errors-keep-slots ()
+  (neoment-moderation-test
+    (setf (neoment-room-local-aliases room) '("#a:s")
+          (neoment-room-canonical-alias room) '(:alias "#a:s" :alt nil)
+          (neoment-room-directory-visibility room) "public")
+    (let ((calls 0))
+      (neoment-test-with-http (lambda (_) '(:error (:status 500 :error "Boom")))
+        (neoment-moderation-fetch-local-addresses "!r:s" (lambda (_) (cl-incf calls)))
+        (neoment-moderation-fetch-canonical-alias "!r:s" (lambda (_) (cl-incf calls)))
+        (neoment-moderation-fetch-directory-visibility "!r:s" (lambda (_) (cl-incf calls))))
+      (should (= calls 3)))
+    (should (equal (neoment-room-local-aliases room) '("#a:s")))
+    (should (equal (neoment-room-canonical-alias room) '(:alias "#a:s" :alt nil)))
+    (should (equal (neoment-room-directory-visibility room) "public"))
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-moderation-fetch-canonical-alias-live-event-wins ()
+  (neoment-moderation-test
+    (let (answer)
+      (neoment-test-with-http (lambda (req) (setq answer (plist-get req :callback)) 'pending)
+        (neoment-moderation-fetch-canonical-alias "!r:s")
+        (neoment-events-handle room (neoment-test-event
+                                     "m.room.canonical_alias" :state-key ""
+                                     :content '((alias . "#new:s"))))
+        (funcall answer '(:ok ((alias . "#old:s"))))))
+    (should (equal (neoment-room-canonical-alias room) '(:alias "#new:s" :alt nil)))))
+
+;;;; Local addresses
+
+(ert-deftest neoment-moderation-read-alias-localpart-prompts ()
+  (neoment-moderation-test
+    (neoment-moderation-test-addresses '(:string ("dev team" "#dev"))
+      (should (equal (neoment-read-alias-localpart "New address") "dev"))
+      (should (equal (mapcar (lambda (r) (plist-get r :prompt))
+                             neoment-moderation-test--address-reads)
+                     '("New address: #" "New address (no spaces or ':'): #"))))))
+
+(ert-deftest neoment-moderation-add-address ()
+  (neoment-moderation-test
+    (setf (neoment-room-local-aliases room) '("#z:s"))
+    (neoment-moderation-test-levels room "{}")
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-addresses '(:string ("dev"))
+        (neoment-moderation-add-address "!r:s")
+        (should (equal (plist-get (car neoment-moderation-test--address-reads) :prompt)
+                       "New address: #"))
+        ;; No permission to publish: no question.
+        (should-not (neoment-moderation-test-address-read 'y-or-n-p)))
+      (let ((put (car (neoment-moderation-test-requests-to
+                       (neoment-moderation-test-alias-url "#dev:s") 'put))))
+        (should put)
+        (should (equal (neoment-json-encode (plist-get put :json))
+                       "{\"room_id\":\"!r:s\"}"))))
+    (should (neoment-test-message-p "Added #dev:s"))
+    (should (equal (neoment-room-local-aliases room) '("#dev:s" "#z:s")))))
+
+(ert-deftest neoment-moderation-add-address-leading-hash-and-invalid ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-addresses '(:string ("dev team" "#dev"))
+        (neoment-moderation-add-address "!r:s"))
+      (should (= (length (seq-filter (lambda (r) (eq (plist-get r :method) 'put))
+                                     neoment-test--requests))
+                 1))
+      (should (neoment-moderation-test-requests-to
+               (neoment-moderation-test-alias-url "#dev:s") 'put)))))
+
+(ert-deftest neoment-moderation-add-address-taken ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :create '(:error (:status 409 :errcode "M_UNKNOWN" :error "Room alias already exists")))
+      (neoment-moderation-test-addresses '(:string ("dev"))
+        (neoment-moderation-add-address "!r:s")))
+    (let ((msg "[Neoment] #dev:s is already taken"))
+      (should (member msg neoment-test--messages))
+      (should (eq (neoment-test-message-level msg) 'error)))
+    (should-not (neoment-test-message-p "Added #dev:s"))))
+
+(ert-deftest neoment-moderation-add-address-forbidden ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :create '(:error (:status 403 :errcode "M_FORBIDDEN" :error "No")))
+      (neoment-moderation-test-addresses '(:string ("dev"))
+        (neoment-moderation-add-address "!r:s")))
+    (should (neoment-test-message-p "Not allowed to add the address #dev:s in Dev: No"))))
+
+(ert-deftest neoment-moderation-add-first-address-becomes-main ()
+  (neoment-moderation-test
+    (neoment-moderation-test-admin room)
+    (setf (neoment-room-canonical-alias room) '(:alias nil :alt nil))
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-addresses '(:string ("dev") :yn t)
+        (neoment-moderation-add-address "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-address-read 'y-or-n-p) :prompt)
+                       "Make #dev:s the main address of Dev? "))))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alias\":\"#dev:s\",\"alt_aliases\":[]}")))
+    (should (equal (neoment-room-canonical-alias room) '(:alias "#dev:s" :alt nil)))
+    (should (neoment-test-message-p "Changed the published addresses of Dev"))))
+
+(ert-deftest neoment-moderation-add-address-offered-as-alternative ()
+  (neoment-moderation-test
+    (neoment-moderation-test-admin room)
+    (setf (neoment-room-canonical-alias room) '(:alias "#main:s" :alt nil))
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#main:s"))))
+      (neoment-moderation-test-addresses '(:string ("dev") :yn t)
+        (neoment-moderation-add-address "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-address-read 'y-or-n-p) :prompt)
+                       "Publish #dev:s as an alternative address of Dev? "))))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alias\":\"#main:s\",\"alt_aliases\":[\"#dev:s\"]}")))))
+
+(ert-deftest neoment-moderation-add-address-unknown-main-is-fetched ()
+  (neoment-moderation-test
+    (neoment-moderation-test-admin room)
+    ;; Unknown recorded published addresses, but the room has a main one.
+    (setf (neoment-room-canonical-alias room) nil)
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#main:s") (alt_aliases "#o:s"))))
+      (neoment-moderation-test-addresses '(:string ("dev") :yn t)
+        (neoment-moderation-add-address "!r:s")
+        (should (equal (mapcar (lambda (r) (plist-get r :prompt))
+                               (seq-filter (lambda (r) (eq (plist-get r :fn) 'y-or-n-p))
+                                           neoment-moderation-test--address-reads))
+                       '("Publish #dev:s as an alternative address of Dev? ")))))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alias\":\"#main:s\",\"alt_aliases\":[\"#o:s\",\"#dev:s\"]}")))))
+
+(ert-deftest neoment-moderation-add-address-stale-no-main ()
+  (neoment-moderation-test
+    (neoment-moderation-test-admin room)
+    ;; Recorded without a main address, but one was set since.
+    (setf (neoment-room-canonical-alias room) '(:alias nil :alt nil))
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#main:s"))))
+      (neoment-moderation-test-addresses '(:string ("dev") :yn t)
+        (neoment-moderation-add-address "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-address-read 'y-or-n-p) :prompt)
+                       "Publish #dev:s as an alternative address of Dev? "))))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alias\":\"#main:s\",\"alt_aliases\":[\"#dev:s\"]}")))))
+
+(ert-deftest neoment-moderation-add-address-offer-declined ()
+  (neoment-moderation-test
+    (neoment-moderation-test-admin room)
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-addresses '(:string ("dev") :yn nil)
+        (neoment-moderation-add-address "!r:s")
+        (should (neoment-moderation-test-address-read 'y-or-n-p))))
+    (should-not (neoment-moderation-test-published))))
+
+(ert-deftest neoment-moderation-add-address-unknown-local-fetched ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (should (eq (neoment-room-local-aliases room) :unknown))
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :local '(:ok ((aliases "#z:s" "#dev:s"))))
+      (neoment-moderation-test-addresses '(:string ("dev"))
+        (neoment-moderation-add-address "!r:s"))
+      (should (neoment-moderation-test-requests-to
+               (neoment-moderation-test-url "aliases") 'get)))
+    (should (equal (neoment-room-local-aliases room) '("#dev:s" "#z:s")))))
+
+(ert-deftest neoment-moderation-remove-address-at-point ()
+  (neoment-moderation-test
+    (setf (neoment-room-local-aliases room) '("#a:s" "#old:s"))
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-addresses '(:yn t)
+        (neoment-moderation-remove-address "!r:s" "#old:s")
+        (should (equal (plist-get (neoment-moderation-test-address-read 'y-or-n-p) :prompt)
+                       "Remove the address #old:s? ")))
+      (should (neoment-moderation-test-requests-to
+               (neoment-moderation-test-alias-url "#old:s") 'delete))
+      ;; Not published: nothing else is sent.
+      (should-not (neoment-moderation-test-published)))
+    (should (neoment-test-message-p "Removed #old:s"))
+    (should (equal (neoment-room-local-aliases room) '("#a:s")))))
+
+(ert-deftest neoment-moderation-remove-address-declined ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-addresses '(:yn nil)
+        (neoment-moderation-remove-address "!r:s" "#old:s"))
+      (should-not neoment-test--requests))))
+
+(ert-deftest neoment-moderation-remove-address-reads-local-addresses ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler :local '(:ok ((aliases "#b:s" "#a:s"))))
+      (neoment-moderation-test-addresses '(:choice "#b:s" :yn t)
+        (neoment-moderation-remove-address "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-address-read 'completing-read)
+                                  :candidates)
+                       '("#a:s" "#b:s"))))
+      (should (neoment-moderation-test-requests-to
+               (neoment-moderation-test-alias-url "#b:s") 'delete)))))
+
+(ert-deftest neoment-moderation-remove-address-none ()
+  (neoment-moderation-test
+    (setf (neoment-room-local-aliases room) nil)
+    (neoment-moderation-test-addresses '()
+      (neoment-moderation-remove-address "!r:s")
+      (should-not neoment-moderation-test--address-reads))
+    (should (neoment-test-message-p "Dev has no local addresses"))))
+
+(ert-deftest neoment-moderation-remove-someone-elses-address ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :delete '(:error (:status 403 :errcode "M_FORBIDDEN"
+                                   :error "You don't have permission")))
+      (neoment-moderation-test-addresses '(:yn t)
+        (neoment-moderation-remove-address "!r:s" "#x:s")))
+    (should (neoment-test-message-p
+             "Not allowed to remove the address #x:s in Dev: You don't have permission"))))
+
+(ert-deftest neoment-moderation-removed-main-address-unpublished ()
+  (neoment-moderation-test
+    (neoment-moderation-test-admin room)
+    (setf (neoment-room-local-aliases room) '("#dev:s"))
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#dev:s") (alt_aliases "#d:s"))))
+      (neoment-moderation-test-addresses '(:yn t)
+        (neoment-moderation-remove-address "!r:s" "#dev:s")))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alt_aliases\":[\"#d:s\"]}")))))
+
+(ert-deftest neoment-moderation-removed-address-not-unpublished-without-level ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler :canonical '(:ok ((alias . "#dev:s"))))
+      (neoment-moderation-test-addresses '(:yn t)
+        (neoment-moderation-remove-address "!r:s" "#dev:s")))
+    (should-not (neoment-moderation-test-published))))
+
+;;;; Published addresses
+
+(ert-deftest neoment-moderation-published-addresses-regular-member ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels room "{}")
+    (dolist (fn (list #'neoment-moderation-set-main-address
+                      #'neoment-moderation-set-alt-addresses))
+      (setq neoment-test--messages nil)
+      (neoment-moderation-test-addresses '()
+        (funcall fn "!r:s")
+        (should-not neoment-moderation-test--address-reads))
+      (should (neoment-test-message-p
+               "You need power level 50 to change the published addresses in Dev")))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-stale-published-addresses ()
+  (neoment-moderation-test
+    (setf (neoment-room-canonical-alias room) '(:alias "#old:s" :alt nil))
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler :canonical '(:ok ((alias . "#new:s"))))
+      (neoment-moderation-test-addresses '(:choice default)
+        (neoment-moderation-set-main-address "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-address-read 'completing-read)
+                                  :default)
+                       "#new:s"))))
+    (should (neoment-test-message-p "Main address of Dev is unchanged"))
+    (should-not (neoment-moderation-test-published))))
+
+(ert-deftest neoment-moderation-published-addresses-fetch-fails ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler :canonical '(:error (:status 500 :error "Boom")))
+      (neoment-moderation-test-addresses '()
+        (neoment-moderation-set-main-address "!r:s")
+        (should-not neoment-moderation-test--address-reads)))
+    (should (neoment-test-message-p "Failed to fetch the addresses of Dev: Boom"))))
+
+(ert-deftest neoment-moderation-published-address-of-another-room ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :publish '(:error (:status 400 :errcode "M_BAD_ALIAS"
+                                    :error "Room alias #x:s does not point to the room")))
+      (neoment-moderation-test-addresses '(:choice "#x:s")
+        (neoment-moderation-set-main-address "!r:s")))
+    (should (neoment-test-message-p
+             "Failed to change the published addresses: Room alias #x:s does not point to the room"))
+    (should (equal (neoment-room-canonical-alias room) '(:alias nil :alt nil)))))
+
+(ert-deftest neoment-moderation-choose-main-address ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#dev:s")))
+         :local '(:ok ((aliases "#dev:s" "#a:s"))))
+      (neoment-moderation-test-addresses '(:choice "#a:s")
+        (neoment-moderation-set-main-address "!r:s")
+        (let ((read (neoment-moderation-test-address-read 'completing-read)))
+          (should (equal (plist-get read :prompt) "Main address of Dev: "))
+          (should (equal (plist-get read :candidates) '("#a:s" "#dev:s" "No main address")))
+          (should (equal (plist-get read :default) "#dev:s")))))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alias\":\"#a:s\",\"alt_aliases\":[]}")))
+    (should (neoment-test-message-p "Changed the published addresses of Dev"))))
+
+(ert-deftest neoment-moderation-main-address-typed ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-addresses '(:choice " #dev:other ")
+        (neoment-moderation-set-main-address "!r:s")))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alias\":\"#dev:other\",\"alt_aliases\":[]}")))))
+
+(ert-deftest neoment-moderation-main-address-not-an-address ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-addresses '(:choice "dev")
+        (neoment-moderation-set-main-address "!r:s")))
+    (should (neoment-test-message-p "Not a room address: dev"))
+    (should-not (neoment-moderation-test-published))))
+
+(ert-deftest neoment-moderation-alternative-made-main ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#a:s") (alt_aliases "#b:s"))))
+      (neoment-moderation-test-addresses '(:choice "#b:s")
+        (neoment-moderation-set-main-address "!r:s")))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alias\":\"#b:s\",\"alt_aliases\":[]}")))
+    (should (equal (neoment-room-canonical-alias room) '(:alias "#b:s" :alt nil)))))
+
+(ert-deftest neoment-moderation-clear-main-address ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#a:s") (alt_aliases "#b:s"))))
+      (neoment-moderation-test-addresses '(:choice "No main address")
+        (neoment-moderation-set-main-address "!r:s")))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alt_aliases\":[\"#b:s\"]}")))))
+
+(ert-deftest neoment-moderation-main-address-unchanged ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler :canonical '(:ok ((alias . "#a:s"))))
+      (neoment-moderation-test-addresses '(:choice "#a:s")
+        (neoment-moderation-set-main-address "!r:s")))
+    (should (neoment-test-message-p "Main address of Dev is unchanged"))
+    (should-not (neoment-moderation-test-published))))
+
+(ert-deftest neoment-moderation-add-an-alternative ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#dev:s") (alt_aliases "#d:s")))
+         :local '(:ok ((aliases "#x:s"))))
+      (neoment-moderation-test-addresses '(:multi ("#d:s" " #x:s"))
+        (neoment-moderation-set-alt-addresses "!r:s")
+        (let ((read (neoment-moderation-test-address-read 'completing-read-multiple)))
+          (should (equal (plist-get read :prompt) "Alternative addresses of Dev: "))
+          (should (equal (plist-get read :candidates) '("#d:s" "#x:s")))
+          (should (equal (plist-get read :default) "#d:s")))))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alias\":\"#dev:s\",\"alt_aliases\":[\"#d:s\",\"#x:s\"]}")))))
+
+(ert-deftest neoment-moderation-unchanged-alternatives ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alt_aliases "#a:s" "#b:s"))))
+      (neoment-moderation-test-addresses '(:multi ("#b:s" "#a:s"))
+        (neoment-moderation-set-alt-addresses "!r:s")))
+    (should (neoment-test-message-p "Alternative addresses of Dev are unchanged"))
+    (should-not (neoment-moderation-test-published))))
+
+(ert-deftest neoment-moderation-clear-alternatives ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#dev:s") (alt_aliases "#a:s"))))
+      (neoment-moderation-test-addresses '(:multi nil)
+        (neoment-moderation-set-alt-addresses "!r:s")))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alias\":\"#dev:s\",\"alt_aliases\":[]}")))))
+
+(ert-deftest neoment-moderation-unpublish-main-address ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#dev:s") (alt_aliases "#d:s"))))
+      (neoment-moderation-test-addresses '()
+        (neoment-moderation-unpublish-address "!r:s" "#dev:s")
+        (should-not neoment-moderation-test--address-reads)))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alt_aliases\":[\"#d:s\"]}")))))
+
+(ert-deftest neoment-moderation-publish-local-address-as-alternative ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#dev:s") (alt_aliases "#d:s"))))
+      (neoment-moderation-publish-address "!r:s" "#x:s"))
+    (should (equal (neoment-moderation-test-published)
+                   '("{\"alias\":\"#dev:s\",\"alt_aliases\":[\"#d:s\",\"#x:s\"]}")))))
+
+;;;; Room directory
+
+(ert-deftest neoment-moderation-toggle-directory-publish ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-addresses '(:yn t)
+        (neoment-moderation-toggle-directory "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-address-read 'y-or-n-p) :prompt)
+                       "Publish Dev in the room directory of s? ")))
+      (let ((put (car (neoment-moderation-test-requests-to
+                       neoment-moderation-test-visibility-url 'put))))
+        (should (equal (neoment-json-encode (plist-get put :json))
+                       "{\"visibility\":\"public\"}"))))
+    (should (equal (neoment-room-directory-visibility room) "public"))
+    (should (neoment-test-message-p "Published Dev in the room directory"))))
+
+(ert-deftest neoment-moderation-toggle-directory-remove ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler :visibility '(:ok ((visibility . "public"))))
+      (neoment-moderation-test-addresses '(:yn t)
+        (neoment-moderation-toggle-directory "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-address-read 'y-or-n-p) :prompt)
+                       "Remove Dev from the room directory of s? ")))
+      (let ((put (car (neoment-moderation-test-requests-to
+                       neoment-moderation-test-visibility-url 'put))))
+        (should (equal (neoment-json-encode (plist-get put :json))
+                       "{\"visibility\":\"private\"}"))))
+    (should (equal (neoment-room-directory-visibility room) "private"))
+    (should (neoment-test-message-p "Removed Dev from the room directory"))))
+
+(ert-deftest neoment-moderation-toggle-directory-invite-only-room ()
+  (neoment-moderation-test
+    (setf (neoment-room-join-rules room) '(:rule "invite" :allow nil))
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-addresses '(:yn nil)
+        (neoment-moderation-toggle-directory "!r:s")
+        (should (equal (plist-get (neoment-moderation-test-address-read 'y-or-n-p) :prompt)
+                       "Dev is not public. Publish it in the room directory of s anyway? ")))
+      (should-not (neoment-moderation-test-requests-to
+                   neoment-moderation-test-visibility-url 'put)))))
+
+(ert-deftest neoment-moderation-toggle-directory-server-refuses ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :directory '(:error (:status 403 :errcode "M_FORBIDDEN" :error "Not allowed")))
+      (neoment-moderation-test-addresses '(:yn t)
+        (neoment-moderation-toggle-directory "!r:s")))
+    (should (neoment-test-message-p
+             "Not allowed to publish the room in the room directory in Dev: Not allowed"))
+    (should (equal (neoment-room-directory-visibility room) "private"))))
+
+(ert-deftest neoment-moderation-toggle-directory-fetch-fails ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler :visibility '(:error (:status 500 :error "Boom")))
+      (neoment-moderation-test-addresses '(:yn t)
+        (neoment-moderation-toggle-directory "!r:s")
+        (should-not neoment-moderation-test--address-reads)))
+    (should (neoment-test-message-p
+             "Failed to fetch the directory visibility of Dev: Boom"))))
+
+(ert-deftest neoment-moderation-publish-offer-records-visibility ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http
+        (neoment-moderation-test-join-handler '(:ok ((join_rule . "invite"))))
+      (neoment-moderation-test-join '(:rule "Public (anyone can join)" :yn t)
+        (neoment-moderation-set-join-rule "!r:s")))
+    (should (equal (neoment-room-directory-visibility room) "public"))
+    (should (member "Room directory: Published [V] toggle"
+                    (neoment-moderation-test-info-lines)))))
+
+(ert-deftest neoment-moderation-address-commands-need-joined-room ()
+  (neoment-moderation-test
+    (dolist (fn (list #'neoment-moderation-add-address
+                      #'neoment-moderation-remove-address
+                      #'neoment-moderation-set-main-address
+                      #'neoment-moderation-set-alt-addresses
+                      #'neoment-moderation-toggle-directory))
+      (setq neoment-test--messages nil)
+      (neoment-moderation-test-addresses '()
+        (funcall fn "!invite:s")
+        (should-not neoment-moderation-test--address-reads))
+      (should (neoment-test-message-p "Only available in joined rooms")))
+    (should-not neoment-test--requests)))
+
+;;;; Room info: addresses
+
+(defun neoment-moderation-test-links ()
+  "Return the lines of the Links section of !r:s, without its title."
+  (let ((lines (neoment-moderation-test-info-lines)))
+    (seq-take-while (lambda (l) (not (string-empty-p l)))
+                    (cdr (member "── Links ──" lines)))))
+
+(ert-deftest neoment-moderation-info-room-with-addresses ()
+  (neoment-moderation-test
+    (setf (neoment-room-canonical-alias room) '(:alias "#dev:s" :alt ("#d:s"))
+          (neoment-room-local-aliases room) '("#d:s" "#dev:s")
+          (neoment-room-directory-visibility room) "public")
+    (should (equal (neoment-moderation-test-links)
+                   '("Room ID: !r:s"
+                     "Main address: #dev:s"
+                     "Alternative addresses:"
+                     "  - #d:s"
+                     "Local addresses: [A] add"
+                     "  - #d:s"
+                     "  - #dev:s"
+                     "Room directory: Published [V] toggle"
+                     "[RET] address actions [m] main [p] alternatives [D] remove")))
+    (let ((main (neoment-moderation-test-info-line "Main address:"))
+          (hint (neoment-moderation-test-info-line "[RET] address actions")))
+      (should (equal (get-text-property 0 'neoment-address main) "#dev:s"))
+      (should (eq (get-text-property 0 'face hint) 'neoment-comment)))
+    (should (eq (get-text-property
+                 (string-search "[V]" (neoment-moderation-test-info-line "Room directory"))
+                 'face (neoment-moderation-test-info-line "Room directory"))
+                'neoment-comment))))
+
+(ert-deftest neoment-moderation-info-room-without-addresses ()
+  (neoment-moderation-test
+    (setf (neoment-room-canonical-alias room) '(:alias nil :alt nil)
+          (neoment-room-local-aliases room) nil
+          (neoment-room-directory-visibility room) "private")
+    (should (equal (neoment-moderation-test-links)
+                   '("Room ID: !r:s"
+                     "Main address: None"
+                     "Local addresses: [A] add"
+                     "Room directory: Not published [V] toggle"
+                     "[RET] address actions [m] main [p] alternatives [D] remove")))
+    (should-not (get-text-property 0 'neoment-address
+                                   (neoment-moderation-test-info-line "Main address:")))))
+
+(ert-deftest neoment-moderation-info-invite-aliases ()
+  (neoment-moderation-test
+    (let ((invite (neoment-get-invited-room "!i:s")))
+      (setf (neoment-invited-room-name invite) "inv"
+            (neoment-invited-room-alias invite) "#dev:s"))
+    (let ((lines (neoment-moderation-test-info-lines "!i:s")))
+      (should (equal (cadr (member "Aliases:" lines)) "  - #dev:s"))
+      (should-not (seq-some (lambda (l) (string-prefix-p "Main address" l)) lines)))))
+
+(ert-deftest neoment-moderation-info-address-hint-shown ()
+  (neoment-moderation-test
+    (let ((lines (neoment-moderation-test-info-lines)))
+      (should (equal (cadr (cl-member "Room directory:" lines :test #'string-prefix-p))
+                     "[RET] address actions [m] main [p] alternatives [D] remove")))))
+
+(ert-deftest neoment-moderation-info-directory-visibility-on-open ()
+  (neoment-moderation-test
+    (setf (neoment-room-canonical-alias room) '(:alias nil :alt nil))
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-info-buffer
+        (should (neoment-moderation-test-requests-to
+                 neoment-moderation-test-visibility-url 'get))
+        (should (neoment-moderation-test-requests-to
+                 (neoment-moderation-test-url "aliases") 'get))
+        (should (string-search "Room directory: Not published [V] toggle"
+                               (buffer-string)))))))
+
+(ert-deftest neoment-moderation-info-known-published-addresses ()
+  (neoment-moderation-test
+    (setf (neoment-room-canonical-alias room) '(:alias "#dev:s" :alt nil))
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-info-buffer
+        (should-not (neoment-moderation-test-requests-to
+                     neoment-moderation-test-canonical-url))))))
+
+(ert-deftest neoment-moderation-info-unknown-published-addresses-fetched ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#dev:s")))
+         :local '(:ok ((aliases "#dev:s"))))
+      (neoment-moderation-test-info-buffer
+        (should (string-search "Main address: #dev:s" (buffer-string)))
+        (should (string-search "Local addresses: [A] add\n  - #dev:s" (buffer-string)))))))
+
+(ert-deftest neoment-moderation-info-address-keys ()
+  (should (eq (keymap-lookup neoment-room-info-mode-map "A") 'neoment-room-info-add-address))
+  (should (eq (keymap-lookup neoment-room-info-mode-map "m")
+              'neoment-room-info-set-main-address))
+  (should (eq (keymap-lookup neoment-room-info-mode-map "p")
+              'neoment-room-info-set-alt-addresses))
+  (should (eq (keymap-lookup neoment-room-info-mode-map "V")
+              'neoment-room-info-toggle-directory)))
+
+(ert-deftest neoment-moderation-info-add-address-key ()
+  (neoment-moderation-test
+    (setf (neoment-room-canonical-alias room) '(:alias nil :alt nil))
+    ;; No permission to publish: the published addresses are not fetched,
+    ;; and nor are the local ones again (the fake server would leave the
+    ;; new address out).
+    (neoment-moderation-test-levels room "{}")
+    (neoment-test-with-http (neoment-moderation-test-address-handler)
+      (neoment-moderation-test-info-buffer
+        (neoment-moderation-test-goto "Room ID:")
+        (neoment-moderation-test-addresses '(:string ("dev"))
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "A"))
+          (should (equal (plist-get (neoment-moderation-test-address-read 'read-string)
+                                    :prompt)
+                         "New address: #")))
+        (should (string-search "Local addresses: [A] add\n  - #dev:s" (buffer-string)))))))
+
+(defun neoment-moderation-test-room-info-addresses (room)
+  "Give ROOM addresses: main #dev:s, alternative #dev:other, local #dev:s, #x:s."
+  (setf (neoment-room-canonical-alias room) '(:alias "#dev:s" :alt ("#dev:other"))
+        (neoment-room-local-aliases room) '("#dev:s" "#x:s")))
+
+(defun neoment-moderation-test-info-handler ()
+  "Return an address handler agreeing with the addresses of the info tests."
+  (neoment-moderation-test-address-handler
+   :canonical '(:ok ((alias . "#dev:s") (alt_aliases "#dev:other")))
+   :local '(:ok ((aliases "#dev:s" "#x:s")))))
+
+(ert-deftest neoment-moderation-info-unpublish-another-servers-address ()
+  (neoment-moderation-test
+    (neoment-moderation-test-room-info-addresses room)
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#dev:s") (alt_aliases "#dev:other")))
+         :local '(:ok ((aliases "#dev:s" "#x:s"))))
+      (neoment-moderation-test-info-buffer
+        (neoment-moderation-test-goto "- #dev:other")
+        (neoment-moderation-test-addresses '(:yn t)
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "D"))
+          (should (equal (mapcar (lambda (r) (plist-get r :prompt))
+                                 neoment-moderation-test--address-reads)
+                         '("Unpublish the address #dev:other? "))))
+        (should-not (seq-some (lambda (r) (eq (plist-get r :method) 'delete))
+                              neoment-test--requests))
+        (should (equal (neoment-moderation-test-published)
+                       '("{\"alias\":\"#dev:s\",\"alt_aliases\":[]}")))))))
+
+(ert-deftest neoment-moderation-info-unpublish-needs-level ()
+  (neoment-moderation-test
+    (neoment-moderation-test-room-info-addresses room)
+    (neoment-moderation-test-levels room "{}")
+    (neoment-test-with-http (neoment-moderation-test-info-handler)
+      (neoment-moderation-test-info-buffer
+        (neoment-moderation-test-goto "- #dev:other")
+        (neoment-moderation-test-addresses '(:yn t)
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "D")))
+        (should-not (neoment-moderation-test-published))))
+    (should (neoment-test-message-p
+             "You need power level 50 to change the published addresses in Dev"))))
+
+(ert-deftest neoment-moderation-info-unpublish-declined ()
+  (neoment-moderation-test
+    (neoment-moderation-test-room-info-addresses room)
+    (neoment-test-with-http (neoment-moderation-test-info-handler)
+      (neoment-moderation-test-info-buffer
+        (neoment-moderation-test-goto "- #dev:other")
+        (neoment-moderation-test-addresses '(:yn nil)
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "D")))
+        (should-not (neoment-moderation-test-published))
+        (should-not (neoment-moderation-test-requests-to
+                     neoment-moderation-test-canonical-url))))))
+
+(ert-deftest neoment-moderation-info-remove-unknown-local-fetches-first ()
+  (neoment-moderation-test
+    (setf (neoment-room-canonical-alias room) '(:alias "#dev:s" :alt ("#x:s"))
+          (neoment-room-local-aliases room) :unknown)
+    ;; #x:s turns out to be local: it is removed, not unpublished.
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#dev:s") (alt_aliases "#x:s")))
+         :local '(:ok ((aliases "#x:s"))))
+      (neoment-moderation-test-addresses '(:yn nil)
+        (neoment-room-info--remove-or-unpublish "!r:s" "#x:s")
+        (should (equal (mapcar (lambda (r) (plist-get r :prompt))
+                               neoment-moderation-test--address-reads)
+                       '("Remove the address #x:s? ")))))
+    (should (equal (neoment-room-local-aliases room) '("#x:s")))
+    ;; #dev:s turns out not to be local: it is unpublished.
+    (setf (neoment-room-local-aliases room) :unknown)
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :canonical '(:ok ((alias . "#dev:s") (alt_aliases "#x:s")))
+         :local '(:ok ((aliases "#x:s"))))
+      (neoment-moderation-test-addresses '(:yn t)
+        (neoment-room-info--remove-or-unpublish "!r:s" "#dev:s")
+        (should (equal (plist-get (car neoment-moderation-test--address-reads) :prompt)
+                       "Unpublish the address #dev:s? ")))
+      (should (equal (neoment-moderation-test-published)
+                     '("{\"alt_aliases\":[\"#x:s\"]}"))))))
+
+(ert-deftest neoment-moderation-info-remove-unknown-local-fetch-fails ()
+  (neoment-moderation-test
+    (setf (neoment-room-local-aliases room) :unknown)
+    (neoment-test-with-http
+        (neoment-moderation-test-address-handler
+         :local '(:error (:status 500 :error "Boom")))
+      (neoment-moderation-test-addresses '(:yn t)
+        (neoment-room-info--remove-or-unpublish "!r:s" "#dev:s")
+        (should-not neoment-moderation-test--address-reads))
+      (should-not (neoment-moderation-test-published)))
+    (should (neoment-test-message-p "Failed to fetch the addresses of Dev: Boom"))))
+
+(ert-deftest neoment-moderation-info-render-keeps-address-line ()
+  (neoment-moderation-test
+    (setf (neoment-room-canonical-alias room) '(:alias "#dev:s" :alt nil)
+          (neoment-room-local-aliases room) '("#dev:s" "#x:s"))
+    (neoment-test-with-http (neoment-moderation-test-address-handler
+                             :canonical '(:ok ((alias . "#dev:s")))
+                             :local '(:ok ((aliases "#dev:s" "#x:s"))))
+      (neoment-moderation-test-info-buffer
+        ;; On the local #dev:s, also shown as the main address.
+        (neoment-moderation-test-goto "Local addresses:")
+        (forward-line 1)
+        (should (equal (neoment-room-info--line-address) "#dev:s"))
+        ;; Alternatives appear above: point follows the local #dev:s line.
+        (setf (neoment-room-canonical-alias room)
+              '(:alias "#dev:s" :alt ("#a:o" "#b:o")))
+        (neoment-room-info-render-buffer)
+        (should (equal (neoment-room-info--line-address) "#dev:s"))
+        (should (save-excursion (forward-line -1)
+                                (looking-at "Local addresses:")))
+        ;; On the alternative #b:o, the alternative #a:o is removed.
+        (neoment-moderation-test-goto "- #b:o")
+        (setf (neoment-room-canonical-alias room) '(:alias "#dev:s" :alt ("#b:o")))
+        (neoment-room-info-render-buffer)
+        (should (equal (neoment-room-info--line-address) "#b:o"))))))
+
+(ert-deftest neoment-moderation-info-main-address-line ()
+  (neoment-moderation-test
+    (neoment-moderation-test-room-info-addresses room)
+    (neoment-test-with-http (neoment-moderation-test-info-handler)
+      (neoment-moderation-test-info-buffer
+        (neoment-moderation-test-goto "Main address:")
+        (neoment-moderation-test-addresses '(:yn nil)
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "D"))
+          (should (equal (plist-get (neoment-moderation-test-address-read 'y-or-n-p)
+                                    :prompt)
+                         "Remove the address #dev:s? ")))))))
+
+(ert-deftest neoment-moderation-info-local-address-actions ()
+  (neoment-moderation-test
+    (neoment-moderation-test-room-info-addresses room)
+    (neoment-test-with-http (neoment-moderation-test-info-handler)
+      (neoment-moderation-test-info-buffer
+        (neoment-moderation-test-goto "- #x:s")
+        (neoment-moderation-test-addresses '(:choice nil)
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "RET"))
+          (let ((read (neoment-moderation-test-address-read 'completing-read)))
+            (should (equal (plist-get read :prompt) "Action for #x:s: "))
+            (should (equal (plist-get read :candidates)
+                           '("Make main address" "Publish as alternative"
+                             "Remove address" "Copy address")))))
+        ;; The main address and a published address of another server.
+        (should (equal (mapcar #'car (neoment-room-info--address-actions room "#dev:s"))
+                       '("Unpublish" "Remove address" "Copy address")))
+        (should (equal (mapcar #'car (neoment-room-info--address-actions
+                                      room "#dev:other"))
+                       '("Make main address" "Unpublish" "Copy address")))))))
+
+(ert-deftest neoment-moderation-info-copy-address ()
+  (neoment-moderation-test
+    (neoment-moderation-test-room-info-addresses room)
+    (neoment-test-with-http (neoment-moderation-test-info-handler)
+      (neoment-moderation-test-info-buffer
+        (neoment-moderation-test-goto "- #x:s")
+        (let ((kill-ring nil))
+          (neoment-moderation-test-addresses '(:choice "Copy address")
+            (neoment-room-info-member-actions))
+          (should (equal (car kill-ring) "#x:s"))
+          (should (neoment-test-message-p "Copied #x:s")))))))
+
+(ert-deftest neoment-moderation-info-make-main-from-line ()
+  (neoment-moderation-test
+    (neoment-moderation-test-room-info-addresses room)
+    (neoment-test-with-http
+        (neoment-moderation-test-info-handler)
+      (neoment-moderation-test-info-buffer
+        (neoment-moderation-test-goto "- #x:s")
+        (neoment-moderation-test-addresses '(:choice "Make main address")
+          (neoment-room-info-member-actions)
+          ;; Only the action is read.
+          (should (= (length neoment-moderation-test--address-reads) 1)))
+        (should (equal (neoment-moderation-test-published)
+                       '("{\"alias\":\"#x:s\",\"alt_aliases\":[\"#dev:other\"]}")))
+        (should (string-search "Main address: #x:s" (buffer-string)))))))
+
+(ert-deftest neoment-moderation-info-remove-avatar-off-address-line ()
+  (neoment-moderation-test
+    (neoment-moderation-test-room-info-addresses room)
+    (setf (neoment-room-avatar-url room) "mxc://s/av")
+    (neoment-test-with-http (neoment-moderation-test-info-handler)
+      (neoment-moderation-test-info-buffer
+        (neoment-moderation-test-goto "Room ID:")
+        (neoment-moderation-test-addresses '(:yn nil)
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "D"))
+          (should (equal (plist-get (neoment-moderation-test-address-read 'y-or-n-p)
+                                    :prompt)
+                         "Remove the avatar of Dev? ")))))))
 
 (provide 'neoment-moderation-test)
 ;;; neoment-moderation-test.el ends here

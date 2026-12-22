@@ -696,6 +696,58 @@ Its timeline holds message $a at 10, the reaction to it and message $c at 110."
     (should (equal (neoment-room-name room) "!r:s"))
     (should (equal (neoment-room-display-name "!r:s") "Empty room"))))
 
+;;;; Published addresses (issue #261)
+
+(ert-deftest neoment-events-canonical-alias-from-content ()
+  (should (equal (neoment-canonical-alias-from-content
+                  '((alias . "#dev:s") (alt_aliases "#d:s" "#e:s")))
+                 '(:alias "#dev:s" :alt ("#d:s" "#e:s"))))
+  ;; Alternatives only.
+  (should (equal (neoment-canonical-alias-from-content '((alt_aliases "#d:s")))
+                 '(:alias nil :alt ("#d:s"))))
+  ;; Blank entries are dropped and the others trimmed.
+  (should (equal (neoment-canonical-alias-from-content
+                  '((alias . "  ") (alt_aliases " #d:s " "" "\n")))
+                 '(:alias nil :alt ("#d:s"))))
+  ;; Values that are not strings are ignored, a vector is accepted.
+  (should (equal (neoment-canonical-alias-from-content
+                  '((alias . 5) (alt_aliases . [7 "#d:s" nil])))
+                 '(:alias nil :alt ("#d:s"))))
+  (should (equal (neoment-canonical-alias-from-content '((alt_aliases . "#d:s")))
+                 '(:alias nil :alt nil)))
+  (should (equal (neoment-canonical-alias-from-content nil) '(:alias nil :alt nil)))
+  (should (equal (neoment-canonical-alias-from-content "oops") '(:alias nil :alt nil))))
+
+(ert-deftest neoment-events-canonical-alias-main-and-alternatives ()
+  (neoment-events-test
+    (should-not (neoment-room-canonical-alias room))
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.canonical_alias" :state-key ""
+                                 :content '((alias . "#dev:s") (alt_aliases "#d:s"))))
+    (should (equal (neoment-room-canonical-alias room) '(:alias "#dev:s" :alt ("#d:s"))))
+    (should (equal (neoment-room-aliases room) '("#dev:s" "#d:s")))))
+
+(ert-deftest neoment-events-canonical-alias-alternatives-without-main ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.canonical_alias" :state-key ""
+                                 :content '((alt_aliases "#d:s"))))
+    (should (equal (neoment-room-canonical-alias room) '(:alias nil :alt ("#d:s"))))
+    (should (equal (neoment-room-aliases room) '("#d:s")))))
+
+(ert-deftest neoment-events-canonical-alias-history-page ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-test-event
+                                 "m.room.canonical_alias" :ts 2000 :state-key ""
+                                 :content '((alias . "#new:s"))))
+    (neoment-events-handle-multiple
+     room (list (neoment-test-event "m.room.canonical_alias" :id "$old" :ts 100
+                                    :state-key ""
+                                    :content '((alias . "#old:s") (alt_aliases "#o:s"))))
+     t)
+    (should (equal (neoment-room-canonical-alias room) '(:alias "#new:s" :alt nil)))
+    (should (equal (neoment-room-aliases room) '("#new:s")))))
+
 ;;;; Alias-derived display name (issue #22)
 
 (ert-deftest neoment-events-alias-change-renames-unnamed-room ()
@@ -4731,7 +4783,7 @@ The room also saw the older message `$old' while it was tracked."
                                      "receipts" "fully_read" "fully_read_ts" "summary"
                                      "power_levels" "creators" "creators_known"
                                      "room_type" "join_rules" "room_version"
-                                     "history_visibility" "guest_access"
+                                     "history_visibility" "guest_access" "canonical_alias"
                                      "events"
                                      "pending_events" "typing"
                                      "is_tracked")
@@ -6846,6 +6898,47 @@ VALUE nil gives empty content."
                  (neoment-storage--room-from-json
                   (neoment-json-decode
                    "{\"id\": \"!r:s\", \"history_visibility\": 3}"))))))
+
+(ert-deftest neoment-storage-published-addresses-survive-a-restart ()
+  (neoment-events-test
+    (setf (neoment-room-canonical-alias room) '(:alias "#dev:s" :alt ("#d:s"))
+          (neoment-room-aliases room) '("#dev:s" "#d:s"))
+    (should (equal (neoment-json-encode
+                    (alist-get 'canonical_alias (neoment-storage--room-to-json room)))
+                   "{\"alias\":\"#dev:s\",\"alt_aliases\":[\"#d:s\"]}"))
+    (let ((back (neoment-events-test-round-trip room)))
+      (should (equal (neoment-room-canonical-alias back)
+                     '(:alias "#dev:s" :alt ("#d:s"))))
+      (should (equal (neoment-room-aliases back) '("#dev:s" "#d:s"))))
+    ;; No main address, no alternatives.
+    (setf (neoment-room-canonical-alias room) '(:alias nil :alt nil))
+    (should (equal (neoment-json-encode
+                    (alist-get 'canonical_alias (neoment-storage--room-to-json room)))
+                   "{\"alias\":null,\"alt_aliases\":[]}"))
+    (should (equal (neoment-room-canonical-alias (neoment-events-test-round-trip room))
+                   '(:alias nil :alt nil)))
+    ;; Unknown.
+    (setf (neoment-room-canonical-alias room) nil)
+    (should (eq (alist-get 'canonical_alias (neoment-storage--room-to-json room)) :null))
+    (should-not (neoment-room-canonical-alias (neoment-events-test-round-trip room)))))
+
+(ert-deftest neoment-storage-older-cache-without-canonical-alias ()
+  (neoment-events-test
+    (let ((back (neoment-storage--room-from-json
+                 (neoment-json-decode "{\"id\": \"!r:s\", \"aliases\": [\"#dev:s\"]}"))))
+      (should-not (neoment-room-canonical-alias back))
+      (should (equal (neoment-room-aliases back) '("#dev:s"))))))
+
+(ert-deftest neoment-storage-directory-visibility-not-cached ()
+  (neoment-events-test
+    (setf (neoment-room-directory-visibility room) "public"
+          (neoment-room-local-aliases room) '("#dev:s"))
+    (let ((json (neoment-storage--room-to-json room))
+          (back (neoment-events-test-round-trip room)))
+      (should-not (assq 'directory_visibility json))
+      (should-not (assq 'local_aliases json))
+      (should-not (neoment-room-directory-visibility back))
+      (should (eq (neoment-room-local-aliases back) :unknown)))))
 
 ;;;; Guest access (issue #260)
 

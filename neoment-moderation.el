@@ -30,8 +30,13 @@
 ;; join, and a room made public is offered for the room directory.  The
 ;; history visibility is read from four choices and the guest access
 ;; from two (guests only get in without an invite while the room is
-;; public); when either is not known yet, it is fetched before the prompt.  The room buffer
-;; and the room info buffer call these functions.
+;; public); when either is not known yet, it is fetched before the
+;; prompt.  Local addresses are added on the user's server and removed;
+;; the published addresses (the main address and the alternatives of
+;; `m.room.canonical_alias') are fetched before every change, so that a
+;; stale value is never sent back.  The room can be published in, or
+;; removed from, the room directory of the user's server.  The room
+;; buffer and the room info buffer call these functions.
 
 ;;; Code:
 
@@ -1107,6 +1112,10 @@ is built afresh: only `join_rule' and `allow' are defined."
          (if-let* ((err (plist-get result :error)))
              (neoment-moderation--report-error
               err "publish the room in the room directory" nil room-id)
+           (when-let* ((room (neoment-has-room room-id)))
+             (setf (neoment-room-directory-visibility room) "public"))
+           (when (fboundp 'neoment-room-info-refresh)
+             (neoment-room-info-refresh room-id))
            (neoment-notify--message
             (format "Published %s in the room directory" name))))))))
 
@@ -1194,6 +1203,468 @@ for the room directory of the user's server."
            (funcall done)))
         (unless (neoment-room-room-version room)
           (neoment-moderation--fetch-room-version room-id done))))))
+
+;;;; Addresses
+
+(defun neoment-moderation--addresses-refresh (room-id)
+  "Re-render the open room info buffer of ROOM-ID, if any."
+  (when (fboundp 'neoment-room-info-refresh)
+    (neoment-room-info-refresh room-id)))
+
+(defun neoment-moderation--local-list (room)
+  "Return the local addresses of ROOM, or nil when they are unknown."
+  (let ((local (neoment-room-local-aliases room)))
+    (and (listp local) local)))
+
+(defun neoment-moderation-fetch-local-addresses (room-id &optional callback)
+  "Fetch the local addresses of the joined room ROOM-ID, then call CALLBACK.
+On success they are recorded, sorted, and the room's open room info
+buffer is re-rendered, unless they changed while the request was in
+flight.  Errors leave them as they were, silently.  CALLBACK, when
+non-nil, is called once with the result, on success and on failure."
+  (let* ((room (neoment-has-room room-id))
+         (before (and room (neoment-room-local-aliases room))))
+    (neoment-api-room-aliases
+     room-id
+     (lambda (result)
+       (let ((room (neoment-has-room room-id))
+             (data (plist-get result :ok)))
+         (when (and room (null (plist-get result :error))
+                    (eq (neoment-room-local-aliases room) before))
+           (setf (neoment-room-local-aliases room)
+                 (sort (seq-filter #'stringp
+                                   (let ((aliases (and (consp data)
+                                                       (alist-get 'aliases data))))
+                                     (and (proper-list-p aliases) aliases)))
+                       #'string<))
+           (neoment-moderation--addresses-refresh room-id)))
+       (when callback (funcall callback result))))))
+
+(defun neoment-moderation-fetch-canonical-alias (room-id &optional callback)
+  "Fetch the published addresses of the joined room ROOM-ID.
+The `m.room.canonical_alias' state event is applied like the sync event,
+without a timeline message; a `404' records no main address and no
+alternatives.  Other errors leave them as they were.  An answer is
+dropped when they changed while the request was in flight, as it is
+older than that change.  When something is recorded, the room's open
+room info buffer is re-rendered.  CALLBACK, when non-nil, is called
+once with the result, on success and on failure."
+  (let* ((room (neoment-has-room room-id))
+         (before (and room (neoment-room-canonical-alias room))))
+    (neoment-api-request
+     'get (neoment-api-room-path room-id "state" "m.room.canonical_alias" "")
+     :callback
+     (lambda (result)
+       (let ((room (neoment-has-room room-id))
+             (err (plist-get result :error)))
+         (when (and room (eq (neoment-room-canonical-alias room) before)
+                    (or (null err) (eql (plist-get err :status) 404)))
+           (neoment-events-set-canonical-alias room (and (null err)
+                                                         (plist-get result :ok)))
+           (neoment-client-mark-room-changed room-id)
+           (neoment-moderation--addresses-refresh room-id)))
+       (when callback (funcall callback result))))))
+
+(defun neoment-moderation-fetch-directory-visibility (room-id &optional callback)
+  "Fetch whether the joined room ROOM-ID is in the room directory.
+The `visibility' of the room in the directory of the user's server is
+recorded and the room's open room info buffer re-rendered, unless it
+changed while the request was in flight.  Errors leave it as it was,
+silently.  CALLBACK, when non-nil, is called once with the result."
+  (let* ((room (neoment-has-room room-id))
+         (before (and room (neoment-room-directory-visibility room))))
+    (neoment-api-room-visibility
+     room-id
+     (lambda (result)
+       (let* ((room (neoment-has-room room-id))
+              (data (plist-get result :ok))
+              (visibility (and (consp data) (alist-get 'visibility data))))
+         (when (and room (null (plist-get result :error))
+                    (member visibility '("public" "private"))
+                    (eq (neoment-room-directory-visibility room) before))
+           (setf (neoment-room-directory-visibility room) visibility)
+           (neoment-moderation--addresses-refresh room-id)))
+       (when callback (funcall callback result))))))
+
+(defun neoment-moderation--address-p (string)
+  "Return non-nil when STRING looks like a room address."
+  (and (stringp string) (string-match-p "\\`#[^:]+:.+\\'" string)))
+
+(defun neoment-moderation--published-p (canonical alias)
+  "Return non-nil when ALIAS is published in CANONICAL.
+CANONICAL is a plist of `neoment-canonical-alias-from-content'."
+  (member alias (neoment-canonical-alias-list canonical)))
+
+(defun neoment-moderation--canonical-alias-content (canonical)
+  "Return the `m.room.canonical_alias' content of CANONICAL.
+CANONICAL is a plist (:alias MAIN :alt ALTS).  The content is built
+afresh: `alias' only when MAIN is set, and `alt_aliases' always, as a
+vector without duplicates or MAIN."
+  (let* ((main (plist-get canonical :alias))
+         (alt (delete-dups (remove main (copy-sequence (plist-get canonical :alt))))))
+    `(,@(and main `((alias . ,main)))
+      (alt_aliases . ,(vconcat alt)))))
+
+(defun neoment-moderation--send-published (room-id canonical)
+  "Send CANONICAL as the published addresses of ROOM-ID.
+CANONICAL is a plist (:alias MAIN :alt ALTS)."
+  (let ((content (neoment-moderation--canonical-alias-content canonical))
+        (name (neoment-moderation--room-name room-id)))
+    (neoment-api-send-state
+     room-id "m.room.canonical_alias" "" content
+     (lambda (result)
+       (if-let* ((err (plist-get result :error)))
+           (neoment-moderation--report-error
+            err "change the published addresses" nil room-id)
+         (when-let* ((room (neoment-has-room room-id)))
+           (neoment-events-set-canonical-alias room content))
+         (neoment-client-mark-room-changed room-id)
+         (neoment-moderation--addresses-refresh room-id)
+         (neoment-notify--message
+          (format "Changed the published addresses of %s" name)))))))
+
+(defun neoment-moderation--edit-published (room-id function)
+  "Change the published addresses of the joined room ROOM-ID with FUNCTION.
+The user must be allowed to send `m.room.canonical_alias'.  The current
+published and local addresses are fetched first, so that a stale value
+is never sent back; when the published addresses cannot be fetched, the
+change stops with the error.  Then, from the command loop, FUNCTION is
+called with the published addresses, a plist (:alias MAIN :alt ALTS),
+and the local addresses.  It returns the new plist, which is sent, or
+nil to send nothing."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (when (neoment-moderation--allowed-p
+           (neoment-moderation--state-check room "m.room.canonical_alias"
+                                            "change the published addresses"))
+      (let* ((pending 2)
+             (failure nil)
+             (done
+              (lambda ()
+                (setq pending (1- pending))
+                (when (zerop pending)
+                  (if failure
+                      (neoment-notify--error
+                       (format "Failed to fetch the addresses of %s: %s"
+                               (neoment-moderation--room-name room-id)
+                               (neoment-http-error-message failure)))
+                    (neoment-moderation--prompt-later
+                     (lambda ()
+                       (when-let* ((room (neoment-has-room room-id)))
+                         (let ((new (funcall function
+                                             (or (neoment-room-canonical-alias room)
+                                                 (list :alias nil :alt nil))
+                                             (neoment-moderation--local-list room))))
+                           (when new
+                             (neoment-moderation--send-published room-id new)))))))))))
+        (neoment-moderation-fetch-canonical-alias
+         room-id
+         (lambda (result)
+           (let ((err (plist-get result :error)))
+             (when (and err (not (eql (plist-get err :status) 404)))
+               (setq failure err)))
+           (funcall done)))
+        (neoment-moderation-fetch-local-addresses
+         room-id (lambda (_result) (funcall done)))))))
+
+(defun neoment-moderation--address-candidates (canonical local)
+  "Return the LOCAL and published addresses of CANONICAL, sorted."
+  (sort (delete-dups (append (copy-sequence local)
+                             (neoment-canonical-alias-list canonical)))
+        #'string<))
+
+(defconst neoment-moderation--no-main-address "No main address"
+  "Choice of the main address prompt that removes the main address.")
+
+(defun neoment-moderation--read-main-address (room-id canonical local)
+  "Read the new main address of ROOM-ID.
+CANONICAL is its published addresses and LOCAL its local addresses.
+Return the new published addresses, or nil after saying why nothing
+changes."
+  (let* ((name (neoment-moderation--room-name room-id))
+         (main (plist-get canonical :alias))
+         (answer (string-trim
+                  (completing-read
+                   (format "Main address of %s: " name)
+                   (append (neoment-moderation--address-candidates canonical local)
+                           (and main (list neoment-moderation--no-main-address)))
+                   nil nil nil nil main))))
+    (cond
+     ((equal answer neoment-moderation--no-main-address)
+      (list :alias nil :alt (plist-get canonical :alt)))
+     ((or (string-empty-p answer) (equal answer main))
+      (neoment-notify--message (format "Main address of %s is unchanged" name))
+      nil)
+     ((not (neoment-moderation--address-p answer))
+      (neoment-notify--error (format "Not a room address: %s" answer))
+      nil)
+     (t (list :alias answer :alt (remove answer (plist-get canonical :alt)))))))
+
+(defun neoment-moderation-set-main-address (room-id &optional alias)
+  "Change the main address of the joined room ROOM-ID.
+The address is read with `completing-read' among the local and
+published addresses, any typed address being accepted, after the
+current addresses have been fetched.  With ALIAS, make it the main
+address without a prompt.  The previous main address is not kept as an
+alternative."
+  (neoment-moderation--edit-published
+   room-id
+   (lambda (canonical local)
+     (if (null alias)
+         (neoment-moderation--read-main-address room-id canonical local)
+       (if (equal alias (plist-get canonical :alias))
+           (progn (neoment-notify--message
+                   (format "Main address of %s is unchanged"
+                           (neoment-moderation--room-name room-id)))
+                  nil)
+         (list :alias alias :alt (remove alias (plist-get canonical :alt))))))))
+
+(defun neoment-moderation--read-alt-addresses (room-id canonical local)
+  "Read the new alternative addresses of ROOM-ID.
+CANONICAL is its published addresses and LOCAL its local addresses.
+Return the new published addresses, or nil after saying why nothing
+changes."
+  (let* ((name (neoment-moderation--room-name room-id))
+         (main (plist-get canonical :alias))
+         (alt (plist-get canonical :alt))
+         (answers (delete-dups
+                   (seq-remove #'string-empty-p
+                               (mapcar #'string-trim
+                                       (completing-read-multiple
+                                        (format "Alternative addresses of %s: " name)
+                                        (remove main (neoment-moderation--address-candidates
+                                                      canonical local))
+                                        nil nil
+                                        (and alt (string-join alt ","))))))))
+    (if-let* ((invalid (seq-find (lambda (a) (not (neoment-moderation--address-p a)))
+                                 answers)))
+        (progn (neoment-notify--error (format "Not a room address: %s" invalid))
+               nil)
+      (if (equal (sort (copy-sequence answers) #'string<)
+                 (sort (copy-sequence alt) #'string<))
+          (progn (neoment-notify--message
+                  (format "Alternative addresses of %s are unchanged" name))
+                 nil)
+        (list :alias main :alt answers)))))
+
+(defun neoment-moderation-set-alt-addresses (room-id)
+  "Change the alternative addresses of the joined room ROOM-ID.
+They are read with `completing-read-multiple' among the local and
+published addresses, starting with the current alternatives, after the
+current addresses have been fetched.  An empty answer removes them all."
+  (neoment-moderation--edit-published
+   room-id
+   (lambda (canonical local)
+     (neoment-moderation--read-alt-addresses room-id canonical local))))
+
+(defun neoment-moderation-publish-address (room-id alias)
+  "Publish ALIAS as an alternative address of the joined room ROOM-ID."
+  (neoment-moderation--edit-published
+   room-id
+   (lambda (canonical _local)
+     (if (neoment-moderation--published-p canonical alias)
+         (progn (neoment-notify--message (format "%s is already published" alias))
+                nil)
+       (list :alias (plist-get canonical :alias)
+             :alt (append (plist-get canonical :alt) (list alias)))))))
+
+(defun neoment-moderation--without-address (canonical alias)
+  "Return CANONICAL without ALIAS, as main or alternative address."
+  (let ((main (plist-get canonical :alias)))
+    (list :alias (and (not (equal main alias)) main)
+          :alt (remove alias (plist-get canonical :alt)))))
+
+(defun neoment-moderation-unpublish-address (room-id alias)
+  "Stop publishing ALIAS, as main or alternative, in the joined room ROOM-ID."
+  (neoment-moderation--edit-published
+   room-id
+   (lambda (canonical _local)
+     (if (not (neoment-moderation--published-p canonical alias))
+         (progn (neoment-notify--message (format "%s is not published" alias))
+                nil)
+       (neoment-moderation--without-address canonical alias)))))
+
+(defun neoment-moderation--offer-publish-address (room-id alias)
+  "Ask whether to publish the new address ALIAS of ROOM-ID, and do it.
+The published addresses are fetched first, and the question is asked
+from what they are then: ALIAS is offered as the main address when the
+room has none, else as an alternative, so that an existing main address
+is never replaced."
+  (neoment-moderation--edit-published
+   room-id
+   (lambda (canonical _local)
+     (let ((name (neoment-moderation--room-name room-id))
+           (main (plist-get canonical :alias))
+           (alt (plist-get canonical :alt)))
+       (cond
+        ((neoment-moderation--published-p canonical alias)
+         (neoment-notify--message (format "%s is already published" alias))
+         nil)
+        (main
+         (and (y-or-n-p (format "Publish %s as an alternative address of %s? "
+                                alias name))
+              (list :alias main :alt (append alt (list alias)))))
+        (t
+         (and (y-or-n-p (format "Make %s the main address of %s? " alias name))
+              (list :alias alias :alt alt))))))))
+
+(defun neoment-moderation-add-address (room-id)
+  "Add a local address to the joined room ROOM-ID.
+The localpart is read, and the address is created on the user's
+server.  When the local addresses were unknown, they are fetched
+afterwards.  When the user may change the published addresses, they are
+fetched and publishing the new address is offered: as the main address
+when the room has none, else as an alternative."
+  (when (neoment-moderation--ensure-joined room-id)
+    (let ((alias (format "#%s:%s" (neoment-read-alias-localpart "New address")
+                         (neoment-api-server-name))))
+      (neoment-api-create-alias
+       alias room-id
+       (lambda (result)
+         (let ((err (plist-get result :error)))
+           (cond
+            ((eql (plist-get err :status) 409)
+             (neoment-notify--error (format "%s is already taken" alias)))
+            (err
+             (neoment-moderation--report-error
+              err (format "add the address %s" alias) nil room-id))
+            (t
+             (let ((room (neoment-has-room room-id)))
+               (when room
+                 (if (listp (neoment-room-local-aliases room))
+                     (setf (neoment-room-local-aliases room)
+                           (sort (cons alias (remove alias (neoment-room-local-aliases room)))
+                                 #'string<))
+                   ;; Unknown local addresses: fetch them, the new one included.
+                   (neoment-moderation-fetch-local-addresses room-id)))
+               (neoment-moderation--addresses-refresh room-id)
+               (neoment-notify--message (format "Added %s" alias))
+               (when (and room (neoment-room-can-send-state-p
+                                room "m.room.canonical_alias"))
+                 (neoment-moderation--offer-publish-address room-id alias)))))))))))
+
+(defun neoment-moderation--unpublish-removed (room-id alias)
+  "Stop publishing the removed address ALIAS of ROOM-ID, when still published.
+The published addresses are fetched first; nothing is sent when the
+user may not send `m.room.canonical_alias'."
+  (neoment-moderation-fetch-canonical-alias
+   room-id
+   (lambda (result)
+     (when-let* ((room (neoment-has-room room-id)))
+       (let ((canonical (neoment-room-canonical-alias room)))
+         (when (and (null (plist-get result :error))
+                    (neoment-moderation--published-p canonical alias)
+                    (neoment-room-can-send-state-p room "m.room.canonical_alias"))
+           (neoment-moderation--send-published
+            room-id (neoment-moderation--without-address canonical alias))))))))
+
+(defun neoment-moderation--delete-address (room-id alias)
+  "Delete the address ALIAS of ROOM-ID, after confirming."
+  (when (y-or-n-p (format "Remove the address %s? " alias))
+    (neoment-api-delete-alias
+     alias
+     (lambda (result)
+       (if-let* ((err (plist-get result :error)))
+           (neoment-moderation--report-error
+            err (format "remove the address %s" alias) nil room-id)
+         (when-let* ((room (neoment-has-room room-id)))
+           (when (listp (neoment-room-local-aliases room))
+             (setf (neoment-room-local-aliases room)
+                   (remove alias (neoment-room-local-aliases room)))))
+         (neoment-moderation--addresses-refresh room-id)
+         (neoment-notify--message (format "Removed %s" alias))
+         (neoment-moderation--unpublish-removed room-id alias))))))
+
+(defun neoment-moderation--read-local-address (room-id)
+  "Read one of the local addresses of ROOM-ID and delete it."
+  (when-let* ((room (neoment-has-room room-id)))
+    (let ((local (neoment-moderation--local-list room)))
+      (if (null local)
+          (neoment-notify--message
+           (format "%s has no local addresses" (neoment-moderation--room-name room-id)))
+        (let ((alias (completing-read "Remove address: " local nil t)))
+          (when (member alias local)
+            (neoment-moderation--delete-address room-id alias)))))))
+
+(defun neoment-moderation-remove-address (room-id &optional alias)
+  "Remove the address ALIAS of the joined room ROOM-ID, after confirming.
+With ALIAS nil, read one of the room's local addresses with
+`completing-read', fetching them first when they are unknown.  Once
+removed, the address is also unpublished when it still is and the user
+may change the published addresses."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (cond
+     (alias (neoment-moderation--delete-address room-id alias))
+     ((listp (neoment-room-local-aliases room))
+      (neoment-moderation--read-local-address room-id))
+     (t
+      (neoment-moderation-fetch-local-addresses
+       room-id
+       (lambda (result)
+         (if-let* ((err (plist-get result :error)))
+             (neoment-notify--error
+              (format "Failed to fetch the addresses of %s: %s"
+                      (neoment-moderation--room-name room-id)
+                      (neoment-http-error-message err)))
+           (neoment-moderation--prompt-later
+            (lambda () (neoment-moderation--read-local-address room-id))))))))))
+
+;;;; Room directory
+
+(defun neoment-moderation--set-directory (room-id visibility)
+  "Set the room directory VISIBILITY of ROOM-ID and report the result.
+VISIBILITY is \"public\" or \"private\"."
+  (let* ((name (neoment-moderation--room-name room-id))
+         (publish (equal visibility "public")))
+    (neoment-api-set-room-visibility
+     room-id visibility
+     (lambda (result)
+       (if-let* ((err (plist-get result :error)))
+           (neoment-moderation--report-error
+            err (if publish
+                    "publish the room in the room directory"
+                  "remove the room from the room directory")
+            nil room-id)
+         (when-let* ((room (neoment-has-room room-id)))
+           (setf (neoment-room-directory-visibility room) visibility))
+         (neoment-moderation--addresses-refresh room-id)
+         (neoment-notify--message
+          (if publish
+              (format "Published %s in the room directory" name)
+            (format "Removed %s from the room directory" name))))))))
+
+(defun neoment-moderation--ask-directory (room-id)
+  "Ask whether to publish ROOM-ID in the room directory or remove it."
+  (when-let* ((room (neoment-has-room room-id)))
+    (let ((name (neoment-moderation--room-name room-id))
+          (server (neoment-api-server-name))
+          (rule (plist-get (neoment-room-join-rules room) :rule)))
+      (if (equal (neoment-room-directory-visibility room) "public")
+          (when (y-or-n-p (format "Remove %s from the room directory of %s? "
+                                  name server))
+            (neoment-moderation--set-directory room-id "private"))
+        (when (y-or-n-p
+               (if (and rule (not (equal rule "public")))
+                   (format "%s is not public. Publish it in the room directory of %s anyway? "
+                           name server)
+                 (format "Publish %s in the room directory of %s? " name server)))
+          (neoment-moderation--set-directory room-id "public"))))))
+
+(defun neoment-moderation-toggle-directory (room-id)
+  "Publish the joined room ROOM-ID in the room directory, or remove it.
+Its visibility in the room directory of the user's server is fetched
+first, then the question is asked from the command loop."
+  (when (neoment-moderation--ensure-joined room-id)
+    (neoment-moderation-fetch-directory-visibility
+     room-id
+     (lambda (result)
+       (when (neoment-has-room room-id)
+         (if-let* ((err (plist-get result :error)))
+             (neoment-notify--error
+              (format "Failed to fetch the directory visibility of %s: %s"
+                      (neoment-moderation--room-name room-id)
+                      (neoment-http-error-message err)))
+           (neoment-moderation--prompt-later
+            (lambda () (neoment-moderation--ask-directory room-id)))))))))
 
 (provide 'neoment-moderation)
 ;;; neoment-moderation.el ends here

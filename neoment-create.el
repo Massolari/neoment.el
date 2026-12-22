@@ -62,16 +62,8 @@ The `space' choice is offered only when SPACE-P is non-nil."
 
 (defun neoment-create--read-alias ()
   "Ask for the localpart of the room address and return it.
-A leading `#' is dropped; a blank answer, or one with `:' or
-whitespace, is asked again."
-  (let ((prompt "Address: #")
-        alias)
-    (while (let ((answer (string-trim (read-string prompt))))
-             (setq alias (string-trim (string-remove-prefix "#" answer)))
-             (or (string-empty-p alias)
-                 (string-match-p "[:[:space:]]" alias)))
-      (setq prompt "Address (no spaces or ':'): #"))
-    alias))
+See `neoment-read-alias-localpart'."
+  (neoment-read-alias-localpart "Address"))
 
 (defun neoment-create--invite-candidates ()
   "Return the user ids of the members of the joined rooms, without the user."

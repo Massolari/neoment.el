@@ -20,8 +20,9 @@
 ;;; Commentary:
 
 ;; A buffer with information about a room: type, access, history
-;; visibility, guest access, topic, space, status toggles, links,
-;; members and avatar.
+;; visibility, guest access, topic, space, status toggles, links (with
+;; the room's addresses and its room directory status), members and
+;; avatar.
 
 ;;; Code:
 
@@ -126,6 +127,49 @@ properties, and ends with the member's role label, if any."
   "[RET] actions [k] kick [b] ban [u] unban [P] power level [I] invite"
   "Hint line shown under the expanded members header.")
 
+(defconst neoment-room-info--addresses-hint
+  "[RET] address actions [m] main [p] alternatives [D] remove"
+  "Hint line shown at the end of the Links section of a joined room.")
+
+(defun neoment-room-info--address-line (text alias)
+  "Return the line TEXT carrying ALIAS as its `neoment-address' property."
+  (propertize text 'neoment-address alias))
+
+(defun neoment-room-info--links (room)
+  "Return the address lines of the Links section of the joined ROOM.
+They show the main address, the alternative addresses, the local
+addresses and whether the room is in the room directory, then a hint.
+Address lines carry their address as the `neoment-address' property."
+  (let* ((canonical (neoment-room-canonical-alias room))
+         (main (plist-get canonical :alias))
+         (alt (plist-get canonical :alt))
+         (local (neoment-room-local-aliases room))
+         (visibility (neoment-room-directory-visibility room))
+         (lines nil))
+    (cl-flet ((add (line) (push line lines))
+              (hint (text) (propertize text 'face 'neoment-comment)))
+      (add (cond (main (neoment-room-info--address-line
+                        (concat "Main address: " main) main))
+                 (canonical "Main address: None")
+                 (t "Main address: Unknown")))
+      (when alt
+        (add "Alternative addresses:")
+        (dolist (alias alt)
+          (add (neoment-room-info--address-line (concat "  - " alias) alias))))
+      (add (concat "Local addresses:" (if (listp local) "" " Unknown")
+                   (hint " [A] add")))
+      (when (listp local)
+        (dolist (alias local)
+          (add (neoment-room-info--address-line (concat "  - " alias) alias))))
+      (add (concat "Room directory: "
+                   (pcase visibility
+                     ("public" "Published")
+                     ("private" "Not published")
+                     (_ "Unknown"))
+                   (hint " [V] toggle")))
+      (add (hint neoment-room-info--addresses-hint)))
+    (nreverse lines)))
+
 (cl-defun neoment-room-info-render (room-id &key (width 50) expanded)
   "Return the room information text of ROOM-ID.
 WIDTH is the window width.  EXPANDED shows the member list."
@@ -134,7 +178,8 @@ WIDTH is the window width.  EXPANDED shows the member list."
          (topic (if invited (neoment-invited-room-topic room) (neoment-room-topic room)))
          (avatar (if invited (neoment-invited-room-avatar-url room) (neoment-room-avatar-url room)))
          (space (and (not invited) (neoment-room-space-name room-id)))
-         (aliases (and (not invited) (neoment-room-aliases room)))
+         (aliases (and invited (neoment-invited-room-alias room)
+                       (list (neoment-invited-room-alias room))))
          (members (neoment-room-info--members room))
          (lines nil))
     (cl-flet ((add (&rest strings) (dolist (s strings) (push s lines))))
@@ -186,9 +231,11 @@ WIDTH is the window width.  EXPANDED shows the member list."
       (add ""
            (propertize "── Links ──" 'face 'neoment-section-title)
            (concat "Room ID: " room-id))
-      (when aliases
-        (add "Aliases:")
-        (dolist (alias aliases) (add (concat "  - " alias))))
+      (if invited
+          (when aliases
+            (add "Aliases:")
+            (dolist (alias aliases) (add (concat "  - " alias))))
+        (apply #'add (neoment-room-info--links room)))
       (add "")
       (if (not expanded)
           (add (propertize (format "── Members (%d) ── [Tab to expand]" (length members))
@@ -224,6 +271,10 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "O" #'neoment-room-info-set-avatar
   "C" #'neoment-room-info-set-avatar-from-clipboard
   "D" #'neoment-room-info-remove-avatar
+  "A" #'neoment-room-info-add-address
+  "m" #'neoment-room-info-set-main-address
+  "p" #'neoment-room-info-set-alt-addresses
+  "V" #'neoment-room-info-toggle-directory
   "RET" #'neoment-room-info-member-actions
   "k" #'neoment-room-info-kick
   "b" #'neoment-room-info-ban
@@ -303,14 +354,73 @@ Return non-nil when found."
       (forward-line 0)
       t)))
 
+(defun neoment-room-info--goto-address (alias)
+  "Move to the first line carrying the address ALIAS, when it is shown.
+Return non-nil when found."
+  (let ((pos (point-min))
+        found)
+    (while (and (not found) pos (< pos (point-max)))
+      (if (equal (get-text-property pos 'neoment-address) alias)
+          (setq found pos)
+        (setq pos (next-single-property-change pos 'neoment-address))))
+    (when found
+      (goto-char found)
+      (forward-line 0)
+      t)))
+
+(defun neoment-room-info--goto-address-in-section (alias label)
+  "Move to the line of the address ALIAS under the line starting with LABEL.
+The section is the lines after LABEL that carry an address, so the same
+address shown in another section is not taken.  Return non-nil when
+found."
+  (let ((start (save-excursion
+                 (goto-char (point-min))
+                 (and (re-search-forward (concat "^" (regexp-quote label)) nil t)
+                      (line-beginning-position 2))))
+        found)
+    (when start
+      (save-excursion
+        (goto-char start)
+        (while (and (not found) (not (eobp))
+                    (get-text-property (point) 'neoment-address))
+          (if (equal (get-text-property (point) 'neoment-address) alias)
+              (setq found (point))
+            (forward-line 1)))))
+    (when found
+      (goto-char found)
+      t)))
+
+(defun neoment-room-info--line-address-section ()
+  "Return the label of the address section of the current line, or nil.
+It is the text before the colon of the nearest line above without an
+address, such as \"Local addresses\"."
+  (when (get-text-property (line-beginning-position) 'neoment-address)
+    (save-excursion
+      (forward-line 0)
+      (while (and (not (bobp)) (get-text-property (point) 'neoment-address))
+        (forward-line -1))
+      (and (not (get-text-property (point) 'neoment-address))
+           (looking-at "\\([^:\n]+\\):")
+           (match-string-no-properties 1)))))
+
+(defun neoment-room-info--goto-line-address (alias section)
+  "Move to the line of the address ALIAS, in SECTION when it is shown there.
+SECTION is a label of `neoment-room-info--line-address-section', or nil
+to take the first line carrying ALIAS.  Return non-nil when found."
+  (or (and section (neoment-room-info--goto-address-in-section alias section))
+      (neoment-room-info--goto-address alias)))
+
 (defun neoment-room-info-render-buffer ()
   "Re-render the current room information buffer.
-Point stays on the line of the member it was on, when that member is
-still listed, and otherwise on the same line number, the avatar image
-line left out; see `neoment-room-info--logical-line'."
+Point stays on the line of the member or address it was on, when that
+member or address is still listed, and otherwise on the same line
+number, the avatar image line left out; see
+`neoment-room-info--logical-line'."
   (let* ((window (get-buffer-window (current-buffer)))
          (line (neoment-room-info--logical-line))
          (member (neoment-room-info--line-member))
+         (address (neoment-room-info--line-address))
+         (section (and address (neoment-room-info--line-address-section)))
          (inhibit-read-only t)
          (neoment--bubble-edges (neoment-faces-bubble-edges)))
     (when (neoment-room-info--room neoment--room-id)
@@ -319,7 +429,8 @@ line left out; see `neoment-room-info--logical-line'."
                                         :width (if window (window-width window) 50)
                                         :expanded neoment-room-info--members-expanded))
       (goto-char (point-min))
-      (unless (and member (neoment-room-info--goto-member member))
+      (unless (or (and member (neoment-room-info--goto-member member))
+                  (and address (neoment-room-info--goto-line-address address section)))
         (forward-line (1- line)))
       (setq neoment-room-info--avatar-shown nil)
       (let ((avatar (neoment-room-info--avatar-url neoment--room-id))
@@ -394,7 +505,15 @@ With BESIDE, use a 50-column window to the right."
       (unless (neoment-room-history-visibility room)
         (neoment-moderation--fetch-history-visibility room-id #'ignore))
       (unless (neoment-room-guest-access room)
-        (neoment-moderation--fetch-guest-access room-id #'ignore)))
+        (neoment-moderation--fetch-guest-access room-id #'ignore))
+      ;; Neither comes through sync, so both are fetched on every open;
+      ;; the published addresses only when unknown.  Each fetch
+      ;; re-renders this buffer once it records something; failures are
+      ;; silent.
+      (neoment-moderation-fetch-local-addresses room-id)
+      (neoment-moderation-fetch-directory-visibility room-id)
+      (unless (neoment-room-canonical-alias room)
+        (neoment-moderation-fetch-canonical-alias room-id)))
     buffer))
 
 ;;;; Actions
@@ -538,9 +657,112 @@ Guests only get in without an invite while the room is public."
   (neoment-moderation-set-avatar-from-clipboard neoment--room-id))
 
 (defun neoment-room-info-remove-avatar ()
-  "Remove the room avatar, after confirming."
+  "Remove the address on the current line, or else the room avatar.
+On an address line, a local address is removed and any other address
+is unpublished.  Elsewhere the room avatar is removed, after confirming."
   (interactive)
-  (neoment-moderation-remove-avatar neoment--room-id))
+  (if-let* ((alias (neoment-room-info--line-address)))
+      (neoment-room-info--remove-or-unpublish neoment--room-id alias)
+    (neoment-moderation-remove-avatar neoment--room-id)))
+
+;;;; Addresses
+
+(defun neoment-room-info--line-address ()
+  "Return the room address on the current line, or nil."
+  (get-text-property (line-beginning-position) 'neoment-address))
+
+(defun neoment-room-info--local-address-p (room-id alias)
+  "Return non-nil when ALIAS is a known local address of ROOM-ID."
+  (when-let* ((room (neoment-has-room room-id)))
+    (let ((local (neoment-room-local-aliases room)))
+      (and (listp local) (member alias local)))))
+
+(defun neoment-room-info--remove-or-unpublish-known (room-id alias)
+  "Remove ALIAS from ROOM-ID when it is a local address, else unpublish it.
+The local addresses of ROOM-ID are known.  Both ask for confirmation."
+  (if (neoment-room-info--local-address-p room-id alias)
+      (neoment-moderation-remove-address room-id alias)
+    (when (y-or-n-p (format "Unpublish the address %s? " alias))
+      (neoment-moderation-unpublish-address room-id alias))))
+
+(defun neoment-room-info--remove-or-unpublish (room-id alias)
+  "Remove ALIAS from ROOM-ID when it is a local address, else unpublish it.
+When the local addresses are unknown, they are fetched first, so that
+the choice is made from what they are."
+  (when-let* ((room (neoment-has-room room-id)))
+    (if (listp (neoment-room-local-aliases room))
+        (neoment-room-info--remove-or-unpublish-known room-id alias)
+      (neoment-moderation-fetch-local-addresses
+       room-id
+       (lambda (result)
+         (if-let* ((err (plist-get result :error)))
+             (neoment-notify--error
+              (format "Failed to fetch the addresses of %s: %s"
+                      (neoment-moderation--room-name room-id)
+                      (neoment-http-error-message err)))
+           (neoment-moderation--prompt-later
+            (lambda ()
+              (neoment-room-info--remove-or-unpublish-known room-id alias)))))))))
+
+(defun neoment-room-info-add-address ()
+  "Add a local address to the room."
+  (interactive)
+  (neoment-moderation-add-address neoment--room-id))
+
+(defun neoment-room-info-set-main-address ()
+  "Change the main address of the room, read with `completing-read'."
+  (interactive)
+  (neoment-moderation-set-main-address neoment--room-id))
+
+(defun neoment-room-info-set-alt-addresses ()
+  "Change the alternative addresses of the room."
+  (interactive)
+  (neoment-moderation-set-alt-addresses neoment--room-id))
+
+(defun neoment-room-info-toggle-directory ()
+  "Publish the room in the room directory, or remove it from there."
+  (interactive)
+  (neoment-moderation-toggle-directory neoment--room-id))
+
+(defun neoment-room-info--copy-address (alias)
+  "Add ALIAS to the kill ring."
+  (kill-new alias)
+  (neoment-notify--message (format "Copied %s" alias)))
+
+(defun neoment-room-info--address-actions (room alias)
+  "Return the actions for the address ALIAS of the joined ROOM.
+The result is an alist (LABEL . FUNCTION), each FUNCTION taking the
+room id and ALIAS.  Only the actions that apply are offered."
+  (let* ((canonical (neoment-room-canonical-alias room))
+         (published (member alias (neoment-canonical-alias-list canonical)))
+         (local (let ((l (neoment-room-local-aliases room)))
+                  (and (listp l) (member alias l)))))
+    (append
+     (unless (equal alias (plist-get canonical :alias))
+       (list (cons "Make main address" #'neoment-moderation-set-main-address)))
+     (if published
+         (list (cons "Unpublish" #'neoment-moderation-unpublish-address))
+       (list (cons "Publish as alternative" #'neoment-moderation-publish-address)))
+     (and local
+          (list (cons "Remove address" #'neoment-moderation-remove-address)))
+     (list (cons "Copy address"
+                 (lambda (_room-id a) (neoment-room-info--copy-address a)))))))
+
+(defun neoment-room-info-address-actions ()
+  "Choose an action for the address on the current line and run it.
+The actions are read with `completing-read'."
+  (interactive)
+  (let ((alias (neoment-room-info--line-address))
+        (room (neoment-has-room neoment--room-id))
+        (room-id neoment--room-id))
+    (if (not (and alias room))
+        (neoment-notify--message "No address on this line")
+      (let* ((actions (neoment-room-info--address-actions room alias))
+             (choice (completing-read (format "Action for %s: " alias)
+                                      (mapcar #'car actions) nil t))
+             (action (cdr (assoc choice actions))))
+        (when action
+          (funcall action room-id alias))))))
 
 (defun neoment-room-info--open-direct-message (user-id)
   "Open the direct message with USER-ID, creating it when there is none."
@@ -571,14 +793,19 @@ room id and USER-ID."
      (t (list dm (cons "Kick" #'neoment-moderation-kick) ban level copy)))))
 
 (defun neoment-room-info-member-actions ()
-  "Choose an action for the member on the current line and run it.
+  "Choose an action for the member or address on the current line.
 The actions offered depend on the member's membership; they are read
-with `completing-read'."
+with `completing-read'.  On an address line, the address actions are
+offered instead, see `neoment-room-info-address-actions'."
   (interactive)
   (let ((member (neoment-room-info--line-member))
         (room-id neoment--room-id))
-    (if (null member)
-        (neoment-notify--message "No member on this line")
+    (cond
+     ((neoment-room-info--line-address)
+      (neoment-room-info-address-actions))
+     ((null member)
+      (neoment-notify--message "No member on this line"))
+     (t
       (let* ((user (car member))
              (actions (neoment-room-info--member-actions user (cdr member)))
              (choice (completing-read
@@ -587,7 +814,7 @@ with `completing-read'."
                       (mapcar #'car actions) nil t))
              (action (cdr (assoc choice actions))))
         (when action
-          (funcall action room-id user))))))
+          (funcall action room-id user)))))))
 
 (defun neoment-room-info-quit ()
   "Kill the room information buffer and close its window.

@@ -927,6 +927,37 @@ it.  CALLBACK receives the result."
    :json `((visibility . ,visibility))
    :callback callback))
 
+(defun neoment-api-room-visibility (room-id callback)
+  "Fetch the visibility of ROOM-ID in the room directory of the server.
+CALLBACK receives the result, whose `visibility' is \"public\" or
+\"private\"."
+  (neoment-api-request
+   'get (concat "/_matrix/client/v3/directory/list/room/"
+                (neoment-api-encode room-id))
+   :callback callback))
+
+(defun neoment-api-room-aliases (room-id callback)
+  "Fetch the local addresses of ROOM-ID.
+CALLBACK receives the result, whose `aliases' lists them."
+  (neoment-api-request
+   'get (neoment-api-room-path room-id "aliases")
+   :callback callback))
+
+(defun neoment-api-create-alias (alias room-id callback)
+  "Create the room address ALIAS pointing to ROOM-ID.
+CALLBACK receives the result."
+  (neoment-api-request
+   'put (concat "/_matrix/client/v3/directory/room/" (neoment-api-encode alias))
+   :json `((room_id . ,room-id))
+   :callback callback))
+
+(defun neoment-api-delete-alias (alias callback)
+  "Delete the room address ALIAS.
+CALLBACK receives the result."
+  (neoment-api-request
+   'delete (concat "/_matrix/client/v3/directory/room/" (neoment-api-encode alias))
+   :callback callback))
+
 (defun neoment-api-room-members (room-id memberships callback)
   "Fetch the member events of ROOM-ID whose membership is in MEMBERSHIPS.
 MEMBERSHIPS is a list such as (\"invite\" \"ban\"); one request is sent

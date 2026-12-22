@@ -312,7 +312,17 @@ Each alist maps a name (string) to non-nil when folded."
                       (neoment-room-join-rules room)))
       (room_version . ,(or (neoment-room-room-version room) :null))
       (history_visibility . ,(or (neoment-room-history-visibility room) :null))
-      (guest_access . ,(or (neoment-room-guest-access room) :null)))))
+      (guest_access . ,(or (neoment-room-guest-access room) :null))
+      (canonical_alias . ,(neoment-storage--canonical-alias-to-json
+                           (neoment-room-canonical-alias room))))))
+
+(defun neoment-storage--canonical-alias-to-json (canonical-alias)
+  "Return the CANONICAL-ALIAS plist as JSON, or `:null' when unknown.
+The result is {alias: main or null, alt_aliases: [aliases]}."
+  (if canonical-alias
+      `((alias . ,(or (plist-get canonical-alias :alias) :null))
+        (alt_aliases . ,(vconcat (plist-get canonical-alias :alt))))
+    :null))
 
 (defun neoment-storage--join-rules-to-json (join-rules)
   "Return the JOIN-RULES plist as JSON, or `:null' when unknown.
@@ -482,6 +492,11 @@ aliases is then treated as no explicit name."
                ;; fetched when the room info is opened.
                :guest-access (let ((value (alist-get 'guest_access data)))
                                (and (stringp value) value))
+               ;; Missing or null: unknown, fetched when the room info
+               ;; is opened.  The flat aliases above are kept as cached.
+               :canonical-alias (let ((value (alist-get 'canonical_alias data)))
+                                  (and (consp value)
+                                       (neoment-canonical-alias-from-content value)))
                :is-tracked nil)))
     (let ((fully-read (alist-get 'fully_read data))
           (fully-read-ts (alist-get 'fully_read_ts data)))

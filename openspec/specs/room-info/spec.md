@@ -18,7 +18,7 @@ The buffer SHALL be named `*neoment-room-info: <Space/Name>*`, without the room 
 - **THEN** the buffer is named `*neoment-room-info: dev*`
 
 ### Requirement: Room info layout
-The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (16×8, GUI) or `No image`, with an open hint; `Room Type: Room|Space|Direct Message`; for a joined room, `Access: <access> [J] change`, `History: <label> [H] change` and `Guests: <label> [G] change`; `Topic:` (if any); `Space: <name>` (if any); `Status:` toggles; `── Links ──` with `Room ID:` and `Aliases:`; and the members header.
+The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (16×8, GUI) or `No image`, with an open hint; `Room Type: Room|Space|Direct Message`; for a joined room, `Access: <access> [J] change`, `History: <label> [H] change` and `Guests: <label> [G] change`; `Topic:` (if any); `Space: <name>` (if any); `Status:` toggles; `── Links ──` with `Room ID:`, then the addresses (joined room, see Addresses in the Links section) or `Aliases:` (invite); and the members header.
 
 #### Scenario: Favourite room
 - **WHEN** the room is a favourite
@@ -29,7 +29,7 @@ The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (
 - **THEN** the Direct Message status line is omitted
 
 #### Scenario: Aliases
-- **WHEN** the room has alias `#dev:s`
+- **WHEN** the room is an invite with alias `#dev:s`
 - **THEN** the Links section lists `  - #dev:s` under `Aliases:`
 
 #### Scenario: Avatar line of a joined room
@@ -165,7 +165,7 @@ On a member, invited or banned line, `k` SHALL kick that user (revoking an invit
 - **THEN** `@b:s is already banned from Dev; use unban` is shown and nothing is sent
 
 ### Requirement: Member actions with RET
-`RET` on a member, invited or banned line SHALL read an action with `completing-read` (`Action for <member>: `), offering only the actions that apply to that user's membership, and run the chosen one on that user. Off such a line `RET` SHALL show `No member on this line`.
+`RET` on a member, invited or banned line SHALL read an action with `completing-read` (`Action for <member>: `), offering only the actions that apply to that user's membership, and run the chosen one on that user. On an address line `RET` SHALL offer the address actions (see Address actions with RET). Off such lines `RET` SHALL show `No member on this line`.
 
 #### Scenario: Actions of a joined member
 - **WHEN** the user presses `RET` on the line of another joined member
@@ -207,7 +207,7 @@ Opening the room info of a joined room SHALL fetch its members (see `room-modera
 - **THEN** point is still on the `Room ID:` line
 
 ### Requirement: Avatar setting keys
-`O` SHALL set the room avatar from a file, `C` set it from the clipboard image and `D` remove it, following `room-moderation`. They SHALL work from any line of the buffer.
+`O` SHALL set the room avatar from a file, `C` set it from the clipboard image and `D` remove it, following `room-moderation`. They SHALL work from any line of the buffer, except that `D` on an address line acts on the address (see Address keys).
 
 #### Scenario: Set the avatar from the info buffer
 - **WHEN** the user presses `O` on the `Room ID:` line of the room info buffer of a joined room they may change
@@ -216,6 +216,10 @@ Opening the room info of a joined room SHALL fetch its members (see `room-modera
 #### Scenario: Remove on an invite
 - **WHEN** the user presses `D` in the room info buffer of a room they are invited to
 - **THEN** `Only available in joined rooms` is shown
+
+#### Scenario: Remove the avatar from a non-address line
+- **WHEN** the user presses `D` on the `Room ID:` line of a joined room with an avatar
+- **THEN** `Remove the avatar of <room>? ` is asked
 
 ### Requirement: Access line
 The `Access:` line SHALL name the room's join rule: `Public (anyone can join)` for `public`, `Invite only` for `invite`, `Ask to join` for `knock`, the space members wording of the next requirement for `restricted` and `knock_restricted`, `Other (<rule>)` for any other rule, and `Unknown` while the join rules are not known.
@@ -300,6 +304,75 @@ Any fetch of the history visibility that records a value, including the one set 
 #### Scenario: Change from a member line
 - **WHEN** the user presses `H` on a member line of the room info buffer of a joined room they may change
 - **THEN** the history visibility prompt opens
+
+### Requirement: Addresses in the Links section
+For a joined room, after `Room ID:`, the Links section SHALL show `Main address: <alias>` (`None`, or `Unknown` while unknown), `Alternative addresses:` followed by `  - <alias>` lines (omitted when there are none), `Local addresses: [A] add` followed by `  - <alias>` lines (`Local addresses: Unknown [A] add` while unknown), `Room directory: Published|Not published|Unknown [V] toggle`, and a hint line. Hints SHALL use the comment face.
+
+#### Scenario: Room with addresses
+- **WHEN** `Dev` has main address `#dev:s`, alternative `#d:s`, local addresses `#d:s` and `#dev:s`, and is in the directory
+- **THEN** the Links section reads `Room ID: !r:s`, `Main address: #dev:s`, `Alternative addresses:`, `  - #d:s`, `Local addresses: [A] add`, `  - #d:s`, `  - #dev:s`, `Room directory: Published [V] toggle`, then the hint line
+
+#### Scenario: Room without addresses
+- **WHEN** a joined room has no published address, no local address and is not in the directory
+- **THEN** the section shows `Main address: None`, `Local addresses: [A] add` and `Room directory: Not published [V] toggle`, without `Alternative addresses:`
+
+### Requirement: Address hint line
+The Links section of a joined room SHALL end with `[RET] address actions [m] main [p] alternatives [D] remove`, in the comment face.
+
+#### Scenario: Hint shown
+- **WHEN** the room info of a joined room is shown
+- **THEN** the line after `Room directory:` reads `[RET] address actions [m] main [p] alternatives [D] remove`
+
+### Requirement: Address lines carry their address
+The `Main address:` line, when it shows an address, and every address line of the alternatives and local lists SHALL carry that address, so that address commands act on the line at point. Re-rendering SHALL keep point on the line of the same address, in the same list when the address is still listed there, even when lines were added or removed above it.
+
+#### Scenario: Main address line
+- **WHEN** point is on `Main address: #dev:s` and the user presses `D`
+- **THEN** the removal acts on `#dev:s`
+
+#### Scenario: Point kept on an address after re-rendering
+- **WHEN** point is on the local address `#dev:s`, also the main address, and the buffer re-renders after alternative addresses were published
+- **THEN** point is on the local address line `#dev:s`
+
+### Requirement: Addresses fetched on open
+Opening the room info of a joined room SHALL fetch its local addresses and directory visibility, and its published addresses when unknown (see `room-moderation`), re-rendering the buffer when each arrives.
+
+#### Scenario: Directory visibility on open
+- **WHEN** the user opens the room info of `Dev` and the directory fetch answers `{"visibility":"private"}`
+- **THEN** the buffer re-renders with `Room directory: Not published [V] toggle`
+
+#### Scenario: Known published addresses
+- **WHEN** the user opens the room info of a joined room whose published addresses are known
+- **THEN** no `m.room.canonical_alias` request is sent
+
+### Requirement: Address keys
+`A` SHALL add a local address, `m` set the main address, `p` set the alternative addresses and `V` toggle the room directory, following `room-moderation`, from any line. `D` on an address line SHALL remove that address when it is a local address, and otherwise ask `Unpublish the address <alias>? ` and unpublish it on yes.
+
+#### Scenario: Add from the info buffer
+- **WHEN** the user presses `A` in the room info of a joined room
+- **THEN** `New address: #` is read
+
+#### Scenario: Unpublish another server's address
+- **WHEN** the user presses `D` on the line of `#dev:other`, published but not a local address, and answers yes
+- **THEN** `Unpublish the address #dev:other? ` is asked and it is unpublished, after the permission check
+
+### Requirement: Address removal with unknown local addresses
+When the local addresses are unknown, `D` on an address line SHALL fetch them first and then decide between removing and unpublishing. When that fetch fails, `Failed to fetch the addresses of <room>: <error>` SHALL be shown and nothing done.
+
+#### Scenario: Unknown local addresses
+- **WHEN** the user presses `D` on the line of `#x:s` while the room's local addresses are unknown, and the fetch lists `#x:s`
+- **THEN** `Remove the address #x:s? ` is asked, not the unpublish question
+
+### Requirement: Address actions with RET
+`RET` on an address line SHALL read an action with `completing-read` (`Action for <alias>: `) among those that apply: `Make main address` (not the main address), `Publish as alternative` (not published), `Unpublish` (published), `Remove address` (local), and `Copy address`, and run it on that address.
+
+#### Scenario: Local address not published
+- **WHEN** the user presses `RET` on the local address `#x:s`, which is not published, in a room with a main address
+- **THEN** the actions are `Make main address`, `Publish as alternative`, `Remove address` and `Copy address`
+
+#### Scenario: Copy the address
+- **WHEN** the user picks `Copy address` on `#x:s`
+- **THEN** `#x:s` is added to the kill ring and `Copied #x:s` is shown
 
 ### Requirement: Guests line
 The `Guests:` line SHALL show the label of the room's guest access (see `room-moderation` Guest access choices), or `Unknown` while the value is not known, followed by the `[G] change` hint in the comment face.

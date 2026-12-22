@@ -271,33 +271,38 @@ available in joined rooms'; both return nil."
 (defun neoment-profile--merge-member (content key value)
   "Return the member CONTENT alist with KEY set to VALUE.
 A nil VALUE removes KEY.  Keys whose value is nil (a decoded JSON null
-or empty array) are dropped, as they would be sent as objects;
-`membership' becomes `join'; every other key is kept."
+or empty array) are dropped, as they would be sent as objects; every
+other key, `membership' included, is kept."
   (let ((merged (seq-remove (lambda (entry) (null (cdr entry)))
                             (copy-alist (and (consp content) content)))))
-    (setf (alist-get 'membership merged) "join")
     (setf (alist-get key merged nil 'remove) value)
     merged))
 
 (defun neoment-profile--fetch-member (room-id error-prefix callback)
   "Fetch the logged-in user's member event content in ROOM-ID.
-CALLBACK is called with the content alist; a missing event gives nil.
-Other errors are shown after ERROR-PREFIX.  A response that arrives
-after a client reset is ignored."
+CALLBACK is called with the content alist when its `membership' is
+`join'.  A missing event or another membership (the user left or was
+removed meanwhile) shows ERROR-PREFIX followed by `you are not joined',
+so that nothing is sent that would join the room again.  Other errors
+are shown after ERROR-PREFIX.  A response that arrives after a client
+reset is ignored."
   (let ((client neoment--client))
     (neoment-api-request
      'get (neoment-profile--member-path room-id)
      :callback
      (lambda (result)
        (when (eq client neoment--client)
-         (let ((err (plist-get result :error)))
+         (let ((err (plist-get result :error))
+               (content (plist-get result :ok)))
            (cond
-            ((and err (equal (plist-get err :errcode) "M_NOT_FOUND"))
-             (funcall callback nil))
+            ((or (and err (equal (plist-get err :errcode) "M_NOT_FOUND"))
+                 (and (not err)
+                      (not (equal (neoment-json-get content 'membership) "join"))))
+             (neoment-notify--error (concat error-prefix "you are not joined")))
             (err
              (neoment-notify--error (concat error-prefix
                                             (neoment-http-error-message err))))
-            (t (funcall callback (plist-get result :ok))))))))))
+            (t (funcall callback content)))))))))
 
 (defun neoment-profile--put-member (room-id content key value error-prefix
                                             on-success)

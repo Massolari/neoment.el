@@ -65,7 +65,7 @@ A confirmed avatar reset SHALL show `Already using your profile avatar` and send
 - **THEN** `Already using your profile avatar` is shown and no member event is sent
 
 ### Requirement: Room member event update
-Each room name or avatar change SHALL first fetch the user's current member event with `GET /_matrix/client/v3/rooms/<room>/state/m.room.member/<user>`, then `PUT` that content back with only `displayname` or `avatar_url` replaced (or removed for a reset to an empty profile value) and `membership` `join`. Every other field SHALL be kept.
+Each room name or avatar change SHALL first fetch the user's current member event with `GET /_matrix/client/v3/rooms/<room>/state/m.room.member/<user>`, then `PUT` that content back with only `displayname` or `avatar_url` replaced (or removed for a reset to an empty profile value). Every other field, `membership` included, SHALL be kept as fetched.
 
 #### Scenario: Avatar kept on rename
 - **WHEN** the current member event of `Dev` is `{"membership":"join","displayname":"Me","avatar_url":"mxc://s/a"}` and the user sets the room name `Captain`
@@ -74,6 +74,17 @@ Each room name or avatar change SHALL first fetch the user's current member even
 #### Scenario: Name kept on avatar change
 - **WHEN** the current member event of `Dev` has `displayname` `Captain` and the user sets a room avatar
 - **THEN** the PUT content still has `displayname` `Captain`
+
+### Requirement: Room profile only for a joined membership
+When the fetched member event's `membership` is not `join`, or the fetch fails with `M_NOT_FOUND`, the room name or avatar change SHALL show `Error setting display name in <room>: you are not joined` or `Error setting avatar in <room>: you are not joined`, send no member event and change no local name, so that a stale local room state never joins the room again.
+
+#### Scenario: Left the room meanwhile
+- **WHEN** the user sets the room name `Captain` in `Dev`, and the fetched member event is `{"membership":"leave"}` because they left from another client
+- **THEN** `Error setting display name in Dev: you are not joined` is shown and no PUT is sent
+
+#### Scenario: No member event
+- **WHEN** the member event fetch for `Dev` fails with `M_NOT_FOUND`
+- **THEN** `Error setting display name in Dev: you are not joined` is shown and no PUT is sent
 
 ### Requirement: Room profile errors
 A failed member event fetch, profile fetch or member event PUT SHALL show `Error setting display name in <room>: <error>` or `Error setting avatar in <room>: <error>`, with the server's error message (for example an `M_FORBIDDEN` from the room's power levels), and SHALL change no local name. A response that arrives after a client reset SHALL have no effect and show nothing.

@@ -772,9 +772,13 @@ the caller updates the room's names first."
 Only `join' and `invite' carry the target's name: a string `displayname'
 sets it, anything else clears it.  When IS-HISTORY is non-nil, the name
 never replaces a current one.  A live event also keeps the global
-profile names current: a cached profile name that differs, the user's
-own included, is forgotten so it is fetched again.  The event's name is
-never stored as the global name, as it may be a room nickname."
+profile names current: another user's cached profile name that differs
+is forgotten so it is fetched again.  The user's own cached name is
+never forgotten, as the rooms list header shows it: when the event
+renamed the user (its name differs from the previous content's, or
+there is none) to a name other than the cached one, the profile name is
+fetched again and replaces the cached one when it arrives.  The event's
+name is never stored as the global name, as it may be a room nickname."
   (let* ((target (alist-get 'state_key event))
          (content (alist-get 'content event))
          (name (alist-get 'displayname content))
@@ -789,7 +793,20 @@ never stored as the global name, as it may be a room nickname."
         (let ((global (gethash target (neoment-client-display-names
                                        neoment--client))))
           (when (and global (not (equal (car global) name)))
-            (neoment-forget-display-name target)))))))
+            (if (equal target (neoment-user-id))
+                (when (and neoment-client-fetch-display-name-function
+                           (neoment-events--renamed-p event name))
+                  (funcall neoment-client-fetch-display-name-function target))
+              (neoment-forget-display-name target))))))))
+
+(defun neoment-events--renamed-p (event name)
+  "Return non-nil when the member EVENT changed the display name to NAME.
+That is when EVENT has no previous content, or its previous content's
+`displayname' differs from NAME."
+  (let ((prev (neoment-events--get event 'unsigned 'prev_content)))
+    (or (null prev)
+        (let ((old (alist-get 'displayname prev)))
+          (not (equal (and (stringp old) old) name))))))
 
 ;;;; Pending events
 

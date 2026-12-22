@@ -208,8 +208,29 @@ the empty string."
        (neoment-markdown-from-html (neoment-message-formatted-content message))
      (or (neoment-message-content message) ""))))
 
-(defun neoment-room--attachment-bubble (attachment body)
-  "Return (BUBBLE . CAPTION) for ATTACHMENT with message BODY.
+(defun neoment-room--measure-window ()
+  "Return the window a bubble of the current buffer is measured in, or nil.
+This is the first window showing the buffer, in any frame."
+  (car (get-buffer-window-list (current-buffer) nil t)))
+
+(defun neoment-room--bubble (content &optional active extra)
+  "Return CONTENT wrapped in bubble edges, as `neoment-faces-bubble' does.
+With ACTIVE, use the active bubble faces.  CONTENT, followed by EXTRA
+when non-nil, is measured with `neoment-faces-row-metrics' in
+`neoment-room--measure-window' and the bubble's content face, so in a
+graphic frame that can show SVG images the caps span the line's full
+height.  EXTRA is other text drawn on the same glyph row, such as the
+margin anchor of a message's first line; it is not part of the result.
+The text and faces are the same either way."
+  (let* ((window (neoment-room--measure-window))
+         (metrics (neoment-faces-row-metrics
+                   (if extra (concat content extra) content) window
+                   (if active 'neoment-bubble-active-content 'neoment-bubble-content))))
+    (neoment-faces-bubble content active metrics window)))
+
+(defun neoment-room--attachment-parts (attachment body)
+  "Return (NAME-PART . CAPTION) for ATTACHMENT with message BODY.
+NAME-PART is the \": NAME\" shown in the bubble, or the empty string.
 CAPTION is nil when there is none."
   (let* ((filename (let ((name (plist-get attachment :filename)))
                      ;; An empty filename counts as none, as in
@@ -223,6 +244,19 @@ CAPTION is nil when there is none."
       (when (equal filename body) (setq caption nil)))
      ((neoment-room-filename-p (plist-get attachment :mimetype) body)
       (setq name-part (concat ": " body) caption nil)))
+    (cons name-part (and caption (not (string-empty-p caption)) caption))))
+
+(defun neoment-room--attachment-caption (attachment body)
+  "Return the caption of ATTACHMENT with message BODY, or nil."
+  (cdr (neoment-room--attachment-parts attachment body)))
+
+(defun neoment-room--attachment-bubble (attachment body &optional extra)
+  "Return (BUBBLE . CAPTION) for ATTACHMENT with message BODY.
+CAPTION is nil when there is none.  EXTRA is other text on the
+bubble's glyph row, measured with it, as in `neoment-room--bubble'."
+  (let* ((parts (neoment-room--attachment-parts attachment body))
+         (name-part (car parts))
+         (caption (cdr parts)))
     (let* ((sep (neoment-room--separator))
            ;; The bubble takes one line.
            (name-part (replace-regexp-in-string "\n+" " " name-part))
@@ -236,9 +270,9 @@ CAPTION is nil when there is none."
               ('video (concat (neoment-icon 'video) "  Video" name-part sep duration sep size))
               ('location (concat (neoment-icon 'location) "  Location"))
               (_ (concat (neoment-icon 'file) "  File" name-part)))))
-      (cons (propertize (neoment-faces-bubble text) 'neoment-decoration t
+      (cons (propertize (neoment-room--bubble text nil extra) 'neoment-decoration t
                         'neoment-attachment t)
-            (and caption (not (string-empty-p caption)) caption)))))
+            caption))))
 
 ;;;; Markdown styling
 
@@ -768,7 +802,7 @@ every bubble span the line's full height."
                                      (format " %d" (length entries))
                                    "")))))
                (neoment-message-reactions message)))
-             (window (car (get-buffer-window-list (current-buffer) nil t)))
+             (window (neoment-room--measure-window))
              (metrics (neoment-faces-row-metrics
                        (mapconcat #'caddr items "") window)))
         (mapconcat
@@ -793,7 +827,7 @@ every bubble span the line's full height."
 
 (defun neoment-room--thread-bubble (count)
   "Return the thread indicator bubble for COUNT replies."
-  (propertize (neoment-faces-bubble
+  (propertize (neoment-room--bubble
                (format "%s %d %s" (neoment-icon 'reply) count
                        (if (= count 1) "reply" "replies")))
               'neoment-decoration t 'neoment-thread-indicator t))
@@ -977,7 +1011,7 @@ With an attachment, they are the lines of its caption, if any."
   (let ((body (neoment-room--body-text replied))
         (attachment (neoment-message-attachment replied)))
     (when attachment
-      (setq body (or (cdr (neoment-room--attachment-bubble attachment body)) "")))
+      (setq body (or (neoment-room--attachment-caption attachment body) "")))
     (split-string (neoment-room--style-body body) "\n" t)))
 
 (defun neoment-room--truncate-quote (lines)
@@ -1057,7 +1091,13 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
               (setq prefix nil))))))
     ;; Attachment bubble and caption, or the body
     (if attachment
-        (let ((bubble (neoment-room--attachment-bubble attachment body)))
+        ;; With no quote above it, the bubble shares its glyph row
+        ;; with the margin anchor, so that text is measured too.
+        (let ((bubble (neoment-room--attachment-bubble
+                       attachment body
+                       (and (null quote-lines)
+                            (not (neoment-message-is-state message))
+                            (neoment-room--margin-string room message)))))
           (push (car bubble) body-lines)
           (when (cdr bubble)
             (dolist (line (split-string (neoment-room--style-body (cdr bubble)) "\n"))
@@ -1399,6 +1439,8 @@ DELETE is passed on to `buffer-substring--filter'."
      :inapt-if-not neoment-room--may-set-join-rule-p)
     ("H" "Set history visibility" neoment-room-set-history-visibility
      :inapt-if-not neoment-room--may-set-history-visibility-p)
+    ("G" "Set guest access" neoment-room-toggle-guest-access
+     :inapt-if-not neoment-room--may-set-guest-access-p)
     ("#" "Addresses" neoment-room-address-menu)]
    ["Rooms"
     ("f" "Pick a room" neoment-pick-room)
@@ -1483,13 +1525,16 @@ selected window, or the first window showing the buffer."
 (defun neoment-room--text-scaled ()
   "Follow a `text-scale-mode' change of the current room buffer.
 Fit the margin to the new font at once.  When a graphic window shows
-reaction bubbles, schedule a re-render, so their cap images are
-measured at the new size; repeated scale steps cause one render, and
-point and window starts are kept."
+reaction, attachment or thread indicator bubbles, schedule a
+re-render, so their cap images are measured at the new size; repeated
+scale steps cause one render, and point and window starts are kept."
   (neoment-room--scale-margin)
-  (let ((window (car (get-buffer-window-list nil nil t))))
+  (let ((window (neoment-room--measure-window)))
     (when (and window (display-graphic-p (window-frame window))
-               (text-property-not-all (point-min) (point-max) 'neoment-reaction nil))
+               (seq-some (lambda (prop)
+                           (text-property-not-all (point-min) (point-max) prop nil))
+                         '(neoment-reaction neoment-attachment
+                                            neoment-thread-indicator)))
       (neoment-ui-schedule (current-buffer) neoment-room--render-function))))
 
 (defun neoment-room--window-shown (window)
@@ -1653,7 +1698,7 @@ inline images are placed through `neoment-room-image-function'."
 
 (defun neoment-room--bubble-edges ()
   "Return the bubble edges for the frame showing the current buffer."
-  (let ((window (car (get-buffer-window-list (current-buffer) nil t))))
+  (let ((window (neoment-room--measure-window)))
     (neoment-faces-bubble-edges (and window (window-frame window)))))
 
 (defun neoment-room-render-buffer ()
@@ -2419,6 +2464,13 @@ the member, the user included, with `completing-read'."
   (neoment-room--ensure-room-buffer)
   (neoment-moderation-toggle-directory neoment--room-id))
 
+(defun neoment-room-toggle-guest-access ()
+  "Change whether guest accounts may join the room.
+Guests only get in without an invite while the room is public."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-set-guest-access neoment--room-id))
+
 (defun neoment-room--menu-room ()
   "Return the joined room the room command menu was opened from, or nil."
   (let ((buffer (if (buffer-live-p transient--original-buffer)
@@ -2483,6 +2535,11 @@ CHECK is called with the room and returns t or a refusal message."
   "Return non-nil when the user may change the menu's room published addresses."
   (neoment-room--menu-allows-p
    (lambda (room) (neoment-room-can-send-state-p room "m.room.canonical_alias"))))
+
+(defun neoment-room--may-set-guest-access-p ()
+  "Return non-nil when the user may change the menu's room guest access."
+  (neoment-room--menu-allows-p
+   (lambda (room) (neoment-room-can-send-state-p room "m.room.guest_access"))))
 
 (defun neoment-room-set-read-marker ()
   "Move the read marker to the message under the cursor.

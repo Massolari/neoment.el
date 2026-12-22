@@ -312,6 +312,7 @@ Each alist maps a name (string) to non-nil when folded."
                       (neoment-room-join-rules room)))
       (room_version . ,(or (neoment-room-room-version room) :null))
       (history_visibility . ,(or (neoment-room-history-visibility room) :null))
+      (guest_access . ,(or (neoment-room-guest-access room) :null))
       (canonical_alias . ,(neoment-storage--canonical-alias-to-json
                            (neoment-room-canonical-alias room))))))
 
@@ -487,6 +488,10 @@ aliases is then treated as no explicit name."
                ;; fetched when the room info is opened.
                :history-visibility (let ((value (alist-get 'history_visibility data)))
                                      (and (stringp value) value))
+               ;; Missing in a cache from an older version: unknown,
+               ;; fetched when the room info is opened.
+               :guest-access (let ((value (alist-get 'guest_access data)))
+                               (and (stringp value) value))
                ;; Missing or null: unknown, fetched when the room info
                ;; is opened.  The flat aliases above are kept as cached.
                :canonical-alias (let ((value (alist-get 'canonical_alias data)))

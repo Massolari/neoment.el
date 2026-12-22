@@ -19,9 +19,10 @@
 
 ;;; Commentary:
 
-;; A buffer with information about a room: type, history visibility,
-;; topic, space, status toggles, links (with the room's addresses and
-;; its room directory status), members and avatar.
+;; A buffer with information about a room: type, access, history
+;; visibility, guest access, topic, space, status toggles, links (with
+;; the room's addresses and its room directory status), members and
+;; avatar.
 
 ;;; Code:
 
@@ -206,7 +207,11 @@ WIDTH is the window width.  EXPANDED shows the member list."
         (add (concat "History: "
                      (neoment-moderation-history-visibility-label
                       (neoment-room-history-visibility room))
-                     (propertize " [H] change" 'face 'neoment-comment))))
+                     (propertize " [H] change" 'face 'neoment-comment)))
+        (add (concat "Guests: "
+                     (neoment-moderation-guest-access-label
+                      (neoment-room-guest-access room))
+                     (propertize " [G] change" 'face 'neoment-comment))))
       (add "")
       (when (and topic (not (string-empty-p topic)))
         (add "Topic:")
@@ -280,6 +285,7 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "T" #'neoment-room-info-set-topic
   "J" #'neoment-room-info-set-join-rule
   "H" #'neoment-room-info-set-history-visibility
+  "G" #'neoment-room-info-toggle-guest-access
   "q" #'neoment-room-info-quit
   "g" #'revert-buffer
   "f" #'neoment-pick-room
@@ -493,11 +499,13 @@ With BESIDE, use a 50-column window to the right."
        room-id (lambda (result)
                  (unless (plist-get result :error)
                    (neoment-room-info-refresh room-id))))
-      ;; Not known for a room joined before it was kept, or restored
-      ;; from an older cache.  The fetch re-renders this buffer once it
+      ;; Not known for a room joined before they were kept, or restored
+      ;; from an older cache.  Each fetch re-renders this buffer once it
       ;; records a value; a failed fetch leaves it unknown, silently.
       (unless (neoment-room-history-visibility room)
         (neoment-moderation--fetch-history-visibility room-id #'ignore))
+      (unless (neoment-room-guest-access room)
+        (neoment-moderation--fetch-guest-access room-id #'ignore))
       ;; Neither comes through sync, so both are fetched on every open;
       ;; the published addresses only when unknown.  Each fetch
       ;; re-renders this buffer once it records something; failures are
@@ -631,6 +639,12 @@ Off a member line, read the member with `completing-read'."
   "Change who can read the room's messages sent from now on."
   (interactive)
   (neoment-moderation-set-history-visibility neoment--room-id))
+
+(defun neoment-room-info-toggle-guest-access ()
+  "Change whether guest accounts may join the room.
+Guests only get in without an invite while the room is public."
+  (interactive)
+  (neoment-moderation-set-guest-access neoment--room-id))
 
 (defun neoment-room-info-set-avatar ()
   "Set the room avatar from an image file."

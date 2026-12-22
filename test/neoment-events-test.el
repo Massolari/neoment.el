@@ -4783,7 +4783,8 @@ The room also saw the older message `$old' while it was tracked."
                                      "receipts" "fully_read" "fully_read_ts" "summary"
                                      "power_levels" "creators" "creators_known"
                                      "room_type" "join_rules" "room_version"
-                                     "history_visibility" "canonical_alias" "events"
+                                     "history_visibility" "guest_access" "canonical_alias"
+                                     "events"
                                      "pending_events" "typing"
                                      "is_tracked")
                                #'string<)))
@@ -6938,6 +6939,86 @@ VALUE nil gives empty content."
       (should-not (assq 'local_aliases json))
       (should-not (neoment-room-directory-visibility back))
       (should (eq (neoment-room-local-aliases back) :unknown)))))
+
+;;;; Guest access (issue #260)
+
+(defun neoment-events-test-guest-access (value &optional ts)
+  "Return an `m.room.guest_access' event with VALUE at TS.
+VALUE nil gives empty content."
+  (neoment-test-event "m.room.guest_access" :state-key "" :ts (or ts 1000)
+                      :content (and value `((guest_access . ,value)))))
+
+(ert-deftest neoment-events-guest-access-from-sync ()
+  (neoment-events-test
+    (neoment-sync--process-joined-room
+     "!r:s" `((timeline . ((events . (,(neoment-events-test-guest-access "can_join")))))))
+    (should (equal (neoment-room-guest-access room) "can_join"))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-guest-access-from-state-block ()
+  (neoment-events-test
+    (neoment-sync--process-joined-room
+     "!r:s" `((state . ((events . (,(neoment-events-test-guest-access "can_join")))))))
+    (should (equal (neoment-room-guest-access room) "can_join"))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-guest-access-history-page-keeps-current ()
+  (neoment-events-test
+    (should (neoment-events-handle room (neoment-events-test-guest-access "can_join" 2000)))
+    (should-not (neoment-events-handle-multiple
+                 room (list (neoment-events-test-guest-access "forbidden" 1000)) t))
+    (should (equal (neoment-room-guest-access room) "can_join"))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-guest-access-missing-value ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-guest-access nil))
+    (should (equal (neoment-room-guest-access room) "forbidden"))
+    (neoment-events-handle room (neoment-events-test-guest-access "can_join" 2000))
+    (neoment-events-handle room (neoment-events-test-guest-access "" 3000))
+    (should (equal (neoment-room-guest-access room) "forbidden"))
+    (neoment-events-handle room (neoment-events-test-guest-access "can_join" 4000))
+    (neoment-events-handle room (neoment-events-test-guest-access 5 5000))
+    (should (equal (neoment-room-guest-access room) "forbidden"))))
+
+(ert-deftest neoment-events-guest-access-unknown-value-kept ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-guest-access "org.example.custom"))
+    (should (equal (neoment-room-guest-access room) "org.example.custom"))))
+
+(ert-deftest neoment-events-guest-access-unknown-until-seen ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-text "hi"))
+    (should-not (neoment-room-guest-access room))))
+
+(ert-deftest neoment-events-guest-access-other-state-key-ignored ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.guest_access" :state-key "x"
+                              :content '((guest_access . "can_join"))))
+    (should-not (neoment-room-guest-access room))))
+
+(ert-deftest neoment-storage-guest-access-round-trip ()
+  ;; Guest access survives a restart.
+  (neoment-events-test
+    (should (eq (alist-get 'guest_access (neoment-storage--room-to-json room))
+                :null))
+    (should-not (neoment-room-guest-access (neoment-events-test-round-trip room)))
+    (setf (neoment-room-guest-access room) "can_join")
+    (should (equal (alist-get 'guest_access (neoment-storage--room-to-json room))
+                   "can_join"))
+    (should (equal (neoment-room-guest-access (neoment-events-test-round-trip room))
+                   "can_join"))))
+
+(ert-deftest neoment-storage-older-cache-without-guest-access ()
+  (neoment-events-test
+    (should-not (neoment-room-guest-access
+                 (neoment-storage--room-from-json
+                  (neoment-json-decode "{\"id\": \"!r:s\"}"))))
+    (should-not (neoment-room-guest-access
+                 (neoment-storage--room-from-json
+                  (neoment-json-decode
+                   "{\"id\": \"!r:s\", \"guest_access\": true}"))))))
 
 ;;;; Non-string event text fields (issue #166)
 

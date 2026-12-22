@@ -125,6 +125,8 @@ insertion order, oldest first."
   ;; Room directory visibility: nil = unknown, else "public" or
   ;; "private".  In memory only.
   directory-visibility
+  guest-access                          ; nil = unknown, else the string of
+                                        ; `m.room.guest_access'
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 

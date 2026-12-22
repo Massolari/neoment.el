@@ -1730,7 +1730,9 @@ list of questions asked, newest first, and `opened' the rooms opened."
   (should (eq (neoment-actions-test-menu-command "D") 'neoment-room-remove-avatar))
   (should (eq (neoment-actions-test-menu-command "J") 'neoment-room-set-join-rule))
   (should (eq (neoment-actions-test-menu-command "H")
-              'neoment-room-set-history-visibility)))
+              'neoment-room-set-history-visibility))
+  (should (eq (neoment-actions-test-menu-command "G")
+              'neoment-room-toggle-guest-access)))
 
 (defun neoment-actions-test-address-menu-command (key)
   "Return the command of the `neoment-room-address-menu' suffix on KEY."
@@ -1837,6 +1839,7 @@ list of questions asked, newest first, and `opened' the rooms opened."
     (should-not (neoment-room--may-set-avatar-p))
     (should-not (neoment-room--may-set-join-rule-p))
     (should-not (neoment-room--may-set-history-visibility-p))
+    (should-not (neoment-room--may-set-guest-access-p))
     ;; Addresses menu: `m' and `p' are inapt.
     (should-not (neoment-room--may-set-addresses-p))
     ;; Unknown power levels allow every entry.
@@ -1846,6 +1849,7 @@ list of questions asked, newest first, and `opened' the rooms opened."
     (should (neoment-room--may-set-avatar-p))
     (should (neoment-room--may-set-join-rule-p))
     (should (neoment-room--may-set-history-visibility-p))
+    (should (neoment-room--may-set-guest-access-p))
     (should (neoment-room--may-set-addresses-p))))
 
 (ert-deftest neoment-actions-add-address-from-menu ()
@@ -1895,6 +1899,22 @@ read messages sent from now on? (default Members, all history): ")))
     (should-not neoment-test--requests)
     (should (neoment-test-message-p
              "History visibility unchanged: Members, all history"))))
+
+(ert-deftest neoment-actions-set-guest-access-from-menu ()
+  (neoment-actions-test
+    (setf (neoment-room-guest-access room) "forbidden")
+    (let (prompt)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (p _collection &optional _pred _require-match
+                            _initial _hist def &rest _)
+                   (setq prompt p)
+                   def)))
+        (call-interactively (neoment-actions-test-menu-command "G")))
+      (should (equal prompt "Guests can join without an invite only while the room is public. \
+Guest access (default Forbidden): ")))
+    ;; Accepting the default, the current value, sends nothing.
+    (should-not neoment-test--requests)
+    (should (neoment-test-message-p "Guest access unchanged: Forbidden"))))
 
 (ert-deftest neoment-actions-redact-other-without-level ()
   (neoment-actions-test

@@ -21,21 +21,22 @@
 
 ;; Moderation and administration of a joined room: invite, kick, ban
 ;; and unban users, change a member's power level, and change the
-;; room's name, topic, avatar, join rule and history visibility.  Each
-;; action checks the user's power level first, then prompts, sends the
-;; request and reports the result.  The avatar is set from an image file
-;; or the clipboard image, which is uploaded first, or removed.  The join
-;; rule is chosen among those the room version supports; the restricted
-;; rules also take the spaces whose members may join, and a room made
-;; public is offered for the room directory.  The history visibility is
-;; read from four choices; when it is not known yet, it is fetched before
-;; the prompt.  Local addresses are added on the user's server and
-;; removed; the published addresses (the main address and the
-;; alternatives of `m.room.canonical_alias') are fetched before every
-;; change, so that a stale value is never sent back.  The room can be
-;; published in, or removed from, the room directory of the user's
-;; server.  The room buffer and the room info buffer call these
-;; functions.
+;; room's name, topic, avatar, join rule, history visibility and guest
+;; access.  Each action checks the user's power level first, then
+;; prompts, sends the request and reports the result.  The avatar is set
+;; from an image file or the clipboard image, which is uploaded first, or
+;; removed.  The join rule is chosen among those the room version
+;; supports; the restricted rules also take the spaces whose members may
+;; join, and a room made public is offered for the room directory.  The
+;; history visibility is read from four choices and the guest access
+;; from two (guests only get in without an invite while the room is
+;; public); when either is not known yet, it is fetched before the
+;; prompt.  Local addresses are added on the user's server and removed;
+;; the published addresses (the main address and the alternatives of
+;; `m.room.canonical_alias') are fetched before every change, so that a
+;; stale value is never sent back.  The room can be published in, or
+;; removed from, the room directory of the user's server.  The room
+;; buffer and the room info buffer call these functions.
 
 ;;; Code:
 
@@ -596,6 +597,123 @@ returning the current value, and :done the success message."
          :prompt "Room topic: " :done "Room topic changed"
          :current #'neoment-room-topic)))
 
+;;;; State choices
+
+;; A room setting held by one state event whose content has one string
+;; out of a fixed set of choices, such as the history visibility.  A
+;; setting is a plist:
+;;
+;;   :type        the state event type
+;;   :key         the content key holding the value
+;;   :default     the value when the event is missing or empty
+;;   :choices     the values and their labels, as (VALUE . LABEL), in order
+;;   :get         a function of the room returning the value, nil = unknown
+;;   :set         a function of the room and the value recording it
+;;   :action      the wording of the change, for errors
+;;   :read-action the wording of the fetch, for errors
+;;   :subject     the name of the setting in messages
+;;   :prompt      a function of the room returning the question
+
+(defun neoment-moderation--choice-label (setting value)
+  "Return the label of VALUE among the choices of SETTING.
+A value without a label is returned as is, and nil gives \"Unknown\"."
+  (cond ((null value) "Unknown")
+        ((cdr (assoc value (plist-get setting :choices))))
+        (t value)))
+
+(defun neoment-moderation--fetch-state-choice (room-id setting callback)
+  "Fetch the value of SETTING in the joined room ROOM-ID.
+On success or a 404, which means the default of SETTING, record the
+value in the room unless it became known meanwhile, such as from a
+sync, and re-render the room's open room info buffer.  Then call
+CALLBACK with the result plist of the request; on any other error
+nothing is recorded."
+  (neoment-api-request
+   'get (neoment-api-room-path room-id "state" (plist-get setting :type) "")
+   :callback
+   (lambda (result)
+     (let ((err (plist-get result :error))
+           (room (neoment-has-room room-id)))
+       (when (and room (null (funcall (plist-get setting :get) room))
+                  (or (null err) (eql (plist-get err :status) 404)))
+         (let ((content (and (null err) (plist-get result :ok))))
+           (funcall (plist-get setting :set) room
+                    (or (neoment-events--non-empty-string
+                         (and (consp content)
+                              (alist-get (plist-get setting :key) content)))
+                        (plist-get setting :default)))
+           (when (fboundp 'neoment-room-info-refresh)
+             (neoment-room-info-refresh room-id))))
+       (funcall callback result)))))
+
+(defun neoment-moderation--choice-table (choices)
+  "Return a completion table of the labels of CHOICES.
+CHOICES is a list of (VALUE . LABEL).  The table's metadata keeps the
+labels in their defined order."
+  (let ((labels (mapcar #'cdr choices)))
+    (lambda (string pred action)
+      (if (eq action 'metadata)
+          '(metadata (display-sort-function . identity)
+                     (cycle-sort-function . identity))
+        (complete-with-action action labels string pred)))))
+
+(defun neoment-moderation--read-state-choice (room-id setting)
+  "Read and send a new value of SETTING for the joined room ROOM-ID.
+The current value's label is the default; picking it, or an empty
+answer with no default, sends nothing and says so."
+  (when-let* ((room (neoment-has-room room-id)))
+    (let* ((choices (plist-get setting :choices))
+           (subject (plist-get setting :subject))
+           (current (funcall (plist-get setting :get) room))
+           (default (cdr (assoc current choices)))
+           (label (completing-read
+                   (format-prompt (funcall (plist-get setting :prompt) room) default)
+                   (neoment-moderation--choice-table choices)
+                   nil t nil nil default))
+           (value (car (rassoc label choices))))
+      (if (or (null value) (equal value current))
+          (neoment-notify--message
+           (format "%s unchanged: %s" subject
+                   (neoment-moderation--choice-label setting current)))
+        (neoment-api-send-state
+         room-id (plist-get setting :type) ""
+         `((,(plist-get setting :key) . ,value))
+         (lambda (result)
+           (if-let* ((err (plist-get result :error)))
+               (neoment-moderation--report-error
+                err (plist-get setting :action) nil room-id)
+             (when-let* ((room (neoment-has-room room-id)))
+               (funcall (plist-get setting :set) room value))
+             (neoment-client-mark-room-changed room-id)
+             (when (fboundp 'neoment-room-info-refresh)
+               (neoment-room-info-refresh room-id))
+             (neoment-notify--message
+              (format "%s changed: %s" subject label)))))))))
+
+(defun neoment-moderation--set-state-choice (room-id setting)
+  "Change the value of SETTING in the joined room ROOM-ID.
+Check the user's power level first.  When the current value is not
+known it is fetched, and the choice is read once it arrives."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (when (neoment-moderation--allowed-p
+           (neoment-moderation--state-check room (plist-get setting :type)
+                                            (plist-get setting :action)))
+      (if (funcall (plist-get setting :get) room)
+          (neoment-moderation--read-state-choice room-id setting)
+        (neoment-moderation--fetch-state-choice
+         room-id setting
+         (lambda (result)
+           (let ((err (plist-get result :error)))
+             (cond
+              ((null (neoment-has-room room-id)) nil)
+              ((and err (not (eql (plist-get err :status) 404)))
+               (neoment-moderation--report-error
+                err (plist-get setting :read-action) nil room-id))
+              (t
+               (neoment-moderation--prompt-later
+                (lambda ()
+                  (neoment-moderation--read-state-choice room-id setting))))))))))))
+
 ;;;; History visibility
 
 (defconst neoment-moderation-history-visibility-choices
@@ -605,103 +723,111 @@ returning the current value, and :done the success message."
     ("joined" . "Members, since they joined"))
   "History visibility values of a room and their labels, as (VALUE . LABEL).")
 
+(defconst neoment-moderation--history-visibility-setting
+  (list :type "m.room.history_visibility" :key 'history_visibility
+        :default "shared"
+        :choices neoment-moderation-history-visibility-choices
+        :get #'neoment-room-history-visibility
+        :set (lambda (room value) (setf (neoment-room-history-visibility room) value))
+        :action "change the history visibility"
+        :read-action "read the history visibility"
+        :subject "History visibility"
+        :prompt (lambda (_room)
+                  "Earlier messages keep their visibility. \
+Who can read messages sent from now on?"))
+  "The history visibility, see `neoment-moderation--set-state-choice'.")
+
 (defun neoment-moderation-history-visibility-label (value)
   "Return the label of the history visibility VALUE.
 A value without a label is returned as is, and nil gives \"Unknown\"."
-  (cond ((null value) "Unknown")
-        ((cdr (assoc value neoment-moderation-history-visibility-choices)))
-        (t value)))
+  (neoment-moderation--choice-label
+   neoment-moderation--history-visibility-setting value))
 
 (defun neoment-moderation--fetch-history-visibility (room-id callback)
   "Fetch the history visibility of the joined room ROOM-ID.
-On success or a 404, which means the default \"shared\", record the
-value in the room unless it became known meanwhile, such as from a
-sync, and re-render the room's open room info buffer.  Then call
-CALLBACK with the result plist of the request; on any other error
-nothing is recorded."
-  (neoment-api-request
-   'get (neoment-api-room-path room-id "state" "m.room.history_visibility" "")
-   :callback
-   (lambda (result)
-     (let ((err (plist-get result :error))
-           (room (neoment-has-room room-id)))
-       (when (and room (null (neoment-room-history-visibility room))
-                  (or (null err) (eql (plist-get err :status) 404)))
-         (let ((content (and (null err) (plist-get result :ok))))
-           (setf (neoment-room-history-visibility room)
-                 (or (neoment-events--non-empty-string
-                      (and (consp content) (alist-get 'history_visibility content)))
-                     "shared"))
-           (when (fboundp 'neoment-room-info-refresh)
-             (neoment-room-info-refresh room-id))))
-       (funcall callback result)))))
+A 404 means the default \"shared\".  CALLBACK is called with the
+result plist, see `neoment-moderation--fetch-state-choice'."
+  (neoment-moderation--fetch-state-choice
+   room-id neoment-moderation--history-visibility-setting callback))
 
 (defun neoment-moderation--history-visibility-table ()
   "Return a completion table of the history visibility labels.
 Its metadata keeps the labels in their defined order."
-  (let ((labels (mapcar #'cdr neoment-moderation-history-visibility-choices)))
-    (lambda (string pred action)
-      (if (eq action 'metadata)
-          '(metadata (display-sort-function . identity)
-                     (cycle-sort-function . identity))
-        (complete-with-action action labels string pred)))))
-
-(defun neoment-moderation--read-history-visibility (room-id)
-  "Read and send a new history visibility for the joined room ROOM-ID.
-The current value's label is the default; picking it, or an empty
-answer with no default, sends nothing and says so."
-  (when-let* ((room (neoment-has-room room-id)))
-    (let* ((current (neoment-room-history-visibility room))
-           (default (cdr (assoc current neoment-moderation-history-visibility-choices)))
-           (label (completing-read
-                   (format-prompt "Earlier messages keep their visibility. \
-Who can read messages sent from now on?" default)
-                   (neoment-moderation--history-visibility-table)
-                   nil t nil nil default))
-           (value (car (rassoc label neoment-moderation-history-visibility-choices))))
-      (if (or (null value) (equal value current))
-          (neoment-notify--message
-           (format "History visibility unchanged: %s"
-                   (neoment-moderation-history-visibility-label current)))
-        (neoment-api-send-state
-         room-id "m.room.history_visibility" ""
-         `((history_visibility . ,value))
-         (lambda (result)
-           (if-let* ((err (plist-get result :error)))
-               (neoment-moderation--report-error
-                err "change the history visibility" nil room-id)
-             (when-let* ((room (neoment-has-room room-id)))
-               (setf (neoment-room-history-visibility room) value))
-             (neoment-client-mark-room-changed room-id)
-             (when (fboundp 'neoment-room-info-refresh)
-               (neoment-room-info-refresh room-id))
-             (neoment-notify--message
-              (format "History visibility changed: %s" label)))))))))
+  (neoment-moderation--choice-table neoment-moderation-history-visibility-choices))
 
 (defun neoment-moderation-set-history-visibility (room-id)
   "Change who can read the history of the joined room ROOM-ID.
 The choice is read with `completing-read' and only applies to messages
 sent from now on.  When the current value is not known it is fetched
 first, and the choice is read once it arrives."
-  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
-    (when (neoment-moderation--allowed-p
-           (neoment-moderation--state-check room "m.room.history_visibility"
-                                            "change the history visibility"))
-      (if (neoment-room-history-visibility room)
-          (neoment-moderation--read-history-visibility room-id)
-        (neoment-moderation--fetch-history-visibility
-         room-id
-         (lambda (result)
-           (let ((err (plist-get result :error)))
-             (cond
-              ((null (neoment-has-room room-id)) nil)
-              ((and err (not (eql (plist-get err :status) 404)))
-               (neoment-moderation--report-error
-                err "read the history visibility" nil room-id))
-              (t
-               (neoment-moderation--prompt-later
-                (lambda ()
-                  (neoment-moderation--read-history-visibility room-id))))))))))))
+  (neoment-moderation--set-state-choice
+   room-id neoment-moderation--history-visibility-setting))
+
+;;;; Guest access
+
+(defconst neoment-moderation-guest-access-choices
+  '(("can_join" . "Allowed")
+    ("forbidden" . "Forbidden"))
+  "Guest access values of a room and their labels, as (VALUE . LABEL).")
+
+(defun neoment-moderation--join-rule-short-label (join-rules)
+  "Return a short label of the join rule of JOIN-RULES.
+JOIN-RULES is a plist of `neoment-join-rules-from-content'.  Unlike
+`neoment-join-rules-access-label' it has no parentheses and does not
+list the allowed spaces; another rule is returned as it is."
+  (let ((rule (plist-get join-rules :rule)))
+    (pcase rule
+      ("public" "Public")
+      ("invite" "Invite only")
+      ("knock" "Ask to join")
+      ("restricted" "Space members")
+      ("knock_restricted" "Space members or ask to join")
+      (_ (format "%s" rule)))))
+
+(defun neoment-moderation--guest-access-prompt (room)
+  "Return the question of the guest access prompt for ROOM.
+It names the room's current join rule when its join rules are known."
+  (let ((join-rules (neoment-room-join-rules room)))
+    (if join-rules
+        (format "Guests can join without an invite only while the room is \
+public (now: %s). Guest access"
+                (neoment-moderation--join-rule-short-label join-rules))
+      "Guests can join without an invite only while the room is public. \
+Guest access")))
+
+(defconst neoment-moderation--guest-access-setting
+  (list :type "m.room.guest_access" :key 'guest_access
+        :default "forbidden"
+        :choices neoment-moderation-guest-access-choices
+        :get #'neoment-room-guest-access
+        :set (lambda (room value) (setf (neoment-room-guest-access room) value))
+        :action "change guest access"
+        :read-action "read guest access"
+        :subject "Guest access"
+        :prompt #'neoment-moderation--guest-access-prompt)
+  "The guest access, see `neoment-moderation--set-state-choice'.")
+
+(defun neoment-moderation-guest-access-label (value)
+  "Return the label of the guest access VALUE.
+A value without a label is returned as is, and nil gives \"Unknown\"."
+  (neoment-moderation--choice-label
+   neoment-moderation--guest-access-setting value))
+
+(defun neoment-moderation--fetch-guest-access (room-id callback)
+  "Fetch the guest access of the joined room ROOM-ID.
+A 404 means the default \"forbidden\".  CALLBACK is called with the
+result plist, see `neoment-moderation--fetch-state-choice'."
+  (neoment-moderation--fetch-state-choice
+   room-id neoment-moderation--guest-access-setting callback))
+
+(defun neoment-moderation-set-guest-access (room-id)
+  "Change whether guest accounts may join the joined room ROOM-ID.
+Reads `Allowed' or `Forbidden' with `completing-read', the current
+value as default.  Guests only get in without an invite while the room
+is public, which the prompt says.  When the current value is not known
+it is fetched first, and the choice is read once it arrives."
+  (neoment-moderation--set-state-choice
+   room-id neoment-moderation--guest-access-setting))
 
 ;;;; Room avatar
 

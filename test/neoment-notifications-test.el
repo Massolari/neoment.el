@@ -343,7 +343,8 @@ Each event is (ID BODY TS) for a message from Alice, or (redact ID TS)."
   (dolist (case '((t "" (:type image) "Sticker")
                   (nil "" (:type video :filename "") "Video")
                   (nil "" (:type image :filename "cat.png") "cat.png")
-                  (nil "look" (:type image :filename "cat.png") "look")))
+                  (nil "look" (:type image :filename "cat.png") "look")
+                  (nil "" nil "")))
     (pcase-let ((`(,sticker ,content ,attachment ,body) case))
       (neoment-notif-decision-test
         (neoment-notify-clear-candidates)

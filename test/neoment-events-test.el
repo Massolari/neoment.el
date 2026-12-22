@@ -466,6 +466,22 @@ Its timeline holds message $a at 10, the reaction to it and message $c at 110."
     (should (equal (neoment-message-effective-id m) "$orig")))
   (should (equal (neoment-message-effective-id (neoment-message--create :id "$x")) "$x")))
 
+(ert-deftest neoment-client-attachment-label ()
+  (should-not (neoment-message-attachment-label (neoment-message--create)))
+  (dolist (case '((t (:type image :filename "s.webp") "s.webp")
+                  (t (:type image) "Sticker")
+                  (nil (:type image) "Image")
+                  (nil (:type audio) "Audio")
+                  (nil (:type video) "Video")
+                  (nil (:type location) "Location")
+                  (nil (:type file) "File")
+                  (nil (:type video :filename "") "Video")))
+    (pcase-let ((`(,sticker ,attachment ,label) case))
+      (should (equal (neoment-message-attachment-label
+                      (neoment-message--create :is-sticker sticker
+                                               :attachment attachment))
+                     label)))))
+
 ;;;; 3.2 Dispatch
 
 (ert-deftest neoment-events-duplicate-ignored ()

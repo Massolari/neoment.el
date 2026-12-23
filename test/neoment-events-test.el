@@ -4429,6 +4429,21 @@ entry."
                    2))
         (should-not (neoment-has-display-name "@u:s"))))))
 
+;; Issue #332: the order of a page decides between events with the same
+;; timestamp and age.
+(ert-deftest neoment-events-history-page-equal-timestamps ()
+  (neoment-events-test
+    (neoment-events-handle-history-page
+     room `((chunk . ,(mapcar (lambda (id) (neoment-events-test-text id :id id :ts 5))
+                              '("$4" "$3")))
+            (end . "e1")))
+    ;; Also across pages.
+    (neoment-events-handle-history-page
+     room `((chunk . ,(mapcar (lambda (id) (neoment-events-test-text id :id id :ts 5))
+                              '("$2" "$1")))))
+    (should (equal (mapcar #'neoment-message-id (neoment-room-sorted-messages room))
+                   '("$1" "$2" "$3" "$4")))))
+
 ;;;; 3.8 Tracking
 
 (ert-deftest neoment-events-room-tracking ()

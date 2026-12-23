@@ -39,6 +39,7 @@
 (require 'neoment-client)
 (require 'neoment-http)
 (require 'neoment-events)
+(require 'neoment-gap)
 (require 'neoment-notify)
 (require 'neoment-markdown)
 (require 'neoment-rooms)
@@ -742,6 +743,10 @@ since every render restyles every message."
   :doc "Keymap on the pin notices of room buffers that name one message."
   "RET" #'neoment-room-goto-pinned-at-point)
 
+(defvar-keymap neoment-room-gap-map
+  :doc "Keymap on the missing messages line of room buffers."
+  "RET" #'neoment-room-load-gap-at-point)
+
 (defconst neoment-room--reaction-label-width 24
   "Maximum width of a custom reaction label.")
 
@@ -823,6 +828,24 @@ every bubble span the line's full height."
               'neoment-decoration t 'neoment-thread-indicator t))
 
 ;;;; Rendering
+
+(defun neoment-room--visible-gaps (room thread-root-id)
+  "Return the gaps of ROOM shown in the buffer, oldest first.
+With THREAD-ROOT-ID, only those after the root of that thread."
+  (let* ((root (and thread-root-id (neoment-room-get-message room thread-root-id)))
+         (root-ts (and root (neoment-message-timestamp root))))
+    (sort (seq-filter (lambda (gap)
+                        (or (null root-ts) (> (neoment-gap-ts gap) root-ts)))
+                      (neoment-room-gaps room))
+          (lambda (a b) (< (neoment-gap-ts a) (neoment-gap-ts b))))))
+
+(defun neoment-room--gap-line (gap)
+  "Return the missing messages line of GAP, as (TEXT . PROPERTIES)."
+  (cons (propertize (if (eq (neoment-gap-state gap) 'stopped)
+                        "Messages are missing here. Press RET here to load them."
+                      "Loading missing messages...")
+                    'face 'neoment-comment)
+        (list 'neoment-decoration t 'neoment-gap gap 'keymap neoment-room-gap-map)))
 
 (defun neoment-room--visible-messages (room thread-root-id)
   "Return the messages of ROOM shown in the buffer.
@@ -1212,6 +1235,7 @@ reaction bubbles no keymap."
                          (not read-only)
                          (neoment-room--receipt-placement
                           room messages (neoment-room--receipt-thread thread-root-id))))
+         (gaps (neoment-room--visible-gaps room thread-root-id))
          (last-date nil)
          (lines nil))
     (when messages
@@ -1227,6 +1251,9 @@ reaction bubbles no keymap."
                     (setcar (car lines) separator)
                   (push (cons separator '(neoment-decoration t)) lines))))
             (setq last-date date)
+            (while (and gaps (<= (neoment-gap-ts (car gaps))
+                                 (or (neoment-message-timestamp message) 0)))
+              (push (neoment-room--gap-line (pop gaps)) lines))
             (dolist (line (neoment-room--message-lines
                            room message thread-root-id
                            (and placement (gethash message placement))))
@@ -1234,6 +1261,8 @@ reaction bubbles no keymap."
             (when (and (eq message anchor)
                        (neoment-room--more-after-p rest))
               (push (cons (neoment-room--unread-marker) '(neoment-decoration t)) lines)))))
+    (dolist (gap gaps)
+      (push (neoment-room--gap-line gap) lines))
     ;; Tombstone
     (let ((tombstone (neoment-room-tombstone room)))
       (when tombstone
@@ -1698,11 +1727,16 @@ LINE 0 is `point-min'; a LINE past the last line is `point-max'."
     (point)))
 
 (defun neoment-room--position-anchor (pos)
-  "Return (KEY OFFSET IMAGE-P) locating POS by its message, or (nil LINE . COLUMN).
-LINE leaves out uncounted lines, see `neoment-room--text-line-number',
-and COLUMN counts the characters of the line before POS.
+  "Return (KEY OFFSET IMAGE-P) locating POS by its message.
 OFFSET counts the characters of the message before POS, leaving out
-inline image text.  IMAGE-P is non-nil when POS is on an image line."
+inline image text.  IMAGE-P is non-nil when POS is on an image line.
+
+For a POS off any message, return (nil COLUMN GAP ABOVE DISTANCE LINE).
+COLUMN counts the characters of the line before POS.  GAP is the gap
+whose line POS is on, ABOVE the key of the nearest message above and
+DISTANCE the number of lines from its last line, or 0 at the end of the
+buffer after that message.  LINE is used when there is neither; it
+leaves out uncounted lines, see `neoment-room--text-line-number'."
   (let ((key (get-text-property pos 'neoment-message)))
     (if key
         (let ((start (or (previous-single-property-change (1+ pos) 'neoment-message)
@@ -1715,10 +1749,20 @@ inline image text.  IMAGE-P is non-nil when POS is on an image line."
                 (save-excursion
                   (goto-char pos)
                   (and (get-text-property (line-beginning-position) 'neoment-image) t))))
-      (cons nil (cons (neoment-room--text-line-number pos)
-                      (save-excursion
-                        (goto-char pos)
-                        (- pos (line-beginning-position))))))))
+      (save-excursion
+        (goto-char pos)
+        (let ((bol (line-beginning-position))
+              (end pos))
+          ;; END is the end of the message above.
+          (while (and (> end (point-min))
+                      (not (get-text-property (1- end) 'neoment-message)))
+            (setq end (or (previous-single-property-change end 'neoment-message)
+                          (point-min))))
+          (list nil (- pos bol)
+                (get-text-property bol 'neoment-gap)
+                (and (> end (point-min)) (get-text-property (1- end) 'neoment-message))
+                (if (= end (point-max)) 0 (1+ (count-lines end bol)))
+                (neoment-room--text-line-number pos)))))))
 
 (defun neoment-room--message-position (key)
   "Return the first position whose `neoment-message' is `equal' to KEY, or nil.
@@ -1732,6 +1776,30 @@ message's effective id."
         (setq pos (or (next-single-property-change pos 'neoment-message)
                       (point-max)))))
     found))
+
+(defun neoment-room--message-end (key)
+  "Return the end of the message with KEY, after its last newline, or nil."
+  (let ((pos (neoment-room--message-position key)))
+    (while (and pos (equal (get-text-property pos 'neoment-message) key))
+      (setq pos (or (next-single-property-change pos 'neoment-message)
+                    (point-max))))
+    pos))
+
+(defun neoment-room--line-anchor-position (column gap above distance line)
+  "Return the position of an anchor off any message.
+See `neoment-room--position-anchor' for COLUMN, GAP, ABOVE, DISTANCE
+and LINE.  When the line of GAP is gone, the message above counts."
+  (let ((start (and gap (text-property-any (point-min) (point-max) 'neoment-gap gap)))
+        (end (and above (neoment-room--message-end above))))
+    (save-excursion
+      (goto-char (or start end (neoment-room--text-line-position line)))
+      (if (and end (not start) (or (zerop distance) (not (bolp))))
+          ;; The end of the message's last line, also when nothing
+          ;; follows the message any more.
+          (if (and (bolp) (not (eobp))) (1- (point)) (point))
+        (when (and end (not start))
+          (forward-line (1- distance)))
+        (min (+ (point) column) (line-end-position))))))
 
 (defun neoment-room--anchor-position (anchor)
   "Return the buffer position of ANCHOR, see `neoment-room--position-anchor'.
@@ -1751,9 +1819,7 @@ An anchor on an image line resolves to that image when it is shown."
                 (setq remaining (1- remaining)))
               (setq target (1+ target)))
             (min target (max pos (1- end)))))))
-    (save-excursion
-      (goto-char (neoment-room--text-line-position (cadr anchor)))
-      (min (+ (point) (cddr anchor)) (line-end-position)))))
+    (apply #'neoment-room--line-anchor-position (cdr anchor))))
 
 (defun neoment-room--start-position (anchor)
   "Return the window start position of ANCHOR.
@@ -1959,6 +2025,11 @@ token yet."
         (neoment-notify--message "No more messages to load")
         (when callback (funcall callback (list :error (list :error "No more messages to load")))))
     (let ((client neoment--client)
+          ;; History loaded from the current sync token covers the gaps
+          ;; recorded up to now.
+          (covered (and (not first-query)
+                        (null (neoment-room-prev-batch room))
+                        (neoment-room-gaps room)))
           (buffers (and (not first-query)
                         (or (null (neoment-room-prev-batch room))
                             ;; Opening the room buffer next to one of its
@@ -1985,19 +2056,27 @@ token yet."
              (when callback (funcall callback result)))
             (t
              (setf (neoment-room-prev-batch room) (or (alist-get 'end data) 'end))
-             (let ((chunk (alist-get 'chunk data))
-                   (state (let ((s (alist-get 'state data)))
-                            (if (and (consp s) (assq 'events s)) (alist-get 'events s) s))))
+             (setf (neoment-room-gaps room)
+                   (seq-difference (neoment-room-gaps room) covered #'eq))
+             (let ((chunk (alist-get 'chunk data)))
                (if (and (null chunk) (alist-get 'end data))
                    (neoment-room--fetch-history room callback)
-                 (when chunk
-                   ;; The state of the page comes first: it adds no
-                   ;; timeline messages, but its member events name
-                   ;; the senders of the chunk's state messages.
-                   (let ((neoment-events--state-block t))
-                     (neoment-events-handle-multiple room state t))
-                   (neoment-events-handle-multiple room chunk t))
+                 (neoment-events-handle-history-page room data)
+                 (neoment-gap-note-history room chunk)
+                 (neoment-gap-fill)
                  (when callback (funcall callback (list :ok nil)))))))))))))
+
+(defun neoment-room-load-gap-at-point ()
+  "Load more of the messages missing at the line at point.
+Anywhere else, compose a message."
+  (interactive)
+  ;; The line's own property: the keymap is rear-sticky, so it is also
+  ;; active at the start of the line after it.
+  (let ((gap (get-text-property (line-beginning-position) 'neoment-gap))
+        (room (neoment-room--buffer-room)))
+    (if (and gap room)
+        (neoment-gap-load-more room gap)
+      (neoment-room-compose))))
 
 (defun neoment-room-load-more (room-id &optional buffer callback)
   "Load more history for ROOM-ID, showing progress, and re-render BUFFER.

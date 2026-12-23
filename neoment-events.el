@@ -990,8 +990,9 @@ room changed.
 A thread reply adds one to its loaded root's replies count unless the
 root was stored in the same batch with a server count: that count
 already includes the replies that existed when the server sent the
-root.  A history reply's root is always in its own page or not loaded
-yet, so history never increments a server count."
+root.  The root of a reply from older history is always in its own page
+or not loaded yet, so only a reply that a sync skipped adds to an
+earlier count."
   (let* ((content (alist-get 'content event))
          (relates (alist-get 'm.relates_to content))
          (event-ts (or (alist-get 'origin_server_ts event) 0)))
@@ -1748,6 +1749,21 @@ call's `neoment-events--batch-ids'."
                     (neoment-events-handle-multiple room pending is-history)))
             (setq changed t)))))
     changed))
+
+(defun neoment-events-handle-history-page (room data)
+  "Apply DATA, a page of /messages newest event first, to ROOM as history."
+  (let ((chunk (alist-get 'chunk data))
+        (state (let ((s (alist-get 'state data)))
+                 (if (and (consp s) (assq 'events s)) (alist-get 'events s) s))))
+    (when chunk
+      ;; The state of the page comes first: it adds no timeline
+      ;; messages, but its member events name the senders of the
+      ;; chunk's state messages.
+      (let ((neoment-events--state-block t))
+        (neoment-events-handle-multiple room state t))
+      ;; The order is kept: of two events with the same timestamp and
+      ;; age, the one added last is shown first.
+      (neoment-events-handle-multiple room chunk t))))
 
 (defun neoment-events--timestamp (event)
   "Return the `origin_server_ts' of EVENT, or 0 when it is not a number."

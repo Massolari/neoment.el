@@ -85,6 +85,10 @@ insertion order, oldest first."
   (state-ids (make-hash-table :test 'equal)) ; ids seen only in state blocks
   (messages (make-hash-table :test 'equal))
   prev-batch                            ; nil, a token string, or `end'
+  ;; Both only while tracked, in memory only, never written by
+  ;; `neoment-storage'; see `neoment-gap'.
+  gaps                                  ; list of `neoment-gap', oldest first
+  timeline-end                          ; id of the newest sync timeline event
   last-activity                         ; plist (:timestamp :event-id :age)
   unread-activity                       ; plist (:timestamp :event-id :age)
   is-direct is-favorite is-lowpriority
@@ -471,7 +475,9 @@ being tracked, and their timestamps can still be looked up."
     (clrhash (neoment-room-events room))
     (clrhash (neoment-room-pending-events room))
     (clrhash (neoment-room-state-ids room))
-    (setf (neoment-room-prev-batch room) nil))
+    (setf (neoment-room-prev-batch room) nil
+          (neoment-room-gaps room) nil
+          (neoment-room-timeline-end room) nil))
   (setf (neoment-room-is-tracked room) tracked)
   (unless tracked
     (run-hook-with-args 'neoment-client-room-untracked-functions room))

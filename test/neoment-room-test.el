@@ -19,7 +19,8 @@
              (neoment-room-time-zone "UTC0")
              (neoment-icons neoment-default-icons)
              (neoment--bubble-edges neoment-faces-bubble-edges-nerd)
-             (neoment-client-room-changed-functions nil))
+             (neoment-client-room-changed-functions nil)
+             (neoment-gap--in-flight nil))
          (neoment-test-new-client)
          (neoment-events-reset-caches)
          (clrhash neoment-room--style-cache)
@@ -1977,6 +1978,235 @@ must start with \"first message\".  Return the final buffer text."
                          (neoment-room-test-edit-under-point
                           '(("$e" "fi" 3000 "@bob:s"))
                           nil t))))
+
+;;;; Missing messages
+
+(defconst neoment-room-test-gap-text
+  "Messages are missing here. Press RET here to load them.")
+
+(defun neoment-room-test-gap (room ts &rest props)
+  "Add to ROOM a gap before TS that stopped loading, with PROPS."
+  (let ((gap (apply #'neoment-gap--create
+                    (append props (list :from "g1" :to "s1" :ts ts :state 'stopped)))))
+    (setf (neoment-room-gaps room) (append (neoment-room-gaps room) (list gap)))
+    gap))
+
+(defun neoment-room-test-lines (&optional thread)
+  "Return the rendered lines of !r:s (THREAD), trimmed, without margins."
+  (mapcar (lambda (line) (string-trim (string-trim line "[^[:print:]]")))
+          (split-string (neoment-room-test-plain "!r:s" thread) "\n")))
+
+(defun neoment-room-test-goto (text)
+  "Move to the start of the first line with TEXT."
+  (goto-char (point-min))
+  (search-forward text)
+  (forward-line 0))
+
+(ert-deftest neoment-room-gap-line-place ()
+  (neoment-room-test
+    (setf (neoment-room-power-levels room) nil)
+    ;; An empty timeline.
+    (let ((gap (neoment-room-test-gap room (neoment-room-test-ts 9 0 0))))
+      (should (equal (neoment-room-test-lines) (list neoment-room-test-gap-text)))
+      ;; Between two messages, and while it loads.
+      (neoment-room-test-msg room "$1" "@alice:s" "one" (neoment-room-test-ts 8 0 0))
+      (neoment-room-test-msg room "$2" "@bob:s" "two" (neoment-room-test-ts 9 0 0))
+      (should (equal (cdr (neoment-room-test-lines))
+                     (list "one" neoment-room-test-gap-text "two")))
+      (dolist (state '(pending loading))
+        (setf (neoment-gap-state gap) state)
+        (should (equal (nth 2 (neoment-room-test-lines)) "Loading missing messages...")))
+      (setf (neoment-gap-state gap) 'stopped)
+      ;; After the last message.
+      (setf (neoment-gap-ts gap) (neoment-room-test-ts 9 30 0))
+      (should (equal (cdr (neoment-room-test-lines))
+                     (list "one" "two" neoment-room-test-gap-text)))
+      ;; Two gaps, before the first message and next to each other.
+      (setf (neoment-gap-ts gap) 0)
+      (neoment-room-test-gap room 1 :state 'loading)
+      (should (equal (cdr (neoment-room-test-lines))
+                     (list neoment-room-test-gap-text "Loading missing messages..."
+                           "one" "two"))))))
+
+(ert-deftest neoment-room-gap-line-date-and-unread-marker ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "monday" (neoment-room-test-ts 9 0 0 23))
+    (neoment-room-test-msg room "$5" "@bob:s" "wednesday" (neoment-room-test-ts 9 0 0 25))
+    (setf (neoment-room-fully-read room) "$1")
+    (neoment-room-test-gap room (neoment-room-test-ts 9 0 0 25))
+    (cl-flet ((kinds ()
+                (mapcar (lambda (line)
+                          (cond ((string-search "New messages" line) 'marker)
+                                ((string-match "\\(Mon\\|Tues\\|Wednes\\)day " line)
+                                 (match-string 0 line))
+                                (t line)))
+                        (neoment-room-test-lines))))
+      (should (equal (kinds) `("Monday " "monday" marker "Wednesday "
+                               ,neoment-room-test-gap-text "wednesday")))
+      ;; Filled with messages of Tuesday.
+      (setf (neoment-room-gaps room) nil)
+      (neoment-room-test-msg room "$2" "@alice:s" "a" (neoment-room-test-ts 9 0 0 24))
+      (neoment-room-test-msg room "$3" "@bob:s" "b" (neoment-room-test-ts 9 1 0 24))
+      (should (equal (kinds) '("Monday " "monday" marker "Tuesday " "a" "b"
+                               "Wednesday " "wednesday"))))))
+
+(ert-deftest neoment-room-gap-line-thread ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "root" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$t" "@bob:s" "reply" (neoment-room-test-ts 9 5 0)
+                           :thread-root-id "$a")
+    ;; Older than the root: the root is the first message after it.
+    (let ((gap (neoment-room-test-gap room (neoment-room-test-ts 9 0 0))))
+      (should-not (member neoment-room-test-gap-text (neoment-room-test-lines "$a")))
+      (should (member neoment-room-test-gap-text (neoment-room-test-lines)))
+      (setf (neoment-gap-ts gap) (neoment-room-test-ts 9 5 0))
+      (should (equal (cdr (neoment-room-test-lines "$a"))
+                     (list "root" neoment-room-test-gap-text "reply"))))))
+
+(defun neoment-room-test-ret ()
+  "Run the command of RET at point."
+  (call-interactively (key-binding (kbd "RET"))))
+
+(ert-deftest neoment-room-gap-line-ret-and-copy ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "one" (neoment-room-test-ts 8 0 0))
+    ;; The keymap of a pin notice must not win on the line after it.
+    (neoment-room-test-msg room "$p" "@alice:s" "Alice pinned a message"
+                           (neoment-room-test-ts 8 1 0) :is-state t :pinned-id "$1")
+    (neoment-room-test-msg room "$2" "@bob:s" "two" (neoment-room-test-ts 9 0 0))
+    (setf (neoment-room-prev-batch room) "h1")
+    (let ((gap (neoment-room-test-gap room (neoment-room-test-ts 9 0 0)))
+          (buffer (neoment-room-test-buffer))
+          (composed 0))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer buffer)
+            (cl-letf (((symbol-function 'neoment-room-compose)
+                       (lambda () (interactive) (cl-incf composed))))
+              (should-not (string-search "missing" (filter-buffer-substring
+                                                    (point-min) (point-max))))
+              (setq neoment-test--requests nil)
+              (neoment-room-test-goto "missing here")
+              (neoment-room-test-ret)
+              (should (eq (neoment-gap-state gap) 'loading))
+              (should (= 1 (length neoment-test--requests)))
+              ;; Again, from the end of the line.
+              (end-of-line)
+              (neoment-room-test-ret)
+              (should (neoment-test-message-p "Already loading"))
+              (should (= 1 (length neoment-test--requests)))
+              (should (zerop composed))
+              ;; The next line composes, as any message.
+              (forward-line 1)
+              (neoment-room-test-ret)
+              (should (= 1 composed))
+              ;; A failure is shown, and RET works again.
+              (funcall (plist-get (car neoment-test--requests) :callback)
+                       '(:error (:status 429 :errcode "M_LIMIT_EXCEEDED" :error "Slow down")))
+              (should (neoment-test-message-p
+                       (concat "Error loading missing messages: "
+                               (neoment-http-error-message
+                                '(:status 429 :errcode "M_LIMIT_EXCEEDED"
+                                          :error "Slow down")))))
+              ;; At the end of the buffer.
+              (setf (neoment-gap-ts gap) (neoment-room-test-ts 9 30 0))
+              (neoment-room-render-buffer)
+              (goto-char (point-max))
+              (neoment-room-test-ret)
+              (should (= 1 composed))
+              (should (eq (neoment-gap-state gap) 'loading))))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-room-gap-line-keeps-point ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "one" (neoment-room-test-ts 9 0 0 23))
+    (neoment-room-test-msg room "$9" "@bob:s" "nine" (neoment-room-test-ts 9 0 0 24))
+    (let ((gap (neoment-room-test-gap room (neoment-room-test-ts 9 0 0 24)))
+          (buffer (neoment-room-test-buffer)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (neoment-room-test-goto "missing here")
+            (setf (neoment-gap-state gap) 'loading)
+            (neoment-room-render-buffer)
+            (should (looking-at "Loading missing"))
+            ;; The line moves above the date separator between them.
+            (neoment-room-test-msg room "$2" "@bob:s" "two" (neoment-room-test-ts 10 0 0 23))
+            (setf (neoment-gap-ts gap) (neoment-room-test-ts 10 0 0 23)
+                  (neoment-gap-state gap) 'stopped)
+            (neoment-room-render-buffer)
+            (should (looking-at "Messages are missing"))
+            ;; Filled: point is on what follows $1.
+            (setf (neoment-room-gaps room) nil)
+            (neoment-room-render-buffer)
+            (should (equal (get-text-property (point) 'neoment-message) "$2")))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-room-inserted-messages-keep-positions ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "one" (neoment-room-test-ts 9 0 0 23))
+    (neoment-room-test-msg room "$8" "@bob:s" "eight" (neoment-room-test-ts 9 0 0 25))
+    (neoment-room-test-msg room "$9" "@bob:s" "nine" (neoment-room-test-ts 9 1 0 25))
+    (setf (neoment-room-typing room) '("@bob:s"))
+    (let ((buffer (neoment-room-test-buffer))
+          (count 0))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (switch-to-buffer buffer)
+            (let ((other (split-window)))
+              (cl-flet ((insert-above (&optional day)
+                          (cl-incf count)
+                          (dotimes (i 3)
+                            (neoment-room-test-msg
+                             room (format "$new%d.%d" count i) "@carol:s" "new\nlines"
+                             (+ (neoment-room-test-ts 9 0 0 (or day 24)) (* 10 count) i)))
+                          (neoment-room-render-buffer)))
+                ;; On a message; the other window on the typing line, and
+                ;; starting at a message.
+                (goto-char (point-min))
+                (search-forward "eigh")
+                (let ((start (save-excursion (neoment-room-test-goto "eight") (point)))
+                      (typing (save-excursion (goto-char (point-min))
+                                              (search-forward "Typing: "))))
+                  (set-window-start other start)
+                  (set-window-point other typing))
+                (insert-above)
+                (should (looking-at "t$"))
+                (should (equal (get-text-property (window-start other) 'neoment-message)
+                               "$8"))
+                (save-excursion
+                  (goto-char (window-point other))
+                  (should (looking-at "Bob$"))
+                  (should (looking-back "Typing: " (line-beginning-position))))
+                ;; A window that starts at the typing line.
+                (set-window-start other (save-excursion (neoment-room-test-goto "Typing: ")
+                                                        (point)))
+                (insert-above)
+                (should (string-prefix-p
+                         "Typing: " (save-excursion
+                                      (goto-char (window-start other))
+                                      (buffer-substring (point) (line-end-position)))))
+                ;; A date separator.
+                (neoment-room-test-goto "Wednesday")
+                (insert-above 22)
+                (should (looking-at ".*Wednesday"))
+                ;; The end of the typing line, then of the last message.
+                (goto-char (point-max))
+                (insert-above)
+                (should (eobp))
+                (setf (neoment-room-typing room) nil)
+                (neoment-room-render-buffer)
+                (should (eobp))
+                (should (= (char-before) ?e))
+                (insert-above)
+                (should (eobp))
+                ;; It stays at the end of that message when others follow.
+                (neoment-room-test-msg room "$99" "@carol:s" "last"
+                                       (neoment-room-test-ts 10 0 0 25))
+                (neoment-room-render-buffer)
+                (should (looking-back "nine" (line-beginning-position)))
+                (should (eolp)))))
+        (kill-buffer buffer)))))
 
 ;;;; Hiding and copying markup
 

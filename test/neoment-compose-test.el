@@ -1722,6 +1722,20 @@ room, !b:s.  No notice may be left at the end."
         (should (equal (with-current-buffer buffer (buffer-string)) "hi there"))
         (should-not neoment-test--messages)))))
 
+(ert-deftest neoment-compose-typing-signal-is-ignored ()
+  ;; Starting a request can signal, as when curl is missing.
+  (neoment-compose-typing-test
+    (neoment-test-with-http (lambda (_) (error "Searching for program: curl"))
+      (let ((buffer (neoment-compose-open "!r:s")))
+        (neoment-compose-test--type buffer "hi")
+        (with-current-buffer buffer
+          (should (equal (buffer-string) "hi"))
+          (should (memq #'neoment-compose--typing-after-change
+                        after-change-functions)))
+        (kill-buffer buffer)
+        (should-not (buffer-live-p buffer))
+        (should (equal (neoment-compose-test--typing) '(("!r:s" . t) ("!r:s"))))))))
+
 (ert-deftest neoment-compose-typing-throttled ()
   (neoment-compose-typing-test
     (let ((buffer (neoment-compose-open "!r:s" :thread-root-id "$root")))
@@ -1847,10 +1861,12 @@ room, !b:s.  No notice may be left at the end."
 
 (ert-deftest neoment-compose-typing-keeps-match-data ()
   (neoment-compose-typing-test
-    (with-current-buffer (neoment-compose-open "!r:s")
-      (string-match "b" "abc")
-      (insert "hi")
-      (should (equal (match-data) '(1 2))))))
+    (neoment-test-with-http (lambda (_) (string-match "x" "xx") '(:ok nil))
+      (with-current-buffer (neoment-compose-open "!r:s")
+        (string-match "b" "abc")
+        (insert "hi")
+        (should (equal (match-data) '(1 2)))
+        (should (neoment-compose-test--typing))))))
 
 (ert-deftest neoment-compose-typing-client-reset ()
   (neoment-compose-typing-test

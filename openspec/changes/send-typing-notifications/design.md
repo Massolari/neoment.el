@@ -23,7 +23,7 @@ See proposal.md for the motivation and the specs for the behavior. Current state
 ## Decisions
 
 ### API helper
-`neoment-api-set-typing (room-id typing)` in `neoment-http.el`, next to `neoment-api-send-receipt`, sends the `PUT` through `neoment-api-request` with `((typing . t) (timeout . 30000))` or `((typing . :false))` and `ignore` as callback. The issue's optional `timeout` and `callback` arguments are left out: there is one caller, and it needs neither.
+`neoment-api-set-typing (room-id typing)` in `neoment-http.el`, next to `neoment-api-send-receipt`, sends the `PUT` through `neoment-api-request` with `((typing . t) (timeout . 30000))` or `((typing . :false))` and `ignore` as callback, inside `ignore-errors`, since starting the request can signal (e.g. curl missing) and would break the compose hooks. The issue's optional `timeout` and `callback` arguments are left out: there is one caller, and it needs neither.
 
 ### One global notice instead of state per buffer
 `neoment-compose--typing` is nil or a plist `(:room-id :buffer :sent)`: the room of the active notice, the compose buffer changed last, and when `typing: true` was last sent. `neoment-compose--typing-timer` is the one idle timer. Three functions use them:

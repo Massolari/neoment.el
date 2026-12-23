@@ -39,9 +39,9 @@ A result is a plist `:event` (raw, for `V`), `:message` (from `neoment-events--e
 Names come from `context.profile_info` (keyed by symbols after decoding), else `neoment-known-display-name`, which, unlike `neoment-display-name`, sends no request per unknown sender.
 
 ### Rendering
-`neoment-search-render` is pure over the state it is given, as in the directory, but needs no width: result lines are not cut, since the match may be anywhere in a long message, and wrap at the window edge (`visual-line-mode`). `n`/`p` move by result, so long ones cost no extra keys. Context lines are cut at 80 columns, like the pinned candidates. *Alternative:* a cut excerpt around the match; rejected, it needs code to pick the match and hides text.
+`neoment-search-render` is pure over the state it is given, as in the directory, but needs no width: result lines are not cut, since the match may be anywhere in a long message, and wrap at the window edge (`visual-line-mode`). `n`/`p` move by result, so long ones cost no extra keys. Context lines are cut at 80 columns, like the pinned candidates, but counting only what shows, with the width function of the reply quotes, since a link or a mention can hide more than 80 columns of URL. *Alternative:* a cut excerpt around the match; rejected, it needs code to pick the match and hides text.
 
-The body is `neoment-room--style-body` of `neoment-room--body-text`, then newlines and runs of blanks become one space (styling first, since fences and headings need the lines). That reuse keeps spoilers hidden and drops the reply fallback; the mode calls `neoment-room--sync-invisibility`. Highlighting then adds a new `neoment-search-match` face (inherits `match`) with `regexp-opt` over the term and the non-empty string highlights.
+The body is `neoment-room--style-body` of `neoment-room--body-text`, then newlines and runs of blanks become one space (styling first, since fences and headings need the lines). That reuse keeps spoilers hidden and drops the reply fallback; the mode calls `neoment-room--sync-invisibility`. Highlighting then adds a new `neoment-search-match` face (inherits `match`) with a regexp of the term and the non-empty string highlights, the longest first. They are not put in lower case, since `İ` becomes two characters; `regexp-opt` would need that to prefer `lunches` over `Lunch`.
 
 Redacted results show the timeline's `[Redacted…]` text, not the issue's `(message deleted)`: it is what the jump lands on, and the converter already returns it.
 
@@ -69,6 +69,10 @@ The room buffer is opened first even for a thread reply. Otherwise, in an untrac
 
 `neoment-room--goto-pinned`, `--goto-pinned-reply`, `--offer-load-to-pinned`, `--goto-thread-reply` and `--show-room-buffer` get an optional last argument WHAT, default `"pinned message"`, used in all their texts, following `neoment-room--goto-message` and `neoment-room--load-and-find`. They keep their names. *Alternative:* rename them to something neutral; rejected, #321 will replace this path in both callers, and the rename would only touch pinned code and its tests for the meantime.
 
+`neoment-room--first-load`, local to the room buffer, is set while its first messages are loading; `neoment-room--show-room-buffer` then shows `Already loading` instead of searching an empty room. `neoment-room--fetch-history` sets and clears it, so it covers every way to open a room and the retry after a failed page, and being local it goes away with a killed buffer. A nil `prev-batch` can't tell a load from a failed one. *Alternative:* queue the second jump; rejected, it needs a rule for which jump wins.
+
+A page can arrive while another window is selected, so `neoment-room--goto-message` also sets the point of the windows showing the buffer. `neoment-room--goto-thread-reply` selects the thread window, except when the minibuffer is selected.
+
 When #321 lands, the jump for a message that is not loaded goes through it, and the question and `neoment-room--load-and-find` leave this path. The specs' "Load history to reach a result" is the requirement to change then.
 
 ### Show event
@@ -85,5 +89,6 @@ The part of `neoment-room-show-event` after it has the event becomes `neoment-ro
 - [A message matching only through its edited text is not listed: servers index the edit event, which is left out] → Asked for by the issue. Listing the original instead needs a fetch per edit.
 - [Reaching an old message loads every page up to it] → Same as pinned messages; the question names the date so the user can decline. #321 removes it.
 - [The question for a room that had to be opened comes from a response, when the user may be typing elsewhere] → Existing behavior of the pinned path, kept until #321.
+- [A thread opened by a late page takes the focus from another window, though not from the minibuffer] → A thread opens selected everywhere else too.
 - [400 with `M_UNKNOWN` could be another bad request] → The body is fixed, so on a first page a disabled search is the likely cause; further pages show the server's error.
 - [`o` to relevance shows at most one page on Synapse] → Raising `neoment-search-page-size` shows more; noted in the README.

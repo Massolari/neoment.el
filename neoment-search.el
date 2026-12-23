@@ -204,13 +204,12 @@ gives nil."
 ;;;; Rendering
 
 (defun neoment-search--highlight-regexp (strings)
-  "Return the regexp matching any of STRINGS, in lower case, or nil."
+  "Return the regexp matching any of STRINGS, or nil."
   (when-let* ((strings (delete-dups
                         (seq-remove #'string-blank-p
-                                    (mapcar (lambda (string)
-                                              (downcase (neoment-search--one-line string)))
-                                            strings)))))
-    (regexp-opt strings)))
+                                    (mapcar #'neoment-search--one-line strings)))))
+    ;; `regexp-opt' only puts "lunches" before "lunch" in the same case.
+    (mapconcat #'regexp-quote (seq-sort-by #'length #'> strings) "\\|")))
 
 (defun neoment-search--highlight (text regexp)
   "Return a copy of TEXT with the matches of REGEXP highlighted.
@@ -222,6 +221,20 @@ Case is ignored.  A nil REGEXP matches nothing."
       (setq start (match-end 0))
       (add-face-text-property (match-beginning 0) start 'neoment-search-match nil text))
     text))
+
+(defun neoment-search--truncate (line)
+  "Return the styled LINE cut to 80 columns with `…'.
+Hidden markup takes no columns."
+  (let ((columns 0)
+        (pos 0)
+        (end 0))                        ; where the cut leaves room for `…'
+    (while (and (< pos (length line)) (<= columns 80))
+      (setq columns (+ columns (neoment-room--char-columns line pos))
+            pos (1+ pos))
+      (when (< columns 80) (setq end pos)))
+    (if (> columns 80)
+        (concat (substring line 0 end) "…")
+      line)))
 
 (defun neoment-search--result-text (result regexp room-id)
   "Return the lines of RESULT, with the matches of REGEXP highlighted.
@@ -236,9 +249,8 @@ The name of its room is shown unless it is ROOM-ID, the room searched."
                   (plist-get result :sender-name) ": "
                   (neoment-search--highlight (plist-get result :body) regexp))
           (mapcar (lambda (line)
-                    (propertize (truncate-string-to-width
-                                 (format "  %s %s" (car line) (cdr line))
-                                 80 nil nil "…")
+                    (propertize (neoment-search--truncate
+                                 (format "  %s %s" (car line) (cdr line)))
                                 'face 'neoment-comment))
                   (plist-get result :context)))
     "\n")

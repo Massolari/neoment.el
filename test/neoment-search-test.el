@@ -389,7 +389,14 @@ PROPS are :next, :loading, :failed, :highlights and :room (default:
                      (list (neoment-search-test-item
                             (neoment-search-test-event "$m" "axbb a.b* a.bb")))
                      :highlights '("a.b*")))
-                   '("a.b*")))))
+                   '("a.b*")))
+    ;; The lower case of this capital is two characters.
+    (should (equal (neoment-search-test-highlighted
+                    (neoment-search-test-render
+                     (list (neoment-search-test-item
+                            (neoment-search-test-event "$m" "in İstanbul")))
+                     :highlights '("İstanbul")))
+                   '("İstanbul")))))
 
 (ert-deftest neoment-search-render-context-lines ()
   (neoment-search-test nil
@@ -416,6 +423,40 @@ PROPS are :next, :loading, :failed, :highlights and :room (default:
                      "$m"))
       (should (equal (substring-no-properties (nth 3 lines)) "Load more…"))
       (should (eq (get-text-property 0 'neoment-search-item (nth 3 lines)) 'more)))))
+
+(ert-deftest neoment-search-render-context-hidden-markup ()
+  (neoment-search-test nil
+    (let ((context
+           (lambda (html)
+             (nth 1 (split-string
+                     (neoment-search-test-render
+                      (list (neoment-search-test-item
+                             (neoment-search-test-event "$m" "x")
+                             (neoment-search-test-event
+                              "$b" nil :sender "@bob:s"
+                              :content `((msgtype . "m.text") (body . "f")
+                                         (format . "org.matrix.custom.html")
+                                         (formatted_body . ,html))))))
+                     "\n"))))
+          (link (format "<a href=\"https://e.x/%s\">docs</a>" (make-string 100 ?u))))
+      ;; Only what shows is counted.
+      (let ((neoment-room-hide-markup t))
+        (should (equal (neoment-search-test-visible
+                        (funcall context (concat "see " link " are we meeting?")))
+                       "  ↑ Bob: see docs are we meeting?"))
+        (let ((line (neoment-search-test-visible
+                     (funcall context (concat link " " (make-string 200 ?o))))))
+          (should (string-prefix-p "  ↑ Bob: docs ooo" line))
+          (should (string-suffix-p "o…" line))
+          (should (= (string-width line) 80)))
+        ;; A spoiler takes no columns, and stays hidden.
+        (should (equal (neoment-search-test-visible
+                        (funcall context (format "a <span data-mx-spoiler>%s</span> end"
+                                                 (make-string 100 ?s))))
+                       "  ↑ Bob: a Spoiler end")))
+      ;; Markup that shows counts.
+      (let ((neoment-room-hide-markup nil))
+        (should (= (string-width (funcall context link)) 80))))))
 
 (ert-deftest neoment-search-render-states ()
   (neoment-search-test nil
@@ -864,6 +905,21 @@ PROPS are :next, :loading, :failed, :highlights and :room (default:
     (neoment-search-test-press "V")
     (should (neoment-test-message-p "No result under the cursor"))))
 
+(ert-deftest neoment-search-hides-markup ()
+  (neoment-search-test (list (neoment-search-test-page '("**bold**"))
+                             (neoment-search-test-page '("**bold**")))
+    (let ((hidden (lambda ()
+                    (goto-char (point-min))
+                    (search-forward "**")
+                    (and (invisible-p (1- (point))) t)))
+          (neoment-room-hide-markup nil))
+      (neoment-search "x")
+      (should-not (funcall hidden))
+      ;; A change of the option shows from the next render.
+      (setq neoment-room-hide-markup t)
+      (neoment-search-reload)
+      (should (funcall hidden)))))
+
 ;;;; Jump
 
 (defun neoment-search-test-at-point ()
@@ -1018,6 +1074,157 @@ PROPS are :next, :loading, :failed, :highlights and :room (default:
              "The room buffer was closed before the message was reached"))
     (should-not (neoment-room-buffers "!r:s"))
     (should-not questions)))
+
+(ert-deftest neoment-search-goto-malformed-thread-root ()
+  ;; A thread id that is not a string is no thread.
+  (let ((event (neoment-search-test-event
+                "$m" nil :content '((msgtype . "m.text") (body . "hi")
+                                    (m.relates_to . ((rel_type . "m.thread")
+                                                     (event_id . 5)))))))
+    (neoment-search-test (list (neoment-search-test-page
+                                (list (neoment-search-test-item event))))
+      (neoment-search-test-room-buffer)
+      (neoment-search-test-loaded "$m" (neoment-search-test-ts 23 10 15))
+      (neoment-room-render-buffer)
+      (neoment-search "x")
+      (neoment-search-test-press "RET")
+      (should (equal (neoment-search-test-at-point) "$m"))
+      (should-not (neoment-search-test-requests "/event/")))))
+
+(defun neoment-search-test-answer-history (result)
+  "Answer the latest history request with RESULT, or with a page when it is a list.
+The page is (END . EVENTS).  The buffer is not current, as in a real
+response."
+  (let ((request (car (last (neoment-search-test-requests "/messages")))))
+    (with-temp-buffer
+      (funcall (plist-get request :callback)
+               (if (keywordp (car result))
+                   result
+                 `(:ok ((end . ,(car result)) (chunk . ,(cdr result)))))))))
+
+(defun neoment-search-test-window-message (window)
+  "Return the id of the timeline message at the point of WINDOW."
+  (get-text-property (window-point window) 'neoment-message (window-buffer window)))
+
+(ert-deftest neoment-search-goto-window-not-selected ()
+  (dolist (minibuffer '(nil t))
+    (let ((leave (lambda ()
+                   (if minibuffer
+                       (select-window (minibuffer-window))
+                     (select-window (split-window))
+                     (switch-to-buffer (generate-new-buffer "other")))
+                   (selected-window)))
+          (new (neoment-search-test-event "$new" "new" :ts (neoment-search-test-ts 23 11 0)))
+          (message (neoment-search-test-event "$m" "$m")))
+      ;; The first page of a new room buffer.
+      (neoment-search-test (list (neoment-search-test-page '("$m")))
+        (neoment-search "x")
+        (neoment-search-test-press "RET")
+        (let ((window (selected-window))
+              (selected (funcall leave)))
+          (neoment-search-test-answer-history (list "e1" new message))
+          (should (neoment-test-message-p "Found message"))
+          (should (equal (neoment-search-test-window-message window) "$m"))
+          (should (eq (selected-window) selected))))
+      ;; An older page.
+      (neoment-search-test (list (neoment-search-test-page '("$m")))
+        (neoment-search-test-room-buffer)
+        (neoment-search-test-loaded "$new" (neoment-search-test-ts 23 11 0))
+        (setf (neoment-room-prev-batch (neoment-get-room "!r:s")) "e0")
+        (neoment-room-render-buffer)
+        (goto-char (point-max))
+        (neoment-search "x")
+        (neoment-search-test-press "RET")
+        (let ((window (selected-window))
+              (selected (funcall leave)))
+          (neoment-search-test-answer-history (list "e1" message))
+          (should (neoment-test-message-p "Found message"))
+          (should (equal (neoment-search-test-window-message window) "$m"))
+          (should (eq (selected-window) selected)))))))
+
+(ert-deftest neoment-search-goto-thread-keeps-minibuffer ()
+  (let ((reply (neoment-search-test-thread-reply "$reply")))
+    (neoment-search-test (list (neoment-search-test-page
+                                (list (neoment-search-test-item reply))))
+      (neoment-search "x")
+      (neoment-search-test-press "RET")
+      (select-window (minibuffer-window))
+      (neoment-search-test-answer-history
+       (list "e1" reply (neoment-search-test-event
+                         "$root" "root" :ts (neoment-search-test-ts 23 9 0))))
+      (should (eq (selected-window) (minibuffer-window)))
+      (let ((window (get-buffer-window (neoment-room--find-buffer "!r:s" "$root"))))
+        (should window)
+        (should (equal (neoment-search-test-window-message window) "$reply"))))))
+
+(ert-deftest neoment-search-goto-while-room-opens ()
+  (let ((page (list "e1"
+                    (neoment-search-test-event "$new" "new" :ts (neoment-search-test-ts 23 11 0))
+                    (neoment-search-test-event "$m" "$m")))
+        (requests (lambda () (length (neoment-search-test-requests "/messages")))))
+    ;; The room is opened by a jump, or by another command.
+    (dolist (open (list (lambda () (neoment-search-test-press "RET"))
+                        (lambda () (neoment-room-open "!r:s"))))
+      (neoment-search-test (list (neoment-search-test-page '("$m")))
+        (let ((results (neoment-search "x")))
+          (funcall open)
+          (switch-to-buffer results)
+          (neoment-search-test-press "RET")
+          (should (neoment-test-message-p "Already loading"))
+          (should-not questions)
+          (should (= (funcall requests) 1))
+          ;; Also from the room itself, as for a pinned message.
+          (setq neoment-test--messages nil)
+          (switch-to-buffer (neoment-room--find-buffer "!r:s"))
+          (neoment-room--goto-pinned
+           "!r:s" "$m" (neoment-message--create :id "$m" :timestamp 1))
+          (should (neoment-test-message-p "Already loading"))
+          (should-not questions)
+          ;; Once the page is there, the jump works.
+          (neoment-search-test-answer-history page)
+          (switch-to-buffer results)
+          (neoment-search-test-press "RET")
+          (should (equal (neoment-search-test-at-point) "$m"))
+          (should-not questions)
+          (should (= (funcall requests) 1)))))
+    ;; After a failed page, the jump loads again, and once.
+    (neoment-search-test (list (neoment-search-test-page '("$m")))
+      (let ((results (neoment-search "x")))
+        (neoment-search-test-press "RET")
+        (neoment-search-test-answer-history '(:error (:status 500 :error "Boom")))
+        (switch-to-buffer results)
+        (neoment-search-test-press "RET")
+        (should-not (neoment-test-message-p "Already loading"))
+        (should (= (funcall requests) 2))
+        (switch-to-buffer results)
+        (neoment-search-test-press "RET")
+        (should (neoment-test-message-p "Already loading"))
+        (should (= (funcall requests) 2))
+        (neoment-search-test-answer-history page)
+        (switch-to-buffer results)
+        (neoment-search-test-press "RET")
+        (should (equal (neoment-search-test-at-point) "$m"))))
+    ;; A buffer killed meanwhile leaves nothing behind for a new one,
+    ;; and its late response does not end the wait of the new one.
+    (neoment-search-test (list (neoment-search-test-page '("$m")))
+      (let ((results (neoment-search "x")))
+        (neoment-search-test-press "RET")
+        (kill-buffer (neoment-room--find-buffer "!r:s"))
+        (switch-to-buffer results)
+        (neoment-search-test-press "RET")
+        (should-not (neoment-test-message-p "Already loading"))
+        (should (= (funcall requests) 2))
+        (funcall (plist-get (car (neoment-search-test-requests "/messages")) :callback)
+                 '(:error (:status 500 :error "Boom")))
+        (switch-to-buffer results)
+        (neoment-search-test-press "RET")
+        (should (neoment-test-message-p "Already loading"))
+        (should (= (funcall requests) 2))
+        (neoment-search-test-answer-history page)
+        (switch-to-buffer results)
+        (neoment-search-test-press "RET")
+        (should (equal (neoment-search-test-at-point) "$m"))
+        (should-not questions)))))
 
 (defmacro neoment-search-test-older (pages &rest body)
   "Run BODY after `RET' on a result older than the loaded messages.

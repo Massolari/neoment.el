@@ -127,12 +127,20 @@ In a result's BODY, every occurrence of the search term and of the `highlights` 
 - **WHEN** the term is `a.b*`
 - **THEN** only the literal text `a.b*` is highlighted for it
 
+#### Scenario: Capital letter with a long lower case
+- **WHEN** the term is `İstanbul`
+- **THEN** `İstanbul` is highlighted
+
 ### Requirement: Result context lines
-Under a result, the event before it SHALL be shown as `  ↑ SENDER: BODY` and the one after it as `  ↓ SENDER: BODY`, in the comment face, on one line cut to 80 columns with `…`. A context event that is an edit, or that is neither redacted nor has a string `body`, SHALL be left out. These lines belong to the result: the result keys work on them.
+Under a result, the event before it SHALL be shown as `  ↑ SENDER: BODY` and the one after it as `  ↓ SENDER: BODY`, in the comment face, on one line cut to 80 visible columns with `…`: markup hidden by `neoment-room-hide-markup` SHALL NOT count. A context event that is an edit, or that is neither redacted nor has a string `body`, SHALL be left out. These lines belong to the result: the result keys work on them.
 
 #### Scenario: Both context events
 - **WHEN** a result has `hi` by Bob before it and `ok` by Carol after it
 - **THEN** its line is followed by `  ↑ Bob: hi` and `  ↓ Carol: ok`
+
+#### Scenario: Context event with a link
+- **WHEN** the text before the result has a link with a long URL, markup is hidden and the visible text fits
+- **THEN** the whole visible text is shown, without `…`
 
 #### Scenario: Context event without text
 - **WHEN** the event before the result is a membership event
@@ -278,11 +286,26 @@ In the results buffer, `s` SHALL read a new term for the same scope and order, `
 
 #### Scenario: First page fails
 - **WHEN** the room buffer has to be opened and its first history page fails
-- **THEN** the load error is shown and nothing is asked
+- **THEN** the load error is shown and nothing is asked, and `RET` on the result again can load the history
 
 #### Scenario: Room buffer killed while loading
 - **WHEN** the room buffer is killed before its first page arrives
 - **THEN** `The room buffer was closed before the message was reached` is shown and no buffer opens
+
+### Requirement: Jump while history is loading
+While the first history page of a room is loading, however the room was opened, another jump into it SHALL only show `Already loading`. When another window or the minibuffer is selected by the time a jump reaches the message, the window showing the message SHALL have its point on it. The selected window SHALL stay selected, except that a thread opens selected unless the minibuffer is selected.
+
+#### Scenario: Another window selected meanwhile
+- **WHEN** the user selects another window or the minibuffer before the history page with the message arrives
+- **THEN** the room window shows the message with its point on it, and the selected window stays selected
+
+#### Scenario: Jump while the room is opening
+- **WHEN** the user presses `RET` on a result of a room whose first history page has not arrived
+- **THEN** `Already loading` is shown, nothing is asked and no request is sent
+
+#### Scenario: Thread reply reached while typing in the minibuffer
+- **WHEN** the minibuffer is selected when the page that a thread reply was waiting for arrives
+- **THEN** the thread opens with its point on the reply, and the minibuffer stays selected
 
 ### Requirement: Load history to reach a result
 When the message, or for a thread reply its thread's root, is older than the loaded messages, Neoment SHALL ask once, naming its date, whether to load messages until it is reached, and on yes load history as for a pinned message. Every message shown SHALL name `message` in place of `pinned message`. No failure SHALL be silent.

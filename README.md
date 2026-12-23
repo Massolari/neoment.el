@@ -504,7 +504,8 @@ raise `neoment-search-page-size` to see more of them.
 `RET` on a result opens its room with the cursor on the message (`C-u C-SPC` goes back), in its
 thread buffer for a thread reply. When the message (or, for a thread reply, its thread's first
 message) is older than the loaded messages, Neoment asks once and then loads history until it
-reaches it, as for a pinned message.
+reaches it, as for a pinned message. While the first messages of the room are still loading, another
+jump into it only says `Already loading`.
 
 Servers can't search encrypted messages, so those are never found. An edited message is found by
 its original text: one that only matches after its edit is not listed. Some servers have no

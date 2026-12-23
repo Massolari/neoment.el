@@ -2098,7 +2098,7 @@ by name.  Each label is the version followed by \" (default)\",
        (if-let* ((err (plist-get result :error)))
            (neoment-moderation--report-error err "upgrade the room" nil room-id)
          (neoment-notify--message (format "Upgraded %s to version %s" name version))
-         (neoment-rooms-open-room-when-free (plist-get result :ok) is-space))))))
+         (neoment-rooms-open-room-when-free (plist-get result :ok) is-space name))))))
 
 (defun neoment-moderation--ask-upgrade (room-id versions)
   "Read the new version of ROOM-ID among VERSIONS, confirm, and upgrade.

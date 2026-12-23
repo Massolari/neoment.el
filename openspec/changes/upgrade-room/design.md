@@ -43,7 +43,7 @@ The `^` key stays bound in `neoment-room-info-mode-map` whatever the predicate s
 1. `neoment-moderation--ensure-joined`; refuse a tombstoned room (`This room has already been upgraded`); `neoment-moderation--allowed-p` on `(neoment-moderation--state-check room "m.room.tombstone" "upgrade the room")`.
 2. `neoment-api-capabilities`; record the parsed versions in the session cache (below); on error `Failed to upgrade the room: ...`; on no versions the spec's message.
 3. In `neoment-moderation--prompt-later`: read the version, then `yes-or-no-p` (keyboard only, with the full explanation as the spec words it).
-4. `neoment-api-upgrade-room`; on success message and `neoment-rooms-open-room-when-free` with `is-space` from `neoment-room-is-space` of the old room; on error `neoment-moderation--report-error err "upgrade the room" nil room-id`.
+4. `neoment-api-upgrade-room`; on success message and `neoment-rooms-open-room-when-free` with `is-space` from `neoment-room-is-space` of the old room and the old room's display name as NAME (for the busy-minibuffer message); on error `neoment-moderation--report-error err "upgrade the room" nil room-id`.
 
 The command always fetches capabilities fresh rather than relying on the cache, so a long session sees the server's current default.
 

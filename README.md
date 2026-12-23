@@ -657,7 +657,7 @@ icons you set yourself are never replaced. To use plain icons everywhere:
 ## Not supported
 
 Like the original, Neoment does not support end-to-end encryption (encrypted rooms are not
-readable), voice and video calls, server-wide moderation (policy lists, server
+readable), voice and video calls, or server-wide moderation (policy lists, server
 ACLs, reporting). Upgrading a room does not add other creators (`additional_creators` of room
 version 12) nor invite the old room's members; they follow the tombstone to the new room.
 

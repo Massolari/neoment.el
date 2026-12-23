@@ -5007,7 +5007,7 @@ Nothing is read and no request is sent."
         (should-not neoment-moderation-test--opened)))
     (should (neoment-test-message-p "Upgraded Dev to version 11"))
     (should (neoment-test-message-p
-             "!new:s not opened: minibuffer is busy; open it from the room list"))))
+             "Dev not opened: minibuffer is busy; open it from the room list"))))
 
 (ert-deftest neoment-moderation-upgrade-prompt-deferred ()
   (neoment-moderation-test

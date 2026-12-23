@@ -577,12 +577,6 @@ window shows the buffer, render it plainly."
     (when (buffer-live-p buffer)
       (with-current-buffer buffer (neoment-room-info--render-in-window)))))
 
-(defun neoment-room-info--refresh-all ()
-  "Re-render every open room information buffer."
-  (dolist (buffer (buffer-list))
-    (when (eq (buffer-local-value 'major-mode buffer) 'neoment-room-info-mode)
-      (with-current-buffer buffer (neoment-room-info--render-in-window)))))
-
 (defun neoment-room-info-schedule-refresh (&optional room-id)
   "Schedule a re-render of the room information buffer of ROOM-ID.
 When ROOM-ID is nil, schedule every open room information buffer."
@@ -645,7 +639,7 @@ With BESIDE, use a 50-column window to the right."
         (neoment-moderation--read-room-versions
          (lambda (result)
            (unless (plist-get result :error)
-             (neoment-room-info--refresh-all))))))
+             (neoment-room-info-schedule-refresh))))))
     buffer))
 
 ;;;; Actions

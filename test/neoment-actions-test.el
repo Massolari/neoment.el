@@ -2727,5 +2727,31 @@ default the first candidate.  `jumps' records the calls of
            '((users . ((@me:s . 50))))))
     (should (neoment-room--may-pin-p))))
 
+(ert-deftest neoment-room-menu-upgrade ()
+  (should (eq (neoment-actions-test-menu-command "^") 'neoment-room-upgrade))
+  (should (memq 'neoment-room--may-upgrade-p
+                (flatten-tree (transient-get-suffix 'neoment-room-menu "^"))))
+  (neoment-actions-test
+    (let ((transient--original-buffer (current-buffer)))
+      ;; Unknown power levels: allowed, the server decides.
+      (should (neoment-room--may-upgrade-p))
+      (setf (neoment-room-power-levels room)
+            (neoment-power-levels-from-content
+             '((users . ((@me:s . 50))) (events . ((m.room.tombstone . 100))))))
+      (should-not (neoment-room--may-upgrade-p))
+      (setf (neoment-room-power-levels room)
+            (neoment-power-levels-from-content '((users . ((@me:s . 100))))))
+      (should (neoment-room--may-upgrade-p))
+      (setf (neoment-room-tombstone room) '(:body "Moved" :replacement-room "!new:s"))
+      (should-not (neoment-room--may-upgrade-p)))))
+
+(ert-deftest neoment-room-upgrade-from-room-buffer ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) 'pending))
+    (let ((neoment-moderation--room-versions nil))
+      (call-interactively (neoment-actions-test-menu-command "^")))
+    (should (equal (plist-get (car (last neoment-test--requests)) :url)
+                   "https://hs.example/_matrix/client/v3/capabilities"))))
+
 (provide 'neoment-actions-test)
 ;;; neoment-actions-test.el ends here

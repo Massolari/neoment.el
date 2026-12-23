@@ -19,7 +19,7 @@
 
 ;;; Commentary:
 
-;; A buffer with information about a room: type, access, history
+;; A buffer with information about a room: type, version, access, history
 ;; visibility, guest access, topic, space, status toggles, links (with
 ;; the room's addresses and its room directory status), members and
 ;; avatar.
@@ -221,6 +221,18 @@ fetched; the room info buffers re-render once it arrives."
               "")
             (propertize " [n] change [M] avatar" 'face 'neoment-comment))))
 
+(defun neoment-room-info--version-line (room)
+  "Return the `Room version:' line of the joined ROOM.
+The version is followed by \" (unstable)\" when the server's
+capabilities list it as unstable, then by the upgrade hint when the
+upgrade is offered (see `neoment-moderation--may-upgrade-p')."
+  (let ((version (neoment-room-room-version room)))
+    (concat "Room version: " (or version "Unknown")
+            (if (neoment-moderation-room-version-unstable-p version) " (unstable)" "")
+            (if (neoment-moderation--may-upgrade-p room)
+                (propertize " [^] upgrade" 'face 'neoment-comment)
+              ""))))
+
 (cl-defun neoment-room-info-render (room-id &key (width 50) expanded)
   "Return the room information text of ROOM-ID.
 WIDTH is the window width.  EXPANDED shows the member list."
@@ -252,6 +264,7 @@ WIDTH is the window width.  EXPANDED shows the member list."
                          ((and (not invited) (neoment-room-is-direct room)) "Direct Message")
                          (t "Room"))))
       (unless invited
+        (add (neoment-room-info--version-line room))
         (add (concat "Access: "
                      (neoment-join-rules-access-label (neoment-room-join-rules room))
                      (propertize " [J] change" 'face 'neoment-comment)))
@@ -342,6 +355,7 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "G" #'neoment-room-info-toggle-guest-access
   "S" #'neoment-room-info-set-required-level
   "!" #'neoment-room-info-toggle-read-only
+  "^" #'neoment-room-info-upgrade
   "n" #'neoment-set-room-display-name
   "M" #'neoment-set-room-avatar
   "q" #'neoment-room-info-quit
@@ -614,7 +628,18 @@ With BESIDE, use a 50-column window to the right."
         (neoment-moderation-fetch-canonical-alias room-id))
       ;; Re-renders this buffer once recorded.
       (unless (neoment-room-power-levels room)
-        (neoment-moderation-fetch-power-levels room-id)))
+        (neoment-moderation-fetch-power-levels room-id))
+      ;; The version is not known for a room restored from an older
+      ;; cache; the server's room versions, which mark the unstable
+      ;; ones, are read once a session.  Failures are silent.
+      (unless (neoment-room-room-version room)
+        (neoment-moderation--fetch-room-version
+         room-id (lambda () (neoment-room-info-refresh room-id))))
+      (unless neoment-moderation--room-versions
+        (neoment-moderation--read-room-versions
+         (lambda (result)
+           (unless (plist-get result :error)
+             (neoment-room-info-schedule-refresh))))))
     buffer))
 
 ;;;; Actions
@@ -735,6 +760,13 @@ Off a member line, read the member with `completing-read'."
   "Change who can join the room."
   (interactive)
   (neoment-moderation-set-join-rule neoment--room-id))
+
+(defun neoment-room-info-upgrade ()
+  "Upgrade the room to another room version.
+The version is read with `completing-read' and the upgrade confirmed;
+the replacement room opens once the server created it."
+  (interactive)
+  (neoment-moderation-upgrade-room neoment--room-id))
 
 (defun neoment-room-info-set-history-visibility ()
   "Change who can read the room's messages sent from now on."

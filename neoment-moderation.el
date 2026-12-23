@@ -39,8 +39,9 @@
 ;; (the main address and the alternatives of `m.room.canonical_alias')
 ;; are fetched before every change, so that a stale value is never
 ;; sent back.  The room can be published in, or removed from, the room
-;; directory of the user's server.  The room buffer and the room info
-;; buffer call these functions.
+;; directory of the user's server.  The room can be upgraded to another
+;; room version, chosen among those the server's capabilities list.
+;; The room buffer and the room info buffer call these functions.
 
 ;;; Code:
 
@@ -57,6 +58,8 @@
 (declare-function neoment-media--image-mimetype "neoment-media" (file))
 (declare-function neoment-media-upload "neoment-media" (file callback &optional mimetype))
 (declare-function neoment-media-clipboard-png "neoment-media" (file))
+(declare-function neoment-rooms-open-room-when-free "neoment-rooms"
+                  (room-id &optional is-space name))
 (declare-function neoment-room-info-refresh "neoment-room-info" (room-id))
 (declare-function image-size "image.c" (spec &optional pixels frame))
 
@@ -2008,6 +2011,140 @@ first, then the question is asked from the command loop."
                       (neoment-http-error-message err)))
            (neoment-moderation--prompt-later
             (lambda () (neoment-moderation--ask-directory room-id)))))))))
+
+;;;; Room upgrade
+
+(defvar neoment-moderation--room-versions nil
+  "The room versions of the server, as last read from its capabilities.
+A plist as `neoment-room-versions-from-capabilities' returns, with
+:available nil when the server lists none, or nil when the capabilities
+have not been read in this session.  Room info marks unstable versions
+from it.")
+
+(defun neoment-moderation--clear-room-versions ()
+  "Forget the room versions read from the server's capabilities."
+  (setq neoment-moderation--room-versions nil))
+
+(add-hook 'neoment-client-reset-hook #'neoment-moderation--clear-room-versions)
+
+(defun neoment-moderation--read-room-versions (callback)
+  "Read the server's room versions from its capabilities, then call CALLBACK.
+CALLBACK receives (:ok VERSIONS), VERSIONS being as
+`neoment-room-versions-from-capabilities' returns (nil when the server
+lists none), or (:error ERR).  A successful read is recorded in
+`neoment-moderation--room-versions'."
+  (neoment-api-capabilities
+   (lambda (result)
+     (if (plist-get result :error)
+         (funcall callback result)
+       (let ((versions (neoment-room-versions-from-capabilities
+                        (plist-get result :ok))))
+         (setq neoment-moderation--room-versions
+               (or versions (list :default nil :available nil)))
+         (funcall callback (list :ok versions)))))))
+
+(defun neoment-moderation-room-version-unstable-p (version)
+  "Return non-nil when the server lists the room VERSION as unstable.
+It is read from the recorded capabilities; nil when they are not known
+or do not list VERSION."
+  (and (stringp version)
+       (equal (cdr (assoc version (plist-get neoment-moderation--room-versions
+                                             :available)))
+              "unstable")))
+
+(defun neoment-moderation--may-upgrade-p (room)
+  "Return non-nil when the upgrade of the joined ROOM is offered.
+It is when ROOM has no tombstone and the user may send the state event
+`m.room.tombstone' in it (unknown power levels allow it)."
+  (and room
+       (not (neoment-room-tombstone room))
+       (neoment-room-can-send-state-p room "m.room.tombstone")))
+
+(defun neoment-moderation--upgrade-version-choices (versions current)
+  "Return the candidates of the upgrade version prompt, as (LABEL . VERSION).
+VERSIONS is as `neoment-room-versions-from-capabilities' returns and
+CURRENT the version of the room, or nil.  The default version comes
+first, then the numeric versions from the highest down, then the others
+by name.  Each label is the version followed by \" (default)\",
+\" (unstable)\" and \" (current)\" when they apply."
+  (let* ((default (plist-get versions :default))
+         (sorted (sort (copy-sequence (plist-get versions :available))
+                       (lambda (a b)
+                         (let ((na (neoment-room-version-number (car a)))
+                               (nb (neoment-room-version-number (car b))))
+                           (cond ((and na nb) (> na nb))
+                                 (na t)
+                                 (nb nil)
+                                 (t (string< (car a) (car b))))))))
+         (ordered (append (seq-filter (lambda (p) (equal (car p) default)) sorted)
+                          (seq-remove (lambda (p) (equal (car p) default)) sorted))))
+    (mapcar (lambda (pair)
+              (let ((version (car pair)))
+                (cons (concat version
+                              (if (equal version default) " (default)" "")
+                              (if (equal (cdr pair) "unstable") " (unstable)" "")
+                              (if (equal version current) " (current)" ""))
+                      version)))
+            ordered)))
+
+(defun neoment-moderation--send-upgrade (room-id version)
+  "Upgrade ROOM-ID to the room VERSION and open the new room."
+  (let ((name (neoment-moderation--room-name room-id))
+        (is-space (neoment-room-is-space room-id)))
+    (neoment-notify--message (format "Upgrading %s..." name))
+    (neoment-api-upgrade-room
+     room-id version
+     (lambda (result)
+       (if-let* ((err (plist-get result :error)))
+           (neoment-moderation--report-error err "upgrade the room" nil room-id)
+         (neoment-notify--message (format "Upgraded %s to version %s" name version))
+         (neoment-rooms-open-room-when-free (plist-get result :ok) is-space name))))))
+
+(defun neoment-moderation--ask-upgrade (room-id versions)
+  "Read the new version of ROOM-ID among VERSIONS, confirm, and upgrade.
+VERSIONS is as `neoment-room-versions-from-capabilities' returns."
+  (when-let* ((room (neoment-has-room room-id)))
+    (let* ((name (neoment-moderation--room-name room-id))
+           (choices (neoment-moderation--upgrade-version-choices
+                     versions (neoment-room-room-version room)))
+           (default (car (rassoc (plist-get versions :default) choices)))
+           (label (completing-read
+                   (format "Upgrade %s to version: " name)
+                   (neoment-moderation--choice-table
+                    (mapcar (lambda (c) (cons (cdr c) (car c))) choices))
+                   nil t nil nil default))
+           (version (cdr (assoc label choices))))
+      (when (and version
+                 (yes-or-no-p
+                  (format (concat "Upgrade %s to version %s? The room will be"
+                                  " closed and its members will have to join"
+                                  " the new room ")
+                          name version)))
+        (neoment-moderation--send-upgrade room-id version)))))
+
+(defun neoment-moderation-upgrade-room (room-id)
+  "Upgrade the joined room ROOM-ID to another room version.
+The user must be allowed to send `m.room.tombstone', and the room must
+not be upgraded already.  The server's room versions are read from its
+capabilities, then, from the command loop, the new version is read with
+`completing-read' (the server's default first) and the upgrade
+confirmed with `yes-or-no-p'.  On success the replacement room opens."
+  (when-let* ((room (neoment-moderation--ensure-joined room-id)))
+    (cond
+     ((neoment-room-tombstone room)
+      (neoment-notify--error "This room has already been upgraded"))
+     ((neoment-moderation--allowed-p
+       (neoment-moderation--state-check room "m.room.tombstone" "upgrade the room"))
+      (neoment-moderation--read-room-versions
+       (lambda (result)
+         (if-let* ((err (plist-get result :error)))
+             (neoment-notify--error
+              (concat "Failed to upgrade the room: " (neoment-http-error-message err)))
+           (if-let* ((versions (plist-get result :ok)))
+               (neoment-moderation--prompt-later
+                (lambda () (neoment-moderation--ask-upgrade room-id versions)))
+             (neoment-notify--error
+              "The server does not list the room versions it supports")))))))))
 
 (provide 'neoment-moderation)
 ;;; neoment-moderation.el ends here

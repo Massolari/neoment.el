@@ -1094,6 +1094,44 @@ Matrix default), and nil when it is present but not a string."
      ((null entry) "1")
      ((stringp (cdr entry)) (cdr entry)))))
 
+(defun neoment-room-version-number (version)
+  "Return VERSION as a number when it is a numeric version, else nil.
+VERSION is a string or a symbol, such as the keys of the
+`m.room_versions' capability."
+  (let ((name (if (and version (symbolp version)) (symbol-name version) version)))
+    (and (stringp name)
+         (string-match-p "\\`[0-9]+\\'" name)
+         (string-to-number name))))
+
+(defun neoment-room-versions-from-capabilities (capabilities)
+  "Return the room versions of the server CAPABILITIES, or nil.
+CAPABILITIES is the parsed `capabilities' object.  The result is a
+plist (:default DEFAULT :available AVAILABLE): DEFAULT is the default
+version string (or nil) and AVAILABLE a list of (VERSION . STABILITY)
+strings, such as (\"10\" . \"stable\").  Nil when CAPABILITIES has
+no `m.room_versions' or it lists no available version."
+  (let* ((versions (and (consp capabilities)
+                        (alist-get 'm.room_versions capabilities)))
+         (available (and (consp versions)
+                         (proper-list-p (alist-get 'available versions))
+                         (alist-get 'available versions)))
+         (default (and (consp versions) (alist-get 'default versions)))
+         (pairs (delq nil
+                      (mapcar
+                       (lambda (pair)
+                         (and (consp pair)
+                              (let ((name (if (symbolp (car pair))
+                                              (symbol-name (car pair))
+                                            (car pair))))
+                                (and (stringp name)
+                                     (cons name (and (stringp (cdr pair))
+                                                     (cdr pair)))))))
+                       available))))
+    (when pairs
+      (list :default (cond ((stringp default) default)
+                           ((and default (symbolp default)) (symbol-name default)))
+            :available pairs))))
+
 (defun neoment-join-rules-from-content (content)
   "Return the join rules of the `m.room.join_rules' CONTENT, or nil.
 The result is a plist (:rule RULE :allow IDS): RULE is the `join_rule'

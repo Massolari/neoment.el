@@ -181,19 +181,19 @@ On a member, invited or banned line, `k` SHALL kick that user (revoking an invit
 
 #### Scenario: Actions of a joined member
 - **WHEN** the user presses `RET` on the line of another joined member
-- **THEN** the actions are `Open direct message`, `Kick`, `Ban`, `Set power level` and `Copy user id`
+- **THEN** the actions are `Open direct message`, `Kick`, `Ban`, `Set power level`, `Report` and `Copy user id`
 
 #### Scenario: Actions of an invited user
 - **WHEN** the user presses `RET` on a line of the Invited section
-- **THEN** the actions are `Open direct message`, `Revoke invitation`, `Ban`, `Set power level` and `Copy user id`
+- **THEN** the actions are `Open direct message`, `Revoke invitation`, `Ban`, `Set power level`, `Report` and `Copy user id`
 
 #### Scenario: Actions of a banned user
 - **WHEN** the user presses `RET` on a line of the Banned section
-- **THEN** the actions are `Unban` and `Copy user id`
+- **THEN** the actions are `Unban`, `Report` and `Copy user id`
 
 #### Scenario: Own line
 - **WHEN** the user presses `RET` on their own member line
-- **THEN** the actions are `Set power level` and `Copy user id`
+- **THEN** the actions are `Set power level` and `Copy user id`, without `Report`
 
 #### Scenario: Not a member line
 - **WHEN** the user presses `RET` on the `Room ID:` line
@@ -206,6 +206,10 @@ On a member, invited or banned line, `k` SHALL kick that user (revoking an invit
 #### Scenario: Copy the user id
 - **WHEN** the user picks `Copy user id` on the line of `@b:s`
 - **THEN** `@b:s` is added to the kill ring and `Copied @b:s` is shown
+
+#### Scenario: Report from the member line
+- **WHEN** the user presses `RET` on the line of `@b:s` and picks `Report`
+- **THEN** `Report @b:s to your homeserver admins? ` is asked, followed by the reason prompt of a user report (see `room-moderation`)
 
 ### Requirement: Room info members fetch and refresh
 Opening the room info of a joined room SHALL fetch its members (see `room-moderation` Members fetch) and re-render when they arrive. The room info buffer SHALL also re-render after each sync that changed its room, keeping point on the same line: on the line of the same member when point was on a member line, and otherwise on the same line counted without the avatar image line, so that repeated re-renders never move point.

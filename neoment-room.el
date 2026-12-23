@@ -3284,7 +3284,9 @@ CALLBACK gets `:unavailable'."
 CALLBACK is called with the buffer, made current, once the buffer shows
 its messages: at once when it exists, after its first history page when
 it has to be opened, so that no search or second history load starts
-before that page arrives.  When that page is already loading, say so and
+before that page arrives.  When the buffer opened here is killed before
+that page arrives, CALLBACK is not called, even when the room was opened
+again meanwhile.  When that page is already loading, say so and
 do nothing else.  The current buffer is kept when it is the room buffer.
 WHAT names the message to reach in the message shown when the buffer was
 killed meanwhile, and defaults to \"pinned message\"."
@@ -3302,19 +3304,23 @@ killed meanwhile, and defaults to \"pinned message\"."
       (set-buffer existing)
       (funcall callback existing))
      (t
-      (neoment-room-open
-       room-id
-       (lambda ()
-         ;; A buffer still loading was opened again after the one
-         ;; this page was requested for was killed.
-         (if-let* ((buffer (neoment-room--find-buffer room-id))
-                   ((not (buffer-local-value 'neoment-room--first-load buffer))))
-             (progn (set-buffer buffer)
-                    (funcall callback buffer))
-           (neoment-notify--message
-            (format "The room buffer was closed before the %s was reached"
-                    (or what "pinned message"))
-            'warn))))))))
+      ;; Opening does not advance the generation; killing the buffer
+      ;; opened here does, even when the room is opened again (with
+      ;; its own jump) before this page arrives.
+      (let ((generation (neoment-room-history-generation
+                         (neoment-get-room room-id))))
+        (neoment-room-open
+         room-id
+         (lambda ()
+           (if-let* (((eql generation (neoment-room-history-generation
+                                       (neoment-get-room room-id))))
+                     (buffer (neoment-room--find-buffer room-id)))
+               (progn (set-buffer buffer)
+                      (funcall callback buffer))
+             (neoment-notify--message
+              (format "The room buffer was closed before the %s was reached"
+                      (or what "pinned message"))
+              'warn)))))))))
 
 (defun neoment-room--offer-load-to-pinned (buffer id ts question &optional found what)
   "Offer to load history in the room BUFFER until the message ID is reached.

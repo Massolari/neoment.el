@@ -32,3 +32,7 @@
 #### Scenario: Room buffer killed and reopened while loading
 - **WHEN** the room buffer opened by a jump is killed, the room is opened again, and the first page requested for the killed buffer arrives before the page of the new buffer
 - **THEN** `The room buffer was closed before the message was reached` is shown, nothing is searched or asked in the new buffer, and the new buffer shows the room's newest messages once its own page arrives
+
+#### Scenario: Room buffer killed and opened by another jump
+- **WHEN** the room buffer opened by a jump to a result is killed, `RET` on another result of the room opens it again, and the page of the new buffer arrives before the first page requested for the killed buffer
+- **THEN** point moves to the second result once its page arrives, and when the late page arrives `The room buffer was closed before the message was reached` is shown, point is not moved, nothing is asked and no request is sent

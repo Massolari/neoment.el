@@ -18,7 +18,7 @@ Gap requests (`neoment-gap--handle`) already ignore late answers: gaps are dropp
 **Goals:**
 - A page requested before the room last stopped being tracked changes nothing in the room, whether or not the room was opened again meanwhile.
 - The callback still runs for such a page.
-- A jump does not act in a reopened buffer that is still loading its own first page.
+- A jump does not act once the room buffer it opened was closed, even when the room was opened again meanwhile.
 
 **Non-Goals:**
 - Cancelling the HTTP request.
@@ -45,13 +45,17 @@ The callback still clears `neoment-room--first-load` in the buffers it set it in
 
 The check sits before `setf prev-batch`, so it covers the recursive fetch of the empty-chunk case too. Preview rooms are never untracked, so their generation never changes.
 
-**3. The jump does not act in a buffer still loading its own page.**
-In the reopen-before-answer case, the old ON-READY of `neoment-room--show-room-buffer` runs and finds the new buffer with `neoment-room--find-buffer`, which has no messages yet. Its lambda will treat a found buffer whose `neoment-room--first-load` is non-nil like a missing one and show the "closed before the … was reached" warning. On the normal path `neoment-room--first-load` is already cleared before ON-READY runs, so nothing changes there. If the new buffer's page arrived first, the buffer shows its messages and the old jump proceeds in it, which is correct.
+**3. A jump whose room buffer was closed does not act.**
+In the reopen-before-answer case, the old ON-READY of `neoment-room--show-room-buffer` runs and would find the new buffer with `neoment-room--find-buffer`. Before calling `neoment-room-open`, the `t` branch captures the room's history generation (from `neoment-get-room`, which always returns a room). Opening calls `neoment-room-set-tracked` with t, which does not advance it; killing the buffer opened there untracks the room, which does. ON-READY compares the room's current generation with the captured one: when it changed, this jump is stale, so it shows the "closed before the … was reached" warning and does nothing else. Otherwise it proceeds with the found buffer as before, and still shows the warning when no buffer is found.
 
-Alternative: tie ON-READY to the buffer `neoment-room-open` returns. That buffer is only known after `neoment-room-open` returns, while tests (and a synchronous answer) can call ON-READY before that, so it would need a change to the ON-READY signature. The `first-load` check uses state that already exists.
+This does not depend on the order of the answers. When the room was opened again by a second jump (with its own ON-READY), and the second buffer's page arrives first, the second jump runs; the first jump's late answer then warns instead of jumping too, so there are never two jumps or two concurrent `neoment-room--load-and-find` chains. When the late answer arrives first, it warns while the new buffer is still loading, and the new buffer's own ON-READY (if any) runs when its page arrives.
+
+Alternatives considered:
+- *Treat a found buffer whose `neoment-room--first-load` is non-nil like a missing one.* It depends on the order of the answers: if the second jump's page arrives first, the new buffer is no longer loading when the stale answer arrives, and both jumps run, the older winning.
+- *Tie ON-READY to the buffer `neoment-room-open` returns.* That buffer is only known after `neoment-room-open` returns, while tests (and a synchronous answer) can call ON-READY before that, so it would need a change to the ON-READY signature.
 
 ## Risks / Trade-offs
 
 - [A future caller resets `prev-batch` somewhere other than untrack] → The field's comment says that whoever resets the history token must advance the generation.
 - [Stale success still reports `(:ok nil)`, so `neoment-room-load-more` shows "Messages loaded" for a closed room] → Same as today. Left as it is to keep the change small (Non-Goals).
-- [The `first-load` guard in the jump depends on the order of the two answers] → Both orders give a correct outcome: warn while the new buffer is loading, or jump once it shows its messages.
+- [A jump whose buffer was closed and whose room was then opened again without a jump no longer acts, even if the new buffer already shows its messages] → The user closed the buffer the jump was for; the warning says so, and `RET` on the result again jumps.

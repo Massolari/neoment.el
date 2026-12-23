@@ -1098,6 +1098,46 @@ PROPS are :next, :loading, :failed, :highlights and :room (default:
         (goto-char (point-min))
         (should (text-property-search-forward 'neoment-message "$m" #'equal))))))
 
+;; Two jumps: the buffer of the first was killed, and the page of the
+;; second buffer arrives before the late page of the first (#336).
+(ert-deftest neoment-search-goto-room-buffer-killed-then-newer-jump ()
+  (neoment-search-test (list (neoment-search-test-page '("$x" "$y")))
+    (neoment-search "x")
+    (let ((search (current-buffer))
+          (page (lambda (end)
+                  `(:ok ((end . ,end)
+                         (chunk . (,(neoment-search-test-event "$y" "$y")
+                                   ,(neoment-search-test-event "$x" "$x")))))))
+          (answer (lambda (request result)
+                    (with-temp-buffer
+                      (funcall (plist-get request :callback) result)))))
+      (goto-char (point-min))
+      (search-forward "$x")
+      (neoment-search-test-press "RET")
+      (kill-buffer (neoment-room--find-buffer "!r:s"))
+      (switch-to-buffer search)
+      (goto-char (point-min))
+      (search-forward "$y")
+      (neoment-search-test-press "RET")
+      (let ((buffer (neoment-room--find-buffer "!r:s"))
+            (requests (neoment-search-test-requests "/messages")))
+        (should (= (length requests) 2))
+        (funcall answer (nth 1 requests) (funcall page "e2"))
+        (should (eq (window-buffer) buffer))
+        (should (equal (neoment-search-test-at-point) "$y"))
+        (should (neoment-test-message-p "Found message"))
+        (setq neoment-test--messages nil)
+        (let ((sent (length neoment-test--requests)))
+          (funcall answer (nth 0 requests) (funcall page "e1"))
+          (should (neoment-test-message-p
+                   "The room buffer was closed before the message was reached"))
+          (should-not (neoment-test-message-p "Found message"))
+          (should-not questions)
+          (should (= (length neoment-test--requests) sent))
+          (should (eq (window-buffer) buffer))
+          (should (equal (neoment-search-test-at-point) "$y"))
+          (should (equal (neoment-room-prev-batch (neoment-get-room "!r:s")) "e2")))))))
+
 (ert-deftest neoment-search-goto-malformed-thread-root ()
   ;; A thread id that is not a string is no thread.
   (let ((event (neoment-search-test-event

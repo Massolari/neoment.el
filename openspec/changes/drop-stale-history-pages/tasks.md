@@ -11,10 +11,11 @@
   - still tracked: a page that answers a request sent before `neoment-room-set-tracked` t (room kept tracked, as next to a thread buffer) is still applied and sets `prev-batch`.
   - end to end, as in the issue: `neoment-room-open`, `kill-buffer` before the answer, answer with a page whose `end` is a token, then `neoment-room-open` again: the new request's `from` is the sync token, not the late page's `end`.
 
-## 2. Jump does not act in a reopened buffer still loading
+## 2. Jump does not act once its room buffer was closed
 
-- [x] 2.1 In the ON-READY lambda of `neoment-room--show-room-buffer` (`neoment-room.el`), treat a found room buffer whose `neoment-room--first-load` is non-nil like a missing one, so the "closed before the … was reached" warning is shown. Verify the existing `neoment-search-goto-*` tests still pass with `make test`.
+- [x] 2.1 In the `t` branch of `neoment-room--show-room-buffer` (`neoment-room.el`), capture the room's `neoment-room-history-generation` (from `neoment-get-room`) before calling `neoment-room-open`. In the ON-READY lambda, when the room's generation differs from the captured one, show the "closed before the … was reached" warning and do nothing else; otherwise proceed with the found buffer as before, keeping the warning for a missing buffer. Do not check `neoment-room--first-load`. Verify the existing `neoment-search-goto-*` tests still pass with `make test`.
 - [x] 2.2 Add an ERT test in `test/neoment-search-test.el` next to `neoment-search-goto-room-buffer-killed`: press `RET` on a result, kill the room buffer, open the room again with `neoment-room-open`, answer the first `/messages` request with a page holding `$m`. Check the warning `The room buffer was closed before the message was reached` is shown, nothing was asked, the new buffer is still loading, and `prev-batch` is nil. Then answer the latest request and check the new buffer shows `$m`. Verify with `make test`.
+- [x] 2.3 Add an ERT test in `test/neoment-search-test.el` for two jumps: `RET` on result `$x`, kill the room buffer, `RET` on result `$y`. Answer the second `/messages` request first: point is on `$y` in the new buffer. Then answer the first: the warning `The room buffer was closed before the message was reached` is shown, nothing is asked, no request is sent, point stays on `$y`, and `prev-batch` is the second page's token. Verify it fails without the change of 2.1 and passes with it, with `make test`.
 
 ## 3. Integration
 

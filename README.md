@@ -136,7 +136,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `[` | `neoment-room-goto-predecessor` (go to the room this one continues after an upgrade) |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages) and its *Navigate* group `v` (pinned messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `!` (`neoment-room-toggle-read-only`, whether only moderators can send messages) and `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages) and its *Navigate* group `v` (pinned messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `!` (`neoment-room-toggle-read-only`, whether only moderators can send messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
 
 Moderation commands check your power level first and say which level they need, so `d`
 (`neoment-room-redact`) on someone else's message tells you when you may not redact it before
@@ -163,6 +163,14 @@ keys in both lines follow your bindings. Thread buffers show the notice but not 
 line, and a preview shows the notice and the new room's address only. Once you join the new
 room, the old room is left out of the room list (except under Buffers while it is open); `U` in
 the room list shows it again, and `f` or `[` from the new room still reach it.
+
+To upgrade a room yourself, press `M ^` in its buffer or `^` in its room information buffer, from
+any line. Neoment reads the room versions your server supports and asks for the new one with
+completion: the server's default comes first and is the default answer, and each version is
+marked `(default)`, `(unstable)` or `(current)` when that applies. After a `yes-or-no-p`
+confirmation (the old room is closed and its members have to join the new one) the server creates
+the new room, which opens next to the room list. You need the power level that sending
+`m.room.tombstone` requires, and a room already upgraded cannot be upgraded again.
 
 Pinned messages end their last line with ` (pinned)`, after ` (edited)` when the message was
 edited; like ` (edited)`, it is left out of copied text. When someone pins or unpins a message,
@@ -334,6 +342,13 @@ previews the room on the current line without joining it (see [Room
 preview](#room-preview-neoment-preview-mode-map)); on a joined room `p` opens it and on a space it
 opens that space's buffer. On a room that cannot be previewed, `p` offers to join or knock.
 
+The `Room version:` line of a joined room, right after `Room Type:`, shows the room version
+(`Unknown` until it is fetched), followed by `(unstable)` when your server lists that version as
+unstable, and by the `[^] upgrade` hint when you may upgrade the room (you may send
+`m.room.tombstone` and the room is not upgraded yet). Opening the buffer fetches an unknown room
+version, and reads the server's room versions once per session. `^` upgrades the room from any
+line, as `M ^` does in a room buffer; without the hint it says why it cannot.
+
 In the room information buffer the expanded member list shows each member's role (`Creator`,
 `Admin`, `Mod` or `Level N`) and is followed by the `Invited` and `Banned` users. On a member
 line, `k` kicks that member (or revokes the invitation, on an invited line), `b` bans them, `u`
@@ -398,6 +413,7 @@ The published addresses are fetched again before every change, so a stale value 
 | `G` | | `neoment-room-info-toggle-guest-access` (whether guests can join) |
 | `S` | | `neoment-room-info-set-required-level` (the permission on the current line, or one read with completion) |
 | `!` | | `neoment-room-info-toggle-read-only` (whether only moderators can send messages) |
+| `^` | | `neoment-room-info-upgrade` (upgrade the room to another room version) |
 | `n` | | `neoment-set-room-display-name` (your name in this room) |
 | `M` | | `neoment-set-room-avatar` (your avatar in this room; `C-u M` resets it to your profile avatar) |
 | `o` / `z` | `neoment-space-open-avatar` / `neoment-space-toggle-avatar-zoom` | `neoment-room-info-open-avatar` / `neoment-room-info-toggle-avatar-zoom` |
@@ -642,8 +658,8 @@ icons you set yourself are never replaced. To use plain icons everywhere:
 
 Like the original, Neoment does not support end-to-end encryption (encrypted rooms are not
 readable), voice and video calls, server-wide moderation (policy lists, server
-ACLs, reporting), or upgrading a room (Neoment follows a room upgrade to the new room and back to
-the old one, but cannot upgrade a room itself).
+ACLs, reporting). Upgrading a room does not add other creators (`additional_creators` of room
+version 12) nor invite the old room's members; they follow the tombstone to the new room.
 
 ## Development
 

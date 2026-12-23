@@ -288,6 +288,38 @@ unanswered."
   (should-not (neoment-create--restricted-version nil))
   (should-not (neoment-create--restricted-version '((m.change_password (enabled . t))))))
 
+;;;; Shared room version helpers
+
+(defun neoment-create-test-versions (json)
+  "Return the room versions parsed from the `m.room_versions' JSON."
+  (neoment-room-versions-from-capabilities
+   (alist-get 'capabilities (plist-get (neoment-create-test-capabilities json) :ok))))
+
+(ert-deftest neoment-create-room-version-number ()
+  (should (equal (neoment-room-version-number "10") 10))
+  (should (equal (neoment-room-version-number '\10) 10))
+  (should-not (neoment-room-version-number "org.example.v1"))
+  (should-not (neoment-room-version-number 'org.example.v1))
+  (should-not (neoment-room-version-number "1.5"))
+  (should-not (neoment-room-version-number nil))
+  (should-not (neoment-room-version-number 10)))
+
+(ert-deftest neoment-create-room-versions-from-capabilities ()
+  ;; Symbol keys become strings, numeric and non-numeric alike.
+  (should (equal (neoment-create-test-versions
+                  (concat "{\"default\": \"10\", \"available\":"
+                          " {\"1\": \"unstable\", \"10\": \"stable\","
+                          " \"org.example.v1\": \"unstable\"}}"))
+                 '(:default "10"
+                   :available (("1" . "unstable") ("10" . "stable")
+                               ("org.example.v1" . "unstable")))))
+  ;; Empty `available'.
+  (should-not (neoment-create-test-versions "{\"default\": \"10\", \"available\": {}}"))
+  ;; No `m.room_versions'.
+  (should-not (neoment-room-versions-from-capabilities nil))
+  (should-not (neoment-room-versions-from-capabilities
+               '((m.change_password (enabled . t))))))
+
 ;;;; Questions
 
 (ert-deftest neoment-create-read-name-asked-again ()

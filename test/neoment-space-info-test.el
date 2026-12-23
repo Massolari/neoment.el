@@ -1491,6 +1491,7 @@ The room is the first child of PARENT, or the last when APPEND."
                        (list (concat (make-string 12 ?─) " dev " (make-string 13 ?─))
                              "No image [O] set [C] paste"
                              "Room Type: Room"
+                             "Room version: Unknown [^] upgrade"
                              "Access: Invite only [J] change"
                              "History: Unknown [H] change"
                              "Guests: Unknown [G] change"

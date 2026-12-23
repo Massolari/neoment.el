@@ -153,32 +153,27 @@ ROOM-VERSION, when a string, is sent as the room version."
 
 ;;;; Room version
 
-(defun neoment-create--version-number (version)
-  "Return VERSION as a number when it is a numeric version string, else nil."
-  (let ((name (if (symbolp version) (symbol-name version) version)))
-    (and (stringp name)
-         (string-match-p "\\`[0-9]+\\'" name)
-         (string-to-number name))))
-
 (defun neoment-create--restricted-version (capabilities)
   "Return the room version to use for a room restricted to space members.
 CAPABILITIES is the parsed `capabilities' object of the server.
 Return `:default' when the default version is 8 or more, else the
 highest numeric stable version of 8 or more (a string), or nil when
 there is none."
-  (let* ((versions (alist-get 'm.room_versions capabilities))
-         (default (neoment-create--version-number (alist-get 'default versions))))
+  (let* ((versions (neoment-room-versions-from-capabilities capabilities))
+         ;; The default is read on its own, so that a server listing no
+         ;; available version but a default of 8 or more still works.
+         (default (neoment-room-version-number
+                   (alist-get 'default (and (consp capabilities)
+                                            (alist-get 'm.room_versions capabilities))))))
     (if (and default (>= default 8))
         :default
       (let ((best nil))
-        (dolist (pair (alist-get 'available versions))
-          (let ((number (neoment-create--version-number (car pair))))
+        (dolist (pair (plist-get versions :available))
+          (let ((number (neoment-room-version-number (car pair))))
             (when (and number (>= number 8)
                        (equal (cdr pair) "stable")
                        (or (null best) (> number (car best))))
-              (setq best (cons number (if (symbolp (car pair))
-                                          (symbol-name (car pair))
-                                        (car pair)))))))
+              (setq best (cons number (car pair))))))
         (cdr best)))))
 
 ;;;; Creating

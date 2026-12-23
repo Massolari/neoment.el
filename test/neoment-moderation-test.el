@@ -3120,8 +3120,11 @@ success)."
       (neoment-moderation-test-space "!t:s" "Team")
       (setf (neoment-room-join-rules room) '(:rule "restricted" :allow ("!t:s" "!x:s")))
       (should (equal (access) "Access: Members of Team, !x:s [J] change"))
-      ;; Right after the room type.
-      (should (equal (cadr (member "Room Type: Room" (neoment-moderation-test-info-lines)))
+      ;; Right after the room type and the room version.
+      (should (equal (cddr (member "Room Type: Room" (neoment-moderation-test-info-lines)))
+                     (cdr (member "Room version: Unknown [^] upgrade"
+                                  (neoment-moderation-test-info-lines)))))
+      (should (equal (nth 2 (member "Room Type: Room" (neoment-moderation-test-info-lines)))
                      "Access: Members of Team, !x:s [J] change")))))
 
 (ert-deftest neoment-moderation-info-access-line-of-invite ()
@@ -4792,6 +4795,491 @@ They are those of the last address handler."
               'neoment-room-info-set-required-level))
   (should (eq (keymap-lookup neoment-room-info-mode-map "!")
               'neoment-room-info-toggle-read-only)))
+
+;;;; Room upgrade
+
+(defconst neoment-moderation-test-upgrade-versions
+  (concat "{\"default\": \"10\", \"available\": {\"1\": \"unstable\", \"9\": \"stable\","
+          " \"10\": \"stable\", \"11\": \"stable\"}}")
+  "The `m.room_versions' JSON of the upgrade tests.")
+
+(defun neoment-moderation-test-capabilities (&optional room-versions)
+  "Return a capabilities answer whose `m.room_versions' is ROOM-VERSIONS.
+ROOM-VERSIONS is JSON, by default `neoment-moderation-test-upgrade-versions';
+the symbol `none' gives capabilities without room versions."
+  (list :ok (neoment-json-decode
+             (if (eq room-versions 'none)
+                 "{\"capabilities\": {}}"
+               (format "{\"capabilities\": {\"m.room_versions\": %s}}"
+                       (or room-versions neoment-moderation-test-upgrade-versions))))))
+
+(defun neoment-moderation-test-versions (&optional room-versions)
+  "Return the room versions parsed from the ROOM-VERSIONS JSON.
+See `neoment-moderation-test-capabilities'."
+  (neoment-room-versions-from-capabilities
+   (alist-get 'capabilities
+              (plist-get (neoment-moderation-test-capabilities room-versions) :ok))))
+
+(defun neoment-moderation-test-upgrade-handler (&rest props)
+  "Return a request handler for the upgrade tests.
+PROPS: :capabilities answers the capabilities GET (default
+`neoment-moderation-test-capabilities'), :upgrade the upgrade POST
+\(default: replacement room !new:s) and :create the `m.room.create' GET
+\(default pending)."
+  (lambda (req)
+    (let ((url (plist-get req :url)))
+      (cond
+       ((string-search "/capabilities" url)
+        (or (plist-get props :capabilities) (neoment-moderation-test-capabilities)))
+       ((string-search "/upgrade" url)
+        (or (plist-get props :upgrade) '(:ok ((replacement_room . "!new:s")))))
+       ((string-search "m.room.create" url) (or (plist-get props :create) 'pending))
+       (t 'pending)))))
+
+(defvar neoment-moderation-test--upgrade-reads nil
+  "Reads during `neoment-moderation-test-upgrade', as plists, oldest first.")
+
+(defvar neoment-moderation-test--opened nil
+  "Rooms opened during `neoment-moderation-test-upgrade', as (ID IS-SPACE).")
+
+(defmacro neoment-moderation-test-upgrade (answers &rest body)
+  "Run BODY answering the upgrade prompts from the plist ANSWERS.
+:version answers `completing-read' and :yes `yes-or-no-p'.  Each read is
+recorded in `neoment-moderation-test--upgrade-reads'; rooms opened are
+recorded in `neoment-moderation-test--opened' instead of being opened.
+The server's room versions start unknown."
+  (declare (indent 1))
+  `(let ((neoment-moderation-test--upgrade-reads nil)
+         (neoment-moderation-test--opened nil)
+         (neoment-moderation--room-versions nil)
+         (answers ,answers))
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (prompt collection _pred require &optional _initial _hist default
+                                &rest _)
+                  (setq neoment-moderation-test--upgrade-reads
+                        (append neoment-moderation-test--upgrade-reads
+                                (list (list :fn 'completing-read :prompt prompt
+                                            :candidates (all-completions "" collection)
+                                            :require require :default default))))
+                  (plist-get answers :version)))
+               ((symbol-function 'yes-or-no-p)
+                (lambda (prompt)
+                  (setq neoment-moderation-test--upgrade-reads
+                        (append neoment-moderation-test--upgrade-reads
+                                (list (list :fn 'yes-or-no-p :prompt prompt))))
+                  (plist-get answers :yes)))
+               ((symbol-function 'neoment-rooms-open-room)
+                (lambda (id &optional is-space)
+                  (push (list id is-space) neoment-moderation-test--opened))))
+       ,@body)))
+
+(defun neoment-moderation-test-upgrade-read (fn)
+  "Return the first upgrade read recorded with FN."
+  (seq-find (lambda (r) (eq (plist-get r :fn) fn)) neoment-moderation-test--upgrade-reads))
+
+(defun neoment-moderation-test-upgrade-requests (path)
+  "Return the captured requests whose URL contains PATH."
+  (seq-filter (lambda (r) (string-search path (plist-get r :url))) neoment-test--requests))
+
+(defmacro neoment-moderation-test-upgrade-refused (message &rest body)
+  "Run BODY, which starts an upgrade, and check it is refused with MESSAGE.
+Nothing is read and no request is sent."
+  (declare (indent 1))
+  `(neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+     (neoment-moderation-test-upgrade '(:version "11" :yes t)
+       ,@body
+       (should-not neoment-moderation-test--upgrade-reads)
+       (should-not neoment-test--requests)
+       (should (neoment-test-message-p ,message)))))
+
+(ert-deftest neoment-moderation-api-upgrade-room ()
+  (neoment-moderation-test
+    (neoment-test-with-http (lambda (_) '(:ok ((replacement_room . "!new:s"))))
+      (let (result)
+        (neoment-api-upgrade-room "!r:s" "11" (lambda (r) (setq result r)))
+        (let ((req (neoment-moderation-test-last-request)))
+          (should (eq (plist-get req :method) 'post))
+          (should (equal (plist-get req :url)
+                         "https://hs.example/_matrix/client/v3/rooms/%21r%3As/upgrade"))
+          (should (equal (neoment-json-encode (plist-get req :json))
+                         "{\"new_version\":\"11\"}")))
+        (should (equal result '(:ok "!new:s")))))
+    (neoment-test-with-http (lambda (_) '(:ok nil))
+      (let (result)
+        (neoment-api-upgrade-room "!r:s" "11" (lambda (r) (setq result r)))
+        (should (equal result '(:error (:error "No replacement room in the answer"))))))
+    (let ((err '(:status 400 :errcode "M_UNSUPPORTED_ROOM_VERSION" :error "Unknown")))
+      (neoment-test-with-http (lambda (_) (list :error err))
+        (let (result)
+          (neoment-api-upgrade-room "!r:s" "11" (lambda (r) (setq result r)))
+          (should (equal result (list :error err))))))))
+
+(ert-deftest neoment-moderation-upgrade-version-choices ()
+  (let ((versions (neoment-moderation-test-versions)))
+    (should (equal (neoment-moderation--upgrade-version-choices versions "9")
+                   '(("10 (default)" . "10") ("11" . "11") ("9 (current)" . "9")
+                     ("1 (unstable)" . "1")))))
+  (let ((versions (neoment-moderation-test-versions
+                   (concat "{\"default\": \"10\", \"available\":"
+                           " {\"10\": \"stable\", \"org.example.v1\": \"unstable\","
+                           " \"org.example.a\": \"stable\"}}"))))
+    (should (equal (neoment-moderation--upgrade-version-choices versions nil)
+                   '(("10 (default)" . "10") ("org.example.a" . "org.example.a")
+                     ("org.example.v1 (unstable)" . "org.example.v1"))))))
+
+(ert-deftest neoment-moderation-room-versions-cache-reset ()
+  (let ((neoment--client nil)
+        (neoment-moderation--room-versions '(:default "10" :available (("10" . "stable")))))
+    (neoment-test-with-http (lambda (_) 'pending)
+      (neoment-client-reset "https://hs.example"))
+    (should-not neoment-moderation--room-versions)))
+
+(ert-deftest neoment-moderation-room-versions-cache-filled ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler
+                             :capabilities (neoment-moderation-test-capabilities 'none))
+      (neoment-moderation-test-upgrade '()
+        (neoment-moderation--read-room-versions #'ignore)
+        ;; Read, though the server lists none.
+        (should (equal neoment-moderation--room-versions '(:default nil :available nil)))
+        (should-not (neoment-moderation-room-version-unstable-p "1"))))
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '()
+        (neoment-moderation--read-room-versions #'ignore)
+        (should (neoment-moderation-room-version-unstable-p "1"))
+        (should-not (neoment-moderation-room-version-unstable-p "10"))
+        (should-not (neoment-moderation-room-version-unstable-p "12"))
+        (should-not (neoment-moderation-room-version-unstable-p nil))))))
+
+(ert-deftest neoment-moderation-upgrade-prompts-and-request ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "9")
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '(:version "11" :yes t)
+        (neoment-moderation-upgrade-room "!r:s")
+        (should (equal (plist-get (car neoment-test--requests) :url)
+                       "https://hs.example/_matrix/client/v3/capabilities"))
+        (let ((read (neoment-moderation-test-upgrade-read 'completing-read)))
+          (should (equal (plist-get read :prompt) "Upgrade Dev to version: "))
+          (should (equal (plist-get read :candidates)
+                         '("10 (default)" "11" "9 (current)" "1 (unstable)")))
+          (should (eq (plist-get read :require) t))
+          (should (equal (plist-get read :default) "10 (default)")))
+        (should (equal (plist-get (neoment-moderation-test-upgrade-read 'yes-or-no-p) :prompt)
+                       (concat "Upgrade Dev to version 11? The room will be closed and"
+                               " its members will have to join the new room ")))
+        (let ((post (car (neoment-moderation-test-upgrade-requests "/upgrade"))))
+          (should (eq (plist-get post :method) 'post))
+          (should (equal (plist-get post :url)
+                         "https://hs.example/_matrix/client/v3/rooms/%21r%3As/upgrade"))
+          (should (equal (neoment-json-encode (plist-get post :json))
+                         "{\"new_version\":\"11\"}")))
+        (should (equal neoment-moderation-test--opened '(("!new:s" nil))))
+        ;; The capabilities read fills the session cache.
+        (should (neoment-moderation-room-version-unstable-p "1"))))
+    (should (neoment-test-message-p "Upgrading Dev..."))
+    (should (neoment-test-message-p "Upgraded Dev to version 11"))))
+
+(ert-deftest neoment-moderation-upgrade-default-answer ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '(:version "10 (default)" :yes t)
+        (neoment-moderation-upgrade-room "!r:s")
+        (should (equal (neoment-json-encode
+                        (plist-get (car (neoment-moderation-test-upgrade-requests "/upgrade"))
+                                   :json))
+                       "{\"new_version\":\"10\"}"))))))
+
+(ert-deftest neoment-moderation-upgrade-space-opens-as-space ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-type room) "m.space")
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '(:version "11" :yes t)
+        (neoment-moderation-upgrade-room "!r:s")
+        (should (equal neoment-moderation-test--opened '(("!new:s" t))))))))
+
+(ert-deftest neoment-moderation-upgrade-minibuffer-busy ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '(:version "11" :yes t)
+        (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () t)))
+          (neoment-moderation-upgrade-room "!r:s"))
+        (should-not neoment-moderation-test--opened)))
+    (should (neoment-test-message-p "Upgraded Dev to version 11"))
+    (should (neoment-test-message-p
+             "!new:s not opened: minibuffer is busy; open it from the room list"))))
+
+(ert-deftest neoment-moderation-upgrade-prompt-deferred ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '(:version "11" :yes t)
+        (neoment-moderation-test-deferring
+          (neoment-moderation-upgrade-room "!r:s")
+          (should-not neoment-moderation-test--upgrade-reads)
+          (should (= (length deferred) 1))
+          (funcall (car deferred)))
+        (should (neoment-moderation-test-upgrade-read 'completing-read))))))
+
+(ert-deftest neoment-moderation-upgrade-declined ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '(:version "11" :yes nil)
+        (neoment-moderation-upgrade-room "!r:s")
+        (should (neoment-moderation-test-upgrade-read 'yes-or-no-p)))
+      (should-not (neoment-moderation-test-upgrade-requests "/upgrade")))))
+
+(ert-deftest neoment-moderation-upgrade-quit ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '()
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (&rest _) (signal 'quit nil))))
+          (neoment-moderation-upgrade-room "!r:s")))
+      (should (neoment-moderation-test-upgrade-requests "/capabilities"))
+      (should-not (neoment-moderation-test-upgrade-requests "/upgrade")))))
+
+(ert-deftest neoment-moderation-upgrade-level-too-low ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels
+     room "{\"users\": {\"@me:s\": 50}, \"events\": {\"m.room.tombstone\": 100}}")
+    (neoment-moderation-test-upgrade-refused
+        "You need power level 100 to upgrade the room in Dev"
+      (neoment-moderation-upgrade-room "!r:s"))))
+
+(ert-deftest neoment-moderation-upgrade-level-from-state-default ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels
+     room "{\"users\": {\"@me:s\": 50}, \"state_default\": 50}")
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '()
+        (neoment-moderation-upgrade-room "!r:s")
+        (should (neoment-moderation-test-upgrade-requests "/capabilities"))))))
+
+(ert-deftest neoment-moderation-upgrade-creator-of-v12-room ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "12"
+          (neoment-room-creators room) '("@me:s"))
+    (neoment-moderation-test-levels room "{\"state_default\": 100}")
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '()
+        (neoment-moderation-upgrade-room "!r:s")
+        (should (neoment-moderation-test-upgrade-requests "/capabilities"))))))
+
+(ert-deftest neoment-moderation-upgrade-already-upgraded ()
+  (neoment-moderation-test
+    (setf (neoment-room-tombstone room) '(:body "Moved" :replacement-room "!new:s"))
+    (neoment-moderation-test-upgrade-refused "This room has already been upgraded"
+      (neoment-moderation-upgrade-room "!r:s"))))
+
+(ert-deftest neoment-moderation-upgrade-needs-joined-room ()
+  (neoment-moderation-test
+    (neoment-get-invited-room "!i:s")
+    (neoment-moderation-test-upgrade-refused "Only available in joined rooms"
+      (neoment-moderation-upgrade-room "!i:s"))
+    ;; From the room info buffer of the invite.
+    (setq neoment-test--messages nil)
+    (neoment-moderation-test-upgrade-refused "Only available in joined rooms"
+      (with-temp-buffer
+        (neoment-room-info-mode)
+        (setq neoment--room-id "!i:s")
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "^"))))))
+
+(ert-deftest neoment-moderation-upgrade-no-room-versions ()
+  (dolist (capabilities (list (neoment-moderation-test-capabilities 'none)
+                              (neoment-moderation-test-capabilities
+                               "{\"default\": \"10\", \"available\": {}}")))
+    (neoment-moderation-test
+      (neoment-test-with-http
+          (neoment-moderation-test-upgrade-handler :capabilities capabilities)
+        (neoment-moderation-test-upgrade '(:version "11" :yes t)
+          (neoment-moderation-upgrade-room "!r:s")
+          (should-not neoment-moderation-test--upgrade-reads))
+        (should-not (neoment-moderation-test-upgrade-requests "/upgrade")))
+      (should (neoment-test-message-p
+               "The server does not list the room versions it supports")))))
+
+(ert-deftest neoment-moderation-upgrade-capabilities-error ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-upgrade-handler
+         :capabilities '(:error (:status 500 :error "Internal error")))
+      (neoment-moderation-test-upgrade '(:version "11" :yes t)
+        (neoment-moderation-upgrade-room "!r:s")
+        (should-not neoment-moderation-test--upgrade-reads)
+        (should-not neoment-moderation--room-versions))
+      (should-not (neoment-moderation-test-upgrade-requests "/upgrade")))
+    (should (neoment-test-message-p "Failed to upgrade the room: Internal error"))))
+
+(ert-deftest neoment-moderation-upgrade-unsupported-version ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-upgrade-handler
+         :upgrade '(:error (:status 400 :errcode "M_UNSUPPORTED_ROOM_VERSION"
+                                    :error "Unknown room version")))
+      (neoment-moderation-test-upgrade '(:version "11" :yes t)
+        (neoment-moderation-upgrade-room "!r:s")
+        (should-not neoment-moderation-test--opened)))
+    (should (neoment-test-message-p "Failed to upgrade the room: Unknown room version"))))
+
+(ert-deftest neoment-moderation-upgrade-forbidden ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-upgrade-handler
+         :upgrade '(:error (:status 403 :errcode "M_FORBIDDEN" :error "You cannot upgrade")))
+      (neoment-moderation-test-upgrade '(:version "11" :yes t)
+        (neoment-moderation-upgrade-room "!r:s")
+        (should-not neoment-moderation-test--opened)))
+    (should (neoment-test-message-p
+             "Not allowed to upgrade the room in Dev: You cannot upgrade"))))
+
+(ert-deftest neoment-moderation-may-upgrade-p ()
+  (neoment-moderation-test
+    ;; Unknown power levels allow it.
+    (should (neoment-moderation--may-upgrade-p room))
+    (neoment-moderation-test-levels
+     room "{\"users\": {\"@me:s\": 100}, \"events\": {\"m.room.tombstone\": 100}}")
+    (should (neoment-moderation--may-upgrade-p room))
+    (neoment-moderation-test-levels
+     room "{\"users\": {\"@me:s\": 50}, \"events\": {\"m.room.tombstone\": 100}}")
+    (should-not (neoment-moderation--may-upgrade-p room))
+    (setf (neoment-room-power-levels room) nil
+          (neoment-room-tombstone room) '(:body "Moved" :replacement-room "!new:s"))
+    (should-not (neoment-moderation--may-upgrade-p room))))
+
+;;;; Room info: room version
+
+(defun neoment-moderation-test-version-line (&optional room-id)
+  "Return the line after `Room Type:' in the room info of ROOM-ID."
+  (cadr (cl-member "Room Type:" (neoment-moderation-test-info-lines room-id)
+                   :test #'string-prefix-p)))
+
+(defmacro neoment-moderation-test-with-versions (json &rest body)
+  "Run BODY with the server's room versions read from the JSON string.
+A nil JSON leaves them unknown."
+  (declare (indent 1))
+  `(let ((neoment-moderation--room-versions
+          (and ,json (neoment-moderation-test-versions ,json))))
+     ,@body))
+
+(defconst neoment-moderation-test-low-tombstone-level
+  "{\"users\": {\"@me:s\": 50}, \"events\": {\"m.room.tombstone\": 100}}"
+  "Power levels JSON in which @me:s may not send `m.room.tombstone'.")
+
+(ert-deftest neoment-moderation-info-version-stable ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-moderation-test-with-versions neoment-moderation-test-upgrade-versions
+      (should (equal (neoment-moderation-test-version-line)
+                     "Room version: 10 [^] upgrade"))
+      (let ((line (neoment-moderation-test-info-line "Room version:")))
+        (should (eq (get-text-property (string-search "[^]" line) 'face line)
+                    'neoment-comment))))))
+
+(ert-deftest neoment-moderation-info-version-unstable ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "1")
+    (neoment-moderation-test-with-versions neoment-moderation-test-upgrade-versions
+      (should (equal (neoment-moderation-test-version-line)
+                     "Room version: 1 (unstable) [^] upgrade"))
+      (neoment-moderation-test-levels room neoment-moderation-test-low-tombstone-level)
+      (should (equal (neoment-moderation-test-version-line)
+                     "Room version: 1 (unstable)")))))
+
+(ert-deftest neoment-moderation-info-version-capabilities-unknown ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "1")
+    (neoment-moderation-test-with-versions nil
+      (should (equal (neoment-moderation-test-version-line)
+                     "Room version: 1 [^] upgrade")))))
+
+(ert-deftest neoment-moderation-info-version-unknown ()
+  (neoment-moderation-test
+    (neoment-moderation-test-with-versions neoment-moderation-test-upgrade-versions
+      (should (equal (neoment-moderation-test-version-line)
+                     "Room version: Unknown [^] upgrade")))))
+
+(ert-deftest neoment-moderation-info-version-low-level ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-moderation-test-levels room neoment-moderation-test-low-tombstone-level)
+    (neoment-moderation-test-with-versions nil
+      (should (equal (neoment-moderation-test-version-line) "Room version: 10")))))
+
+(ert-deftest neoment-moderation-info-version-tombstoned ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10"
+          (neoment-room-tombstone room) '(:body "Moved" :replacement-room "!new:s"))
+    (neoment-moderation-test-with-versions nil
+      (should (equal (neoment-moderation-test-version-line) "Room version: 10")))))
+
+(ert-deftest neoment-moderation-info-version-invite ()
+  (neoment-moderation-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+    (should-not (seq-some (lambda (l) (string-prefix-p "Room version" l))
+                          (neoment-moderation-test-info-lines "!i:s")))))
+
+(ert-deftest neoment-moderation-info-upgrade-key ()
+  (should (eq (keymap-lookup neoment-room-info-mode-map "^") 'neoment-room-info-upgrade))
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '()
+        (setq neoment-moderation--room-versions '(:default "10" :available (("10" . "stable"))))
+        (neoment-moderation-test-info-buffer
+          (setq neoment-test--requests nil)
+          (neoment-moderation-test-goto "Room ID:")
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "^"))
+          (should (neoment-moderation-test-upgrade-requests "/capabilities"))
+          (should (equal (plist-get (neoment-moderation-test-upgrade-read 'completing-read)
+                                    :prompt)
+                         "Upgrade Dev to version: ")))))))
+
+(ert-deftest neoment-moderation-info-upgrade-key-tombstoned ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10"
+          (neoment-room-tombstone room) '(:body "Moved" :replacement-room "!new:s"))
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '()
+        (setq neoment-moderation--room-versions '(:default "10" :available (("10" . "stable"))))
+        (neoment-moderation-test-info-buffer
+          (should (string-search "Room version: 10\n" (buffer-string)))
+          (setq neoment-test--requests nil)
+          (call-interactively (keymap-lookup neoment-room-info-mode-map "^"))
+          (should-not neoment-test--requests)
+          (should-not neoment-moderation-test--upgrade-reads))))
+    (should (neoment-test-message-p "This room has already been upgraded"))))
+
+(ert-deftest neoment-moderation-info-version-fetched-on-open ()
+  (neoment-moderation-test
+    (neoment-test-with-http
+        (neoment-moderation-test-upgrade-handler
+         :create '(:ok ((room_version . "11"))))
+      (neoment-moderation-test-upgrade '()
+        (neoment-moderation-test-info-buffer
+          (should (neoment-moderation-test-upgrade-requests "m.room.create"))
+          (should (equal (neoment-room-room-version room) "11"))
+          (should (string-search "Room version: 11 [^] upgrade\n" (buffer-string))))))))
+
+(ert-deftest neoment-moderation-info-capabilities-read-on-open ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "1")
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '()
+        (neoment-moderation-test-info-buffer
+          (should (= (length (neoment-moderation-test-upgrade-requests "/capabilities")) 1))
+          (should (string-search "Room version: 1 (unstable) [^] upgrade\n"
+                                 (buffer-string))))))))
+
+(ert-deftest neoment-moderation-info-capabilities-read-once ()
+  (neoment-moderation-test
+    (setf (neoment-room-room-version room) "10")
+    (neoment-test-with-http (neoment-moderation-test-upgrade-handler)
+      (neoment-moderation-test-upgrade '()
+        (setq neoment-moderation--room-versions '(:default "10" :available (("10" . "stable"))))
+        (neoment-moderation-test-info-buffer
+          (should-not (neoment-moderation-test-upgrade-requests "/capabilities"))
+          ;; A known version is not fetched again.
+          (should-not (neoment-moderation-test-upgrade-requests "m.room.create")))))))
 
 (provide 'neoment-moderation-test)
 ;;; neoment-moderation-test.el ends here

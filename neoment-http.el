@@ -1009,6 +1009,23 @@ or (:error ERR)."
                           (list :ok (alist-get 'capabilities
                                                (plist-get result :ok))))))))
 
+(defun neoment-api-upgrade-room (room-id new-version callback)
+  "Upgrade ROOM-ID to the room version NEW-VERSION.
+CALLBACK receives (:ok REPLACEMENT-ROOM-ID) or (:error ERR).  An
+answer without a replacement room is an error."
+  (neoment-api-request
+   'post (neoment-api-room-path room-id "upgrade")
+   :json `((new_version . ,new-version))
+   :callback (lambda (result)
+               (if (plist-get result :error)
+                   (funcall callback result)
+                 (let ((room (alist-get 'replacement_room (plist-get result :ok))))
+                   (funcall callback
+                            (if (stringp room)
+                                (list :ok room)
+                              (list :error
+                                    (list :error "No replacement room in the answer")))))))))
+
 (defun neoment-api-devices (callback)
   "Fetch the sessions (devices) of the account.
 CALLBACK receives the result, whose `devices' lists them."

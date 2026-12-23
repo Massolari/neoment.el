@@ -1501,7 +1501,9 @@ DELETE is passed on to `buffer-substring--filter'."
      :inapt-if-not neoment-room--may-set-required-level-p)
     ("!" "Toggle read-only" neoment-room-toggle-read-only
      :inapt-if-not neoment-room--may-set-required-level-p)
-    ("#" "Addresses" neoment-room-address-menu)]
+    ("#" "Addresses" neoment-room-address-menu)
+    ("^" "Upgrade room" neoment-room-upgrade
+     :inapt-if-not neoment-room--may-upgrade-p)]
    ["Rooms"
     ("f" "Pick a room" neoment-pick-room)
     ("F" "Pick an open room" neoment-pick-open-room)
@@ -2558,6 +2560,14 @@ The permission and its new level are read with `completing-read'."
   (neoment-room--ensure-room-buffer)
   (neoment-moderation-toggle-read-only neoment--room-id))
 
+(defun neoment-room-upgrade ()
+  "Upgrade the room to another room version.
+The version is read with `completing-read' and the upgrade confirmed;
+the replacement room opens once the server created it."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-upgrade-room neoment--room-id))
+
 (defun neoment-room--menu-room ()
   "Return the joined room the room command menu was opened from, or nil."
   (let ((buffer (if (buffer-live-p transient--original-buffer)
@@ -2632,6 +2642,12 @@ CHECK is called with the room and returns t or a refusal message."
   "Return non-nil when the user may change the menu's room permissions."
   (neoment-room--menu-allows-p
    (lambda (room) (neoment-room-can-set-required-level-p room nil nil))))
+
+(defun neoment-room--may-upgrade-p ()
+  "Return non-nil when the upgrade of the menu's room is offered.
+See `neoment-moderation--may-upgrade-p'."
+  (neoment-room--menu-allows-p
+   (lambda (room) (and (neoment-moderation--may-upgrade-p room) t))))
 
 (defun neoment-room-set-read-marker ()
   "Move the read marker to the message under the cursor.

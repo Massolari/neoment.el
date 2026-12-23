@@ -26,13 +26,14 @@ See proposal.md for the motivation and specs/rooms-list/spec.md for the behavior
 ## Decisions
 
 ### Predicate
-`neoment-rooms--superseded-p (room)` returns non-nil when `(plist-get (neoment-room-tombstone room) :replacement-room)` is non-nil and `neoment-room-is-member-p` holds for it. It does not look at `predecessor`: the tombstone is what the old room knows about itself, and a new room's `predecessor` can claim any room. *Alternative:* also hide a room named as the `predecessor` of a joined room. Rejected: a room cannot mark another room superseded, and the old room without a tombstone is still live.
+`neoment-rooms--superseded-p (room)` returns non-nil when `(plist-get (neoment-room-tombstone room) :replacement-room)` is non-nil, differs from the room's own id (a tombstone naming the room itself does not hide it), and `neoment-room-is-member-p` holds for it. It does not look at `predecessor`: the tombstone is what the old room knows about itself, and a new room's `predecessor` can claim any room. *Alternative:* also hide a room named as the `predecessor` of a joined room. Rejected: a room cannot mark another room superseded, and the old room without a tombstone is still live.
 
 `neoment-rooms--hidden-p (room)` is `(and (not neoment-rooms-show-superseded-rooms) (neoment-rooms--superseded-p room))`.
 
 ### Where to filter
 - In `neoment-rooms--classify`, skip a member room when `neoment-rooms--hidden-p` holds, but only after the Buffers test: a room open in a buffer still goes to Buffers. The user opened it on purpose, and the Buffers section must match the open buffers, or point tracking in `neoment-rooms-refresh` (which follows a room into Buffers) would lose it.
 - In `neoment-rooms--space-lines`, skip a child that is hidden, next to the existing membership and cycle checks. This also covers a superseded sub-space.
+- The "Sections and classification" requirement ("exactly one section") gets the hidden-room exception. Its section visibility and header rules move to a new "Section visibility and headers" requirement, unchanged, so the modified requirement stays under the `--strict` length limit.
 - *Alternative:* filter in `neoment-rooms--member-rooms`. Rejected: it would also hide the room from the pickers, forwarding and the space add-room list, which this issue does not ask for, and it would leave no keyboard path to a hidden room other than `[`.
 
 ### Option and toggle

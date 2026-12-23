@@ -150,17 +150,17 @@ until you press `o`. Mouse hover still shows the URL as a tooltip. Bare `http://
 
 Room upgrades: when a room has been upgraded, the upgrade notice, the new room's address and
 `Press RET here or ] to go to the new room.` follow its last message (only the `Typing:` line
-comes after them). `RET` on any of those lines,
-or `]` anywhere in the buffer, opens the new room, joining it first when you are not in it. The
-join goes through the server of the new room's address, the server of the user who upgraded the
-room, and the servers of the old room's members (besides your own server); when the new room refuses the join but accepts
-knocks, Neoment offers to knock. The new room's buffer starts with `This room continues an older
-room. Press RET here or [ to open it.`. `RET` on that line, or `[` anywhere in the buffer, opens
-the old room; when you are not in it, Neoment asks whether to join it, preview it or cancel. The
+comes after them). `RET` on any of those lines, or `]` anywhere in the buffer, opens the new
+room, joining it first when you are not in it. The join goes through the server of the new
+room's address, the server of the user who upgraded the room, and the servers of the old room's
+members (besides your own server); when the new room refuses the join but accepts knocks,
+Neoment offers to knock. The new room's buffer starts with `This room continues an older room.
+Press RET here or [ to open it.`. `RET` on that line, or `[` anywhere in the buffer, opens the
+old room; when you are not in it, Neoment asks whether to join it, preview it or cancel. The
 keys in both lines follow your bindings. Thread buffers show the notice but not the old-room
-line, and a preview shows the notice and the new room's address only. Once you join the new room, the old
-room is left out of the room list (except under Buffers while it is open); `U` in the room list
-shows it again, and `f` or `[` from the new room still reach it.
+line, and a preview shows the notice and the new room's address only. Once you join the new
+room, the old room is left out of the room list (except under Buffers while it is open); `U` in
+the room list shows it again, and `f` or `[` from the new room still reach it.
 
 In a room where your power level is too low to post (an announcement room, for example), the
 buffer ends with `You do not have permission to post to this room`. `RET`, `r`, `e`, `u`, `U`

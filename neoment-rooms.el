@@ -154,10 +154,12 @@ recent activity comes first."
 
 (defun neoment-rooms--superseded-p (room)
   "Return non-nil when ROOM is superseded by a room the user joined.
-ROOM is superseded when its tombstone names a replacement room and the
-user is a member of that room."
+ROOM is superseded when its tombstone names a replacement room other
+than ROOM itself and the user is a member of that room."
   (let ((replacement (plist-get (neoment-room-tombstone room) :replacement-room)))
-    (and replacement (neoment-room-is-member-p replacement))))
+    (and replacement
+         (not (equal replacement (neoment-room-id room)))
+         (neoment-room-is-member-p replacement))))
 
 (defun neoment-rooms--hidden-p (room)
   "Return non-nil when the room list leaves ROOM out as superseded.

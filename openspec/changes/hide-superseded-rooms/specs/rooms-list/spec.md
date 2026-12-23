@@ -68,6 +68,13 @@ In `neoment-rooms-mode`, `U` SHALL run `neoment-rooms-toggle-superseded` on any 
 - **WHEN** the user runs `neoment-pick-room`
 - **THEN** `!old:s` is among the candidates
 
+### Requirement: Section visibility and headers
+Favorites, People, Rooms and Low priority SHALL always be shown. Invited, Buffers and Spaces SHALL only appear when not empty. Headers read `<arrow> <icon>  <Name> (<n>)`, and an empty line separates sections.
+
+#### Scenario: Empty sections
+- **WHEN** no room is open in a buffer and the user has no rooms at all
+- **THEN** the Favorites, People, Rooms and Low priority headers are rendered with `(0)` and no Buffers header is rendered
+
 ## MODIFIED Requirements
 
 ### Requirement: Spaces tree
@@ -76,3 +83,27 @@ The Spaces section SHALL show each space as `<indent><arrow> <name>`, folded by 
 #### Scenario: Expand space
 - **WHEN** the user presses TAB on a folded space line
 - **THEN** its joined child rooms and sub-spaces appear indented below it
+
+### Requirement: Sections and classification
+Each room SHALL appear in exactly one section, chosen by this priority:
+1. open in a buffer → Buffers
+2. favourite → Favorites
+3. DM → People
+4. low priority → Low priority
+5. a space that is not a child of another space → Spaces
+6. otherwise → Rooms
+
+Invited rooms go to Invited. Exception: while hidden (see "Superseded rooms are hidden"), a superseded room SHALL appear in no section unless it is open, then under Buffers.
+
+#### Scenario: Favourite DM open in buffer
+- **WHEN** a favourite DM room is open in a buffer
+- **THEN** it appears only under Buffers
+
+#### Scenario: No invites
+- **WHEN** there are no invited rooms
+- **THEN** no Invited section is rendered
+
+#### Scenario: Hidden superseded room
+- **GIVEN** `!old:s` is superseded by the joined `!new:s`, superseded rooms are hidden, and `!old:s` is not open in a buffer
+- **WHEN** the room list renders
+- **THEN** `!old:s` appears in no section

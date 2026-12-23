@@ -498,6 +498,17 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
         (should (neoment-rooms--superseded-p old))
         (should-not (neoment-rooms--hidden-p old))))))
 
+(ert-deftest neoment-rooms-superseded-self-replacement ()
+  (neoment-rooms-test
+    (let ((old (neoment-rooms-test-room "!old:s" "oldroom" :ago 2)))
+      ;; A tombstone naming the room itself does not supersede it.
+      (setf (neoment-room-tombstone old)
+            (list :body "up" :replacement-room "!old:s" :sender "@admin:s"))
+      (should (neoment-room-is-member-p "!old:s"))
+      (should-not (neoment-rooms--superseded-p old))
+      (should-not (neoment-rooms--hidden-p old))
+      (should (neoment-rooms-test-shows "oldroom")))))
+
 (ert-deftest neoment-rooms-superseded-hidden-from-rooms ()
   (neoment-rooms-test
     (neoment-rooms-test-room "!old:s" "oldroom" :ago 2)
@@ -531,6 +542,19 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
     (should-not (neoment-rooms-test-shows "oldroom"))
     (should (neoment-rooms-test-shows "newroom"))))
 
+(ert-deftest neoment-rooms-superseded-replacement-left ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!old:s" "oldroom" :ago 2)
+    (neoment-rooms-test-room "!new:s" "newroom" :ago 1)
+    (neoment-rooms-test-upgrade "!old:s" "!new:s" t)
+    (should-not (neoment-rooms-test-shows "oldroom"))
+    ;; The user leaves the replacement: the old room is listed again.
+    (remhash "@me:s" (neoment-room-members (neoment-get-room "!new:s")))
+    (should-not (neoment-room-is-member-p "!new:s"))
+    (should (neoment-rooms-test-shows "oldroom"))
+    (should-not (neoment-rooms-test-shows "newroom"))
+    (should (string-suffix-p "Rooms (1)" (neoment-rooms-test-header "Rooms")))))
+
 (ert-deftest neoment-rooms-superseded-favorite ()
   (neoment-rooms-test
     (neoment-rooms-test-room "!old:s" "oldfav" :ago 2 :fav t)
@@ -561,9 +585,43 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
     (neoment-rooms-test-upgrade "!old:s" "!new:s" t)
     (let ((lines (neoment-rooms-test-lines)))
       (should-not (seq-find (lambda (l) (string-search "oldroom" l)) lines))
-      (should-not (seq-find (lambda (l) (string-search "3" l)) lines))
-      (should-not (seq-find (lambda (l) (string-search (neoment-icon 'dot_circle) l))
-                            lines)))))
+      ;; Highlights show the bell badge.
+      (should-not (seq-find (lambda (l) (string-search (neoment-icon 'bell) l))
+                            lines)))
+    ;; Shown, the same room has its line and badge, so the checks above
+    ;; are not vacuous.
+    (let* ((neoment-rooms-show-superseded-rooms t)
+           (line (seq-find (lambda (l) (string-search "oldroom" l))
+                           (neoment-rooms-test-lines))))
+      (should line)
+      (should (string-search (neoment-icon 'bell) line)))))
+
+(ert-deftest neoment-rooms-superseded-dm ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!olddm:s" "olddm" :ago 2 :direct t)
+    (neoment-rooms-test-room "!newdm:s" "newdm" :ago 1 :direct t)
+    (neoment-rooms-test-upgrade "!olddm:s" "!newdm:s" t)
+    (should-not (neoment-rooms-test-shows "olddm"))
+    (should (neoment-rooms-test-shows "newdm"))
+    (should (string-suffix-p "People (1)" (neoment-rooms-test-header "People")))
+    (should (equal (mapcar #'neoment-room-id
+                           (alist-get 'people (neoment-rooms--classify nil)))
+                   '("!newdm:s")))))
+
+(ert-deftest neoment-rooms-superseded-top-level-space ()
+  (neoment-rooms-test
+    (let ((old (neoment-rooms-test-room "!oldsp:s" "OldSpace"))
+          (new (neoment-rooms-test-room "!newsp:s" "NewSpace")))
+      (setf (neoment-room-room-type old) "m.space"
+            (neoment-room-room-type new) "m.space")
+      (neoment-rooms-test-upgrade "!oldsp:s" "!newsp:s" t)
+      (let ((lines (neoment-rooms-test-lines)))
+        (should (member (concat "▼ " (neoment-icon 'space) "  Spaces (1)") lines))
+        (should (member "  ▶ NewSpace" lines))
+        (should-not (seq-find (lambda (l) (string-search "OldSpace" l)) lines)))
+      (should (equal (mapcar #'neoment-room-id
+                             (alist-get 'spaces (neoment-rooms--classify nil)))
+                     '("!newsp:s"))))))
 
 (ert-deftest neoment-rooms-superseded-space-child ()
   (neoment-rooms-test

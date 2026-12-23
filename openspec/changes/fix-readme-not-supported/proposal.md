@@ -15,11 +15,14 @@ publication). The stale paragraph tells readers that documented features do not 
 - Remove "per-room display names and avatars" from the "Not supported" paragraph of
   `README.md`.
 - Replace "room settings other than the name and the topic" with the one room-level action
-  that really is still missing: upgrading a room to a new room version (Neoment only follows a
-  tombstone to the replacement room; it cannot create one).
+  that really is still missing: upgrading a room to a new room version (Neoment shows an
+  upgraded room's notice with the new room's address, but cannot upgrade a room itself).
+- Add pinned messages, which Neoment does not handle (no `m.room.pinned_events` support).
 - Keep the items that remain unsupported: end-to-end encryption (encrypted rooms are not
   readable), voice and video calls, and server-wide moderation (policy lists, server ACLs,
   reporting).
+- Open the paragraph with "Like the original, Neoment does not support ..." instead of "As in
+  the original:".
 - Documentation only: no code, keybinding or behavior changes.
 
 ## Capabilities

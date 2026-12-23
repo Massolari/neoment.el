@@ -607,9 +607,10 @@ icons you set yourself are never replaced. To use plain icons everywhere:
 
 ## Not supported
 
-As in the original: end-to-end encryption (encrypted rooms are not readable), voice and video
-calls, server-wide moderation (policy lists, server ACLs, reporting), and room upgrades
-(Neoment follows a tombstone to the replacement room but cannot upgrade a room itself).
+Like the original, Neoment does not support end-to-end encryption (encrypted rooms are not
+readable), voice and video calls, pinned messages, server-wide moderation (policy lists, server
+ACLs, reporting), or room upgrades (Neoment shows an upgraded room's notice with the new room's
+address, but cannot upgrade a room itself).
 
 ## Development
 

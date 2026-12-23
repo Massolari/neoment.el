@@ -44,7 +44,7 @@ The room buffer SHALL use visual line wrapping, no line numbers and a highlighte
 - **THEN** its wrapped part starts after the gap, at column 0 of the text area, and the margin beside it is empty
 
 ### Requirement: Opening loads data
-Opening a room buffer SHALL start tracking the room, load the first history page, fetch `GET /rooms/<r>/joined_members` to fill members and display names, and re-render when that data arrives. Killing a room buffer or a thread buffer SHALL stop tracking and release the room's data only when no other room or thread buffer of the same room is still live.
+Opening a room buffer SHALL start tracking the room, load the first history page, fetch `GET /rooms/<r>/joined_members` to fill members and display names, and re-render when that data arrives. Killing a room buffer or a thread buffer SHALL stop tracking and release the room's data only when no other room or thread buffer of the same room is still live. A history page requested before the room last stopped being tracked SHALL be ignored when it arrives, while its caller is still told it arrived.
 
 #### Scenario: Kill room buffer
 - **WHEN** the user kills a room buffer and no thread buffer of that room is open
@@ -61,6 +61,18 @@ Opening a room buffer SHALL start tracking the room, load the first history page
 #### Scenario: Kill a thread buffer while the room buffer is open
 - **WHEN** a room buffer and a thread buffer of the same room are open, and the user kills the thread buffer
 - **THEN** the room stays tracked
+
+#### Scenario: History page arrives after the room was closed
+- **WHEN** a history page of a room is still loading, the user kills the last room or thread buffer of that room, and the page then arrives
+- **THEN** the page is ignored: the room keeps only its last message and no history token, and opening the room again loads its newest messages
+
+#### Scenario: History page arrives after the room was closed and reopened
+- **WHEN** a history page of a room is still loading, the user kills the last room or thread buffer of that room and opens the room again, and the first page arrives before the page of the new buffer
+- **THEN** the first page is ignored, the new buffer still waits for its own page, and that page shows the room's newest messages
+
+#### Scenario: History page arrives while only a thread buffer stays open
+- **WHEN** a history page of a room is loading, the user kills the room buffer while a thread buffer of that room stays open, and the page then arrives
+- **THEN** the page is applied, as the room stayed tracked
 
 ### Requirement: Message header line
 For the first line of each non-state message, the left margin SHALL show `HH:MM:SS`, a space, the sender name right-aligned and truncated to 19 columns (bold, with a per-room colour from a cycle of 20 faces assigned in order of first appearance), and a space. That is 29 columns in total. Time and sender SHALL NOT be buffer text. Content SHALL start at column 0 of the text area. Later lines SHALL have an empty margin. Lines that are only whitespace SHALL become empty.

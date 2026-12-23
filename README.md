@@ -107,7 +107,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 
 | Key | Command |
 | --- | --- |
-| `RET` | `neoment-room-compose`; on a reaction bubble, `neoment-room-toggle-reaction-at-point` (add or remove your reaction with that key, also with `mouse-1`); on the new-room notice of an upgraded room, go to the new room; on the old-room line at the top of an upgraded room, go to the old room; on a pin notice that names one message (`Bob pinned a message`), go to that message |
+| `RET` | `neoment-room-compose`; on a reaction bubble, `neoment-room-toggle-reaction-at-point` (add or remove your reaction with that key, also with `mouse-1`); on the new-room notice of an upgraded room, go to the new room; on the old-room line at the top of an upgraded room, go to the old room; on a pin notice that names one message (`Bob pinned a message`), go to that message; on a missing messages line, `neoment-room-load-gap-at-point` (load them) |
 | `r` | `neoment-room-reply` |
 | `e` | `neoment-room-edit` |
 | `t` | `neoment-room-open-thread` |
@@ -186,6 +186,14 @@ marked `(default)`, `(unstable)` or `(current)` when that applies. After a `yes-
 confirmation (the old room is closed and its members have to join the new one) the server creates
 the new room, which opens next to the room list. You need the power level that sending
 `m.room.tombstone` requires, and a room already upgraded cannot be upgraded again.
+
+Missing messages: when several messages arrive between two syncs (after sleep, a network drop or
+in a busy room), the sync only brings the newest one. In a room with an open room or thread
+buffer, Neoment then loads the skipped ones in the background and shows them in their place,
+one request at a time for all rooms. Meanwhile a line there says `Loading missing messages...`.
+Neoment loads at most 250 events (5 pages of 50) by itself; when more are missing, or a request
+fails, the line says `Messages are missing here. Press RET here to load them.`, and `RET` on it
+loads up to 250 more, from where loading stopped. The line is left out of copied text.
 
 Pinned messages end their last line with ` (pinned)`, after ` (edited)` when the message was
 edited; like ` (edited)`, it is left out of copied text. When someone pins or unpins a message,

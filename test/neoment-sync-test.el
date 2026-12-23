@@ -25,6 +25,7 @@ instead of running."
        (let ((neoment--client nil)
              (neoment-sync--running nil)
              (neoment-sync--in-flight nil)
+             (neoment-gap--in-flight nil)
              (neoment-sync--cancel #'ignore)
              (neoment-sync--error-count 0)
              (neoment-sync--status-client nil)

@@ -39,6 +39,7 @@
 (require 'neoment-client)
 (require 'neoment-http)
 (require 'neoment-events)
+(require 'neoment-gap)
 (require 'neoment-notify)
 (require 'neoment-storage)
 
@@ -260,6 +261,9 @@ Return non-nil when the room changed."
       (when (neoment-events-handle-multiple
              room (neoment-json-get data 'timeline 'events))
         (setq changed t))
+      ;; Before the echo requests, whose errors must not lose the gap.
+      (when (neoment-gap-note-timeline room (alist-get 'timeline data))
+        (setq changed t))
       (when neoment-events--timeline-limited
         (neoment-events-recover-echoes room)))
     (when (alist-get 'm.joined_member_count summary)
@@ -420,6 +424,7 @@ in one warning.  Return the ids of the rooms that changed."
     (let ((next (alist-get 'next_batch data)))
       (when (stringp next)
         (setf (neoment-client-sync-token neoment--client) next)))
+    (neoment-gap-fill)
     (delete-dups updated)))
 
 ;;;; The loop

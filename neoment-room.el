@@ -1489,6 +1489,7 @@ DELETE is passed on to `buffer-substring--filter'."
   "v" #'neoment-room-list-pinned
   "y" #'neoment-room-send-again
   "k" #'neoment-room-discard-unsent
+  "!" #'neoment-room-report
   "P" #'neoment-room-load-previous
   "L" #'neoment-room-leave
   "o" #'neoment-room-open-attachment
@@ -1525,6 +1526,13 @@ DELETE is passed on to `buffer-substring--filter'."
     :inapt-if-not neoment-room--may-set-addresses-p)
    ("v" "Toggle the room directory" neoment-room-toggle-directory)])
 
+(transient-define-prefix neoment-room-report-menu ()
+  "Menu of the commands reporting to the homeserver admins."
+  ["Report to your homeserver admins"
+   ("m" "Report the message" neoment-room-report)
+   ("r" "Report the room" neoment-room-report-room)
+   ("u" "Report a user" neoment-room-report-user)])
+
 ;;;###autoload (autoload 'neoment-room-menu "neoment-room" nil t)
 (transient-define-prefix neoment-room-menu ()
   "Menu of the room buffer commands, under their usual keys."
@@ -1546,7 +1554,8 @@ DELETE is passed on to `buffer-substring--filter'."
     ("y" "Send again" neoment-room-send-again
      :inapt-if-not neoment-room--menu-unsent-p)
     ("k" "Discard unsent" neoment-room-discard-unsent
-     :inapt-if-not neoment-room--menu-unsent-p)]
+     :inapt-if-not neoment-room--menu-unsent-p)
+    ("!" "Report message" neoment-room-report)]
    ["Navigate"
     ("n" "Next message" neoment-room-next-message)
     ("p" "Previous message" neoment-room-previous-message)
@@ -1578,7 +1587,8 @@ DELETE is passed on to `buffer-substring--filter'."
     ("B" "Ban" neoment-room-ban :inapt-if-not neoment-room--may-ban-p)
     ("+" "Set power level" neoment-room-set-power-level
      :inapt-if-not neoment-room--may-set-level-p)
-    ("X" "Unban" neoment-room-unban :inapt-if-not neoment-room--may-unban-p)]
+    ("X" "Unban" neoment-room-unban :inapt-if-not neoment-room--may-unban-p)
+    ("&" "Report" neoment-room-report-menu)]
    ["Room settings"
     ("E" "Set name" neoment-room-set-name :inapt-if-not neoment-room--may-set-name-p)
     ("T" "Set topic" neoment-room-set-topic
@@ -1597,7 +1607,7 @@ DELETE is passed on to `buffer-substring--filter'."
      :inapt-if-not neoment-room--may-set-guest-access-p)
     ("S" "Permissions" neoment-room-set-required-level
      :inapt-if-not neoment-room--may-set-required-level-p)
-    ("!" "Toggle read-only" neoment-room-toggle-read-only
+    ("%" "Toggle read-only" neoment-room-toggle-read-only
      :inapt-if-not neoment-room--may-set-required-level-p)
     ("#" "Addresses" neoment-room-address-menu)
     ("^" "Upgrade room" neoment-room-upgrade
@@ -2673,6 +2683,64 @@ With a mouse EVENT, act on the bubble that was clicked."
                                            (neoment-http-error-message
                                             (plist-get result :error))))
                                 (neoment-room-refresh room-id))))))))
+
+;;;; Reports
+
+(defun neoment-room--report-preview (message)
+  "Return the preview of MESSAGE shown when reporting it, or nil.
+It is the first line of the body, trimmed and cut to 40 columns; for
+an empty body, the attachment label.  A redacted message has none."
+  (unless (neoment-message-was-redacted message)
+    (let ((line (string-trim (car (split-string (neoment-room--body-text message)
+                                                "\n")))))
+      (if (string-empty-p line)
+          (neoment-message-attachment-label message)
+        (truncate-string-to-width line 40 nil nil "…")))))
+
+(defun neoment-room-report ()
+  "Report the message under the cursor to the homeserver admins.
+Ask for a confirmation and an optional reason.  The report names the
+original event of the message, not one of its edits.  The user's own
+messages are refused."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (let ((room-id neoment--room-id))
+    (when-let* ((message (neoment-room-message-at-point)))
+      (let ((sender (neoment-message-sender message)))
+        (if (equal sender (neoment-user-id))
+            (neoment-notify--error "You cannot report your own message")
+          (let ((preview (neoment-room--report-preview message))
+                (label (neoment-moderation--member-label room-id sender)))
+            (when (y-or-n-p
+                   (if preview
+                       (format "Report the message \"%s\" from %s to your homeserver admins? "
+                               preview label)
+                     (format "Report the message from %s to your homeserver admins? "
+                             label)))
+              (let ((reason (neoment-moderation--read-report-reason
+                             "this message (optional)")))
+                (neoment-api-report-event
+                 ;; After an edit, the effective id is the original
+                 ;; event's; `neoment-message-id' is the edit's.
+                 room-id (neoment-message-effective-id message) reason
+                 (lambda (result)
+                   (neoment-moderation--report-result
+                    result 'event "the message")))))))))))
+
+(defun neoment-room-report-room ()
+  "Report the room to the homeserver admins."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-report-room neoment--room-id))
+
+(defun neoment-room-report-user ()
+  "Report the sender of the message under the cursor to the homeserver admins.
+With a prefix argument, or without a message under the cursor, read
+the member with `completing-read'."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-report-user neoment--room-id
+                                  (neoment-room--moderation-target)))
 
 ;;;; Moderation
 

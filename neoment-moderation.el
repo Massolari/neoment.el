@@ -418,6 +418,69 @@ offered."
               (when-let* ((room (neoment-has-room room-id)))
                 (neoment-moderation--read-banned room room-id))))))))))
 
+;;;; Reports
+
+(defun neoment-moderation--read-report-reason (target &optional required)
+  "Read the reason of a report, prompting `Reason for reporting TARGET: '.
+With REQUIRED, ask again while the answer is blank, the prompt then
+starting by saying that a reason is required.  `C-g' quits as usual."
+  (let* ((prompt (format "Reason for reporting %s: " target))
+         (reason (read-string prompt)))
+    (while (and required (string-blank-p reason))
+      (setq reason (read-string (concat "A reason is required. " prompt))))
+    reason))
+
+(defun neoment-moderation--report-result (result kind what)
+  "Show the RESULT of a report of KIND about WHAT.
+KIND is `event', `room' or `user'; WHAT names the reported thing, such
+as \"the message\", the room name or the member label."
+  (if-let* ((err (plist-get result :error)))
+      (let ((errcode (plist-get err :errcode))
+            (status (plist-get err :status)))
+        (neoment-notify--error
+         (cond
+          ((and (memq kind '(room user))
+                (or (equal errcode "M_UNRECOGNIZED")
+                    (and (null errcode) (memql status '(404 405)))))
+           (format "Your homeserver does not support reporting %s"
+                   (if (eq kind 'room) "rooms" "users")))
+          ((and (eq kind 'event) (equal errcode "M_NOT_FOUND"))
+           "The server could not find this message")
+          (t (format "Failed to report %s: %s"
+                     what (neoment-http-error-message err))))))
+    (neoment-notify--message
+     (format "Reported %s to your homeserver admins" what))))
+
+(defun neoment-moderation-report-room (room-id)
+  "Report the joined room ROOM-ID to the homeserver admins.
+Ask for a confirmation and a reason, which is required.  No power
+level is needed."
+  (when (neoment-moderation--ensure-joined room-id)
+    (let ((room-name (neoment-moderation--room-name room-id)))
+      (when (y-or-n-p (format "Report %s to your homeserver admins? " room-name))
+        (let ((reason (neoment-moderation--read-report-reason room-name t)))
+          (neoment-api-report-room
+           room-id reason
+           (lambda (result)
+             (neoment-moderation--report-result result 'room room-name))))))))
+
+(defun neoment-moderation-report-user (room-id &optional user-id)
+  "Report USER-ID, seen in the joined room ROOM-ID, to the homeserver admins.
+With USER-ID nil, read a member of ROOM-ID with `completing-read'.
+Ask for a confirmation and a reason, which is required.  The user's
+own account is refused.  No power level is needed."
+  (when (neoment-moderation--ensure-joined room-id)
+    (when-let* ((user (neoment-moderation--target room-id user-id "Report member: ")))
+      (if (equal user (neoment-user-id))
+          (neoment-notify--error "You cannot report yourself")
+        (let ((label (neoment-moderation--member-label room-id user)))
+          (when (y-or-n-p (format "Report %s to your homeserver admins? " label))
+            (let ((reason (neoment-moderation--read-report-reason label t)))
+              (neoment-api-report-user
+               user reason
+               (lambda (result)
+                 (neoment-moderation--report-result result 'user label))))))))))
+
 ;;;; Power levels
 
 (defun neoment-moderation--level-choices (default)

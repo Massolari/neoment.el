@@ -692,6 +692,36 @@ A nil CONTENT is sent as the empty object `{}'.  CALLBACK receives
    :json `((reason . ,(or reason "")))
    :callback callback))
 
+(defun neoment-api--reason-body (reason)
+  "Return the body of a report with REASON.
+A nil or empty REASON gives nil, which a POST sends as `{}'."
+  (and (stringp reason) (not (string-empty-p reason))
+       `((reason . ,reason))))
+
+(defun neoment-api-report-event (room-id event-id reason callback)
+  "Report EVENT-ID in ROOM-ID to the homeserver admins with REASON.
+A nil or empty REASON is left out.  CALLBACK receives the result."
+  (neoment-api-request
+   'post (neoment-api-room-path room-id "report" event-id)
+   :json (neoment-api--reason-body reason)
+   :callback callback))
+
+(defun neoment-api-report-room (room-id reason callback)
+  "Report ROOM-ID to the homeserver admins with REASON.
+CALLBACK receives the result."
+  (neoment-api-request
+   'post (neoment-api-room-path room-id "report")
+   :json (neoment-api--reason-body reason)
+   :callback callback))
+
+(defun neoment-api-report-user (user-id reason callback)
+  "Report USER-ID to the homeserver admins with REASON.
+CALLBACK receives the result."
+  (neoment-api-request
+   'post (concat "/_matrix/client/v3/users/" (neoment-api-encode user-id) "/report")
+   :json (neoment-api--reason-body reason)
+   :callback callback))
+
 (defun neoment-api-set-read-markers (room-id markers &optional callback)
   "Set the read MARKERS of ROOM-ID, updating the local state first.
 MARKERS is a plist with :fully-read, :read and :read-private event

@@ -934,14 +934,16 @@ room id and USER-ID."
         (level (cons "Set power level" #'neoment-moderation-set-power-level))
         (dm (cons "Open direct message"
                   (lambda (_room-id user) (neoment-room-info--open-direct-message user))))
-        (ban (cons "Ban" #'neoment-moderation-ban)))
+        (ban (cons "Ban" #'neoment-moderation-ban))
+        (report (cons "Report" #'neoment-moderation-report-user)))
     (cond
      ((equal user-id (neoment-user-id)) (list level copy))
      ((equal membership "ban")
-      (list (cons "Unban" #'neoment-moderation-unban) copy))
+      (list (cons "Unban" #'neoment-moderation-unban) report copy))
      ((equal membership "invite")
-      (list dm (cons "Revoke invitation" #'neoment-moderation-kick) ban level copy))
-     (t (list dm (cons "Kick" #'neoment-moderation-kick) ban level copy)))))
+      (list dm (cons "Revoke invitation" #'neoment-moderation-kick) ban level
+            report copy))
+     (t (list dm (cons "Kick" #'neoment-moderation-kick) ban level report copy)))))
 
 (defun neoment-room-info-member-actions ()
   "Choose an action for the member or address on the current line.

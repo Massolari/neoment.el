@@ -121,7 +121,8 @@
                                neoment-profile neoment-profile-set-display-name
                                neoment-profile-set-avatar neoment-profile-remove-avatar
                                neoment-set-room-display-name neoment-set-room-avatar
-                               neoment-reset-room-avatar neoment-create-room))
+                               neoment-reset-room-avatar neoment-create-room
+                               neoment-search))
       (should (member (symbol-name command) symbols)))))
 
 (provide 'neoment-finishing-test)

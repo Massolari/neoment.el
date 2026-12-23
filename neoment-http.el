@@ -795,6 +795,27 @@ are listed.  CALLBACK receives (:ok RESPONSE) or (:error ERR)."
              (filter . ,filter))
      :callback callback)))
 
+(cl-defun neoment-api-search (&key term room-id order next-batch (limit 20) callback)
+  "Search for messages matching TERM on the homeserver.
+The search covers the joined room ROOM-ID, or every joined room when it
+is nil.  ORDER is \"recent\" (newest first) or \"rank\" (most relevant
+first), LIMIT the page size, and NEXT-BATCH the page token of a
+following page, left out when nil.  Each result comes with the event
+before it, the event after it and the profiles of their senders.
+CALLBACK receives (:ok RESPONSE) or (:error ERR)."
+  (neoment-api-request
+   'post "/_matrix/client/v3/search"
+   :query (and next-batch `((next_batch . ,next-batch)))
+   :json `((search_categories
+            . ((room_events
+                . ((search_term . ,term)
+                   (order_by . ,order)
+                   (event_context . ((before_limit . 1) (after_limit . 1)
+                                     (include_profile . t)))
+                   (filter . ((limit . ,limit)
+                              ,@(and room-id `((rooms . [,room-id]))))))))))
+   :callback callback))
+
 (defun neoment-api-knock (id-or-alias reason via callback)
   "Knock on the room ID-OR-ALIAS through the servers VIA.
 REASON is sent when it is a non-empty string.  On success the room

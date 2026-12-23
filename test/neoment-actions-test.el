@@ -1688,6 +1688,7 @@ list of questions asked, newest first, and `opened' the rooms opened."
                    ("f" . neoment-pick-room) ("F" . neoment-pick-open-room)
                    ("l" . neoment-toggle-rooms-list) ("q" . neoment-room-quit)
                    ("g" . revert-buffer) ("?" . describe-mode)
+                   ("/" . neoment-search)
                    ("I" . neoment-room-invite) ("K" . neoment-room-kick)
                    ("B" . neoment-room-ban) ("+" . neoment-room-set-power-level)
                    ("M" . neoment-room-menu)))

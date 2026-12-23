@@ -144,6 +144,24 @@
                                           'neoment-room-directory-mode))
                                     (buffer-list))))))))))
 
+(ert-deftest neoment-quit-kills-search-results ()
+  (neoment-test-with-temp-dir
+    (neoment-test-with-messages
+      (let ((neoment--client nil))
+        (neoment-test-new-client)
+        (neoment-test-with-http (lambda (_) 'pending)
+          (save-window-excursion
+            (let ((buffer (neoment-search "lunch")))
+              (neoment-quit-test--capturing
+               (cl-letf (((symbol-function 'neoment-sync-stop) #'ignore))
+                 (neoment-quit)))
+              (should-not (buffer-live-p buffer))
+              ;; The response of the request in flight changes nothing.
+              (setq neoment-test--messages nil)
+              (funcall (plist-get (car neoment-test--requests) :callback) '(:ok nil))
+              (should-not neoment-test--messages)
+              (should-not (neoment-search--buffers)))))))))
+
 (ert-deftest neoment-quit-drops-typing-notice ()
   (neoment-test-with-temp-dir
     (neoment-test-with-messages

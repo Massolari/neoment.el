@@ -43,6 +43,7 @@
   (state 'sending)                      ; `sending', `sent' or `failed'
   error                                 ; text of the last failure
   event-id                              ; once the server confirmed it
+  order                                 ; greater than that of earlier echoes
   missed)                               ; non-nil when a limited sync may have
                                         ; skipped the event
 
@@ -53,8 +54,15 @@
   "Event id of each replaced echo, by transaction id.
 The cursor of a room buffer follows an echo to its event with it.")
 
+(defvar neoment-echo--count 0
+  "Number of echoes added so far.")
+
+(defvar neoment-echo--confirmed (make-hash-table :test 'equal)
+  "Order of the last sent of the confirmed messages, by room id.")
+
 (defun neoment-echo-add (echo)
   "Add ECHO after the other echoes."
+  (setf (neoment-echo-order echo) (cl-incf neoment-echo--count))
   (setq neoment-echo--list (append neoment-echo--list (list echo))))
 
 (defun neoment-echo-remove (echo &optional event-id)
@@ -63,6 +71,13 @@ EVENT-ID, if non-nil, is the id of the event that replaces it."
   (setq neoment-echo--list (delq echo neoment-echo--list))
   (when event-id
     (puthash (neoment-echo-txn-id echo) event-id neoment-echo--event-ids)))
+
+(defun neoment-echo-confirm (echo)
+  "Record that the server confirmed the message of ECHO.
+Return nil when it had confirmed one first sent later to the same room."
+  (let ((room-id (neoment-echo-room-id echo)))
+    (when (>= (neoment-echo-order echo) (gethash room-id neoment-echo--confirmed 0))
+      (puthash room-id (neoment-echo-order echo) neoment-echo--confirmed))))
 
 (defun neoment-echo-in-room (room-id)
   "Return the echoes of ROOM-ID, in the order they were first sent."
@@ -86,7 +101,8 @@ EVENT-ID, if non-nil, is the id of the event that replaces it."
 (defun neoment-echo-drop-all ()
   "Forget every echo."
   (setq neoment-echo--list nil)
-  (clrhash neoment-echo--event-ids))
+  (clrhash neoment-echo--event-ids)
+  (clrhash neoment-echo--confirmed))
 
 (defun neoment-echo--rescue (&optional room-id)
   "Drop the echoes of ROOM-ID, or all of them, keeping the unsent texts.

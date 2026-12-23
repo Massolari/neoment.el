@@ -2348,5 +2348,43 @@ They are in `shown'.  The buffer of unsent texts is killed around BODY."
     (should-not shown)
     (should-not (neoment-compose-test--unsent))))
 
+(ert-deftest neoment-compose-marker-stays-on-later-message ()
+  (dolist (retry '(t nil))
+    (neoment-compose-sending-test
+      (cl-flet ((answer (index id)
+                  (neoment-test-answer-send index `(:ok ((event_id . ,id))))))
+        (let ((one (neoment-test-send "one")))
+          (when retry
+            (neoment-test-answer-send 0 neoment-compose-test-network-error))
+          (let ((two (neoment-test-send "two")))
+            (answer 1 "$2")
+            ;; Its echo is gone when the first message is confirmed.
+            (neoment-events-handle room (neoment-test-echo-event two "$2")))
+          (should (equal (neoment-room-fully-read room) "$2"))
+          (when retry
+            (neoment-compose-send-echo one))
+          (answer (if retry 2 0) "$1")
+          (should (equal (neoment-room-fully-read room) "$2"))
+          ;; A later message moves it.
+          (neoment-test-send "three")
+          (answer (if retry 3 2) "$3")
+          (should (equal (neoment-room-fully-read room) "$3")))))))
+
+(ert-deftest neoment-compose-late-error-of-earlier-attempt ()
+  (neoment-compose-sending-test
+    (let ((callbacks nil))
+      (cl-letf (((symbol-function 'neoment-http-request)
+                 (lambda (&rest args)
+                   (push (plist-get args :callback) callbacks)
+                   (unless (cdr callbacks)
+                     (signal 'quit nil)))))
+        (let ((echo (neoment-test-send "hello")))
+          (neoment-compose-send-echo echo)
+          (funcall (car callbacks) '(:ok ((event_id . "$1"))))
+          (setq neoment-test--messages nil)
+          (funcall (cadr callbacks) neoment-compose-test-network-error)
+          (should (eq (neoment-echo-state echo) 'sent))
+          (should-not neoment-test--messages))))))
+
 (provide 'neoment-compose-test)
 ;;; neoment-compose-test.el ends here

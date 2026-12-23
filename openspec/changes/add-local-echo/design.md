@@ -67,7 +67,9 @@ One function sends an echo, for the first try and for `y`: it sets `sending`, se
 - error: `failed`, with the message in the echo area. The room is named, as the user may be elsewhere by then.
 - ok: the event id is recorded. If the room already knows that event (raw events when tracked, remembered ids when not), remove the echo; else set `sent`, and fetch the event if `missed`.
 
-The success effects of today (fully read marker, read hold) run on every ok result, even when the echo is gone because its event came first.
+The success effects of today (fully read marker, read hold) run on every ok result, even when the echo is gone because its event came first. The marker must not go back, though: a retry can return the id of an old event, and two quick sends can be answered in reverse order. Echoes are numbered as they are added, and the module remembers per room the highest number confirmed; the marker does not move for a lower one. Edits have no number and always move it, as today.
+
+An error is also ignored when the echo has an event id: it belongs to an earlier attempt, for example one quit with `C-g` whose request still ran.
 
 In `neoment-events--handle-message`, after a non-edit message is added, an echo of that room with the same transaction id or event id is removed when the sender is the user. Placed after the duplicate check and after adding, it covers sync, history and fetches, and an event that fails to process keeps its echo.
 
@@ -82,6 +84,10 @@ Without this, the first of two quick messages would stay below all later message
 ### Keeping the cursor
 When an echo is removed because its event arrived, the module records transaction id → event id. `neoment-room--anchor-position` looks the key up there when it is not in the buffer. The text before the end of the message is the same, so the offset is too. A message slot for the transaction id would need the property on every line, for the same result.
 
+The end of the buffer has no character, so no key, and was kept by line and column. Received messages go above the echoes, so after an echo the anchor uses the key of the last line, and resolves to the end of that message.
+
+Anchors also hold their line and column, used when neither key is in the buffer (discarded echo, or thread echo that left the room buffer). This replaces going to `point-max` for every message that is no longer shown. A window start at `point-max` moves to the start of the last line, as the window would be blank.
+
 ### Unsent text when the session or room ends
 Dropping echoes there, as the issue asks, would lose text that #326 protected: a session can expire on its own, and another user can remove the user from a room. One function on both hooks moves the `body` of the content, the markdown source, of `sending` and `failed` echoes to `*neoment-unsent*` and drops all echoes concerned. The buffer is displayed, not selected, through `neoment--defer`. A function on `neoment-http-shutdown-hook` drops every echo without saving, as quitting discards compose text and the callbacks never run. The buffer is the user's text, so quitting does not kill it.
 
@@ -89,6 +95,8 @@ Alternative: *keep the echoes for the next login.* The new device has another tr
 
 ## Risks / Trade-offs
 
+- [A failed message sent again after a later one was confirmed can be new to the server, and then follows the marker, so it can show below the new messages line] → Its answer does not tell whether the event is old; moving the marker back would show other people's read messages as new. The next message sent moves the marker.
+- [The echo of a reply sent after its room's buffer was closed has no quote] → Untracked rooms resolve no replies; the final message has it.
 - [Server without `transaction_id`, sync first: the message is shown twice until the answer] → Accepted by the issue; it lasts as long as the request.
 - [A message rescued to `*neoment-unsent*` while sending may have been received] → Its header says it was not confirmed, not that it was not sent.
 - [Two messages sent quickly can be stored in the other order] → Already so today; the echoes keep the sending order until replaced.

@@ -18,7 +18,7 @@ Local echoes SHALL be shown after every received message, in the order in which 
 - **THEN** its echo is shown under its date
 
 ### Requirement: Local echo appearance
-An echo SHALL look like the final message, except that while it is being sent it is dimmed and ends with ` (sending...)`, and that after a failure it is followed by a line `Not sent: <reason>. Press y to send again or k to discard.` in an error face, naming the current keys of those commands. Once the server confirms it, it SHALL have no mark.
+An echo SHALL look like the final message, except that while it is being sent it is dimmed and ends with ` (sending...)`, and that after a failure it is followed by a line `Not sent: <reason>. Press y to send again or k to discard.` in an error face, naming the current keys of those commands. A period that ends the reason SHALL NOT be doubled. Once the server confirms it, it SHALL have no mark.
 
 #### Scenario: State without color
 - **WHEN** the user looks at a message being sent and at a failed one in a terminal without colors
@@ -48,7 +48,7 @@ The echo of a thread message SHALL be shown in the thread's buffer. While that t
 - **THEN** the failed message is shown in the room buffer
 
 ### Requirement: Cursor when an echo is replaced
-When the event of a local echo replaces it, the cursor and the window start SHALL stay where they are; a cursor or window start on the echo SHALL be on the same offset of the final message.
+When the event of a local echo replaces it, the cursor and the window start SHALL stay where they are; a cursor or window start on the echo SHALL be on the same offset of the final message. A cursor at the end of the buffer, after an echo, SHALL stay at the end of that echo, or of its final message, when other messages are added.
 
 #### Scenario: Cursor on the echo
 - **WHEN** the cursor is on the third character of an echo, Bob's message was received after it was sent, and its event arrives
@@ -57,3 +57,18 @@ When the event of a local echo replaces it, the cursor and the window start SHAL
 #### Scenario: Cursor on an older message
 - **WHEN** the cursor is on an older message and an echo is added, fails or is replaced
 - **THEN** the cursor and the window start do not change
+
+#### Scenario: Cursor at the end of the buffer
+- **WHEN** the cursor is at the end of the buffer, after the last of two failed messages, and a message from Bob arrives
+- **THEN** Bob's message is shown above both, and the cursor is still at the end of the last failed message
+
+### Requirement: Cursor when an echo leaves the buffer
+When an echo is no longer shown in the buffer and nothing there replaces it, because it was discarded, its thread's buffer was opened, or its event is shown only in the thread, the cursor and window start SHALL stay on the same line and column, or the nearest ones that exist, and the window SHALL NOT become blank.
+
+#### Scenario: Thread message replaced in the room buffer
+- **WHEN** the cursor and the window start are on an echo marked ` (in thread)` in the room buffer, and its event arrives
+- **THEN** both stay on the line where the echo was
+
+#### Scenario: Last message discarded
+- **WHEN** the window starts on a failed message at the end of the timeline and the user discards it
+- **THEN** the window shows the last remaining line and the cursor is on it

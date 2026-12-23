@@ -1077,7 +1077,7 @@ THREAD-ROOT-ID is the thread of the buffer, if any."
       (append lines
               (list (list (propertize
                            (format "Not sent: %s. Press %s to send again or %s to discard."
-                                   (neoment-echo-error echo)
+                                   (string-remove-suffix "." (neoment-echo-error echo))
                                    (neoment-room--command-key 'neoment-room-send-again)
                                    (neoment-room--command-key
                                     'neoment-room-discard-unsent))
@@ -1750,27 +1750,41 @@ LINE 0 is `point-min'; a LINE past the last line is `point-max'."
     (point)))
 
 (defun neoment-room--position-anchor (pos)
-  "Return (KEY OFFSET IMAGE-P) locating POS by its message, or (nil LINE . COLUMN).
+  "Return (KEY OFFSET IMAGE-P LINE . COLUMN) locating POS by its message.
+Off a message, return (nil LINE . COLUMN).
 LINE leaves out uncounted lines, see `neoment-room--text-line-number',
 and COLUMN counts the characters of the line before POS.
 OFFSET counts the characters of the message before POS, leaving out
-inline image text.  IMAGE-P is non-nil when POS is on an image line."
-  (let ((key (get-text-property pos 'neoment-message)))
-    (if key
-        (let ((start (or (previous-single-property-change (1+ pos) 'neoment-message)
-                         (point-min))))
-          (while (and (> start (point-min))
-                      (equal (get-text-property (1- start) 'neoment-message) key))
-            (setq start (or (previous-single-property-change start 'neoment-message)
-                            (point-min))))
-          (list key (neoment-room--text-length start pos)
-                (save-excursion
+inline image text.  IMAGE-P is non-nil when POS is on an image line.
+The end of the buffer is off a message, except after a local echo, where
+OFFSET is nil: messages received meanwhile are inserted above the echo."
+  (let ((key (get-text-property pos 'neoment-message))
+        (line (cons (neoment-room--text-line-number pos)
+                    (save-excursion
+                      (goto-char pos)
+                      (- pos (line-beginning-position)))))
+        (last-key (and (= pos (point-max))
+                       (save-excursion
+                         (goto-char pos)
+                         (get-text-property (line-beginning-position)
+                                            'neoment-message)))))
+    (cond
+     (key
+      (let ((start (or (previous-single-property-change (1+ pos) 'neoment-message)
+                       (point-min))))
+        (while (and (> start (point-min))
+                    (equal (get-text-property (1- start) 'neoment-message) key))
+          (setq start (or (previous-single-property-change start 'neoment-message)
+                          (point-min))))
+        `(,key ,(neoment-room--text-length start pos)
+               ,(save-excursion
                   (goto-char pos)
-                  (and (get-text-property (line-beginning-position) 'neoment-image) t))))
-      (cons nil (cons (neoment-room--text-line-number pos)
-                      (save-excursion
-                        (goto-char pos)
-                        (- pos (line-beginning-position))))))))
+                  (and (get-text-property (line-beginning-position) 'neoment-image) t))
+               . ,line)))
+     ((and last-key (or (neoment-echo-find last-key)
+                        (neoment-echo-replacement last-key)))
+      `(,last-key nil nil . ,line))
+     (t (cons nil line)))))
 
 (defun neoment-room--message-position (key)
   "Return the first position whose `neoment-message' is `equal' to KEY, or nil.
@@ -1788,35 +1802,42 @@ message's effective id."
 (defun neoment-room--anchor-position (anchor)
   "Return the buffer position of ANCHOR, see `neoment-room--position-anchor'.
 An anchor on an image line resolves to that image when it is shown.  An
-anchor on a local echo that is gone resolves to the message replacing it."
-  (if (car anchor)
-      (let* ((key (car anchor))
-             (replacement (neoment-echo-replacement key))
-             (pos (or (neoment-room--message-position key)
-                      (and replacement
-                           (neoment-room--message-position replacement)))))
-        (cond
-         ((null pos) (point-max))
-         ((and (nth 2 anchor) (neoment-room--image-position key)))
-         (t
-          (let ((end (or (next-single-property-change pos 'neoment-message) (point-max)))
-                (target pos)
-                (remaining (nth 1 anchor)))
-            (while (and (> remaining 0) (< target end))
-              (unless (get-text-property target 'neoment-image)
-                (setq remaining (1- remaining)))
-              (setq target (1+ target)))
-            (min target (max pos (1- end)))))))
-    (save-excursion
-      (goto-char (neoment-room--text-line-position (cadr anchor)))
-      (min (+ (point) (cddr anchor)) (line-end-position)))))
+anchor on a local echo that is gone resolves to the message replacing it.
+An anchor on a message that is not shown anymore resolves to its line."
+  (let* ((key (car anchor))
+         (replacement (neoment-echo-replacement key))
+         (pos (and key
+                   (or (neoment-room--message-position key)
+                       (and replacement
+                            (neoment-room--message-position replacement)))))
+         (line (if key (nthcdr 3 anchor) (cdr anchor))))
+    (cond
+     ((null pos)
+      (save-excursion
+        (goto-char (neoment-room--text-line-position (car line)))
+        (min (+ (point) (cdr line)) (line-end-position))))
+     ((and (nth 2 anchor) (neoment-room--image-position key)))
+     (t
+      (let* ((end (or (next-single-property-change pos 'neoment-message) (point-max)))
+             (last (max pos (1- end)))
+             (target pos)
+             (remaining (nth 1 anchor)))
+        (if (null remaining)
+            (if (= end (point-max)) end last)
+          (while (and (> remaining 0) (< target end))
+            (unless (get-text-property target 'neoment-image)
+              (setq remaining (1- remaining)))
+            (setq target (1+ target)))
+          (min target last)))))))
 
 (defun neoment-room--start-position (anchor)
   "Return the window start position of ANCHOR.
 An anchor on an image line starts at a line start, whether the image is
-still shown or not."
+still shown or not.  So does one at the end of the buffer, which would
+leave the window blank."
   (let ((pos (neoment-room--anchor-position anchor)))
-    (if (or (get-text-property pos 'neoment-image)
+    (if (or (= pos (point-max))
+            (get-text-property pos 'neoment-image)
             (and (car anchor) (nth 2 anchor)))
         (save-excursion (goto-char pos) (line-beginning-position))
       pos)))

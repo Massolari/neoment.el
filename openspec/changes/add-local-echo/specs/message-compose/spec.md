@@ -54,6 +54,24 @@ When sending a new message fails, the client SHALL keep it in the timeline marke
 - **WHEN** the event of a message arrives through sync and its request then times out
 - **THEN** the message is shown once, as a normal message, and no error is shown
 
+### Requirement: Failure after confirmation
+A failure of one attempt to send a message, reported after the server confirmed another attempt, SHALL show nothing and change nothing.
+
+#### Scenario: Late failure of an earlier attempt
+- **WHEN** the user quits the start of a send with `C-g`, sends the message again, the server confirms it, and the first request then times out
+- **THEN** the message stays confirmed and no error is shown
+
+### Requirement: Fully read marker after sending
+When the server confirms a new message, the client SHALL move the room's fully read marker to it, unless the server had already confirmed a message that was first sent later to the same room; then the marker SHALL stay where it is.
+
+#### Scenario: Old message sent again
+- **WHEN** the send of `one` failed although the server received it, `two` was then sent and confirmed as `$2`, and the user sends `one` again and gets `$1`
+- **THEN** the fully read marker stays on `$2`
+
+#### Scenario: Answers in reverse order
+- **WHEN** the user sends `one` and then `two`, and the server confirms `two` first and then `one`
+- **THEN** the fully read marker stays on `two`
+
 ### Requirement: Send a failed message again
 Sending a failed message again SHALL send the same content with the same transaction id, so that a server that had received it does not create a second event, and mark it as being sent again. When the user can no longer send `m.room.message` in the room, it SHALL show `You do not have permission to post to this room` and keep the failed message.
 

@@ -246,31 +246,36 @@ MSGTYPE, and any MSGTYPE with ATTACHMENT, is ignored."
           (setq content (append content `((m.relates_to . ,relates)))))))
     content))
 
-(defun neoment-compose--sent (room-id event-id clear-hold)
+(defun neoment-compose--sent (room-id event-id clear-hold &optional keep-marker)
   "Move the fully read marker of ROOM-ID to its sent message EVENT-ID.
-The user's own message then never shows as new.  With CLEAR-HOLD, end
-the room's read marker hold too."
+The user's own message then does not show as new.  With CLEAR-HOLD, end
+the room's read marker hold too.  With KEEP-MARKER, do not move the
+marker."
   (let ((room (neoment-has-room room-id)))
     (when (and room event-id)
       (when clear-hold
         (neoment-room-clear-read-hold room))
-      (neoment-room-set-fully-read room event-id))))
+      (unless keep-marker
+        (neoment-room-set-fully-read room event-id)))))
 
 (defun neoment-compose--echo-result (echo result)
   "Apply the RESULT of sending ECHO.
 An ECHO that is no longer listed was received or dropped meanwhile, and
-does not change; its failure is not shown."
+does not change; its failure is not shown.  Nor is that of an earlier
+attempt once a later one was confirmed."
   (let ((room-id (neoment-echo-room-id echo))
         (id (plist-get result :ok))
         (err (plist-get result :error))
         (listed (neoment-echo-find (neoment-echo-txn-id echo))))
-    (unless err
+    (when id
       ;; Only a plain main timeline message ends a marker moved back
       ;; with `m'; a thread reply does not.
       (neoment-compose--sent room-id id
                              (not (neoment-message-thread-root-id
-                                   (neoment-echo-message echo)))))
-    (when listed
+                                   (neoment-echo-message echo)))
+                             ;; The marker may be on a message sent later.
+                             (not (neoment-echo-confirm echo))))
+    (when (and listed (not (and err (neoment-echo-event-id echo))))
       (cond
        (err
         (setf (neoment-echo-state echo) 'failed
@@ -314,8 +319,9 @@ message it already has."
 REPLY-TO, REPLY-SENDER, THREAD-ROOT-ID, REPLACE, REPLACED-MENTIONS,
 KEPT-MENTIONS, ATTACHMENT and MSGTYPE are passed to it unchanged.
 On success the room's fully read marker moves to the new event, so
-the user's own message never shows as new, and, unless THREAD-ROOT-ID
-or REPLACE is given, the room's read marker hold is cleared.
+the user's own message does not show as new, and, unless THREAD-ROOT-ID
+or REPLACE is given, the room's read marker hold is cleared.  The marker
+does not move to a new message when one sent later is already confirmed.
 A new message is shown in the timeline at once as a local echo, which
 also shows a failure.  ATTEMPT and CALLBACK are for edits, which have no
 echo, and are ignored without REPLACE.

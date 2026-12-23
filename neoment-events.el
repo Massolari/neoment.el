@@ -1035,7 +1035,8 @@ MESSAGE unchanged when neither exists.  Return non-nil when it changed."
 (defun neoment-events--resolved-message (room event)
   "Convert the message EVENT of ROOM, with the quote it replies to.
 An untracked room resolves no reply: opening its buffer reloads history
-as tracked, which resolves it then."
+as tracked, which resolves it then.  The local echo of a reply sent from
+an untracked room has no quote until its event replaces it."
   (let* ((relates (neoment-events--get event 'content 'm.relates_to))
          (message (neoment-events-event-to-message (neoment-room-id room) event))
          (in-reply-to (neoment-events--get relates 'm.in_reply_to 'event_id)))

@@ -732,6 +732,10 @@ since every render restyles every message."
   "RET" #'neoment-room-toggle-reaction-at-point
   "<mouse-1>" #'neoment-room-toggle-reaction-at-point)
 
+(defvar-keymap neoment-room-upgrade-map
+  :doc "Keymap on the tombstone notice and the predecessor line of room buffers."
+  "RET" #'neoment-room-follow-upgrade-at-point)
+
 (defconst neoment-room--reaction-label-width 24
   "Maximum width of a custom reaction label.")
 
@@ -1207,13 +1211,24 @@ reaction bubbles no keymap."
       (when tombstone
         (push (cons "" '(neoment-tombstone t)) lines)
         (let* ((replacement (plist-get tombstone :replacement-room))
-               (text (if replacement
-                         (format "%s\nNew room: %s\nUse M-x neoment-join %s to join the new room."
-                                 (plist-get tombstone :body) replacement replacement)
-                       (plist-get tombstone :body))))
+               ;; A preview (READ-ONLY) has no key to go to the new
+               ;; room, so its notice does not name one.
+               (text (cond
+                      ((not replacement) (plist-get tombstone :body))
+                      (read-only
+                       (format "%s\nNew room: %s" (plist-get tombstone :body) replacement))
+                      (t
+                       (format "%s\nNew room: %s\nPress RET here or %s to go to the new room."
+                               (plist-get tombstone :body) replacement
+                               (neoment-room--command-key
+                                'neoment-room-goto-replacement)))))
+               (props (if (and replacement (not read-only))
+                          (list 'neoment-tombstone t
+                                'neoment-upgrade 'replacement
+                                'keymap neoment-room-upgrade-map)
+                        '(neoment-tombstone t))))
           (dolist (line (split-string text "\n" t))
-            (push (cons (propertize line 'face 'neoment-tombstone)
-                        '(neoment-tombstone t))
+            (push (cons (propertize line 'face 'neoment-tombstone) props)
                   lines)))))
     ;; Read-only notice, left out when the tombstone already tells the
     ;; user where to go.
@@ -1236,7 +1251,27 @@ reaction bubbles no keymap."
                                 'face 'neoment-comment)
                     '(neoment-decoration t))
               lines)))
+    ;; Predecessor line, added last so that the first date separator
+    ;; above still went to line 1 of the messages.
+    (when (and (not read-only) (not thread-root-id) (neoment-room-predecessor room))
+      (setq lines (append lines
+                          (list (cons "" '(neoment-decoration t))
+                                (cons (propertize
+                                       (format (concat "This room continues an older room."
+                                                       " Press RET here or %s to open it.")
+                                               (neoment-room--command-key
+                                                'neoment-room-goto-predecessor))
+                                       'face 'neoment-comment)
+                                      (list 'neoment-decoration t
+                                            'neoment-upgrade 'predecessor
+                                            'keymap neoment-room-upgrade-map))))))
     (string-remove-suffix "\n" (neoment-room--join-lines (nreverse lines)))))
+
+(defun neoment-room--command-key (command)
+  "Return the current key of COMMAND in `neoment-room-mode-map', as text."
+  (substring-no-properties
+   (substitute-command-keys
+    (format "\\<neoment-room-mode-map>\\[%s]" command))))
 
 ;;;; Buffer
 
@@ -1350,6 +1385,8 @@ DELETE is passed on to `buffer-substring--filter'."
   "K" #'neoment-room-kick
   "B" #'neoment-room-ban
   "+" #'neoment-room-set-power-level
+  "]" #'neoment-room-goto-replacement
+  "[" #'neoment-room-goto-predecessor
   "M" #'neoment-room-menu)
 
 (transient-define-prefix neoment-room-address-menu ()
@@ -1396,6 +1433,10 @@ DELETE is passed on to `buffer-substring--filter'."
     ("N" "Notification settings" neoment-room-notification-settings)
     ("L" "Leave" neoment-room-leave)
     ("@" "My profile here" neoment-room-my-profile-menu)
+    ("]" "Go to new room" neoment-room-goto-replacement
+     :inapt-if-not neoment-room--may-goto-replacement-p)
+    ("[" "Go to old room" neoment-room-goto-predecessor
+     :inapt-if-not neoment-room--may-goto-predecessor-p)
     ("g" "Refresh" revert-buffer)
     ("q" "Quit" neoment-room-quit)
     ("?" "Describe mode" describe-mode)]
@@ -1954,7 +1995,8 @@ power levels are fetched by `neoment-moderation-fetch-power-levels'."
              (let ((changed (neoment-events-apply-fetched-create room event)))
                (when (plist-get changed :type-changed)
                  (neoment-rooms-schedule-refresh))
-               (when (plist-get changed :creators-changed)
+               (when (or (plist-get changed :creators-changed)
+                         (plist-get changed :predecessor-changed))
                  (neoment-room-refresh room-id))))))))
     (when room
       (neoment-moderation-fetch-power-levels
@@ -2906,22 +2948,30 @@ is killed."
                         (neoment-http-error-message (plist-get result :error))))
              (neoment-notify--message (concat "Created DM with " target))
              (neoment-rooms-open-room-when-free (plist-get result :ok) nil target)))))))
-   (t
-    (let ((existing (neoment-room--joined-id target)))
-      (if existing
-          (progn (neoment-notify--message (format "Room %s already joined. Opening..." target))
-                 (neoment-rooms-open-room existing))
-        (neoment-api-join
-         target nil
-         (lambda (result)
-           (let ((err (plist-get result :error)))
-             (cond
-              ((null err)
-               (neoment-notify--message (concat "Successfully joined room " target))
-               (neoment-rooms-open-room-when-free (plist-get result :ok) nil target))
-              ((equal (plist-get err :errcode) "M_FORBIDDEN")
-               (neoment-room--offer-knock target err))
-              (t (neoment-room--join-failed target err)))))))))))
+   (t (neoment-room--join-or-open target nil))))
+
+(defun neoment-room--join-or-open (target via &optional name)
+  "Open the joined room TARGET, an id or an alias, or join it.
+The join goes through the servers VIA and opens the room on success,
+unless the minibuffer is busy.  NAME (default: TARGET) names the room
+when it cannot be opened.  A M_FORBIDDEN join offers a knock through
+VIA (see `neoment-room--offer-knock'); any other error is shown."
+  (let ((existing (neoment-room--joined-id target)))
+    (if existing
+        (progn (neoment-notify--message (format "Room %s already joined. Opening..." target))
+               (neoment-rooms-open-room existing))
+      (neoment-api-join
+       target via
+       (lambda (result)
+         (let ((err (plist-get result :error)))
+           (cond
+            ((null err)
+             (neoment-notify--message (concat "Successfully joined room " target))
+             (neoment-rooms-open-room-when-free (plist-get result :ok) nil
+                                                (or name target)))
+            ((equal (plist-get err :errcode) "M_FORBIDDEN")
+             (neoment-room--offer-knock target err via))
+            (t (neoment-room--join-failed target err)))))))))
 
 (defun neoment-room--joined-id (target)
   "Return the id of the joined room TARGET, an id or an alias, or nil."
@@ -3017,6 +3067,115 @@ A member of the room accepts the knock by inviting the user."
            (format "You are already invited to %s; accept the invite instead of knocking"
                    target)))
          (t (neoment-room--knock target reason))))))))
+
+;;;; Room upgrades
+
+(defun neoment-room--server-part (id)
+  "Return the server part of the Matrix ID, after its first `:', or nil."
+  (and (stringp id)
+       (string-match ":\\(.+\\)\\'" id)
+       (substring id (1+ (string-search ":" id)))))
+
+(defun neoment-room--upgrade-via (room target-id sender)
+  "Return the servers to join TARGET-ID through, from ROOM.
+They are, in order and without repeats: the server part of TARGET-ID
+when it has one, the server of SENDER (the user who sent the tombstone
+or the create event), and the three most common servers among the
+members of ROOM."
+  (let ((counts nil))
+    (dolist (member (neoment-room-members-list room))
+      (when-let* ((server (neoment-room--server-part member)))
+        (let ((entry (assoc server counts)))
+          (if entry
+              (setcdr entry (1+ (cdr entry)))
+            (push (cons server 1) counts)))))
+    (delete-dups
+     (delq nil
+           (append (list (neoment-room--server-part target-id)
+                         (neoment-room--server-part sender))
+                   (mapcar #'car
+                           (seq-take (sort (nreverse counts)
+                                           (lambda (a b) (> (cdr a) (cdr b))))
+                                     3)))))))
+
+(defun neoment-room--goto-upgrade-room (room target-id sender)
+  "Go to the upgrade room TARGET-ID from ROOM.
+Open it when the user is a member; otherwise join it through the
+servers of `neoment-room--upgrade-via' for SENDER, and open it."
+  (if (neoment-room-is-member-p target-id)
+      (neoment-rooms-open-room target-id)
+    (neoment-notify--message (format "Joining %s..." target-id))
+    (neoment-room--join-or-open
+     target-id (neoment-room--upgrade-via room target-id sender))))
+
+(defun neoment-room--current-room ()
+  "Return the joined room of the current room buffer, or nil."
+  (and neoment--room-id (neoment-has-room neoment--room-id)))
+
+(defun neoment-room--replacement (room)
+  "Return the replacement room id of the tombstoned ROOM, or nil."
+  (and room (plist-get (neoment-room-tombstone room) :replacement-room)))
+
+(defun neoment-room-goto-replacement ()
+  "Go to the room that replaced the current room after an upgrade.
+A room the user is a member of opens; otherwise it is joined, then
+opened."
+  (interactive)
+  (let* ((room (neoment-room--current-room))
+         (tombstone (and room (neoment-room-tombstone room)))
+         (replacement (neoment-room--replacement room)))
+    (cond
+     ((not tombstone)
+      (neoment-notify--message "This room has not been upgraded"))
+     ((not replacement)
+      (neoment-notify--message "This room's upgrade names no new room"))
+     (t (neoment-room--goto-upgrade-room
+         room replacement (plist-get tombstone :sender))))))
+
+(declare-function neoment-preview-room "neoment-preview")
+
+(defun neoment-room-goto-predecessor ()
+  "Go to the room the current room continues after an upgrade.
+A room the user is a member of opens; otherwise the user chooses to
+join it, preview it, or cancel."
+  (interactive)
+  (let* ((room (neoment-room--current-room))
+         (predecessor (and room (neoment-room-predecessor room)))
+         (target (plist-get predecessor :room-id)))
+    (cond
+     ((not target)
+      (neoment-notify--message "This room does not continue an older room"))
+     ((neoment-room-is-member-p target)
+      (neoment-rooms-open-room target))
+     (t
+      (let ((via (neoment-room--upgrade-via room target
+                                            (plist-get predecessor :sender))))
+        (pcase (car (read-multiple-choice
+                     "You are not in the old room"
+                     '((?j "Join") (?p "Preview") (?c "Cancel"))))
+          (?j (neoment-notify--message (format "Joining %s..." target))
+              (neoment-room--join-or-open target via))
+          (?p (require 'neoment-preview)
+              (neoment-preview-room target via))))))))
+
+(defun neoment-room-follow-upgrade-at-point ()
+  "Go to the upgrade room named by the line at point.
+On the tombstone notice, go to the new room; on the predecessor line,
+go to the old room."
+  (interactive)
+  (pcase (get-text-property (point) 'neoment-upgrade)
+    ('replacement (neoment-room-goto-replacement))
+    ('predecessor (neoment-room-goto-predecessor))
+    (_ (neoment-room-compose))))
+
+(defun neoment-room--may-goto-replacement-p ()
+  "Return non-nil when the menu's room names a replacement room."
+  (and (neoment-room--replacement (neoment-room--menu-room)) t))
+
+(defun neoment-room--may-goto-predecessor-p ()
+  "Return non-nil when the menu's room has a known predecessor."
+  (let ((room (neoment-room--menu-room)))
+    (and room (neoment-room-predecessor room) t)))
 
 ;;;; Other windows
 

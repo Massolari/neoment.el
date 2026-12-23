@@ -925,9 +925,341 @@ BODY sees `room', `a', `c' and `messages' (the list of A and C)."
                      (list ""
                            "This room has been upgraded"
                            "New room: !new:s"
-                           "Use M-x neoment-join !new:s to join the new room.")))
+                           "Press RET here or ] to go to the new room.")))
       (should (eq (get-text-property (string-search "New room" text) 'face text)
-                  'neoment-tombstone)))))
+                  'neoment-tombstone))
+      (dolist (sub '("This room has been upgraded" "New room" "Press RET"))
+        (should (eq (get-text-property (string-search sub text) 'keymap text)
+                    neoment-room-upgrade-map))
+        (should (eq (get-text-property (string-search sub text) 'neoment-upgrade text)
+                    'replacement))))))
+
+;;;; Room upgrades (issue #301)
+
+(defun neoment-room-test-upgrade-route (routes)
+  "Return an HTTP handler answering by URL from ROUTES.
+ROUTES is a list of (SUBSTRING . RESULT)."
+  (lambda (args)
+    (let ((url (plist-get args :url)))
+      (or (cdr (seq-find (lambda (route) (string-search (car route) url)) routes))
+          (error "Unexpected request %s" url)))))
+
+(defun neoment-room-test-requests-to (substring)
+  "Return the captured requests whose URL contains SUBSTRING."
+  (seq-filter (lambda (r) (string-search substring (plist-get r :url)))
+              neoment-test--requests))
+
+(defun neoment-room-test-joined-room (room-id)
+  "Return the room ROOM-ID with the user as a member."
+  (let ((other (neoment-get-room room-id)))
+    (puthash "@me:s" t (neoment-room-members other))
+    other))
+
+(defmacro neoment-room-test-in-room (&rest body)
+  "Run BODY in a temporary room buffer of !r:s, recording opened rooms.
+In BODY, `opened' lists the rooms opened, newest first."
+  (declare (indent 0))
+  `(let ((opened nil))
+     (cl-letf (((symbol-function 'neoment-rooms-open-room)
+                (lambda (id &optional _) (push id opened))))
+       (with-temp-buffer
+         (setq neoment--room-id "!r:s")
+         ,@body))))
+
+(ert-deftest neoment-room-join-or-open-passes-via ()
+  (neoment-room-test
+    (neoment-test-with-http (lambda (_) '(:ok ((room_id . "!new:t"))))
+      (neoment-room-test-in-room
+        (neoment-room--join-or-open "!new:t" '("t" "x"))
+        (let ((req (car neoment-test--requests)))
+          (should (string-suffix-p "/join/%21new%3At" (plist-get req :url)))
+          (should (equal (plist-get req :query) '((via "s" "matrix.org" "t" "x")))))
+        (should (neoment-test-message-p "Successfully joined room !new:t"))
+        (should (equal opened '("!new:t")))))))
+
+(ert-deftest neoment-room-upgrade-via-servers ()
+  (neoment-room-test
+    (let ((old (neoment-get-room "!old:s")))
+      (dolist (member '("@a:x" "@b:x" "@c:y" "@d:z"))
+        (puthash member t (neoment-room-members old)))
+      ;; Target, sender, then member servers, most common first.
+      (should (equal (neoment-room--upgrade-via old "!new:t" "@admin:s")
+                     '("t" "s" "x" "y" "z")))
+      ;; No repeats.
+      (should (equal (neoment-room--upgrade-via old "!new:x" "@admin:y")
+                     '("x" "y" "z")))
+      ;; A room id without a server part (room version 12).
+      (should (equal (neoment-room--upgrade-via old "!abcdef" "@admin:s")
+                     '("s" "x" "y" "z")))
+      ;; At most three member servers.
+      (puthash "@e:w" t (neoment-room-members old))
+      (puthash "@f:w" t (neoment-room-members old))
+      (puthash "@g:w" t (neoment-room-members old))
+      (should (equal (neoment-room--upgrade-via old "!new:t" "@admin:s")
+                     '("t" "s" "w" "x" "y")))
+      ;; A missing sender is left out.
+      (should (equal (neoment-room--upgrade-via old "!abcdef" nil)
+                     '("w" "x" "y"))))))
+
+(ert-deftest neoment-room-goto-replacement-without-target ()
+  (neoment-room-test
+    (neoment-room-test-in-room
+      (neoment-room-goto-replacement)
+      (should (neoment-test-message-p "This room has not been upgraded"))
+      (setf (neoment-room-tombstone room) '(:body "Moved" :replacement-room nil))
+      (neoment-room-goto-replacement)
+      (should (neoment-test-message-p "This room's upgrade names no new room"))
+      (should-not neoment-test--requests)
+      (should-not opened))))
+
+(ert-deftest neoment-room-goto-replacement-opens-joined-room ()
+  (neoment-room-test
+    (neoment-room-test-joined-room "!new:s")
+    (setf (neoment-room-tombstone room)
+          '(:body "Moved" :replacement-room "!new:s" :sender "@admin:s"))
+    (neoment-room-test-in-room
+      (neoment-room-goto-replacement)
+      (should (equal opened '("!new:s")))
+      (should-not neoment-test--requests))))
+
+(ert-deftest neoment-room-goto-replacement-joins ()
+  (neoment-room-test
+    (setf (neoment-room-tombstone room)
+          '(:body "Moved" :replacement-room "!new:t" :sender "@admin:u"))
+    (puthash "@alice:s" t (neoment-room-members room))
+    (puthash "@bob:x" t (neoment-room-members room))
+    (neoment-test-with-http (lambda (_) '(:ok ((room_id . "!new:t"))))
+      (neoment-room-test-in-room
+        (neoment-room-goto-replacement)
+        (should (neoment-test-message-p "Joining !new:t..."))
+        (let ((req (car neoment-test--requests)))
+          (should (eq (plist-get req :method) 'post))
+          (should (string-suffix-p "/join/%21new%3At" (plist-get req :url)))
+          ;; Then the servers of the members of !r:s.
+          (should (equal (plist-get req :query)
+                         '((via "s" "matrix.org" "t" "u" "x")))))
+        (should (equal opened '("!new:t")))))))
+
+(ert-deftest neoment-room-goto-replacement-join-refused ()
+  (neoment-room-test
+    (setf (neoment-room-tombstone room)
+          '(:body "Moved" :replacement-room "!new:t" :sender "@admin:u"))
+    (neoment-test-with-http
+        (neoment-room-test-upgrade-route
+         '(("/join/" . (:error (:status 403 :errcode "M_FORBIDDEN"
+                                :error "You are not invited")))
+           ("/room_summary/" . (:ok ((room_id . "!new:t") (join_rule . "invite"))))))
+      (neoment-room-test-in-room
+        (neoment-room-goto-replacement)
+        (let ((summary (car (neoment-room-test-requests-to "/room_summary/"))))
+          (should (equal (plist-get summary :query) '((via "s" "matrix.org" "t" "u")))))
+        (should (neoment-test-message-p "Failed to join room !new:t: You are not invited"))
+        (should-not opened)))))
+
+(ert-deftest neoment-room-goto-replacement-join-failed ()
+  (neoment-room-test
+    (setf (neoment-room-tombstone room) '(:body "Moved" :replacement-room "!new:t"))
+    (neoment-test-with-http (lambda (_) '(:error (:status 404 :error "No such room")))
+      (neoment-room-test-in-room
+        (neoment-room-goto-replacement)
+        (should (neoment-test-message-p "Failed to join room !new:t: No such room"))
+        (should-not opened)))))
+
+(ert-deftest neoment-room-goto-predecessor-without-target ()
+  (neoment-room-test
+    (neoment-room-test-in-room
+      (neoment-room-goto-predecessor)
+      (should (neoment-test-message-p "This room does not continue an older room"))
+      (should-not neoment-test--requests)
+      (should-not opened))))
+
+(ert-deftest neoment-room-goto-predecessor-opens-joined-room ()
+  (neoment-room-test
+    (neoment-room-test-joined-room "!old:s")
+    (setf (neoment-room-predecessor room) '(:room-id "!old:s" :sender "@admin:s"))
+    (neoment-room-test-in-room
+      (cl-letf (((symbol-function 'read-multiple-choice)
+                 (lambda (&rest _) (error "No question expected"))))
+        (neoment-room-goto-predecessor))
+      (should (equal opened '("!old:s")))
+      (should-not neoment-test--requests))))
+
+(defmacro neoment-room-test-predecessor-choice (choice &rest body)
+  "Run BODY after `neoment-room-goto-predecessor' answered with CHOICE.
+The user is not in the predecessor !old:t of !r:s.  In BODY, `asked'
+holds the question, `previewed' the arguments of the preview, and
+`opened' the rooms opened."
+  (declare (indent 1))
+  `(neoment-room-test
+     (require 'neoment-preview)
+     (puthash "@alice:s" t (neoment-room-members room))
+     (setf (neoment-room-predecessor room)
+           '(:room-id "!old:t" :event-id "$tomb" :sender "@admin:u"))
+     (let ((asked nil) (previewed nil))
+       (neoment-test-with-http (lambda (_) '(:ok ((room_id . "!old:t"))))
+         (neoment-room-test-in-room
+           (cl-letf (((symbol-function 'read-multiple-choice)
+                      (lambda (prompt choices &rest _)
+                        (push (cons prompt choices) asked)
+                        (assq ,choice choices)))
+                     ((symbol-function 'neoment-preview-room)
+                      (lambda (&rest args) (setq previewed args))))
+             (neoment-room-goto-predecessor))
+           ,@body)))))
+
+(ert-deftest neoment-room-goto-predecessor-join ()
+  (neoment-room-test-predecessor-choice ?j
+    (should (equal asked '(("You are not in the old room"
+                            (?j "Join") (?p "Preview") (?c "Cancel")))))
+    (should (neoment-test-message-p "Joining !old:t..."))
+    (let ((req (car neoment-test--requests)))
+      (should (string-suffix-p "/join/%21old%3At" (plist-get req :url)))
+      (should (equal (plist-get req :query) '((via "s" "matrix.org" "t" "u")))))
+    (should (equal opened '("!old:t")))
+    (should-not previewed)))
+
+(ert-deftest neoment-room-goto-predecessor-preview ()
+  (neoment-room-test-predecessor-choice ?p
+    (should (equal previewed '("!old:t" ("t" "u" "s"))))
+    (should-not neoment-test--requests)
+    (should-not opened)))
+
+(ert-deftest neoment-room-goto-predecessor-cancel ()
+  (neoment-room-test-predecessor-choice ?c
+    (should asked)
+    (should-not previewed)
+    (should-not neoment-test--requests)
+    (should-not opened)))
+
+(defun neoment-room-test-key-at (substring)
+  "Return the command `RET' runs on SUBSTRING in the current buffer."
+  (goto-char (point-min))
+  (search-forward substring)
+  (key-binding (kbd "RET")))
+
+(ert-deftest neoment-room-tombstone-notice-ret ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "hello" (neoment-room-test-ts 9 0 0))
+    (setf (neoment-room-tombstone room)
+          '(:body "Moved" :replacement-room "!new:s" :sender "@admin:s"))
+    (let ((buffer (neoment-room-test-buffer))
+          (called nil))
+      (unwind-protect
+          (with-current-buffer buffer
+            (cl-letf (((symbol-function 'neoment-room-goto-replacement)
+                       (lambda () (interactive) (push 'replacement called)))
+                      ((symbol-function 'neoment-room-compose)
+                       (lambda () (interactive) (push 'compose called))))
+              (dolist (sub '("Moved" "New room: !new:s" "Press RET"))
+                (call-interactively (neoment-room-test-key-at sub)))
+              (should (equal called '(replacement replacement replacement)))
+              ;; RET on a message still composes.
+              (should (eq (neoment-room-test-key-at "hello") 'neoment-room-compose))
+              (setq called nil)
+              (call-interactively (neoment-room-test-key-at "hello"))
+              (should (equal called '(compose)))))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-room-tombstone-notice-read-only ()
+  (neoment-room-test
+    (setf (neoment-room-tombstone room) '(:body "Moved" :replacement-room "!new:s"))
+    (let ((text (neoment-room-render-room room nil t)))
+      (should (string-suffix-p "Moved\nNew room: !new:s" (substring-no-properties text)))
+      (dotimes (i (length text))
+        (should-not (get-text-property i 'keymap text))
+        (should-not (get-text-property i 'neoment-upgrade text))))))
+
+(ert-deftest neoment-room-tombstone-notice-without-replacement ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "hello" (neoment-room-test-ts 9 0 0))
+    (setf (neoment-room-tombstone room) '(:body "Moved"))
+    (should (equal (last (neoment-room-test-displayed "!r:s") 2) '("" "Moved")))
+    (let ((buffer (neoment-room-test-buffer)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (should (eq (neoment-room-test-key-at "Moved") 'neoment-room-compose)))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-room-tombstone-notice-rebound-key ()
+  (neoment-room-test
+    (setf (neoment-room-tombstone room) '(:body "Moved" :replacement-room "!new:s"))
+    (let ((neoment-room-mode-map (copy-keymap neoment-room-mode-map)))
+      (keymap-unset neoment-room-mode-map "]" t)
+      (keymap-set neoment-room-mode-map "C-c n" #'neoment-room-goto-replacement)
+      (should (equal (car (last (neoment-room-test-displayed "!r:s")))
+                     "Press RET here or C-c n to go to the new room.")))))
+
+(defconst neoment-room-test-predecessor-line
+  "This room continues an older room. Press RET here or [ to open it."
+  "The predecessor line with the default key.")
+
+(ert-deftest neoment-room-predecessor-line ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "hello" (neoment-room-test-ts 9 0 0))
+    (let ((first (car (neoment-room-test-displayed "!r:s"))))
+      (setf (neoment-room-predecessor room) '(:room-id "!old:s" :sender "@admin:s"))
+      (let ((lines (neoment-room-test-displayed "!r:s"))
+            (text (neoment-room-render "!r:s")))
+        (should (equal (nth 0 lines) neoment-room-test-predecessor-line))
+        (should (equal (nth 1 lines) ""))
+        ;; Line 3 is the date separator line 1 was before.
+        (should (equal (nth 2 lines) first))
+        (should (eq (get-text-property 0 'face text) 'neoment-comment))
+        (should (get-text-property 0 'neoment-decoration text))
+        (should (eq (get-text-property 0 'keymap text) neoment-room-upgrade-map))
+        (should (eq (get-text-property 0 'neoment-upgrade text) 'predecessor))))))
+
+(ert-deftest neoment-room-predecessor-line-empty-timeline ()
+  (neoment-room-test
+    (setf (neoment-room-predecessor room) '(:room-id "!old:s"))
+    (should (string-prefix-p neoment-room-test-predecessor-line
+                             (neoment-room-test-plain "!r:s")))))
+
+(ert-deftest neoment-room-predecessor-line-not-in-thread-or-preview ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "root" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$t" "@bob:s" "reply" (neoment-room-test-ts 9 1 0)
+                           :thread-root-id "$a")
+    (setf (neoment-room-predecessor room) '(:room-id "!old:s"))
+    (should-not (string-search "older room" (neoment-room-test-plain "!r:s" "$a")))
+    (should-not (string-search "older room"
+                               (substring-no-properties
+                                (neoment-room-render-room room nil t))))))
+
+(ert-deftest neoment-room-predecessor-line-copy-and-ret ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "hello" (neoment-room-test-ts 9 0 0))
+    (setf (neoment-room-predecessor room) '(:room-id "!old:s"))
+    (let ((buffer (neoment-room-test-buffer))
+          (called nil))
+      (unwind-protect
+          (with-current-buffer buffer
+            (should-not (string-search "older room"
+                                       (filter-buffer-substring (point-min) (point-max))))
+            (cl-letf (((symbol-function 'neoment-room-goto-predecessor)
+                       (lambda () (interactive) (push 'predecessor called))))
+              (call-interactively (neoment-room-test-key-at "older room"))
+              (should (equal called '(predecessor)))))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-room-upgrade-keys ()
+  (should (eq (keymap-lookup neoment-room-mode-map "]") 'neoment-room-goto-replacement))
+  (should (eq (keymap-lookup neoment-room-mode-map "[") 'neoment-room-goto-predecessor)))
+
+(ert-deftest neoment-room-upgrade-menu-predicates ()
+  (neoment-room-test
+    (let ((transient--original-buffer nil))
+      (with-temp-buffer
+        (setq neoment--room-id "!r:s")
+        (should-not (neoment-room--may-goto-replacement-p))
+        (should-not (neoment-room--may-goto-predecessor-p))
+        (setf (neoment-room-tombstone room) '(:body "Moved"))
+        (should-not (neoment-room--may-goto-replacement-p))
+        (setf (neoment-room-tombstone room) '(:body "Moved" :replacement-room "!new:s"))
+        (should (neoment-room--may-goto-replacement-p))
+        (should-not (neoment-room--may-goto-predecessor-p))
+        (setf (neoment-room-predecessor room) '(:room-id "!old:s"))
+        (should (neoment-room--may-goto-predecessor-p))))))
 
 ;;;; Markdown styling
 
@@ -2377,6 +2709,39 @@ The paths requested are collected in `requests'; refreshed room ids in
                    (content . ((room_version . "9")))))))
       (neoment-room--fetch-power-levels "!r:s")
       (should (equal (neoment-room-room-version room) "9")))))
+
+(defun neoment-room-test-fetch-create-refreshes (content)
+  "Return how often !r:s is refreshed when opening it fetches CONTENT.
+CONTENT is that of the fetched `m.room.create' event."
+  (neoment-room-test
+    (neoment-room-test-with-api
+        (lambda (path)
+          (if (string-suffix-p "m.room.power_levels/" path)
+              '(:ok ((events_default . 0)))
+            `(:ok ((type . "m.room.create") (sender . "@a:s") (state_key . "")
+                   (content . ,content)))))
+      (neoment-room--fetch-power-levels "!r:s")
+      (seq-count (lambda (id) (equal id "!r:s")) refreshed))))
+
+(ert-deftest neoment-room-fetch-create-sets-predecessor ()
+  (neoment-room-test
+    (neoment-room-test-with-api
+        (lambda (path)
+          (if (string-suffix-p "m.room.power_levels/" path)
+              '(:ok ((events_default . 0)))
+            '(:ok ((type . "m.room.create") (sender . "@a:s") (state_key . "")
+                   (content . ((room_version . "10")
+                               (predecessor . ((room_id . "!old:s")))))))))
+      (neoment-room--fetch-power-levels "!r:s")
+      (should (equal (neoment-room-predecessor room)
+                     '(:room-id "!old:s" :sender "@a:s"))))
+    (should (string-prefix-p "This room continues an older room."
+                             (neoment-room-test-plain "!r:s"))))
+  ;; A changed predecessor re-renders the room buffers once more.
+  (should (= (neoment-room-test-fetch-create-refreshes
+              '((room_version . "10") (predecessor . ((room_id . "!old:s")))))
+             (1+ (neoment-room-test-fetch-create-refreshes
+                  '((room_version . "10")))))))
 
 (ert-deftest neoment-moderation-fetch-power-levels-callback ()
   (neoment-room-test

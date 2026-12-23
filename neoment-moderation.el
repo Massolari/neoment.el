@@ -1344,7 +1344,8 @@ is called once, with no argument."
        (when (and room (consp data) (not (neoment-room-room-version room)))
          (let ((changed (neoment-events-apply-fetched-create room event)))
            (when (or (plist-get changed :creators-changed)
-                     (plist-get changed :type-changed))
+                     (plist-get changed :type-changed)
+                     (plist-get changed :predecessor-changed))
              (neoment-client-mark-room-changed room-id)))))
      (funcall callback))))
 

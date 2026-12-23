@@ -999,6 +999,11 @@ In BODY, `opened' lists the rooms opened, newest first."
                      '("t" "s" "w" "x" "y")))
       ;; A missing sender is left out.
       (should (equal (neoment-room--upgrade-via old "!abcdef" nil)
+                     '("w" "x" "y")))
+      ;; The user's own server takes none of the three places.
+      (dolist (member '("@h:s" "@i:s" "@j:s" "@k:s"))
+        (puthash member t (neoment-room-members old)))
+      (should (equal (neoment-room--upgrade-via old "!abcdef" nil)
                      '("w" "x" "y"))))))
 
 (ert-deftest neoment-room-goto-replacement-without-target ()
@@ -1120,7 +1125,7 @@ holds the question, `previewed' the arguments of the preview, and
 
 (ert-deftest neoment-room-goto-predecessor-preview ()
   (neoment-room-test-predecessor-choice ?p
-    (should (equal previewed '("!old:t" ("t" "u" "s"))))
+    (should (equal previewed '("!old:t" ("t" "u"))))
     (should-not neoment-test--requests)
     (should-not opened)))
 
@@ -1158,6 +1163,26 @@ holds the question, `previewed' the arguments of the preview, and
               (setq called nil)
               (call-interactively (neoment-room-test-key-at "hello"))
               (should (equal called '(compose)))))
+        (kill-buffer buffer)))))
+
+;; Review of PR #304: point-max after the notice gets the rear-sticky
+;; keymap, so RET there must go to the new room too.
+(ert-deftest neoment-room-tombstone-notice-ret-at-point-max ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "hello" (neoment-room-test-ts 9 0 0))
+    (setf (neoment-room-tombstone room)
+          '(:body "Moved" :replacement-room "!new:s" :sender "@admin:s"))
+    (let ((buffer (neoment-room-test-buffer))
+          (called nil))
+      (unwind-protect
+          (with-current-buffer buffer
+            (cl-letf (((symbol-function 'neoment-room-goto-replacement)
+                       (lambda () (interactive) (push 'replacement called)))
+                      ((symbol-function 'neoment-room-compose)
+                       (lambda () (interactive) (push 'compose called))))
+              (goto-char (point-max))
+              (call-interactively (key-binding (kbd "RET")))
+              (should (equal called '(replacement)))))
         (kill-buffer buffer)))))
 
 (ert-deftest neoment-room-tombstone-notice-read-only ()
@@ -1214,6 +1239,43 @@ holds the question, `previewed' the arguments of the preview, and
     (setf (neoment-room-predecessor room) '(:room-id "!old:s"))
     (should (string-prefix-p neoment-room-test-predecessor-line
                              (neoment-room-test-plain "!r:s")))))
+
+(ert-deftest neoment-room-predecessor-line-empty-tombstoned-timeline ()
+  ;; One empty line between the predecessor line and the tombstone.
+  (neoment-room-test
+    (setf (neoment-room-predecessor room) '(:room-id "!old:s")
+          (neoment-room-tombstone room) '(:body "Moved"))
+    (should (equal (neoment-room-test-plain "!r:s")
+                   (concat neoment-room-test-predecessor-line "\n\nMoved")))
+    ;; Without anything after it, no empty line follows.
+    (setf (neoment-room-tombstone room) nil)
+    (should (equal (neoment-room-test-plain "!r:s") neoment-room-test-predecessor-line))))
+
+(ert-deftest neoment-room-predecessor-line-added-keeps-point ()
+  ;; Review of PR #304: the predecessor lines appearing in a re-render
+  ;; (after the m.room.create fetch) must not move point off the notice.
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "hello" (neoment-room-test-ts 9 0 0))
+    (setf (neoment-room-tombstone room)
+          '(:body "Moved" :replacement-room "!new:s" :sender "@admin:s"))
+    (let ((buffer (neoment-room-test-buffer)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (goto-char (point-max))
+            (setf (neoment-room-predecessor room) '(:room-id "!old:s"))
+            (neoment-room-render-buffer)
+            (should (string-prefix-p neoment-room-test-predecessor-line (buffer-string)))
+            (should (= (point) (point-max)))
+            ;; A non-message line in the middle keeps its line and column.
+            (goto-char (point-min))
+            (search-forward "New r")
+            (setf (neoment-room-predecessor room) nil)
+            (neoment-room-render-buffer)
+            (should (looking-at "oom: !new:s"))
+            (setf (neoment-room-predecessor room) '(:room-id "!old:s"))
+            (neoment-room-render-buffer)
+            (should (looking-at "oom: !new:s")))
+        (kill-buffer buffer)))))
 
 (ert-deftest neoment-room-predecessor-line-not-in-thread-or-preview ()
   (neoment-room-test

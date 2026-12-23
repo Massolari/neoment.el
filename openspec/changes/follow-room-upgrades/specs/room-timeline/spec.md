@@ -37,6 +37,11 @@ In a room or thread buffer, `RET` on any line of a tombstone notice that names a
 - **WHEN** the user presses `RET` on the `New room: !new:s` line of a room buffer
 - **THEN** Neoment goes to `!new:s`
 
+#### Scenario: RET at the end of the tombstone notice
+- **GIVEN** a tombstoned room with replacement `!new:s` and no typing users, with the cursor at the end of the buffer
+- **WHEN** the user presses `RET`
+- **THEN** Neoment goes to `!new:s` and no compose buffer opens
+
 #### Scenario: Notice in a preview
 - **WHEN** a previewed room is tombstoned with replacement `!new:s`
 - **THEN** the notice lines are shown, and `RET` on them does not join `!new:s`
@@ -65,3 +70,24 @@ A room buffer of a room with a known predecessor SHALL start with `This room con
 #### Scenario: Copy leaves the line out
 - **WHEN** the user copies a region that includes the predecessor line
 - **THEN** the copied text does not include it
+
+### Requirement: No double empty line after the predecessor line
+The empty line after the predecessor line SHALL be left out when the line after it would also be empty (an empty timeline followed by a tombstone or the read-only notice), or when nothing follows the predecessor line.
+
+#### Scenario: Empty timeline of a tombstoned room
+- **GIVEN** a room with a predecessor, a tombstone and no loaded messages
+- **WHEN** its room buffer renders
+- **THEN** the predecessor line is followed by a single empty line and then the tombstone body
+
+#### Scenario: Nothing after the predecessor line
+- **GIVEN** a room with a predecessor, no loaded messages, no tombstone and no typing users, where the user can post
+- **WHEN** its room buffer renders
+- **THEN** the buffer holds only the predecessor line
+
+### Requirement: Re-render around the predecessor line
+When a re-render adds or removes the predecessor line, a cursor or window start that is not on a message SHALL stay on the same line of the rest of the buffer, at the same column when the line is long enough.
+
+#### Scenario: Predecessor learned after the first render
+- **GIVEN** a tombstoned room buffer with no known predecessor and the cursor at the end of the buffer, on the tombstone notice
+- **WHEN** the fetched `m.room.create` event names a predecessor and the buffer re-renders
+- **THEN** the cursor is still at the end of the buffer, on the tombstone notice

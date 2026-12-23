@@ -1252,19 +1252,27 @@ reaction bubbles no keymap."
                     '(neoment-decoration t))
               lines)))
     ;; Predecessor line, added last so that the first date separator
-    ;; above still went to line 1 of the messages.
+    ;; above still went to line 1 of the messages.  Its lines have the
+    ;; `neoment-predecessor' property, so that re-renders leave them
+    ;; out of line numbers (see `neoment-room--uncounted-line-p').  The
+    ;; blank line after it is left out when the next line is already
+    ;; blank, or when there is no next line.
     (when (and (not read-only) (not thread-root-id) (neoment-room-predecessor room))
-      (setq lines (append lines
-                          (list (cons "" '(neoment-decoration t))
-                                (cons (propertize
-                                       (format (concat "This room continues an older room."
-                                                       " Press RET here or %s to open it.")
-                                               (neoment-room--command-key
-                                                'neoment-room-goto-predecessor))
-                                       'face 'neoment-comment)
-                                      (list 'neoment-decoration t
-                                            'neoment-upgrade 'predecessor
-                                            'keymap neoment-room-upgrade-map))))))
+      (let ((top (car (last lines))))
+        (setq lines (append lines
+                            (and top (not (equal (car top) ""))
+                                 (list (cons "" '(neoment-decoration t
+                                                  neoment-predecessor t))))
+                            (list (cons (propertize
+                                         (format (concat "This room continues an older room."
+                                                         " Press RET here or %s to open it.")
+                                                 (neoment-room--command-key
+                                                  'neoment-room-goto-predecessor))
+                                         'face 'neoment-comment)
+                                        (list 'neoment-decoration t
+                                              'neoment-predecessor t
+                                              'neoment-upgrade 'predecessor
+                                              'keymap neoment-room-upgrade-map)))))))
     (string-remove-suffix "\n" (neoment-room--join-lines (nreverse lines)))))
 
 (defun neoment-room--command-key (command)
@@ -1614,31 +1622,48 @@ untracked."
         (setq pos next)))
     count))
 
+(defun neoment-room--uncounted-line-p ()
+  "Return non-nil when the line at point is left out of line numbers.
+Those are inline image lines, and the predecessor lines at the top of
+the buffer, which can come and go between renders."
+  (let ((bol (line-beginning-position)))
+    (or (get-text-property bol 'neoment-image)
+        (get-text-property bol 'neoment-predecessor))))
+
 (defun neoment-room--text-line-number (pos)
-  "Return the line number of POS, leaving out inline image lines."
+  "Return the line number of POS, leaving out uncounted lines.
+See `neoment-room--uncounted-line-p'.  The first counted line is 1; a
+position on an uncounted line gets the number of the counted line
+before it, or 0 when there is none."
   (save-excursion
     (goto-char pos)
     (let ((target (line-beginning-position))
-          (line 1))
+          (line 0))
       (goto-char (point-min))
-      (while (and (< (point) target) (zerop (forward-line 1)))
-        (unless (get-text-property (point) 'neoment-image)
-          (setq line (1+ line))))
+      (while (progn
+               (unless (neoment-room--uncounted-line-p)
+                 (setq line (1+ line)))
+               (and (< (point) target) (zerop (forward-line 1)))))
       line)))
 
 (defun neoment-room--text-line-position (line)
-  "Return the start of LINE, counted as `neoment-room--text-line-number' does."
+  "Return the start of LINE, counted as `neoment-room--text-line-number' does.
+LINE 0 is `point-min'; a LINE past the last line is `point-max'."
   (save-excursion
     (goto-char (point-min))
-    (let ((remaining (1- line)))
-      (while (and (> remaining 0) (zerop (forward-line 1)))
-        (unless (get-text-property (point) 'neoment-image)
-          (setq remaining (1- remaining)))))
+    (let ((remaining line))
+      (while (and (> remaining 0)
+                  (progn
+                    (unless (neoment-room--uncounted-line-p)
+                      (setq remaining (1- remaining)))
+                    (> remaining 0))
+                  (zerop (forward-line 1)))))
     (point)))
 
 (defun neoment-room--position-anchor (pos)
-  "Return (KEY OFFSET IMAGE-P) locating POS by its message, or (nil . LINE).
-LINE leaves out inline image lines, see `neoment-room--text-line-number'.
+  "Return (KEY OFFSET IMAGE-P) locating POS by its message, or (nil LINE . COLUMN).
+LINE leaves out uncounted lines, see `neoment-room--text-line-number',
+and COLUMN counts the characters of the line before POS.
 OFFSET counts the characters of the message before POS, leaving out
 inline image text.  IMAGE-P is non-nil when POS is on an image line."
   (let ((key (get-text-property pos 'neoment-message)))
@@ -1653,7 +1678,10 @@ inline image text.  IMAGE-P is non-nil when POS is on an image line."
                 (save-excursion
                   (goto-char pos)
                   (and (get-text-property (line-beginning-position) 'neoment-image) t))))
-      (cons nil (neoment-room--text-line-number pos)))))
+      (cons nil (cons (neoment-room--text-line-number pos)
+                      (save-excursion
+                        (goto-char pos)
+                        (- pos (line-beginning-position))))))))
 
 (defun neoment-room--message-position (key)
   "Return the first position whose `neoment-message' is `equal' to KEY, or nil.
@@ -1686,7 +1714,9 @@ An anchor on an image line resolves to that image when it is shown."
                 (setq remaining (1- remaining)))
               (setq target (1+ target)))
             (min target (max pos (1- end)))))))
-    (neoment-room--text-line-position (cdr anchor))))
+    (save-excursion
+      (goto-char (neoment-room--text-line-position (cadr anchor)))
+      (min (+ (point) (cddr anchor)) (line-end-position)))))
 
 (defun neoment-room--start-position (anchor)
   "Return the window start position of ANCHOR.
@@ -3081,10 +3111,13 @@ A member of the room accepts the knock by inviting the user."
 They are, in order and without repeats: the server part of TARGET-ID
 when it has one, the server of SENDER (the user who sent the tombstone
 or the create event), and the three most common servers among the
-members of ROOM."
-  (let ((counts nil))
+members of ROOM, leaving out the user's own server, which
+`neoment-api--via' already adds."
+  (let ((counts nil)
+        (own (neoment-api-server-name)))
     (dolist (member (neoment-room-members-list room))
-      (when-let* ((server (neoment-room--server-part member)))
+      (when-let* ((server (neoment-room--server-part member))
+                  ((not (equal server own))))
         (let ((entry (assoc server counts)))
           (if entry
               (setcdr entry (1+ (cdr entry)))
@@ -3163,7 +3196,10 @@ join it, preview it, or cancel."
 On the tombstone notice, go to the new room; on the predecessor line,
 go to the old room."
   (interactive)
-  (pcase (get-text-property (point) 'neoment-upgrade)
+  ;; `get-pos-property' follows stickiness as the `keymap' property
+  ;; does, so at the end of the notice (also `point-max') the line
+  ;; before point counts.
+  (pcase (get-pos-property (point) 'neoment-upgrade)
     ('replacement (neoment-room-goto-replacement))
     ('predecessor (neoment-room-goto-predecessor))
     (_ (neoment-room-compose))))

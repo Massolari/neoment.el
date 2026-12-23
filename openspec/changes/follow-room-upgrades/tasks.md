@@ -23,7 +23,16 @@
 - [x] 3.3 Bind `]` and `[` in `neoment-room-mode-map`, and add "Go to new room" and "Go to old room" to the Room group of `neoment-room-menu` with `:inapt-if-not` predicates. Verify with tests that the keys are bound and that the predicates follow the tombstone and predecessor state.
 - [x] 3.4 Update `README.md`: add `]` and `[` rows to the room buffer key table, extend the `RET` row (on the new-room notice or the old-room line, go there), add a short paragraph on the tombstone notice and the predecessor line, add `]` and `[` to the `M` row's description of the Room group, and reword "Not supported" (following upgrades is supported, upgrading a room is not). Verify by reading the README key table against `neoment-room-mode-map`.
 
-## 4. Integration
+## 4. Review fixes
 
-- [x] 4.1 Run `make compile lint test` in the worktree, and verify that it passes with no byte-compile warnings.
-- [x] 4.2 Run `openspec validate follow-room-upgrades --strict`, and verify that it passes.
+- [x] 4.1 Make `RET` at the end of the tombstone notice (`point-max`) go to the new room, reading `neoment-upgrade` with `get-pos-property`. Verify with a test pressing `RET` at `point-max`.
+- [x] 4.2 Leave the predecessor lines out of the line numbers of the position-preserving re-render, and keep the column of a position that is not on a message. Verify with a test where the predecessor appears in a re-render while the cursor is at the end of the tombstone notice.
+- [x] 4.3 Leave out the predecessor's empty line when the next line is empty or missing. Verify with a test of an empty tombstoned timeline.
+- [x] 4.4 Leave the user's own server out of the member servers of `neoment-room--upgrade-via`. Verify with a test.
+- [x] 4.5 Drop an empty cached `event_id` in `neoment-storage--predecessor-from-json`. Verify with a test.
+- [x] 4.6 Reword the README paragraph on room upgrades, which a `Typing:` line may follow.
+
+## 5. Integration
+
+- [x] 5.1 Run `make compile lint test` in the worktree, and verify that it passes with no byte-compile warnings.
+- [x] 5.2 Run `openspec validate follow-room-upgrades --strict`, and verify that it passes.

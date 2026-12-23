@@ -6886,6 +6886,15 @@ Each element of EDITS is (ID BODY TS).  Return the room."
                      '(:room-id "!old:s" :event-id "$tomb" :sender "@admin:s")))
       (should (neoment-room-creators-known restored)))))
 
+(ert-deftest neoment-storage-predecessor-drops-empty-event-id ()
+  (neoment-events-test
+    (should (equal (neoment-room-predecessor
+                    (neoment-storage--room-from-json
+                     (neoment-json-decode
+                      "{\"id\": \"!r:s\", \"predecessor\":
+                        {\"room_id\": \"!old:s\", \"event_id\": \"\"}}")))
+                   '(:room-id "!old:s")))))
+
 (ert-deftest neoment-storage-tombstone-sender-round-trip ()
   (neoment-events-test
     (neoment-events-handle

@@ -323,14 +323,15 @@ Each alist maps a name (string) to non-nil when folded."
 (defun neoment-storage--predecessor-from-json (value)
   "Return the predecessor plist of the cached VALUE, or nil.
 VALUE must be an object with a non-empty `room_id' string; `event_id'
-and `sender' are kept when they are strings."
+is kept when it is a non-empty string and `sender' when it is a string."
   (when (and (consp value) (proper-list-p value))
     (let ((room-id (alist-get 'room_id value))
           (event-id (alist-get 'event_id value))
           (sender (alist-get 'sender value)))
       (when (and (stringp room-id) (not (string-empty-p room-id)))
         (append (list :room-id room-id)
-                (and (stringp event-id) (list :event-id event-id))
+                (and (stringp event-id) (not (string-empty-p event-id))
+                     (list :event-id event-id))
                 (and (stringp sender) (list :sender sender)))))))
 
 (defun neoment-storage--canonical-alias-to-json (canonical-alias)

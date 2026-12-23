@@ -49,12 +49,17 @@ Going to an upgrade room SHALL open it when the user is a member. Otherwise the 
 - **THEN** `Failed to join room !new:t: <error>` is shown
 
 ### Requirement: Via servers of an upgrade room
-Joins, knocks and previews of an upgrade room SHALL go through these servers, in order and without repeats: the server part of the target room id when it has one, the server of the user who sent the tombstone or create event, and the servers of the current room's joined members, most common first, at most three. The user's own server and `matrix.org` come first, as for every join.
+Joins, knocks and previews of an upgrade room SHALL go through these servers, in order and without repeats: the server part of the target room id when it has one, the server of the user who sent the tombstone or create event, and the servers of the current room's joined members other than the user's own server, most common first, at most three. The user's own server and `matrix.org` come first, as for every join.
 
 #### Scenario: Via servers for the replacement room
 - **GIVEN** `!old:s` has joined members `@a:x`, `@b:x`, `@c:y` and `@d:z`, and its tombstone was sent by `@admin:s` with replacement `!new:t`
 - **WHEN** the user goes to the replacement room
 - **THEN** the join's `via` parameters hold `t`, `s`, `x`, then `y` and `z` (most common first, with ties in either order), after the user's server and `matrix.org`
+
+#### Scenario: Members on the user's own server
+- **GIVEN** the user is on server `s`, and most members of `!old:s` are on `s`, the others on `x`, `y`, `z` and `w`
+- **WHEN** the user goes to the replacement room
+- **THEN** the three member servers in the `via` parameters are taken from `x`, `y`, `z` and `w`, and `s` takes none of the three places
 
 #### Scenario: Room id without a server part
 - **GIVEN** the replacement room id has no `:server` part (room version 12)

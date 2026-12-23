@@ -147,11 +147,12 @@ that the command which moved the cursor showed. Spoilers show nothing
 until you press `o`. Mouse hover still shows the URL as a tooltip. Bare `http://` and
 `https://` URLs in messages are links too, so `o` opens them and the echo area shows them.
 
-Room upgrades: when a room has been upgraded, its buffer ends with the upgrade notice, the
-new room's address and `Press RET here or ] to go to the new room.`. `RET` on any of those lines,
+Room upgrades: when a room has been upgraded, the upgrade notice, the new room's address and
+`Press RET here or ] to go to the new room.` follow its last message (only the `Typing:` line
+comes after them). `RET` on any of those lines,
 or `]` anywhere in the buffer, opens the new room, joining it first when you are not in it. The
 join goes through the server of the new room's address, the server of the user who upgraded the
-room, and the servers of the old room's members; when the new room refuses the join but accepts
+room, and the servers of the old room's members (besides your own server); when the new room refuses the join but accepts
 knocks, Neoment offers to knock. The new room's buffer starts with `This room continues an older
 room. Press RET here or [ to open it.`. `RET` on that line, or `[` anywhere in the buffer, opens
 the old room; when you are not in it, Neoment asks whether to join it, preview it or cancel. The

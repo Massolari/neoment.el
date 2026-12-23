@@ -18,7 +18,7 @@ The buffer SHALL be named `*neoment-room-info: <Space/Name>*`, without the room 
 - **THEN** the buffer is named `*neoment-room-info: dev*`
 
 ### Requirement: Room info layout
-The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (16×8, GUI) or `No image`, with an open hint; `Room Type: Room|Space|Direct Message`; for a joined room, the `Access:`, `History:`, `Guests:` and `My name here:` lines (see their requirements); `Topic:` (if any); `Space: <name>` (if any); `Status:` toggles; `── Links ──` with `Room ID:`, then the addresses (joined) or `Aliases:` (invite); for a joined room, the Permissions section; and the members header.
+The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (16×8, GUI) or `No image`, with an open hint; `Room Type: Room|Space|Direct Message`; for a joined room, the `Room version:`, `Access:`, `History:`, `Guests:` and `My name here:` lines (see their requirements); `Topic:` (if any); `Space: <name>` (if any); `Status:` toggles; `── Links ──` with `Room ID:`, then the addresses (joined) or `Aliases:` (invite); for a joined room, the Permissions section; and the members header.
 
 #### Scenario: Favourite room
 - **WHEN** the room is a favourite
@@ -63,6 +63,10 @@ The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (
 #### Scenario: My name line of an invite
 - **WHEN** the room is an invite
 - **THEN** no `My name here:` line is shown
+
+#### Scenario: Room version line of a joined room
+- **WHEN** the room is joined
+- **THEN** the `Room version:` line follows the `Room Type:` line and precedes the `Access:` line
 
 ### Requirement: Members list
 The members header SHALL read `── Members (<n>) ── [Tab to expand]` when collapsed and `── Members (<n>) ──` when expanded, `<n>` counting the joined members. Expanded, it lists `  - <Name> (<id>)`, with the id in the comment face, or `  - <id>` when there is no display name, followed by the member's role label when it has one. Members are sorted case-insensitively by display name. TAB SHALL toggle the list.
@@ -569,3 +573,73 @@ In the room info buffer of a joined room, `n` SHALL run the room display name co
 #### Scenario: Invite
 - **WHEN** the user presses `M` in the room info buffer of a room they are invited to
 - **THEN** `Only available in joined rooms` is shown
+
+### Requirement: Room version line
+The `Room version:` line of a joined room SHALL show the room's version, followed by ` (unstable)` when the server's capabilities list that version as `unstable`, then, when the upgrade is offered, the hint of the Upgrade hint requirement. The version SHALL read `Unknown` while it is not known. Without known capabilities, or when they do not list the version, no mark is shown.
+
+#### Scenario: Stable version
+- **GIVEN** the joined room has version `10`, the capabilities list `10` as `stable`, and the user may send `m.room.tombstone`
+- **WHEN** the room info buffer renders
+- **THEN** the line right after `Room Type: Room` reads `Room version: 10 [^] upgrade`
+
+#### Scenario: Unstable version
+- **GIVEN** the joined room has version `1`, the capabilities list `1` as `unstable`, and the user may send `m.room.tombstone`
+- **WHEN** the room info buffer renders
+- **THEN** the line reads `Room version: 1 (unstable) [^] upgrade`
+
+#### Scenario: Capabilities not known
+- **GIVEN** the joined room has version `1`, the capabilities have not been read, and the user may send `m.room.tombstone`
+- **WHEN** the room info buffer renders
+- **THEN** the line reads `Room version: 1 [^] upgrade`
+
+#### Scenario: Unknown version
+- **GIVEN** the joined room's version is not known and the user may send `m.room.tombstone`
+- **WHEN** the room info buffer renders
+- **THEN** the line reads `Room version: Unknown [^] upgrade`
+
+#### Scenario: Version of an invite
+- **WHEN** the room is an invite
+- **THEN** no `Room version:` line is shown
+
+### Requirement: Upgrade hint
+The `Room version:` line SHALL end with the hint ` [^] upgrade`, in the comment face, only when the upgrade is offered: the room has no tombstone and the user may send the state event `m.room.tombstone` under the send permission rule of `room-permissions` (unknown power levels allow it). Otherwise the line ends after the version and its mark.
+
+#### Scenario: Level too low to upgrade
+- **GIVEN** the joined room has version `10`, its power levels have `events` `{"m.room.tombstone": 100}` and the user has level 50
+- **WHEN** the room info buffer renders
+- **THEN** the line reads `Room version: 10`
+
+#### Scenario: Unstable version without the level to upgrade
+- **GIVEN** the joined room has version `1`, the capabilities list `1` as `unstable`, and the user may not send `m.room.tombstone`
+- **WHEN** the room info buffer renders
+- **THEN** the line reads `Room version: 1 (unstable)`
+
+#### Scenario: Tombstoned room
+- **GIVEN** the joined room has version `10`, is tombstoned, and the user may send `m.room.tombstone`
+- **WHEN** the room info buffer renders
+- **THEN** the line reads `Room version: 10`
+
+### Requirement: Room version and capabilities fetched on open
+Opening the room info of a joined room whose version is unknown SHALL fetch its `m.room.create` state event and re-render once the version is recorded. Opening the room info of a joined room SHALL read the capabilities when they have not been read in this session, and re-render once they arrive. Failures SHALL be silent.
+
+#### Scenario: Unknown version fetched
+- **GIVEN** the joined room's version is unknown and the user may send `m.room.tombstone`
+- **WHEN** the user opens its room info and the server answers the `m.room.create` request with `{"room_version": "11"}`
+- **THEN** the buffer re-renders with `Room version: 11 [^] upgrade`
+
+#### Scenario: Capabilities read once
+- **GIVEN** the capabilities were read when another room info buffer opened
+- **WHEN** the user opens the room info of a joined room
+- **THEN** no capabilities request is sent
+
+### Requirement: Upgrade key
+In the room info buffer, `^` SHALL upgrade the room, following `room-upgrades` Upgrade a room, from any line of the buffer. The key is bound whether or not the hint is shown; when the upgrade is not offered, the command refuses with its message (`room-upgrades` Upgrade permission, Room already upgraded).
+
+#### Scenario: Upgrade from the Room ID line
+- **WHEN** the user presses `^` on the `Room ID:` line of the room info buffer of a joined room they may upgrade
+- **THEN** the capabilities are read and `Upgrade <room> to version: ` is read with `completing-read`
+
+#### Scenario: Upgrade key without the hint
+- **GIVEN** the joined room is tombstoned, so its `Room version:` line has no hint
+- **WHEN** the user presses `^` in its room info buffer
+- **THEN** `This room has already been upgraded` is shown and no request is sent

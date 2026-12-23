@@ -2686,16 +2686,24 @@ With a mouse EVENT, act on the bubble that was clicked."
 
 ;;;; Reports
 
+(defun neoment-room--first-line (message width)
+  "Return the first non-blank line of MESSAGE's body, cut to WIDTH columns.
+The line is trimmed and ends with \"…\" when cut.  An empty or blank
+body gives the empty string."
+  (truncate-string-to-width
+   (string-trim (car (split-string (string-trim (neoment-room--body-text message))
+                                   "\n")))
+   width nil nil "…"))
+
 (defun neoment-room--report-preview (message)
   "Return the preview of MESSAGE shown when reporting it, or nil.
-It is the first line of the body, trimmed and cut to 40 columns; for
+It is the first non-blank line of the body, trimmed and cut to 40 columns; for
 an empty body, the attachment label.  A redacted message has none."
   (unless (neoment-message-was-redacted message)
-    (let ((line (string-trim (car (split-string (neoment-room--body-text message)
-                                                "\n")))))
+    (let ((line (neoment-room--first-line message 40)))
       (if (string-empty-p line)
           (neoment-message-attachment-label message)
-        (truncate-string-to-width line 40 nil nil "…")))))
+        line))))
 
 (defun neoment-room-report ()
   "Report the message under the cursor to the homeserver admins.
@@ -3510,9 +3518,7 @@ or \"[Unavailable message] ID\" when MESSAGE is `:unavailable'."
     (format "%s  %s: %s"
             (neoment-room--pinned-time (neoment-message-timestamp message))
             (neoment-display-name (neoment-message-sender message) room-id)
-            (truncate-string-to-width
-             (car (split-string (string-trim (neoment-room--body-text message)) "\n"))
-             80 nil nil "…"))))
+            (neoment-room--first-line message 80))))
 
 (defun neoment-room--pinned-choices (room-id entries)
   "Return the completion choices of the pinned ENTRIES of ROOM-ID.

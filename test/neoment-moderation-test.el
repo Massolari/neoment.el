@@ -521,6 +521,8 @@ collection), :number for `read-number'.  Prompts are recorded in
     (neoment-api-report-event "!r:s" "$e:s" "" #'ignore)
     (should-not (plist-get (neoment-moderation-test-last-request) :json))
     (neoment-api-report-event "!r:s" "$e:s" nil #'ignore)
+    (should-not (plist-get (neoment-moderation-test-last-request) :json))
+    (neoment-api-report-event "!r:s" "$e:s" "  \n " #'ignore)
     (should-not (plist-get (neoment-moderation-test-last-request) :json))))
 
 (ert-deftest neoment-moderation-api-report-room ()

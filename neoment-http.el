@@ -694,8 +694,8 @@ A nil CONTENT is sent as the empty object `{}'.  CALLBACK receives
 
 (defun neoment-api--reason-body (reason)
   "Return the body of a report with REASON.
-A nil or empty REASON gives nil, which a POST sends as `{}'."
-  (and (stringp reason) (not (string-empty-p reason))
+A nil or blank REASON gives nil, which a POST sends as `{}'."
+  (and (stringp reason) (not (string-blank-p reason))
        `((reason . ,reason))))
 
 (defun neoment-api-report-event (room-id event-id reason callback)

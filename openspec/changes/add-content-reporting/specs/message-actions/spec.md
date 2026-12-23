@@ -28,7 +28,7 @@
 - **THEN** the event report is sent for that reply in the thread's room
 
 ### Requirement: Report confirmation preview
-The preview in the report question SHALL be the first line of the message body, trimmed and cut to 40 columns with an ellipsis when longer. For a message whose body is empty it SHALL be the attachment label; when there is neither, the question SHALL be `Report the message from <member> to your homeserver admins? `.
+The preview in the report question SHALL be the first non-blank line of the message body, trimmed and cut to 40 columns with an ellipsis when longer. For a message whose body is empty it SHALL be the attachment label; when there is neither, the question SHALL be `Report the message from <member> to your homeserver admins? `.
 
 #### Scenario: Long message
 - **WHEN** the user presses `!` on a message whose first line is 100 characters long

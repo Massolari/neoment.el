@@ -1981,6 +1981,16 @@ The questions asked are bound to `asked' and the reasons read to
   (should (equal (neoment-room--report-preview
                   (neoment-message--create :id "$i" :sender "@bob:s" :content "  hi  \nmore"))
                  "hi"))
+  ;; Leading blank lines are skipped.
+  (should (equal (neoment-room--report-preview
+                  (neoment-message--create :id "$i" :sender "@bob:s" :content "\n  \nhello\nmore"))
+                 "hello"))
+  ;; A formatted body that starts with a list, whose markdown starts
+  ;; with a newline.
+  (should (equal (neoment-room--report-preview
+                  (neoment-message--create :id "$i" :sender "@bob:s" :content "buy pills"
+                                           :formatted-content "<ul><li>buy pills</li></ul>"))
+                 "- buy pills"))
   ;; An attachment without a caption shows its label.
   (should (equal (neoment-room--report-preview
                   (neoment-message--create :id "$i" :sender "@bob:s" :content ""

@@ -1075,6 +1075,29 @@ PROPS are :next, :loading, :failed, :highlights and :room (default:
     (should-not (neoment-room-buffers "!r:s"))
     (should-not questions)))
 
+(ert-deftest neoment-search-goto-room-buffer-killed-and-reopened ()
+  ;; The page of the killed buffer arrives while the reopened buffer is
+  ;; still loading its own page (#336).
+  (neoment-search-test (list (neoment-search-test-page '("$m")))
+    (neoment-search "x")
+    (neoment-search-test-press "RET")
+    (kill-buffer (neoment-room--find-buffer "!r:s"))
+    (let ((buffer (neoment-room-open "!r:s")))
+      (should (= (length (neoment-search-test-requests "/messages")) 2))
+      (funcall (plist-get (car (neoment-search-test-requests "/messages")) :callback)
+               `(:ok ((end . "e1") (chunk . (,(neoment-search-test-event "$m" "$m"))))))
+      (should (neoment-test-message-p
+               "The room buffer was closed before the message was reached"))
+      (should-not questions)
+      (should (buffer-local-value 'neoment-room--first-load buffer))
+      (should-not (neoment-room-prev-batch (neoment-get-room "!r:s")))
+      (neoment-search-test-answer-history
+       (list "e2" (neoment-search-test-event "$m" "$m")))
+      (should-not (buffer-local-value 'neoment-room--first-load buffer))
+      (with-current-buffer buffer
+        (goto-char (point-min))
+        (should (text-property-search-forward 'neoment-message "$m" #'equal))))))
+
 (ert-deftest neoment-search-goto-malformed-thread-root ()
   ;; A thread id that is not a string is no thread.
   (let ((event (neoment-search-test-event

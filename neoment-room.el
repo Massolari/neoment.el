@@ -2119,12 +2119,16 @@ CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
 ROOM need not be a joined room.  CALLBACK, if non-nil, is called with
 \(:ok nil) or (:error ERR).  FIRST-QUERY, an alist of query parameters,
 replaces the `from' parameter, for the first page of a room with no
-token yet."
+token yet.
+A page that arrives after ROOM stopped being tracked (its history
+generation changed) is ignored: nothing in ROOM changes, and CALLBACK
+gets (:ok nil).  Errors are passed to CALLBACK unchanged."
   (if (eq (neoment-room-prev-batch room) 'end)
       (progn
         (neoment-notify--message "No more messages to load")
         (when callback (funcall callback (list :error (list :error "No more messages to load")))))
     (let ((client neoment--client)
+          (generation (neoment-room-history-generation room))
           ;; History loaded from the current sync token covers the gaps
           ;; recorded up to now.
           (covered (and (not first-query)
@@ -2154,6 +2158,9 @@ token yet."
            (cond
             ((plist-get result :error)
              (when callback (funcall callback result)))
+            ;; Requested before the room stopped being tracked.
+            ((/= generation (neoment-room-history-generation room))
+             (when callback (funcall callback (list :ok nil))))
             (t
              (setf (neoment-room-prev-batch room) (or (alist-get 'end data) 'end))
              (setf (neoment-room-gaps room)
@@ -3298,7 +3305,10 @@ killed meanwhile, and defaults to \"pinned message\"."
       (neoment-room-open
        room-id
        (lambda ()
-         (if-let* ((buffer (neoment-room--find-buffer room-id)))
+         ;; A buffer still loading was opened again after the one
+         ;; this page was requested for was killed.
+         (if-let* ((buffer (neoment-room--find-buffer room-id))
+                   ((not (buffer-local-value 'neoment-room--first-load buffer))))
              (progn (set-buffer buffer)
                     (funcall callback buffer))
            (neoment-notify--message

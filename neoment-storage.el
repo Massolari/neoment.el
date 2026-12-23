@@ -318,7 +318,8 @@ Each alist maps a name (string) to non-nil when folded."
       (predecessor . ,(if (neoment-room-predecessor room)
                           (neoment-storage--plist-to-alist
                            (neoment-room-predecessor room))
-                        :null)))))
+                        :null))
+      (pinned_events . ,(vconcat (neoment-room-pinned-events room))))))
 
 (defun neoment-storage--predecessor-from-json (value)
   "Return the predecessor plist of the cached VALUE, or nil.
@@ -530,6 +531,13 @@ aliases is then treated as no explicit name."
                ;; creators-known above).
                :predecessor (neoment-storage--predecessor-from-json
                              (alist-get 'predecessor data))
+               ;; Missing in a cache from an older version: no pins
+               ;; until a sync, the pinned list or a pin toggle.
+               :pinned-events (let ((value (alist-get 'pinned_events data)))
+                                (and (proper-list-p value)
+                                     (cl-remove-duplicates
+                                      (cl-remove-if-not #'stringp value)
+                                      :test #'equal :from-end t)))
                :is-tracked nil)))
     (let ((fully-read (alist-get 'fully_read data))
           (fully-read-ts (alist-get 'fully_read_ts data)))

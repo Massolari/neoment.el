@@ -4857,7 +4857,7 @@ The room also saw the older message `$old' while it was tracked."
                                      "power_levels" "creators" "creators_known"
                                      "room_type" "join_rules" "room_version"
                                      "history_visibility" "guest_access" "canonical_alias"
-                                     "predecessor" "events"
+                                     "predecessor" "pinned_events" "events"
                                      "pending_events" "typing"
                                      "is_tracked")
                                #'string<)))
@@ -7438,6 +7438,144 @@ of `room'."
       (should-not (neoment-invited-room-alias invited))
       (should (equal (neoment-room-display-name "!i:s") "Bob"))
       (should (string-search "Bob" (neoment-rooms-render))))))
+
+;;;; Pinned messages (issue #305)
+
+(ert-deftest neoment-events-pinned-from-content ()
+  (should (equal (neoment-events-pinned-from-content '((pinned "$a" "$b")))
+                 '("$a" "$b")))
+  (should (equal (neoment-events-pinned-from-content '((pinned "$a" 3 "$a" "$b")))
+                 '("$a" "$b")))
+  (should (equal (neoment-events-pinned-from-content '((pinned . ["$b" "$a"])))
+                 '("$b" "$a")))
+  (dolist (content '(nil ((pinned . "$a")) ((pinned . 5)) ((other "$a")) "x"))
+    (should-not (neoment-events-pinned-from-content content))))
+
+(ert-deftest neoment-events-pinned-diff ()
+  (should (equal (neoment-events-pinned-diff '("$a") '("$a" "$b")) '(("$b"))))
+  (should (equal (neoment-events-pinned-diff '("$a" "$b") '("$a")) '(nil "$b")))
+  (should (equal (neoment-events-pinned-diff '("$a" "$b") '("$c" "$d"))
+                 '(("$c" "$d") "$a" "$b")))
+  (should (equal (neoment-events-pinned-diff '("$a" "$b") '("$b" "$a")) '(nil)))
+  (should (equal (neoment-events-pinned-diff '("$a") '("$a")) '(nil))))
+
+(ert-deftest neoment-events-toggle-pinned ()
+  (should (equal (neoment-events-toggle-pinned '("$a") "$b") '("$a" "$b")))
+  (should (equal (neoment-events-toggle-pinned '("$a" "$b") "$a") '("$b")))
+  (should (equal (neoment-events-toggle-pinned '("$a") "$a") nil))
+  (should (equal (neoment-events-toggle-pinned nil "$a") '("$a")))
+  ;; An alias (the edit's id) counts as the message: every id present
+  ;; is removed, and a pin uses ID.
+  (should (equal (neoment-events-toggle-pinned '("$x" "$edit") "$a" "$edit") '("$x")))
+  (should (equal (neoment-events-toggle-pinned '("$a" "$x" "$edit") "$a" "$edit") '("$x")))
+  (should (equal (neoment-events-toggle-pinned '("$a") "$a" "$edit") nil))
+  (should (equal (neoment-events-toggle-pinned '("$x") "$a" "$edit") '("$x" "$a")))
+  (should (equal (neoment-events-toggle-pinned '("$a") "$a" "$a") nil)))
+
+(ert-deftest neoment-events-pinned-content-json ()
+  (should (equal (neoment-json-encode (neoment-events-pinned-content nil))
+                 "{\"pinned\":[]}"))
+  (should (equal (neoment-json-encode (neoment-events-pinned-content '("$a" "$b")))
+                 "{\"pinned\":[\"$a\",\"$b\"]}")))
+
+(defun neoment-events-test-pins (pinned &rest props)
+  "Return an `m.room.pinned_events' event from @bob:s with PINNED and PROPS.
+PROPS are those of `neoment-test-event'; :prev is the previous list."
+  (let ((prev (plist-member props :prev)))
+    (apply #'neoment-test-event "m.room.pinned_events"
+           :sender "@bob:s" :state-key (if (plist-member props :state-key)
+                                           (plist-get props :state-key)
+                                         "")
+           :content `((pinned . ,pinned))
+           :unsigned (and prev `((prev_content . ((pinned . ,(cadr prev))))))
+           props)))
+
+(defun neoment-events-test-notices (room)
+  "Return (TEXT . PINNED-ID) of the state messages of ROOM, oldest first."
+  (mapcar (lambda (m) (cons (neoment-message-content m) (neoment-message-pinned-id m)))
+          (seq-filter #'neoment-message-is-state (neoment-room-sorted-messages room))))
+
+(ert-deftest neoment-events-pinned-state-block ()
+  (neoment-events-test
+    (let ((neoment-events--state-block t))
+      (should (neoment-events-handle-multiple
+               room (list (neoment-events-test-pins '("$a" "$b") :id "$p")))))
+    (should (equal (neoment-room-pinned-events room) '("$a" "$b")))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-pinned-invalid-entries ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-pins '("$a" 3 "$a" "$b")))
+    (should (equal (neoment-room-pinned-events room) '("$a" "$b")))
+    (neoment-events-handle room (neoment-events-test-pins "$a"))
+    (should-not (neoment-room-pinned-events room))))
+
+(ert-deftest neoment-events-pinned-history-keeps-list ()
+  (neoment-events-test
+    (neoment-test-set-member-name "!r:s" "@bob:s" "Bob")
+    (setf (neoment-room-pinned-events room) '("$a"))
+    (should (neoment-events-handle room (neoment-events-test-pins '("$x") :id "$h") t))
+    (should (equal (neoment-room-pinned-events room) '("$a")))
+    ;; No previous content in history: the old list is empty.
+    (should (equal (neoment-events-test-notices room)
+                   '(("Bob pinned a message" . "$x"))))))
+
+(ert-deftest neoment-events-pinned-other-state-key ()
+  (neoment-events-test
+    (setf (neoment-room-pinned-events room) '("$a"))
+    (should-not (neoment-events-handle
+                 room (neoment-events-test-pins '("$x") :state-key "x")))
+    (should (equal (neoment-room-pinned-events room) '("$a")))
+    (should-not (neoment-events-test-notices room))))
+
+(ert-deftest neoment-events-pinned-timeline-text ()
+  (neoment-events-test
+    (neoment-test-set-member-name "!r:s" "@bob:s" "Bob")
+    (should (neoment-events-handle
+             room (neoment-events-test-pins '("$a" "$b") :id "$1" :ts 1 :prev '("$a"))))
+    (should (equal (neoment-room-pinned-events room) '("$a" "$b")))
+    (neoment-events-handle
+     room (neoment-events-test-pins '("$a") :id "$2" :ts 2 :prev '("$a" "$b")))
+    (neoment-events-handle
+     room (neoment-events-test-pins '("$c") :id "$3" :ts 3 :prev '("$a" "$b")))
+    (should (equal (neoment-room-pinned-events room) '("$c")))
+    (should (equal (neoment-events-test-notices room)
+                   '(("Bob pinned a message" . "$b")
+                     ("Bob unpinned a message" . "$b")
+                     ("Bob changed the pinned messages"))))))
+
+(ert-deftest neoment-events-pinned-live-without-prev-content ()
+  (neoment-events-test
+    (neoment-test-set-member-name "!r:s" "@bob:s" "Bob")
+    (setf (neoment-room-pinned-events room) '("$a"))
+    (should (neoment-events-handle room (neoment-events-test-pins nil :id "$1")))
+    (should-not (neoment-room-pinned-events room))
+    (should (equal (neoment-events-test-notices room)
+                   '(("Bob unpinned a message" . "$a"))))))
+
+(ert-deftest neoment-storage-pinned-events-round-trip ()
+  (neoment-events-test
+    (setf (neoment-room-pinned-events room) '("$a" "$b"))
+    (should (equal (neoment-room-pinned-events (neoment-events-test-round-trip room))
+                   '("$a" "$b")))
+    ;; No pins are saved as an empty array.
+    (setf (neoment-room-pinned-events room) nil)
+    (should (string-search "\"pinned_events\":[]"
+                           (neoment-json-encode (neoment-storage--room-to-json room))))
+    (should-not (neoment-room-pinned-events (neoment-events-test-round-trip room)))))
+
+(ert-deftest neoment-storage-older-cache-without-pinned-events ()
+  (neoment-events-test
+    (dolist (json '("{\"id\": \"!r:s\"}"
+                    "{\"id\": \"!r:s\", \"pinned_events\": \"$a\"}"
+                    "{\"id\": \"!r:s\", \"pinned_events\": {\"a\": 1}}"))
+      (should-not (neoment-room-pinned-events
+                   (neoment-storage--room-from-json (neoment-json-decode json)))))
+    (should (equal (neoment-room-pinned-events
+                    (neoment-storage--room-from-json
+                     (neoment-json-decode
+                      "{\"id\": \"!r:s\", \"pinned_events\": [\"$a\", 1, \"$a\"]}")))
+                   '("$a")))))
 
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

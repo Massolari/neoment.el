@@ -1366,15 +1366,92 @@ No state message is added for an event of a state block."
                   (format "%s removed the room aliases" sender)))
     t))
 
-(defun neoment-events--add-state-message (room event text)
+(defun neoment-events--add-state-message (room event text &optional pinned-id)
   "Add the state message TEXT of EVENT to ROOM.
 Nothing is added for an event of a state block.  The message counts as
-redacted when EVENT arrived redacted."
+redacted when EVENT arrived redacted.  PINNED-ID, when non-nil, is the
+id of the message a pin notice refers to, see `neoment-message-pinned-id'."
   (unless neoment-events--state-block
     (let ((message (neoment-events--state-message event text)))
       (when (neoment-events--redacted-state-p event)
         (setf (neoment-message-was-redacted message) t))
+      (when pinned-id
+        (setf (neoment-message-pinned-id message) pinned-id))
       (neoment-room-add-message room message))))
+
+(defun neoment-events-pinned-from-content (content)
+  "Return the pinned event ids of the `m.room.pinned_events' CONTENT.
+Only the strings of its `pinned' list are kept, in order, without
+repeats.  A missing `pinned', or one that is not a list, gives nil."
+  (let ((pinned (and (consp content) (alist-get 'pinned content)))
+        (result nil))
+    (when (or (vectorp pinned) (and (consp pinned) (proper-list-p pinned)))
+      (seq-doseq (id pinned)
+        (when (and (stringp id) (not (member id result)))
+          (push id result))))
+    (nreverse result)))
+
+(defun neoment-events-pinned-diff (old new)
+  "Return (ADDED . REMOVED) between the pinned event id lists OLD and NEW.
+ADDED holds the ids of NEW missing from OLD, and REMOVED the ids of OLD
+missing from NEW, both in list order."
+  (cons (seq-remove (lambda (id) (member id old)) new)
+        (seq-remove (lambda (id) (member id new)) old)))
+
+(defun neoment-events-toggle-pinned (pinned id &optional alias)
+  "Return the pinned event id list PINNED with ID toggled.
+ALIAS is another id of the same message, such as the id of its edit.
+When ID or ALIAS is present, every one present is removed; otherwise ID
+is appended."
+  (if (or (member id pinned) (and alias (member alias pinned)))
+      (seq-remove (lambda (pin) (or (equal pin id) (equal pin alias))) pinned)
+    (append pinned (list id))))
+
+(defun neoment-events-pinned-content (pinned)
+  "Return the `m.room.pinned_events' content for the id list PINNED.
+The list is a vector, so that an empty one is sent as a JSON array."
+  `((pinned . ,(vconcat pinned))))
+
+(defun neoment-events--pinned-text (room-id event old new)
+  "Return (TEXT . PINNED-ID) of the pin notice of EVENT in ROOM-ID.
+OLD and NEW are the pinned event id lists before and after EVENT.
+PINNED-ID is the one id added or removed, or nil when the change is
+anything else."
+  (let* ((sender (neoment-display-name (alist-get 'sender event) room-id))
+         (diff (neoment-events-pinned-diff old new))
+         (added (car diff))
+         (removed (cdr diff)))
+    (cond
+     ((and (= (length added) 1) (null removed))
+      (cons (format "%s pinned a message" sender) (car added)))
+     ((and (= (length removed) 1) (null added))
+      (cons (format "%s unpinned a message" sender) (car removed)))
+     (t (cons (format "%s changed the pinned messages" sender) nil)))))
+
+(defun neoment-events--handle-pinned (room event is-history)
+  "Handle the `m.room.pinned_events' EVENT of ROOM.
+IS-HISTORY is non-nil for paginated history, which leaves the pinned
+events of ROOM unchanged but still adds the notice.  The old list is
+the `prev_content' of EVENT when present, else the stored list for a
+live event and none for history.  Return non-nil when ROOM changed."
+  (when (equal (alist-get 'state_key event) "")
+    (let* ((unsigned (alist-get 'unsigned event))
+           (prev (or (assq 'prev_content unsigned)
+                     (assq 'prev_content event)))
+           (old (cond (prev (neoment-events-pinned-from-content (cdr prev)))
+                      (is-history nil)
+                      (t (neoment-room-pinned-events room))))
+           (new (neoment-events-pinned-from-content (alist-get 'content event)))
+           (changed (neoment-events--set-room-state
+                     room event is-history #'neoment-room-pinned-events
+                     (lambda (r v) (setf (neoment-room-pinned-events r) v))
+                     (lambda () new))))
+      (if neoment-events--state-block
+          changed
+        (let ((text (neoment-events--pinned-text
+                     (neoment-room-id room) event old new)))
+          (neoment-events--add-state-message room event (car text) (cdr text))
+          t)))))
 
 (defun neoment-events--room-state-text (room-id event)
   "Return the state message text of the room state EVENT of ROOM-ID, or nil.
@@ -1524,6 +1601,8 @@ when the room changed in a way that needs a re-render."
          t)
         ("m.room.canonical_alias"
          (neoment-events--handle-canonical-alias room event is-history))
+        ("m.room.pinned_events"
+         (neoment-events--handle-pinned room event is-history))
         ("m.room.power_levels"
          (neoment-events--set-room-state
           room event is-history #'neoment-room-power-levels

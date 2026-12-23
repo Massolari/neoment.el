@@ -4,8 +4,8 @@
 
 A Matrix client for Emacs, ported from [Neoment](https://github.com/Massolari/neoment) for
 Neovim. It has the same features, layouts and messages: a room list in a side window, room
-and thread timelines, a markdown compose buffer, reactions, threads, media, spaces, room
-information and notification settings.
+and thread timelines, a markdown compose buffer, reactions, threads, pinned messages, media,
+spaces, room information and notification settings.
 
 Requires Emacs 29.1 or newer and works both in GUI frames and in `emacs -nw` (inline images
 and graphical popups only appear in GUI frames).
@@ -106,7 +106,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 
 | Key | Command |
 | --- | --- |
-| `RET` | `neoment-room-compose`; on a reaction bubble, `neoment-room-toggle-reaction-at-point` (add or remove your reaction with that key, also with `mouse-1`); on the new-room notice of an upgraded room, go to the new room; on the old-room line at the top of an upgraded room, go to the old room |
+| `RET` | `neoment-room-compose`; on a reaction bubble, `neoment-room-toggle-reaction-at-point` (add or remove your reaction with that key, also with `mouse-1`); on the new-room notice of an upgraded room, go to the new room; on the old-room line at the top of an upgraded room, go to the old room; on a pin notice that names one message (`Bob pinned a message`), go to that message |
 | `r` | `neoment-room-reply` |
 | `e` | `neoment-room-edit` |
 | `t` | `neoment-room-open-thread` |
@@ -119,6 +119,8 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `V` | `neoment-room-show-event` |
 | `W` | `neoment-room-show-read-receipts` (who has read the message at point, and when; the time shown is that of each member's latest receipt, which may be on a later message) |
 | `TAB` | `neoment-room-toggle-reply-quote` (expand or cut the reply quote of the message at point, from any line of it; lasts until the buffer is killed) |
+| `x` | `neoment-room-toggle-pin` (pin the message at point, or unpin it when it is pinned) |
+| `v` | `neoment-room-list-pinned` (choose one of the room's pinned messages with completion and go to it) |
 | `P` | `neoment-room-load-previous` |
 | `L` | `neoment-room-leave` |
 | `I` | `neoment-room-invite` (read a user id with completion over the users you know) |
@@ -134,7 +136,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `[` | `neoment-room-goto-predecessor` (go to the room this one continues after an upgrade) |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `!` (`neoment-room-toggle-read-only`, whether only moderators can send messages) and `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages) and its *Navigate* group `v` (pinned messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `!` (`neoment-room-toggle-read-only`, whether only moderators can send messages) and `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
 
 Moderation commands check your power level first and say which level they need, so `d`
 (`neoment-room-redact`) on someone else's message tells you when you may not redact it before
@@ -161,6 +163,19 @@ keys in both lines follow your bindings. Thread buffers show the notice but not 
 line, and a preview shows the notice and the new room's address only. Once you join the new
 room, the old room is left out of the room list (except under Buffers while it is open); `U` in
 the room list shows it again, and `f` or `[` from the new room still reach it.
+
+Pinned messages end their last line with ` (pinned)`, after ` (edited)` when the message was
+edited; like ` (edited)`, it is left out of copied text. When someone pins or unpins a message,
+the timeline shows `Bob pinned a message`, `Bob unpinned a message` or `Bob changed the pinned
+messages`. `v` reads the room's current pinned messages from the server and offers them newest
+pin first, as `TIME  SENDER: FIRST-LINE`; pinned messages that are not loaded are fetched, and
+one that cannot be fetched shows as `[Unavailable message]`. Choosing one moves the cursor to it
+(`C-u C-SPC` goes back), in its thread buffer for a thread reply. When it (or, for a thread
+reply, its thread's first message) is older than the loaded messages, Neoment asks once and then
+loads history until it reaches it. `x` checks your power level first (`You need power level N to
+pin messages in ROOM`), reads the current pinned messages from the server, so a pin added
+meanwhile by someone else is kept, and adds or removes the message at point; pressing `x` again
+undoes it. A redacted message can be unpinned but not pinned.
 
 In a room where your power level is too low to post (an announcement room, for example), the
 buffer ends with `You do not have permission to post to this room`. `RET`, `r`, `e`, `u`, `U`
@@ -626,7 +641,7 @@ icons you set yourself are never replaced. To use plain icons everywhere:
 ## Not supported
 
 Like the original, Neoment does not support end-to-end encryption (encrypted rooms are not
-readable), voice and video calls, pinned messages, server-wide moderation (policy lists, server
+readable), voice and video calls, server-wide moderation (policy lists, server
 ACLs, reporting), or upgrading a room (Neoment follows a room upgrade to the new room and back to
 the old one, but cannot upgrade a room itself).
 

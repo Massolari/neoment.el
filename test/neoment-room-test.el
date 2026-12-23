@@ -4649,5 +4649,170 @@ counts the pages requested and `questions' collects the questions."
           (neoment-room--goto-pinned "!r:s" "$r1" (neoment-room-get-message room "$r1")))
         (should (equal opened '(("!r:s" "$root"))))))))
 
+(ert-deftest neoment-room-pin-notice-keeps-reaction-keymap ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "hello" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$n1" "@bob:s" "Bob pinned a message"
+                           (neoment-room-test-ts 9 1 0) :is-state t :pinned-id "$a"
+                           :reactions '(("👍" ("$re" . "@me:s"))))
+    (let ((buffer (neoment-room-test-buffer))
+          (called nil))
+      (unwind-protect
+          (with-current-buffer buffer
+            (cl-letf (((symbol-function 'neoment-room--goto-pinned)
+                       (lambda (_room-id id _message) (push id called))))
+              (goto-char (point-min))
+              (let ((match (text-property-search-forward 'neoment-reaction)))
+                (should match)
+                ;; The bubble keeps its keymap, on its first character too.
+                (goto-char (prop-match-beginning match))
+                (should (eq (key-binding (kbd "RET")) #'neoment-room-toggle-reaction-at-point))
+                (should-not (get-text-property (point) 'neoment-pinned-id))
+                (goto-char (1- (prop-match-end match)))
+                (should (eq (key-binding (kbd "RET")) #'neoment-room-toggle-reaction-at-point)))
+              ;; RET on the body still jumps.
+              (call-interactively (neoment-room-test-key-at "Bob pinned"))
+              (should (equal called '("$a")))))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-room-goto-pinned-thread-reply ()
+  ;; Root loaded but the reply not shown in the thread: a clear message.
+  (neoment-room-test
+    (neoment-room-test-thread-messages room)
+    (neoment-room-test-pin-history nil
+      (cl-letf (((symbol-function 'neoment-room-open-thread-buffer) #'ignore))
+        (neoment-room--goto-pinned
+         "!r:s" "$r9" (neoment-message--create :id "$r9" :sender "@bob:s"
+                                               :thread-root-id "$root"
+                                               :timestamp (neoment-room-test-ts 9 3 0))))
+      (should (neoment-test-message-p "The pinned message was not found in its thread"))))
+  ;; Root loaded: the thread buffer opens on the reply.
+  (neoment-room-test
+    (neoment-room-test-thread-messages room)
+    (neoment-room-test-pin-history nil
+      (unwind-protect
+          (progn
+            (neoment-room--goto-pinned "!r:s" "$r2" (neoment-room-get-message room "$r2"))
+            (should (eq (current-buffer) (neoment-room--find-buffer "!r:s" "$root")))
+            (should (equal (get-text-property (point) 'neoment-message) "$r2"))
+            (should (neoment-test-message-p "Found pinned message")))
+        (when-let* ((thread (neoment-room--find-buffer "!r:s" "$root")))
+          (kill-buffer thread))))))
+
+(ert-deftest neoment-room-goto-pinned-reply-root-not-loaded ()
+  (let ((reply (lambda ()
+                 (neoment-message--create :id "$r" :sender "@bob:s" :content "reply"
+                                          :thread-root-id "$root"
+                                          :timestamp (neoment-room-test-ts 11 30 0))))
+        (root-event `(:ok ((type . "m.room.message") (event_id . "$root")
+                           (sender . "@alice:s")
+                           (origin_server_ts . ,(neoment-room-test-ts 9 0 0))
+                           (content . ((msgtype . "m.text") (body . "root")))))))
+    ;; The root is loaded after one question, then the thread opens on
+    ;; the reply.
+    (neoment-room-test
+      (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
+      (neoment-room-test-pin-history
+          (list (neoment-room-test-page
+                 "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 11 0 0))
+                 `((type . "m.room.message") (event_id . "$r") (sender . "@bob:s")
+                   (origin_server_ts . ,(neoment-room-test-ts 11 30 0))
+                   (content . ((msgtype . "m.text") (body . "reply")
+                               (m.relates_to . ((rel_type . "m.thread")
+                                                (event_id . "$root")))))))
+                (neoment-room-test-page "t2" (neoment-room-test-page-msg "$p2" (neoment-room-test-ts 10 0 0)))
+                (neoment-room-test-page "t3" (neoment-room-test-page-msg "$root" (neoment-room-test-ts 9 0 0))))
+        (let ((opened nil))
+          (cl-letf* ((http (symbol-function 'neoment-http-request))
+                     ((symbol-function 'neoment-http-request)
+                      (lambda (&rest args)
+                        (if (string-search "/event/" (plist-get args :url))
+                            (progn (push (plist-get args :url) opened)
+                                   (funcall (plist-get args :callback) root-event))
+                          (apply http args))))
+                     ((symbol-function 'neoment-room--goto-thread-reply)
+                      (lambda (room-id root-id id)
+                        (push (list room-id root-id id
+                                    (and (neoment-room-get-message room root-id) t))
+                              opened))))
+            (neoment-room--goto-pinned "!r:s" "$r" (funcall reply))
+            (should (equal questions
+                           '("The thread of the pinned message (2026-11-23 09:00) is older than the loaded messages. Load messages until it is reached? ")))
+            (should (= served 3))
+            ;; Opened once the root was loaded.
+            (should (equal (car opened) '("!r:s" "$root" "$r" t)))
+            (should (string-search "/event/%24root" (cadr opened)))))))
+    ;; The root is passed without being found.
+    (neoment-room-test
+      (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
+      (neoment-room-test-pin-history
+          (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 8 0 0))))
+        (cl-letf* ((http (symbol-function 'neoment-http-request))
+                   ((symbol-function 'neoment-http-request)
+                    (lambda (&rest args)
+                      (if (string-search "/event/" (plist-get args :url))
+                          (funcall (plist-get args :callback) root-event)
+                        (apply http args))))
+                   ((symbol-function 'neoment-room--goto-thread-reply)
+                    (lambda (&rest _) (error "Should not open the thread"))))
+          (neoment-room--goto-pinned "!r:s" "$r" (funcall reply))
+          (should (= served 1))
+          (should (neoment-test-message-p
+                   "The pinned message was not found in the room timeline")))))
+    ;; The root cannot be fetched.
+    (neoment-room-test
+      (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
+      (neoment-room-test-pin-history nil
+        (cl-letf* ((http (symbol-function 'neoment-http-request))
+                   ((symbol-function 'neoment-http-request)
+                    (lambda (&rest args)
+                      (if (string-search "/event/" (plist-get args :url))
+                          (funcall (plist-get args :callback)
+                                   '(:error (:status 404 :errcode "M_NOT_FOUND")))
+                        (apply http args)))))
+          (neoment-room--goto-pinned "!r:s" "$r" (funcall reply))
+          (should (= served 0))
+          (should-not questions)
+          (should (neoment-test-message-p
+                   "The thread of the pinned message is not available")))))))
+
+(ert-deftest neoment-room-goto-pinned-waits-for-new-room-buffer ()
+  ;; From a thread buffer whose room buffer was killed: the room buffer
+  ;; is opened and the search waits for its first history page.
+  (neoment-room-test
+    (neoment-room-test-msg room "$b" "@bob:s" "later" (neoment-room-test-ts 9 5 0))
+    (neoment-room-test-thread-messages room)
+    (setf (neoment-room-prev-batch room) "t0")
+    (let ((page-callbacks nil)
+          (questions nil)
+          (old (neoment-message--create :id "$old" :sender "@alice:s" :content "old"
+                                        :timestamp (neoment-room-test-ts 8 0 0))))
+      (neoment-test-with-http
+          (lambda (args)
+            (when (string-search "/messages" (plist-get args :url))
+              (push (plist-get args :callback) page-callbacks))
+            'pending)
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (q) (push q questions) t))
+                  ((symbol-function 'neoment-rooms-schedule-refresh) #'ignore))
+          (neoment-room-test-thread
+            (unwind-protect
+                (progn
+                  (neoment-room--goto-pinned "!r:s" "$old" old)
+                  (should (neoment-room--find-buffer "!r:s"))
+                  ;; Nothing searched or asked yet, one history request.
+                  (should (= (length page-callbacks) 1))
+                  (should-not questions)
+                  (should-not (neoment-test-message-p "Found pinned message"))
+                  (funcall (car page-callbacks)
+                           (neoment-room-test-page
+                            "t1" (neoment-room-test-page-msg "$old" (neoment-room-test-ts 8 0 0))))
+                  (should (= (length page-callbacks) 1))
+                  (should-not questions)
+                  (should (eq (current-buffer) (neoment-room--find-buffer "!r:s")))
+                  (should (equal (get-text-property (point) 'neoment-message) "$old"))
+                  (should (neoment-test-message-p "Found pinned message")))
+              (when-let* ((main (neoment-room--find-buffer "!r:s")))
+                (kill-buffer main)))))))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

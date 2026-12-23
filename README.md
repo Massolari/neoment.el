@@ -167,11 +167,12 @@ the timeline shows `Bob pinned a message`, `Bob unpinned a message` or `Bob chan
 messages`. `v` reads the room's current pinned messages from the server and offers them newest
 pin first, as `TIME  SENDER: FIRST-LINE`; pinned messages that are not loaded are fetched, and
 one that cannot be fetched shows as `[Unavailable message]`. Choosing one moves the cursor to it
-(`C-u C-SPC` goes back), in its thread buffer for a thread reply. When it is older than the loaded
-messages, Neoment asks once and then loads history until it reaches it. `x` checks your power
-level first (`You need power level N to pin messages in ROOM`), reads the current pinned messages
-from the server, so a pin added meanwhile by someone else is kept, and adds or removes the
-message at point; pressing `x` again undoes it.
+(`C-u C-SPC` goes back), in its thread buffer for a thread reply. When it (or, for a thread
+reply, its thread's first message) is older than the loaded messages, Neoment asks once and then
+loads history until it reaches it. `x` checks your power level first (`You need power level N to
+pin messages in ROOM`), reads the current pinned messages from the server, so a pin added
+meanwhile by someone else is kept, and adds or removes the message at point; pressing `x` again
+undoes it. A redacted message can be unpinned but not pinned.
 
 In a room where your power level is too low to post (an announcement room, for example), the
 buffer ends with `You do not have permission to post to this room`. `RET`, `r`, `e`, `u`, `U`

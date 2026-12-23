@@ -22,7 +22,7 @@ A message whose event id (or the id of the edit it shows) is in the room's pin l
 - **THEN** `$a` no longer shows ` (pinned)`
 
 ### Requirement: List pinned messages
-`neoment-room-list-pinned` SHALL fetch the room's current pin list from the server (a 404 means none), record it on the room, and ask with completion for one pinned message, newest pin (last in the list) first. Candidates SHALL show the time, sender and first line of each message; pinned events not loaded SHALL be fetched first. In a room without pins it SHALL show `No pinned messages in this room`.
+`neoment-room-list-pinned` SHALL fetch the room's current pin list from the server (a 404 means none), record it on the room, and ask with completion for one pinned message, newest pin (last in the list) first. Pinned events not loaded SHALL be fetched first, after showing `Loading pinned messages...`, which the question replaces. In a room without pins it SHALL show `No pinned messages in this room`.
 
 #### Scenario: Newest pin first
 - **WHEN** the pin list is `$a`, `$b` and the user runs the command
@@ -36,9 +36,17 @@ A message whose event id (or the id of the edit it shows) is in the room's pin l
 - **WHEN** `$old` is pinned but not loaded in the room
 - **THEN** `$old` is fetched and its candidate shows its sender and text
 
+#### Scenario: Loading message
+- **WHEN** a pinned event is not loaded and the user runs the command
+- **THEN** `Loading pinned messages...` is shown before it is fetched
+
 #### Scenario: Unavailable pinned event
 - **WHEN** fetching a pinned event fails with 403 or 404
 - **THEN** its candidate reads `[Unavailable message]` with its id, and choosing it shows `The pinned message is not available`
+
+#### Scenario: Transient error fetching a pinned event
+- **WHEN** fetching a pinned event fails with a network or server error
+- **THEN** its candidate reads `[Unavailable message]` with its id, and the other candidates are still offered
 
 #### Scenario: Fetch error
 - **WHEN** fetching the pin state fails with a network error
@@ -48,8 +56,19 @@ A message whose event id (or the id of the edit it shows) is in the room's pin l
 - **WHEN** the command runs in a buffer of a room the user has not joined
 - **THEN** `Only available in joined rooms` is shown
 
+### Requirement: Pinned message candidates
+Each candidate of `neoment-room-list-pinned` SHALL read `TIME  SENDER: FIRST-LINE`, with TIME as `YYYY-MM-DD HH:MM` in `neoment-room-time-zone` and FIRST-LINE cut to 80 columns with `…`. A label already taken SHALL get ` (N)` added.
+
+#### Scenario: Long first line
+- **WHEN** the first line of a pinned message is wider than 80 columns
+- **THEN** its candidate shows it cut to 80 columns, ending in `…`
+
+#### Scenario: Same label twice
+- **WHEN** two pinned messages have the same time, sender and first line
+- **THEN** the second candidate ends with ` (2)`
+
 ### Requirement: Jump to a pinned message
-Choosing a pinned message SHALL move point to it in the room buffer (selected or opened when the command ran in a thread buffer), after pushing the mark, and show `Found pinned message`. A thread reply SHALL instead open its thread buffer and move to the reply there when it is shown.
+Choosing a pinned message SHALL move point to it in the room buffer (selected or opened when the command ran in a thread buffer), after pushing the mark, and show `Found pinned message`. When the room buffer has to be opened, the search SHALL wait for its first history page, and SHALL NOT start a second history request meanwhile. No failure SHALL be silent.
 
 #### Scenario: Loaded message
 - **WHEN** the user chooses a pinned message shown in the room buffer
@@ -59,9 +78,32 @@ Choosing a pinned message SHALL move point to it in the room buffer (selected or
 - **WHEN** the user runs the command in a thread buffer and chooses a main-timeline message
 - **THEN** the room buffer is selected and point moves to the message
 
+#### Scenario: Room buffer opened from a thread buffer
+- **WHEN** the room buffer was killed and the user chooses a main-timeline message from a thread buffer
+- **THEN** the room buffer opens, and the message is searched only after its first history page arrives, with no second history request
+
+### Requirement: Jump to a pinned thread reply
+A pinned thread reply SHALL open its thread buffer and move to the reply there. A reply is loaded once its thread root is: when the root is not loaded, the root SHALL be fetched and the room buffer SHALL load history until the root is loaded, as for an old message, with one question naming the root's date (`The thread of the pinned message (DATE) is older than the loaded messages. Load messages until it is reached?`), then open the thread on the reply. No failure SHALL be silent.
+
 #### Scenario: Thread reply
-- **WHEN** the chosen pinned message is a reply in thread `$root`
-- **THEN** the thread buffer of `$root` opens
+- **WHEN** the chosen pinned message is a reply in thread `$root`, which is loaded
+- **THEN** the thread buffer of `$root` opens and point moves to the reply
+
+#### Scenario: Thread reply not in its thread
+- **WHEN** the thread root is loaded but the thread buffer does not show the reply
+- **THEN** `The pinned message was not found in its thread` is shown
+
+#### Scenario: Thread root not loaded
+- **WHEN** the chosen pinned reply's root `$root` is older than the loaded messages and the user confirms
+- **THEN** history is loaded in the room buffer until `$root` is loaded, with no further question, and the thread buffer of `$root` opens on the reply
+
+#### Scenario: Thread root passed without finding it
+- **WHEN** loading reaches messages older than `$root` without loading it
+- **THEN** loading stops and `The pinned message was not found in the room timeline` is shown
+
+#### Scenario: Thread root unavailable
+- **WHEN** the root of the chosen pinned reply is not loaded and fetching it fails
+- **THEN** `The thread of the pinned message is not available` is shown and no history is loaded
 
 ### Requirement: Load history to reach a pinned message
 When the chosen message is older than the loaded timeline, the command SHALL ask once `The pinned message (DATE) is older than the loaded messages. Load messages until it is reached?`. On yes it SHALL load history pages without asking again until the message is shown, history ends, the oldest loaded message is older than the pinned one, a request fails, or the buffer is killed.
@@ -83,7 +125,7 @@ When the chosen message is older than the loaded timeline, the command SHALL ask
 - **THEN** `The pinned message was not found in the room history` is shown
 
 ### Requirement: Toggle the pin of the message at point
-`neoment-room-toggle-pin` SHALL act on the message at point in a joined room. It SHALL read the current pin state from the server, add the message's event id at the end when absent or remove it when present, and send the new list as `m.room.pinned_events` with state key `""`. On success it SHALL show `Message pinned` or `Message unpinned`.
+`neoment-room-toggle-pin` SHALL act on the message at point in a joined room. It SHALL read the current pin state from the server. When the message's original event id or the id of its shown edit is present, it SHALL remove every one present; otherwise it SHALL add the original event id at the end. It SHALL send the new list as `m.room.pinned_events` with state key `""`. On success it SHALL show `Message pinned` or `Message unpinned`.
 
 #### Scenario: Pin
 - **WHEN** the server pin list is `$a` and the user presses `x` on message `$b`
@@ -105,9 +147,25 @@ When the chosen message is older than the loaded timeline, the command SHALL ask
 - **WHEN** the user pins an edited message
 - **THEN** the id of the original event is sent, not the edit's
 
+#### Scenario: Pinned by the edit's id
+- **WHEN** the server pin list holds the id of the edit shown for a message and the user presses `x` on it
+- **THEN** that id is removed and `Message unpinned` is shown
+
 #### Scenario: State message
 - **WHEN** the user presses `x` on a state message
 - **THEN** `Only messages can be pinned` is shown and nothing is sent
+
+#### Scenario: Redacted message
+- **WHEN** the user presses `x` on a redacted message that is not pinned
+- **THEN** `Redacted messages cannot be pinned` is shown and nothing is sent
+
+#### Scenario: Redacted pinned message
+- **WHEN** the user presses `x` on a redacted message that is pinned
+- **THEN** its id is removed and `Message unpinned` is shown
+
+#### Scenario: Message not loaded yet
+- **WHEN** the user presses `x` on a placeholder message
+- **THEN** `This message is not loaded yet` is shown and no request is made
 
 #### Scenario: Reading the state fails
 - **WHEN** reading the pin state fails with an error other than 404
@@ -124,12 +182,20 @@ Before reading or sending anything, `neoment-room-toggle-pin` SHALL check that t
 - **WHEN** the room's power levels are unknown
 - **THEN** the pin is sent and the server decides
 
+#### Scenario: Other send error
+- **WHEN** sending the pin list fails with an error other than `M_FORBIDDEN`
+- **THEN** `Failed to pin messages: ERROR` is shown
+
 ### Requirement: Act on a pin notice
-`RET` on a pin-change notice that names exactly one added or removed message SHALL jump to that message as choosing it from the pinned list does. On any other notice, or in a read-only render such as a preview, `RET` SHALL keep its usual meaning.
+`RET` on the body of a pin-change notice that names exactly one added or removed message SHALL jump to that message as choosing it from the pinned list does, showing `Loading pinned messages...` first when the message is not loaded. On any other notice, on the notice's reaction bubbles (which keep their reaction keymap), or in a read-only render such as a preview, `RET` SHALL keep its usual meaning.
 
 #### Scenario: RET on a pin notice
 - **WHEN** the user presses `RET` on `Bob pinned a message` for `$a`
 - **THEN** point moves to `$a`
+
+#### Scenario: RET on a reaction of a pin notice
+- **WHEN** the user presses `RET` on a reaction bubble of `Bob pinned a message`
+- **THEN** the reaction is toggled
 
 #### Scenario: RET on a notice for several messages
 - **WHEN** the user presses `RET` on `Bob changed the pinned messages`

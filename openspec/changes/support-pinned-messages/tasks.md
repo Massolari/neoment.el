@@ -10,7 +10,7 @@
 ## 2. Indicator and notice rendering
 
 - [x] 2.1 In `neoment-room--message-lines`, append the ` (pinned)` decoration after ` (edited)` when the message's id or effective id is in the room's list. Verify with tests in `test/neoment-room-test.el`: a pinned message, an edited pinned message (` (edited) (pinned)`), an unpinned one, the copy filter leaving ` (pinned)` out, and a re-render after a sync removes the pin.
-- [x] 2.2 Add `neoment-room-pin-notice-map` (`RET` → `neoment-room-goto-pinned-at-point`) and put it on the lines of state messages with a `pinned-id` unless `neoment-room--read-only-render`. Verify with tests: `RET` on a single-pin notice calls the jump with that id, `RET` on a `changed the pinned messages` notice still composes, and a read-only render has no keymap.
+- [x] 2.2 Add `neoment-room-pin-notice-map` (`RET` → `neoment-room-goto-pinned-at-point`) and put it on the body lines of state messages with a `pinned-id` unless `neoment-room--read-only-render`. Verify with tests: `RET` on a single-pin notice calls the jump with that id, `RET` on a `changed the pinned messages` notice still composes, and a read-only render has no keymap.
 
 ## 3. Pin state fetch, list and jump
 
@@ -21,7 +21,7 @@
 
 ## 4. Toggle the pin
 
-- [x] 4.1 Add `neoment-room-toggle-pin`: message at point, refuse state messages (`Only messages can be pinned`), joined check, `neoment-moderation--state-check` with `"pin messages"`, fetch the state, toggle `neoment-message-id`, send with `neoment-api-send-state`, then `Message pinned` / `Message unpinned` or `neoment-moderation--report-error`. Verify with tests for every scenario of the "Toggle the pin of the message at point" and "Pin permission check" requirements, checking the exact JSON sent (`[]` for the last unpin) and that no request is made when refused.
+- [x] 4.1 Add `neoment-room-toggle-pin`: message at point, refuse state messages (`Only messages can be pinned`), joined check, `neoment-moderation--state-check` with `"pin messages"`, fetch the state, toggle the original id (`neoment-message-effective-id`), send with `neoment-api-send-state`, then `Message pinned` / `Message unpinned` or `neoment-moderation--report-error`. Verify with tests for every scenario of the "Toggle the pin of the message at point" and "Pin permission check" requirements, checking the exact JSON sent (`[]` for the last unpin) and that no request is made when refused.
 
 ## 5. Keys, menu and README
 
@@ -32,3 +32,12 @@
 
 - [x] 6.1 Run `make compile lint test` in the worktree and verify that it passes with no byte-compile warnings.
 - [x] 6.2 Run `openspec validate support-pinned-messages --strict` and verify that it passes.
+
+## 7. Review fixes
+
+- [x] 7.1 Thread reply jump: when the root is loaded, open the thread and go to the reply, with `The pinned message was not found in its thread` when it is not shown; when the root is not loaded, fetch it, then load history in the room buffer with the single question and the timestamp bound (new FOUND argument of `neoment-room--load-and-find`) until it is loaded, then open the thread on the reply. Verify with tests for root loaded, reply not found, root not loaded, root passed, root unavailable.
+- [x] 7.2 Put the pin notice's `neoment-pinned-id` and keymap on its body lines only. Verify with a test that a pin notice's reaction bubble keeps `neoment-room-reaction-map` and `RET` on the body still jumps.
+- [x] 7.3 Make `neoment-room--show-room-buffer` take a callback, run after the first history page when the room buffer is opened (new callback arguments of `neoment-room-open` and `neoment-room-load-more`). Verify with a test that from a thread buffer the search waits for the page and makes one history request.
+- [x] 7.4 Toggle: unpin by the original or the edit's id, removing every one present (`neoment-events-toggle-pinned` ALIAS argument); refuse placeholders and pinning redacted messages. Verify with unit and command tests.
+- [x] 7.5 Add `neoment-room--pinned-time` for the label and the load question; cut the label's first line to 80 columns; show `Loading pinned messages...` before fetching unloaded events in the list and on `RET`. Verify with tests, plus a transient `/event/` error in the list and a send error other than `M_FORBIDDEN`.
+- [x] 7.6 Run `make compile lint test` and `openspec validate support-pinned-messages --strict`.

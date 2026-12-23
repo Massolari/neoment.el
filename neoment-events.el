@@ -1398,11 +1398,13 @@ missing from NEW, both in list order."
   (cons (seq-remove (lambda (id) (member id old)) new)
         (seq-remove (lambda (id) (member id new)) old)))
 
-(defun neoment-events-toggle-pinned (pinned id)
+(defun neoment-events-toggle-pinned (pinned id &optional alias)
   "Return the pinned event id list PINNED with ID toggled.
-ID is removed when present and appended otherwise."
-  (if (member id pinned)
-      (remove id pinned)
+ALIAS is another id of the same message, such as the id of its edit.
+When ID or ALIAS is present, every one present is removed; otherwise ID
+is appended."
+  (if (or (member id pinned) (and alias (member alias pinned)))
+      (seq-remove (lambda (pin) (or (equal pin id) (equal pin alias))) pinned)
     (append pinned (list id))))
 
 (defun neoment-events-pinned-content (pinned)

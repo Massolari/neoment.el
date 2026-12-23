@@ -7463,7 +7463,14 @@ of `room'."
   (should (equal (neoment-events-toggle-pinned '("$a") "$b") '("$a" "$b")))
   (should (equal (neoment-events-toggle-pinned '("$a" "$b") "$a") '("$b")))
   (should (equal (neoment-events-toggle-pinned '("$a") "$a") nil))
-  (should (equal (neoment-events-toggle-pinned nil "$a") '("$a"))))
+  (should (equal (neoment-events-toggle-pinned nil "$a") '("$a")))
+  ;; An alias (the edit's id) counts as the message: every id present
+  ;; is removed, and a pin uses ID.
+  (should (equal (neoment-events-toggle-pinned '("$x" "$edit") "$a" "$edit") '("$x")))
+  (should (equal (neoment-events-toggle-pinned '("$a" "$x" "$edit") "$a" "$edit") '("$x")))
+  (should (equal (neoment-events-toggle-pinned '("$a") "$a" "$edit") nil))
+  (should (equal (neoment-events-toggle-pinned '("$x") "$a" "$edit") '("$x" "$a")))
+  (should (equal (neoment-events-toggle-pinned '("$a") "$a" "$a") nil)))
 
 (ert-deftest neoment-events-pinned-content-json ()
   (should (equal (neoment-json-encode (neoment-events-pinned-content nil))

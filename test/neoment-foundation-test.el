@@ -35,6 +35,19 @@
     (should (= (length warnings) 1))
     (should (string-match-p "neoment-login-method" (car warnings)))))
 
+(ert-deftest neoment-config-forget-on-leave ()
+  (should (eq (default-value 'neoment-forget-on-leave) 'ask))
+  (let ((warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type msg &rest _) (push msg warnings))))
+      (dolist (neoment-forget-on-leave '(ask t nil))
+        (should (neoment-config-validate)))
+      (should-not warnings)
+      (let ((neoment-forget-on-leave 'always))
+        (should-not (neoment-config-validate))))
+    (should (= (length warnings) 1))
+    (should (string-match-p "neoment-forget-on-leave" (car warnings)))))
+
 (ert-deftest neoment-config-reload-message ()
   (neoment-test-with-messages
     (neoment-reload-config)

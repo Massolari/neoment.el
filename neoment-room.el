@@ -3508,20 +3508,33 @@ is killed."
 
 ;;;; Membership
 
-(defun neoment-room-leave ()
-  "Leave the current room."
-  (interactive)
+(defun neoment-room-leave (&optional forget)
+  "Leave the current room, after a confirmation.
+With FORGET (the prefix argument), forget the room too.  Otherwise
+`neoment-forget-on-leave' decides whether it is forgotten."
+  (interactive "P")
   (neoment-room--ensure-room-buffer)
   (let* ((room-id neoment--room-id)
-         (name (neoment-room-display-name room-id)))
-    (when (y-or-n-p (format "Are you sure you want to leave the room %s? " name))
+         (name (neoment-room-display-name room-id))
+         (action
+          (if (and (not forget) (eq neoment-forget-on-leave 'ask))
+              (pcase (car (read-multiple-choice
+                           (format "Leave the room %s?" name)
+                           '((?l "Leave") (?f "Leave and forget") (?c "Cancel"))))
+                (?l 'leave)
+                (?f 'forget))
+            (and (y-or-n-p (format "Are you sure you want to leave the room %s? " name))
+                 (if (or forget (eq neoment-forget-on-leave t)) 'forget 'leave)))))
+    (when action
       (neoment-api-leave
        room-id
        (lambda (result)
          (let ((err (plist-get result :error)))
            (cond
             ((null err)
-             (neoment-notify--message (concat "Left room " name))
+             (if (eq action 'forget)
+                 (neoment-rooms-forget-left room-id name)
+               (neoment-notify--message (concat "Left room " name)))
              (neoment-rooms-refresh))
             ((string-search "Not a known room" (neoment-http-error-message err))
              (neoment-remove-room room-id)

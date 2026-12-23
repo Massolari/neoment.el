@@ -871,7 +871,8 @@ servers aware of the room, or (:error ERR)."
 
 (defun neoment-api-leave (room-id callback)
   "Leave ROOM-ID and call CALLBACK.
-M_FORBIDDEN counts as success.  On success the room is forgotten."
+M_FORBIDDEN counts as success.  On success the room is removed from the
+client."
   (neoment-api-request
    'post (neoment-api-room-path room-id "leave")
    :callback (lambda (result)
@@ -880,6 +881,13 @@ M_FORBIDDEN counts as success.  On success the room is forgotten."
                      (funcall callback result)
                    (neoment-remove-room room-id)
                    (funcall callback (list :ok nil)))))))
+
+(defun neoment-api-forget (room-id callback)
+  "Remove the left room ROOM-ID from the account's history.
+CALLBACK receives the result, (:ok ...) or (:error ERR)."
+  (neoment-api-request
+   'post (neoment-api-room-path room-id "forget")
+   :callback callback))
 
 (defun neoment-api-set-tag (room-id tag add callback)
   "Add (when ADD) or remove TAG on ROOM-ID and call CALLBACK."

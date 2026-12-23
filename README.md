@@ -125,7 +125,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `y` / `k` | `neoment-room-send-again` / `neoment-room-discard-unsent`: send the message at point again after it failed, or discard it, with its text put in the kill ring (see [Compose buffer](#compose-buffer-neoment-compose-mode-map)) |
 | `P` | `neoment-room-load-previous` |
 | `/` | `neoment-search` (search the messages of the room; with `C-u`, of all joined rooms) |
-| `L` | `neoment-room-leave` |
+| `L` | `neoment-room-leave` (leave the room, or leave and forget it; with `C-u`, always leave and forget; see below) |
 | `I` | `neoment-room-invite` (read a user id with completion over the users you know) |
 | `K` / `B` | `neoment-room-kick` / `neoment-room-ban` the sender of the message at point, after a confirmation and an optional reason; with `C-u`, or off a message, read the member with completion |
 | `+` | `neoment-room-set-power-level` of the sender of the message at point (`C-u`, or off a message, reads the member, you included): *Admin (100)*, *Moderator (50)*, *Default* or *Custom...* |
@@ -152,6 +152,18 @@ echo area shows the link's URL at once, in GUI and terminal frames. Neither repl
 that the command which moved the cursor showed. Spoilers show nothing
 until you press `o`. Mouse hover still shows the URL as a tooltip. Bare `http://` and
 `https://` URLs in messages are links too, so `o` opens them and the echo area shows them.
+
+Leaving and forgetting: forgetting a room you left removes it from your account's history on the
+server, so your other clients stop listing it; this cannot be undone. With
+`neoment-forget-on-leave` set to `ask` (the default), `L` asks whether to leave (`l`), leave and
+forget (`f`) or cancel (`c`), and the question about an invite also offers `f` (reject and
+forget). With `t`, `L` asks yes or no and always forgets the room, and rejecting an invite forgets
+it too; with `nil`, nothing is forgotten or offered. `C-u L` asks yes or no and forgets the room
+whatever the option says. The room is forgotten only once the server accepted that you left it;
+when only the forgetting fails, the message says so. When someone kicks or bans you, a notice in
+the minibuffer tells you: `o`, `RET` or `C-g` closes it and, with `ask`, `f` forgets the room once
+you type `yes` in full. With `t` the room is forgotten at once and the notice says whether that
+worked.
 
 Room upgrades: when a room has been upgraded, the upgrade notice, the new room's address and
 `Press RET here or ] to go to the new room.` follow its last message (only the `Typing:` line
@@ -689,6 +701,7 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-show-read-receipts` | `t` | Show a `Read by` line under the messages other members have read up to |
 | `neoment-read-receipt-type` | `public` | Receipt sent when you read a room or thread: `public` (`m.read`) or `private` (`m.read.private`) |
 | `neoment-send-typing-notifications` | `t` | Tell the room that you are typing while you write in a compose buffer |
+| `neoment-forget-on-leave` | `ask` | Forget the rooms you leave, reject or are removed from: `ask`, `t` (always) or `nil` (never) |
 | `neoment-rooms-display-last-message` | `message` | `no`, `message`, `sender_message`, `sender_message_inline` |
 | `neoment-rooms-room-title-format` | `room_space` | `space_room`, `room` or `room_space` |
 | `neoment-rooms-show-superseded-rooms` | `nil` | List rooms replaced by an upgraded room you joined (`U` in the room list toggles it for the session) |

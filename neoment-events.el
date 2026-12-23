@@ -31,6 +31,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'neoment-client)
+(require 'neoment-echo)
 (require 'neoment-http)
 (require 'neoment-notify)
 
@@ -831,6 +832,55 @@ so EVENT is then not kept."
                        (list event))
                pending))))
 
+;;;; Local echoes
+
+(defun neoment-events-echo-message (room content txn-id)
+  "Return the message shown for CONTENT while it is sent to ROOM as TXN-ID.
+It is built as the message of a received event, with TXN-ID as its id."
+  (neoment-events--resolved-message
+   room `((type . "m.room.message")
+          (event_id . ,txn-id)
+          (sender . ,(neoment-user-id))
+          (origin_server_ts . ,(neoment--now-ms))
+          ;; Received content holds lists, not the vectors of CONTENT.
+          (content . ,(neoment-json-decode (neoment-json-encode content))))))
+
+(defun neoment-events--remove-echo (room event)
+  "Remove the local echo of ROOM that the message EVENT replaces, if any."
+  (when (equal (alist-get 'sender event) (neoment-user-id))
+    (let ((id (alist-get 'event_id event))
+          (txn-id (neoment-events--get event 'unsigned 'transaction_id)))
+      (when-let* ((echo (seq-find
+                         (lambda (echo)
+                           (or (equal (neoment-echo-txn-id echo) txn-id)
+                               (and id (equal (neoment-echo-event-id echo) id))))
+                         (neoment-echo-in-room (neoment-room-id room)))))
+        (neoment-echo-remove echo id)))))
+
+(defun neoment-events-fetch-echo (echo)
+  "Fetch the event of the confirmed ECHO, which a limited sync skipped.
+ECHO stays when the fetch fails."
+  (let ((room-id (neoment-echo-room-id echo))
+        (client neoment--client))
+    (neoment-api-request
+     'get (neoment-api-room-path room-id "event" (neoment-echo-event-id echo))
+     :callback
+     (lambda (result)
+       (when-let* (((eq client neoment--client))
+                   (event (plist-get result :ok))
+                   (room (neoment-has-room room-id)))
+         (when (neoment-events-handle-multiple room (list event))
+           (neoment-client-mark-room-changed room-id)))))))
+
+(defun neoment-events-recover-echoes (room)
+  "Look for the events of ROOM's local echoes that a limited sync skipped.
+An echo the server has not confirmed yet is marked, so that its event is
+fetched once its id is known."
+  (dolist (echo (neoment-echo-in-room (neoment-room-id room)))
+    (if (neoment-echo-event-id echo)
+        (neoment-events-fetch-echo echo)
+      (setf (neoment-echo-missed echo) t))))
+
 ;;;; Handlers
 
 (defvar neoment-events--timeline-limited nil
@@ -982,6 +1032,21 @@ MESSAGE unchanged when neither exists.  Return non-nil when it changed."
       (neoment-events--restore-original message)
       t))))
 
+(defun neoment-events--resolved-message (room event)
+  "Convert the message EVENT of ROOM, with the quote it replies to.
+An untracked room resolves no reply: opening its buffer reloads history
+as tracked, which resolves it then.  The local echo of a reply sent from
+an untracked room has no quote until its event replaces it."
+  (let* ((relates (neoment-events--get event 'content 'm.relates_to))
+         (message (neoment-events-event-to-message (neoment-room-id room) event))
+         (in-reply-to (neoment-events--get relates 'm.in_reply_to 'event_id)))
+    (when (and (neoment-events--event-id-p in-reply-to)
+               (neoment-room-is-tracked room)
+               (not (eq (alist-get 'is_falling_back relates) t)))
+      (setf (neoment-message-replying-to message)
+            (neoment-events--reply-to room in-reply-to message)))
+    message))
+
 (defun neoment-events--handle-message (room event is-history)
   "Handle the message EVENT of ROOM.
 IS-HISTORY is non-nil for paginated history.  Return non-nil when the
@@ -1032,16 +1097,9 @@ yet, so history never increments a server count."
                                         (alist-get 'event_id event))
             t)))))
      (t
-      (let* ((message (neoment-events-event-to-message (neoment-room-id room) event))
-             (in-reply-to (neoment-events--get relates 'm.in_reply_to 'event_id)))
-        ;; An untracked room resolves no reply: opening its buffer
-        ;; reloads history as tracked, which resolves it then.
-        (when (and (neoment-events--event-id-p in-reply-to)
-                   (neoment-room-is-tracked room)
-                   (not (eq (alist-get 'is_falling_back relates) t)))
-          (setf (neoment-message-replying-to message)
-                (neoment-events--reply-to room in-reply-to message)))
+      (let ((message (neoment-events--resolved-message room event)))
         (neoment-room-add-message room message)
+        (neoment-events--remove-echo room event)
         (when-let* ((neoment-events--batch-ids)
                     (count (neoment-events--get event 'unsigned 'm.relations
                                                 'm.thread 'count))
@@ -1529,6 +1587,12 @@ holding at least one string; an object decodes to an alist, which
 holds none."
   (and (consp via) (proper-list-p via) (seq-some #'stringp via) t))
 
+(defun neoment-events-known-p (room id)
+  "Return non-nil when the timeline event ID of ROOM was already handled."
+  (if (neoment-room-is-tracked room)
+      (gethash id (neoment-room-events room))
+    (neoment-room-seen-event-id-p room id)))
+
 (defun neoment-events-handle (room event &optional is-history)
   "Apply EVENT to ROOM.
 IS-HISTORY is non-nil for paginated history.  It turns off
@@ -1542,9 +1606,7 @@ when the room changed in a way that needs a re-render."
     ;; fills in a missing fully read timestamp.
     (neoment-room-record-fully-read-event room event)
     (if (and id (not neoment-events--state-block)
-             (if (neoment-room-is-tracked room)
-                 (gethash id (neoment-room-events room))
-               (neoment-room-seen-event-id-p room id)))
+             (neoment-events-known-p room id))
         nil
       (when id
         (cond

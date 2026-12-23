@@ -80,8 +80,11 @@ unanswered.  Requests are recorded in `neoment-test--requests'."
   (mapcar (lambda (r) (plist-get r :url)) neoment-test--requests))
 
 (defun neoment-test-new-client (&optional user-id)
-  "Install a fresh logged-in client for USER-ID (default @me:s)."
+  "Install a fresh logged-in client for USER-ID (default @me:s).
+The local echoes of earlier tests are forgotten."
   (require 'neoment-client)
+  (require 'neoment-echo)
+  (neoment-echo-drop-all)
   (setq neoment--client
         (neoment-client--create :homeserver "https://hs.example"
                                 :user-id (or user-id "@me:s")
@@ -106,6 +109,35 @@ PROPS keys are :id, :sender, :ts, :content, :state-key, :unsigned."
     (when (plist-get props :unsigned)
       (setq event (append event `((unsigned . ,(plist-get props :unsigned))))))
     event))
+
+(declare-function neoment-compose-send "neoment-compose")
+
+(defun neoment-test-send (body &rest args)
+  "Send BODY to !r:s with the `neoment-compose-send' ARGS; return its echo."
+  (require 'neoment-compose)
+  (apply #'neoment-compose-send "!r:s" body args)
+  (car (last neoment-echo--list)))
+
+(defun neoment-test-echo-event (echo id &rest props)
+  "Return the event ID of the message of ECHO, as the server sends it.
+PROPS are as in `neoment-test-event'; :no-txn leaves out the
+transaction id."
+  (apply #'neoment-test-event "m.room.message" :id id :sender "@me:s"
+         :content (neoment-json-decode
+                   (neoment-json-encode (neoment-echo-content echo)))
+         :unsigned (unless (plist-get props :no-txn)
+                     `((transaction_id . ,(neoment-echo-txn-id echo))))
+         props))
+
+(defun neoment-test-requests-to (path)
+  "Return the captured requests whose URL contains PATH, oldest first."
+  (seq-filter (lambda (request) (string-search path (plist-get request :url)))
+              neoment-test--requests))
+
+(defun neoment-test-answer-send (index result)
+  "Answer the captured send request number INDEX, from 0, with RESULT."
+  (funcall (plist-get (nth index (neoment-test-requests-to "/send/")) :callback)
+           result))
 
 (defun neoment-test-pending-reaction (room id ts)
   "Handle a reaction ID at TS in ROOM whose target is missing, so it is pending."

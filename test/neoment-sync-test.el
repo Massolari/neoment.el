@@ -1126,5 +1126,93 @@ and UPDATED to the ids `neoment-sync-process' returned."
       (should levels)
       (should (equal (plist-get levels :state-default) 0)))))
 
+;;;; Sent messages that a limited sync skips (issue #328)
+
+(defun neoment-sync-test-limited (&rest events)
+  "Process a sync with a limited timeline of !r:s holding EVENTS."
+  (neoment-sync-process
+   `((next_batch . "s2")
+     (rooms . ((join . ((!r:s . ((timeline . ((limited . t) (events . ,events))))))))))))
+
+(defmacro neoment-sync-echo-test (&rest body)
+  "Run BODY with the tracked room `room' (!r:s) and requests unanswered."
+  (declare (indent 0))
+  `(neoment-sync-test (lambda (_) 'pending)
+     (let ((neoment-client-room-changed-functions nil)
+           (room (neoment-get-room "!r:s")))
+       (neoment-room-set-tracked room t)
+       ,@body)))
+
+(defun neoment-sync-test-fetches ()
+  "Return the requests for single events."
+  (neoment-test-requests-to "/event/"))
+
+(ert-deftest neoment-sync-limited-fetches-sent-message ()
+  (neoment-sync-echo-test
+    (let ((one (neoment-test-send "one"))
+          (two (neoment-test-send "two"))
+          (changed nil))
+      (neoment-test-answer-send 0 '(:ok ((event_id . "$1"))))
+      (neoment-test-answer-send 1 '(:ok ((event_id . "$2"))))
+      (neoment-sync-test-limited (neoment-test-echo-event two "$2" :ts 2000))
+      (should (equal neoment-echo--list (list one)))
+      (pcase-let ((`(,fetch . ,others) (neoment-sync-test-fetches)))
+        (should-not others)
+        (should (string-suffix-p "/rooms/%21r%3As/event/%241" (plist-get fetch :url)))
+        (add-hook 'neoment-client-room-changed-functions (lambda (id) (push id changed)))
+        (funcall (plist-get fetch :callback)
+                 (list :ok (neoment-test-echo-event one "$1" :ts 1000))))
+      (should (equal changed '("!r:s")))
+      (should-not neoment-echo--list)
+      (should (equal (mapcar #'neoment-message-content (neoment-room-sorted-messages room))
+                     '("one" "two"))))))
+
+(ert-deftest neoment-sync-limited-before-the-answer ()
+  ;; Also when the send failed meanwhile, but had reached the server.
+  (dolist (failed '(nil before after))
+    (neoment-sync-echo-test
+      (let ((one (neoment-test-send "one"))
+            (fail (lambda () (neoment-test-answer-send
+                              0 '(:error (:status nil :error "Timeout"))))))
+        (when (eq failed 'before) (funcall fail))
+        (neoment-sync-test-limited)
+        (when (eq failed 'after) (funcall fail))
+        (when failed (neoment-compose-send-echo one))
+        (should-not (neoment-sync-test-fetches))
+        (neoment-test-answer-send (if failed 1 0) '(:ok ((event_id . "$1"))))
+        (should (= (length (neoment-sync-test-fetches)) 1))
+        (should (eq (neoment-echo-state one) 'sent))))))
+
+(ert-deftest neoment-sync-limited-with-the-event ()
+  (neoment-sync-echo-test
+    (let ((one (neoment-test-send "one")))
+      (neoment-test-answer-send 0 '(:ok ((event_id . "$1"))))
+      (neoment-sync-test-limited (neoment-test-echo-event one "$1"))
+      (should-not neoment-echo--list)
+      (should-not (neoment-sync-test-fetches)))))
+
+(ert-deftest neoment-sync-not-limited-fetches-nothing ()
+  (neoment-sync-echo-test
+    (neoment-test-send "one")
+    (neoment-test-answer-send 0 '(:ok ((event_id . "$1"))))
+    (neoment-sync-process '((next_batch . "s2")
+                            (rooms . ((join . ((!r:s . ((timeline . ((events . nil)))))))))))
+    (should-not (neoment-sync-test-fetches))))
+
+(ert-deftest neoment-sync-limited-fetch-without-event ()
+  (dolist (replace-client '(nil t))
+    (neoment-sync-echo-test
+      (let ((one (neoment-test-send "one")))
+        (neoment-test-answer-send 0 '(:ok ((event_id . "$1"))))
+        (neoment-sync-test-limited)
+        (let ((callback (plist-get (car (neoment-sync-test-fetches)) :callback)))
+          (if (not replace-client)
+              (progn (funcall callback '(:error (:status 404 :errcode "M_NOT_FOUND")))
+                     (should (equal neoment-echo--list (list one))))
+            (neoment-client-reset "https://hs.example")
+            (let ((other (neoment-get-room "!r:s")))
+              (funcall callback (list :ok (neoment-test-echo-event one "$1")))
+              (should-not (neoment-room-last-message other)))))))))
+
 (provide 'neoment-sync-test)
 ;;; neoment-sync-test.el ends here

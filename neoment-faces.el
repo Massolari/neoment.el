@@ -132,6 +132,9 @@ Its foreground is the background of `neoment-bubble-active-content'.")
 (defface neoment-sync-ok '((t :inherit success))
   "Face for the synced indicator.")
 
+(defface neoment-send-error '((t :inherit error))
+  "Face for the line below a message that was not sent.")
+
 (defface neoment-comment '((t :inherit font-lock-comment-face))
   "Face for secondary text such as state messages.")
 

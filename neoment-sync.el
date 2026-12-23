@@ -210,7 +210,9 @@ Return non-nil when the room changed."
            (eq (neoment-json-get data 'timeline 'limited) t)))
       (when (neoment-events-handle-multiple
              room (neoment-json-get data 'timeline 'events))
-        (setq changed t)))
+        (setq changed t))
+      (when neoment-events--timeline-limited
+        (neoment-events-recover-echoes room)))
     (when (alist-get 'm.joined_member_count summary)
       (setf (neoment-room-joined-member-count room)
             (alist-get 'm.joined_member_count summary)))

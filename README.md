@@ -122,6 +122,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `TAB` | `neoment-room-toggle-reply-quote` (expand or cut the reply quote of the message at point, from any line of it; lasts until the buffer is killed) |
 | `x` | `neoment-room-toggle-pin` (pin the message at point, or unpin it when it is pinned) |
 | `v` | `neoment-room-list-pinned` (choose one of the room's pinned messages with completion and go to it) |
+| `y` / `k` | `neoment-room-send-again` / `neoment-room-discard-unsent`: send the message at point again after it failed, or discard it, with its text put in the kill ring (see [Compose buffer](#compose-buffer-neoment-compose-mode-map)) |
 | `P` | `neoment-room-load-previous` |
 | `/` | `neoment-search` (search the messages of the room; with `C-u`, of all joined rooms) |
 | `L` | `neoment-room-leave` |
@@ -138,7 +139,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `[` | `neoment-room-goto-predecessor` (go to the room this one continues after an upgrade) |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages) and its *Navigate* group `v` (pinned messages) and `/` (search messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `!` (`neoment-room-toggle-read-only`, whether only moderators can send messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages), `y` and `k` (send again or discard, greyed out unless point is on a message that was not sent) and its *Navigate* group `v` (pinned messages) and `/` (search messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `!` (`neoment-room-toggle-read-only`, whether only moderators can send messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
 
 Moderation commands check your power level first and say which level they need, so `d`
 (`neoment-room-redact`) on someone else's message tells you when you may not redact it before
@@ -312,14 +313,31 @@ mentions, which matches anywhere in the name but never inserts a common part of 
 works there, but `substring`, `flex` and `partial-completion` can insert the common part of the
 names (`:tears_of` becomes `:_with_tears_of_joy`).
 
-`C-c C-c` returns to the room at once. The compose buffer stays open, read-only and with
-`Sending...` in its mode line, until the server confirms the message, and then closes by itself. If
-the send fails, or gets no answer within 60 seconds, the error is shown and the buffer can be edited
-again, with its text, reply, thread, edited message and attachment: press `C-c C-c` in it to try
-again. Sending the same content again does not duplicate a message the server had already received.
-While the message is being sent, `C-c C-c` only says so, and closing the buffer (`C-c C-k`) discards
-its text but does not stop the send; if that send fails, only the error is shown. If the session
-ends during a send, the buffer can be edited again.
+`C-c C-c` closes the compose buffer of a new message, reply, thread message or attachment, and shows
+the message at the end of the timeline at once, dimmed and followed by `(sending...)` until the
+server confirms it. A thread message is shown in the thread buffer, or in the room buffer followed by
+`(in thread)` while the thread has none. Forwarded messages are shown in the target room in the same
+way. Until the message comes back from the server, commands that act on a message, such as replying
+or reacting, only say that it is not in the room yet; copying its text works.
+
+If the send fails, or gets no answer within 60 seconds, the message stays in the timeline with the
+reason below it, also after you close and open the room again. With point on it, `y` sends it again
+and `k` discards it and puts its text, as written, in the kill ring, so you can change it in a new
+compose buffer. Sending it again does not duplicate a message the server had already received.
+
+If the session ends, or you leave or are removed from the room, the texts of the messages that the
+server had not confirmed are added to the buffer `*neoment-unsent*`, which is then shown. A message
+that was being sent may have been received. `neoment-quit` discards unsent messages.
+
+An edit is not shown in the timeline until the server sends it back. `C-c C-c` returns to the room at
+once, but the compose buffer stays open, read-only and with `Sending...` in its mode line, until the
+server confirms the edit, and then closes by itself. If the send fails, the error is shown and the
+buffer can be edited again: press `C-c C-c` in it to try again. While the edit is being sent,
+`C-c C-c` only says so, and closing the buffer (`C-c C-k`) discards its text but does not stop the
+send; if that send fails, only the error is shown. If the session ends during a send, the buffer can
+be edited again.
+
+`C-c C-c` keeps the buffer open when you are no longer in its room or may no longer post there.
 
 While you write, the other members of the room see that you are typing. The notice ends when you
 make no change for 10 seconds, clear the text, send the message, or close the buffer by cancelling

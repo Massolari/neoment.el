@@ -2,8 +2,8 @@
 
 ## ADDED Requirements
 
-### Requirement: Previews from server replies wait for a free minibuffer
-When a preview buffer would be shown, or the cannot-preview question asked, because a server reply arrived (the first page of messages, an alias lookup, a summary or a refused `/messages`) while the minibuffer is active, the client SHALL NOT show it or ask it: no window, buffer or focus change, no prompt and no error. It SHALL show `Preview of <name> not opened: minibuffer is busy; preview it again`, `<name>` naming the room. Otherwise the preview SHALL behave as before.
+### Requirement: Previews from server replies are not shown over a busy minibuffer
+When a preview buffer would be shown, or the cannot-preview question asked, because a server reply arrived (the first page of messages, an alias lookup, a summary or a refused `/messages`) while the minibuffer is active, the client SHALL NOT show it or ask it: no window switch, no new buffer and no focus change, no prompt and no error. It SHALL show `Preview of <name> not opened: minibuffer is busy; preview it again`, `<name>` naming the room. Otherwise the preview SHALL behave as before.
 
 #### Scenario: First page arrives while the minibuffer is active
 - **WHEN** the user previews `!r:s` named `Emacs`, then starts another command that reads from the minibuffer, and the `/messages` reply arrives while that minibuffer is active

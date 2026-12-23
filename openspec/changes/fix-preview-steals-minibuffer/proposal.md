@@ -6,7 +6,7 @@ Room previews show their buffer, or ask the cannot-preview question, from the re
 
 ## What Changes
 
-- When a preview would be shown from a server reply while the minibuffer is active, the client SHALL NOT show it: no window, buffer or focus change, no error. It shows `Preview of <name> not opened: minibuffer is busy; preview it again` instead. This covers:
+- When a preview would be shown from a server reply while the minibuffer is active, the client SHALL NOT show it: no window switch, no new buffer and no focus change, no error. It shows `Preview of <name> not opened: minibuffer is busy; preview it again` instead. This covers:
   - the first page of messages arriving (`neoment-preview--show`, from the history reply of `neoment-preview--fetch-messages`); a new preview buffer is not created, and an existing one not shown in any window is refreshed but not displayed;
   - an alias resolving to a room whose preview buffer already exists (`neoment-preview--reload-existing`, from the `neoment-api-resolve-alias` reply); the existing buffer is neither shown nor reloaded.
 - When the cannot-preview question (Join/Knock and Cancel) would be asked, deferred from a server reply (`world_readable` false in the summary, or `/messages` refused), while the minibuffer is active at the moment it would be asked, the question SHALL NOT be asked and the same message is shown.
@@ -20,7 +20,7 @@ _None._
 
 ### Modified Capabilities
 
-- `room-preview`: adds a requirement that previews and the cannot-preview question started from server replies wait for a free minibuffer.
+- `room-preview`: adds a requirement that previews and the cannot-preview question started from server replies are not shown over a busy minibuffer.
 
 ## Impact
 

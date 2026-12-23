@@ -504,15 +504,29 @@ Each must signal `Not in a room buffer' before asking anything."
     other))
 
 ;; The first page arrives in a server reply: no preview buffer is
-;; created over a busy minibuffer.
+;; created over a busy minibuffer, and the reply quotes the page cached
+;; are forgotten with the dropped room.
 (ert-deftest neoment-preview-command-first-page-minibuffer-busy ()
   (neoment-preview-test
-    (let ((window (selected-window)))
+    (let ((window (selected-window))
+          (reply (neoment-test-event
+                  "m.room.message" :id "$3" :sender "@b:s" :ts 3000
+                  :content '((msgtype . "m.text") (body . "reply")
+                             (m.relates_to
+                              (m.in_reply_to (event_id . "$1")))))))
       (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () 'window)))
-        (should-not (neoment-preview-test-open)))
+        (should-not (neoment-preview-test-open
+                     nil
+                     (neoment-preview-test-page
+                      "t1"
+                      (list (neoment-preview-test-message "$4" "@a:s" "newest" 4000)
+                            reply
+                            (neoment-preview-test-message "$1" "@a:s" "first" 1000))))))
       (should (neoment-preview-test-requests "/messages"))
       (should (eq (selected-window) window))
       (should-not (neoment-preview-room-get "!r:s"))
+      (should-not (cl-loop for key being the hash-keys of neoment-events--reply-cache
+                           thereis (string-prefix-p "!r:s " key)))
       (should (neoment-preview-test-busy-p "Emacs")))))
 
 (ert-deftest neoment-preview-reload-hidden-minibuffer-busy ()

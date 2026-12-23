@@ -9,8 +9,13 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'neoment-config)
 
 (setq load-prefer-newer t)
+
+;; Typing in a compose buffer must not add requests to the tests that
+;; check what is sent; the typing tests turn this on.
+(setq neoment-send-typing-notifications nil)
 
 (defvar neoment-test--messages nil
   "Messages captured by `neoment-test-with-messages'.")

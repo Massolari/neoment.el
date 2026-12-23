@@ -739,6 +739,15 @@ state.  CALLBACK, if non-nil, receives the result."
    :json `((thread_id . ,thread-id))
    :callback (or callback #'ignore)))
 
+(defun neoment-api-set-typing (room-id typing)
+  "Tell ROOM-ID that the user is typing, or stopped when TYPING is nil.
+The server ends the notice by itself after 30 seconds, so errors are
+ignored."
+  (neoment-api-request
+   'put (neoment-api-room-path room-id "typing" (neoment-user-id))
+   :json (if typing '((typing . t) (timeout . 30000)) '((typing . :false)))
+   :callback #'ignore))
+
 (defun neoment-api-server-name ()
   "Return the server name of the current user."
   (let ((user (neoment-user-id)))

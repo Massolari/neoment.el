@@ -2666,6 +2666,14 @@ hook timers are stubbed; `opened' counts calls to `neoment-room-open'."
     (should (equal (last (neoment-room-test-displayed "!r:s") 3)
                    (list "" neoment-room-test-notice "Typing: Alice")))))
 
+(ert-deftest neoment-room-render-typing-leaves-out-current-user ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$1" "@alice:s" "a" (neoment-room-test-ts 9 0 0))
+    (setf (neoment-room-typing room) '("@me:s" "@alice:s"))
+    (should (equal (car (last (neoment-room-test-displayed "!r:s"))) "Typing: Alice"))
+    (setf (neoment-room-typing room) '("@me:s"))
+    (should-not (string-search "Typing:" (neoment-room-test-plain "!r:s")))))
+
 (ert-deftest neoment-room-render-read-only-notice-goes-on-permission ()
   (neoment-room-test
     (neoment-room-test-msg room "$1" "@alice:s" "a" (neoment-room-test-ts 9 0 0))

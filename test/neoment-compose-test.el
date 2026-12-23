@@ -1648,5 +1648,218 @@ so exactly TEXT is sent.  Return the sent content."
                        "You do not have permission to post to this room")))
           (when (buffer-live-p buffer) (kill-buffer buffer)))))))
 
+;;;; Typing notifications (issue #307)
+
+(defvar neoment-compose-test--now 1000.0
+  "Time returned by `float-time' in `neoment-compose-typing-test'.")
+
+(defmacro neoment-compose-typing-test (&rest body)
+  "Run BODY as `neoment-compose-test', with typing notifications on.
+The time is `neoment-compose-test--now', and `other' is a second joined
+room, !b:s.  No notice may be left at the end."
+  (declare (indent 0))
+  `(neoment-compose-test
+     (let ((neoment-send-typing-notifications t)
+           (neoment-compose--typing nil)
+           (neoment-compose--typing-timer nil)
+           (neoment-compose-test--now 1000.0)
+           (other (neoment-get-room "!b:s"))
+           (float-time (symbol-function 'float-time)))
+       (ignore other)
+       (cl-letf (((symbol-function 'float-time)
+                  (lambda (&optional time)
+                    (if time (funcall float-time time) neoment-compose-test--now))))
+         (save-window-excursion
+           (unwind-protect (progn ,@body)
+             (neoment-compose--typing-forget)
+             (dolist (buffer (buffer-list))
+               (when (eq (buffer-local-value 'major-mode buffer) 'neoment-compose-mode)
+                 (kill-buffer buffer)))))))))
+
+(defun neoment-compose-test--typing ()
+  "Return the typing requests sent, as (ROOM-ID . TYPING), oldest first."
+  (delq nil
+        (mapcar (lambda (request)
+                  (let ((url (plist-get request :url)))
+                    (when (string-match "/rooms/\\([^/]+\\)/typing/" url)
+                      (cons (url-unhex-string (match-string 1 url))
+                            (eq (alist-get 'typing (plist-get request :json)) t)))))
+                neoment-test--requests)))
+
+(defun neoment-compose-test--typing-timers ()
+  "Return the timers that end a typing notice."
+  (seq-filter (lambda (timer)
+                (eq (timer--function timer) #'neoment-compose--typing-stop))
+              timer-list))
+
+(defun neoment-compose-test--type (buffer text)
+  "Insert TEXT at the end of the compose buffer BUFFER."
+  (with-current-buffer buffer
+    (goto-char (point-max))
+    (insert text)))
+
+(ert-deftest neoment-compose-set-typing-request ()
+  (neoment-compose-test
+    (neoment-api-set-typing "!r:s" t)
+    (neoment-api-set-typing "!r:s" nil)
+    (dolist (request neoment-test--requests)
+      (should (eq (plist-get request :method) 'put))
+      (should (equal (plist-get request :url)
+                     (concat "https://hs.example/_matrix/client/v3"
+                             "/rooms/%21r%3As/typing/%40me%3As"))))
+    (should (equal (mapcar (lambda (r) (neoment-json-encode (plist-get r :json)))
+                           neoment-test--requests)
+                   '("{\"typing\":true,\"timeout\":30000}" "{\"typing\":false}")))))
+
+(ert-deftest neoment-compose-typing-error-is-silent ()
+  (neoment-compose-typing-test
+    (neoment-test-with-http
+        (lambda (_) '(:error (:status 429 :errcode "M_LIMIT_EXCEEDED" :error "slow")))
+      (let ((buffer (neoment-compose-open "!r:s")))
+        (neoment-compose-test--type buffer "hi")
+        (neoment-compose-test--type buffer " there")
+        (should (equal (neoment-compose-test--typing) '(("!r:s" . t))))
+        (should (equal (with-current-buffer buffer (buffer-string)) "hi there"))
+        (should-not neoment-test--messages)))))
+
+(ert-deftest neoment-compose-typing-throttled ()
+  (neoment-compose-typing-test
+    (let ((buffer (neoment-compose-open "!r:s" :thread-root-id "$root")))
+      (neoment-compose-test--type buffer "h")
+      (should (equal (neoment-compose-test--typing) '(("!r:s" . t))))
+      (dolist (now '(1009.0 1019.0))
+        (setq neoment-compose-test--now now)
+        (neoment-compose-test--type buffer "h"))
+      (should (= (length (neoment-compose-test--typing)) 1))
+      (setq neoment-compose-test--now 1020.0)
+      (neoment-compose-test--type buffer "h")
+      (should (equal (neoment-compose-test--typing) '(("!r:s" . t) ("!r:s" . t))))
+      ;; The 20 seconds count from the last request.
+      (setq neoment-compose-test--now 1039.0)
+      (neoment-compose-test--type buffer "h")
+      (should (= (length (neoment-compose-test--typing)) 2)))))
+
+(ert-deftest neoment-compose-typing-pause ()
+  (neoment-compose-typing-test
+    (let ((buffer (neoment-compose-open "!r:s")))
+      (neoment-compose-test--type buffer "h")
+      (let ((first (car (neoment-compose-test--typing-timers))))
+        (neoment-compose-test--type buffer "i")
+        ;; Each change restarts the one timer.
+        (should-not (memq first timer-list)))
+      (let ((timers (neoment-compose-test--typing-timers)))
+        (should (= (length timers) 1))
+        (should (< 8 (float-time (time-subtract (timer--time (car timers)) nil)) 11))
+        (apply (timer--function (car timers)) (timer--args (car timers))))
+      (should (equal (neoment-compose-test--typing) '(("!r:s" . t) ("!r:s"))))
+      (should-not (neoment-compose-test--typing-timers))
+      (neoment-compose-test--type buffer "!")
+      (should (equal (neoment-compose-test--typing)
+                     '(("!r:s" . t) ("!r:s") ("!r:s" . t)))))))
+
+(ert-deftest neoment-compose-typing-cleared ()
+  (neoment-compose-typing-test
+    (let ((buffer (neoment-compose-open "!r:s")))
+      (neoment-compose-test--type buffer " \n")
+      (should-not (neoment-compose-test--typing))
+      (neoment-compose-test--type buffer "hi")
+      (with-current-buffer buffer (erase-buffer))
+      (should (equal (neoment-compose-test--typing) '(("!r:s" . t) ("!r:s"))))
+      (should-not (neoment-compose-test--typing-timers))
+      (kill-buffer buffer)
+      (should (= (length (neoment-compose-test--typing)) 2)))))
+
+(ert-deftest neoment-compose-typing-closed ()
+  (dolist (close (list #'neoment-compose-send-and-close #'neoment-compose-cancel
+                       #'kill-buffer))
+    (neoment-compose-typing-test
+      (let ((buffer (neoment-compose-open "!r:s")))
+        (neoment-compose-test--type buffer "hi")
+        (with-current-buffer buffer (funcall close))
+        (should-not (buffer-live-p buffer))
+        (should (equal (neoment-compose-test--typing) '(("!r:s" . t) ("!r:s"))))
+        (should-not (neoment-compose-test--typing-timers))))))
+
+(ert-deftest neoment-compose-typing-unchanged-buffer ()
+  (neoment-compose-typing-test
+    (neoment-compose-open "!r:s")
+    (neoment-compose-cancel)
+    ;; The prefill of an edit is not typing, but changing it is.
+    (let* ((message (neoment-message--create :id "$m" :sender "@me:s" :content "hello"))
+           (buffer (neoment-compose-open
+                    "!r:s" :relation (list :type 'replace :message message))))
+      (should (equal (with-current-buffer buffer (buffer-string)) "hello"))
+      (should-not neoment-test--requests)
+      (neoment-compose-test--type buffer "!")
+      (should (equal (neoment-compose-test--typing) '(("!r:s" . t)))))))
+
+(ert-deftest neoment-compose-typing-two-buffers-one-room ()
+  (neoment-compose-typing-test
+    (let ((reply (neoment-compose-open "!r:s"))
+          (thread (neoment-compose-open "!r:s" :thread-root-id "$root")))
+      (neoment-compose-test--type reply "a")
+      (neoment-compose-test--type thread "b")
+      ;; Neither clearing nor closing the other buffer ends the notice.
+      (with-current-buffer reply (erase-buffer))
+      (kill-buffer reply)
+      (should (equal (neoment-compose-test--typing) '(("!r:s" . t))))
+      (kill-buffer thread)
+      (should (equal (neoment-compose-test--typing) '(("!r:s" . t) ("!r:s")))))))
+
+(ert-deftest neoment-compose-typing-other-room ()
+  (neoment-compose-typing-test
+    (let ((first (neoment-compose-open "!r:s"))
+          (second (neoment-compose-open "!b:s")))
+      (neoment-compose-test--type first "a")
+      (neoment-compose-test--type second "b")
+      (should (equal (neoment-compose-test--typing)
+                     '(("!r:s" . t) ("!r:s") ("!b:s" . t))))
+      (kill-buffer first)
+      (should (= (length (neoment-compose-test--typing)) 3)))))
+
+(ert-deftest neoment-compose-typing-option ()
+  (neoment-compose-typing-test
+    (let ((neoment-send-typing-notifications nil))
+      (neoment-compose-test--type (neoment-compose-open "!r:s") "hi")
+      (neoment-compose-send-and-close)
+      (should neoment-test--requests)
+      (should-not (neoment-compose-test--typing)))
+    ;; Turned off while a notice is active.
+    (let ((buffer (neoment-compose-open "!r:s")))
+      (neoment-compose-test--type buffer "hi")
+      (setq neoment-send-typing-notifications nil
+            neoment-compose-test--now 1030.0)
+      (neoment-compose-test--type buffer "!")
+      (should (equal (neoment-compose-test--typing) '(("!r:s" . t))))
+      (kill-buffer buffer)
+      (should (equal (neoment-compose-test--typing) '(("!r:s" . t) ("!r:s")))))))
+
+(ert-deftest neoment-compose-typing-not-allowed ()
+  (neoment-compose-typing-test
+    (let ((read-only (neoment-compose-open "!r:s"))
+          (left (neoment-compose-open "!b:s")))
+      (setf (neoment-room-power-levels room)
+            (neoment-power-levels-from-content '((events_default . 50))))
+      (remhash "!b:s" (neoment-client-rooms neoment--client))
+      (neoment-compose-test--type read-only "hi")
+      (neoment-compose-test--type left "hi")
+      (should-not neoment-test--requests))))
+
+(ert-deftest neoment-compose-typing-keeps-match-data ()
+  (neoment-compose-typing-test
+    (with-current-buffer (neoment-compose-open "!r:s")
+      (string-match "b" "abc")
+      (insert "hi")
+      (should (equal (match-data) '(1 2))))))
+
+(ert-deftest neoment-compose-typing-client-reset ()
+  (neoment-compose-typing-test
+    (let ((buffer (neoment-compose-open "!r:s")))
+      (neoment-compose-test--type buffer "hi")
+      (neoment-client-reset "https://hs.example")
+      (should-not (neoment-compose-test--typing-timers))
+      (kill-buffer buffer)
+      (should (equal (neoment-compose-test--typing) '(("!r:s" . t)))))))
+
 (provide 'neoment-compose-test)
 ;;; neoment-compose-test.el ends here

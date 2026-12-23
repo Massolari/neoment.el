@@ -39,3 +39,12 @@ Every file the client writes in its data directories, `data.json`, `cache.json`,
 #### Scenario: Mode change rejected
 - **WHEN** the file system signals an error when the mode of `cache.json` is changed and the session is saved
 - **THEN** `cache.json` holds the new cache and no error is signalled
+
+## MODIFIED Requirements
+
+### Requirement: Session files
+The client SHALL save credentials in `<user-emacs-directory>/neoment/data.json` (`user_id`, `homeserver`, `device_id`, `access_token`, `refresh_token`, `expires_at`, `refresh`, `last_save`), with the file mode given in "Private data files". It SHALL also save `ui_state.json` and `oauth_clients.json` there, and `cache.json` plus `media/` in a cache directory. The default `device_id` SHALL be an Emacs-specific constant (e.g. `emacs-matrix-client`).
+
+#### Scenario: Credentials file permissions
+- **WHEN** the session is saved
+- **THEN** `data.json` exists with the mode given in "Private data files"

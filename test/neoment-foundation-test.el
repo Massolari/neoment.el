@@ -634,6 +634,55 @@ RESPONDER gets the plz keyword arguments and returns (then VALUE) or
     (should (= (neoment-storage-test-mode (neoment-storage-cache-file)) #o600))
     (should (neoment-storage-read-json (neoment-storage-cache-file)))))
 
+;; The existing file is tightened before it is written, so the new
+;; content is never readable by others, even briefly.
+(ert-deftest neoment-storage-private-file-tightened-before-write ()
+  (neoment-storage-test-private
+    (let ((file (neoment-storage-cache-file))
+          (modes nil))
+      (make-directory (neoment-storage-cache-dir) t)
+      (write-region "{}" nil file nil 'silent)
+      (set-file-modes file #o644)
+      (cl-letf* ((orig (symbol-function 'write-region))
+                 ((symbol-function 'write-region)
+                  (lambda (start end filename &rest args)
+                    (when (equal (expand-file-name filename) file)
+                      (push (neoment-storage-test-mode filename) modes))
+                    (apply orig start end filename args))))
+        (neoment-storage-write-json file '((a . 1))))
+      (should (equal modes '(#o600))))))
+
+;; A DIR that is a symbolic link into `neoment-storage-dir' must not
+;; make the walk climb the link's own parents.
+(ert-deftest neoment-storage-private-dir-symlink ()
+  (neoment-storage-test-private
+    (let* ((outside (file-name-as-directory
+                     (make-temp-file "neoment-test-outside" t)))
+           (dir (expand-file-name "x/m" outside))
+           (top (directory-file-name (neoment-storage-dir)))
+           (changed nil))
+      (unwind-protect
+          (progn
+            (make-directory (neoment-storage-cache-dir) t)
+            (make-directory (expand-file-name "x" outside))
+            (condition-case nil
+                (make-symbolic-link (directory-file-name
+                                     (neoment-storage-cache-dir))
+                                    dir)
+              (error (ert-skip "Symbolic links are not supported")))
+            (cl-letf (((symbol-function 'set-file-modes)
+                       (lambda (file &rest _)
+                         (push (directory-file-name (expand-file-name file))
+                               changed))))
+              (neoment-storage--ensure-private-dir dir))
+            (should changed)
+            (dolist (file changed)
+              (should (or (equal file dir)
+                          (equal file top)
+                          (string-prefix-p (file-name-as-directory top)
+                                           file)))))
+        (delete-directory outside t)))))
+
 (ert-deftest neoment-storage-private-dirs ()
   (neoment-storage-test-private
     (set-file-modes user-emacs-directory #o755)

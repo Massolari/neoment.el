@@ -28,8 +28,11 @@
 ;; - neoment/cache/cache.json     compact room cache
 ;; - neoment/cache/media/         downloaded media
 ;;
-;; All these files have mode 0600, and the directories `neoment/',
-;; `neoment/cache/' and `neoment/cache/media/' have mode 0700.
+;; All these files are written with mode 0600, and the directories
+;; `neoment/', `neoment/cache/' and `neoment/cache/media/' have mode
+;; 0700.  Media files downloaded by an older version are tightened to
+;; 0600 when they are next used; until then the 0700 directory
+;; protects them.
 
 ;;; Code:
 
@@ -58,21 +61,22 @@ Some file systems, and Windows, reject or ignore Unix modes."
   "Create DIR with mode 0700 and make it and its data parents 0700.
 The parents of DIR up to and including `neoment-storage-dir' are set
 to 0700 too, but never a directory above `neoment-storage-dir'.  When
-DIR is not inside `neoment-storage-dir', only DIR is changed."
-  (let ((dir (directory-file-name (expand-file-name dir)))
-        (top (directory-file-name (neoment-storage-dir))))
+DIR is not inside `neoment-storage-dir', only DIR, and any missing
+parents created for it, get mode 0700.  Paths are compared as
+strings, without following symbolic links, so the walk never leaves
+`neoment-storage-dir'."
+  (let* ((dir (directory-file-name (expand-file-name dir)))
+         (top (directory-file-name (expand-file-name (neoment-storage-dir))))
+         (prefix (file-name-as-directory top)))
     (with-file-modes #o700
       (make-directory dir t))
     (neoment-storage--set-private-modes dir #o700)
-    (when (file-in-directory-p dir top)
-      (let ((current dir)
-            parent)
-        (while (and (not (file-equal-p current top))
-                    (setq parent (directory-file-name
-                                  (file-name-directory current)))
-                    (not (string= parent current)))
-          (setq current parent)
-          (neoment-storage--set-private-modes current #o700))))))
+    ;; Climb while CURRENT is strictly inside TOP; the last parent set
+    ;; is TOP itself.
+    (let ((current dir))
+      (while (string-prefix-p prefix current)
+        (setq current (directory-file-name (file-name-directory current)))
+        (neoment-storage--set-private-modes current #o700)))))
 
 (defun neoment-storage-media-dir ()
   "Return the directory holding downloaded media, creating it."

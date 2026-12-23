@@ -164,6 +164,9 @@ See `neoment-room-hide-markup'.")
 (defface neoment-link '((t :inherit link))
   "Face for link text in message bodies.")
 
+(defface neoment-search-match '((t :inherit match))
+  "Face for the matches of a message search in its results.")
+
 (defmacro neoment-faces--define-user-faces (parents)
   "Define the faces `neoment-user-1' ... inheriting from PARENTS."
   (let ((i 0) forms)

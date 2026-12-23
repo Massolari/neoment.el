@@ -51,6 +51,7 @@
 (require 'neoment-space)
 (require 'neoment-create)
 (require 'neoment-room-directory)
+(require 'neoment-search)
 (require 'neoment-preview)
 (require 'neoment-room-info)
 (require 'neoment-moderation)
@@ -108,7 +109,8 @@ command that changed it."
   '(neoment-room-mode neoment-space-mode neoment-room-info-mode neoment-rooms-mode
     neoment-compose-mode neoment-notification-settings-mode
     neoment-room-directory-mode neoment-room-directory-details-mode
-    neoment-preview-mode neoment-profile-mode neoment-devices-mode)
+    neoment-preview-mode neoment-profile-mode neoment-devices-mode
+    neoment-search-mode)
   "Major modes of the buffers `neoment-quit' kills.")
 
 (defun neoment--neoment-buffer-p (buffer)
@@ -164,6 +166,7 @@ start again."
     ("notification_settings" . neoment-notification-settings)
     ("room_directory" . neoment-room-directory)
     ("preview_room" . neoment-preview-room)
+    ("search" . neoment-search)
     ("create_space" . neoment-create-space)
     ("profile" . neoment-profile)
     ("devices" . neoment-devices)
@@ -196,6 +199,7 @@ start again."
     ("F" "Pick an open room" neoment-pick-open-room)
     ("/" "Room directory" neoment-room-directory)
     ("p" "Preview a room" neoment-preview-room)
+    ("g" "Search messages" neoment-search)
     ("C" "Create a space" neoment-create-space)
     ("R" "Create a room" neoment-create-room)
     ("l" "Toggle room list" neoment-toggle-rooms-list)]

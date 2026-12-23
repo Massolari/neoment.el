@@ -4739,7 +4739,7 @@ counts the pages requested and `questions' collects the questions."
                                    (funcall (plist-get args :callback) root-event))
                           (apply http args))))
                      ((symbol-function 'neoment-room--goto-thread-reply)
-                      (lambda (room-id root-id id)
+                      (lambda (room-id root-id id &optional _what)
                         (push (list room-id root-id id
                                     (and (neoment-room-get-message room root-id) t))
                               opened))))

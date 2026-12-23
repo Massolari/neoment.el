@@ -2119,12 +2119,16 @@ CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
 ROOM need not be a joined room.  CALLBACK, if non-nil, is called with
 \(:ok nil) or (:error ERR).  FIRST-QUERY, an alist of query parameters,
 replaces the `from' parameter, for the first page of a room with no
-token yet."
+token yet.
+A page that arrives after ROOM stopped being tracked (its history
+generation changed) is ignored: nothing in ROOM changes, and CALLBACK
+gets (:ok nil).  Errors are passed to CALLBACK unchanged."
   (if (eq (neoment-room-prev-batch room) 'end)
       (progn
         (neoment-notify--message "No more messages to load")
         (when callback (funcall callback (list :error (list :error "No more messages to load")))))
     (let ((client neoment--client)
+          (generation (neoment-room-history-generation room))
           ;; History loaded from the current sync token covers the gaps
           ;; recorded up to now.
           (covered (and (not first-query)
@@ -2154,6 +2158,9 @@ token yet."
            (cond
             ((plist-get result :error)
              (when callback (funcall callback result)))
+            ;; Requested before the room stopped being tracked.
+            ((/= generation (neoment-room-history-generation room))
+             (when callback (funcall callback (list :ok nil))))
             (t
              (setf (neoment-room-prev-batch room) (or (alist-get 'end data) 'end))
              (setf (neoment-room-gaps room)
@@ -3277,7 +3284,9 @@ CALLBACK gets `:unavailable'."
 CALLBACK is called with the buffer, made current, once the buffer shows
 its messages: at once when it exists, after its first history page when
 it has to be opened, so that no search or second history load starts
-before that page arrives.  When that page is already loading, say so and
+before that page arrives.  When the buffer opened here is killed before
+that page arrives, CALLBACK is not called, even when the room was opened
+again meanwhile.  When that page is already loading, say so and
 do nothing else.  The current buffer is kept when it is the room buffer.
 WHAT names the message to reach in the message shown when the buffer was
 killed meanwhile, and defaults to \"pinned message\"."
@@ -3295,16 +3304,23 @@ killed meanwhile, and defaults to \"pinned message\"."
       (set-buffer existing)
       (funcall callback existing))
      (t
-      (neoment-room-open
-       room-id
-       (lambda ()
-         (if-let* ((buffer (neoment-room--find-buffer room-id)))
-             (progn (set-buffer buffer)
-                    (funcall callback buffer))
-           (neoment-notify--message
-            (format "The room buffer was closed before the %s was reached"
-                    (or what "pinned message"))
-            'warn))))))))
+      ;; Opening does not advance the generation; killing the buffer
+      ;; opened here does, even when the room is opened again (with
+      ;; its own jump) before this page arrives.
+      (let ((generation (neoment-room-history-generation
+                         (neoment-get-room room-id))))
+        (neoment-room-open
+         room-id
+         (lambda ()
+           (if-let* (((eql generation (neoment-room-history-generation
+                                       (neoment-get-room room-id))))
+                     (buffer (neoment-room--find-buffer room-id)))
+               (progn (set-buffer buffer)
+                      (funcall callback buffer))
+             (neoment-notify--message
+              (format "The room buffer was closed before the %s was reached"
+                      (or what "pinned message"))
+              'warn)))))))))
 
 (defun neoment-room--offer-load-to-pinned (buffer id ts question &optional found what)
   "Offer to load history in the room BUFFER until the message ID is reached.

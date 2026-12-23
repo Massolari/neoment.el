@@ -292,6 +292,14 @@ In the results buffer, `s` SHALL read a new term for the same scope and order, `
 - **WHEN** the room buffer is killed before its first page arrives
 - **THEN** `The room buffer was closed before the message was reached` is shown and no buffer opens
 
+#### Scenario: Room buffer killed and reopened while loading
+- **WHEN** the room buffer opened by a jump is killed, the room is opened again, and the first page requested for the killed buffer arrives before the page of the new buffer
+- **THEN** `The room buffer was closed before the message was reached` is shown, nothing is searched or asked in the new buffer, and the new buffer shows the room's newest messages once its own page arrives
+
+#### Scenario: Room buffer killed and opened by another jump
+- **WHEN** the room buffer opened by a jump to a result is killed, `RET` on another result of the room opens it again, and the page of the new buffer arrives before the first page requested for the killed buffer
+- **THEN** point moves to the second result once its page arrives, and when the late page arrives `The room buffer was closed before the message was reached` is shown, point is not moved, nothing is asked and no request is sent
+
 ### Requirement: Jump while history is loading
 While the first history page of a room is loading, however the room was opened, another jump into it SHALL only show `Already loading`. When another window or the minibuffer is selected by the time a jump reaches the message, the window showing the message SHALL have its point on it. The selected window SHALL stay selected, except that a thread opens selected unless the minibuffer is selected.
 

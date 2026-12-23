@@ -2396,6 +2396,87 @@ That is its margin string, then its text without invisible characters."
     (should (equal (neoment-message-content (neoment-room-get-message room "$n"))
                    "Erin set the room name to X"))))
 
+;;;; Late history pages (#336)
+
+(defun neoment-room-test-history-event (id body ts)
+  "Return a message event ID with BODY at TS, as a history page holds it."
+  (neoment-test-event "m.room.message" :id id :ts ts
+                      :content `((msgtype . "m.text") (body . ,body))))
+
+(defun neoment-room-test-answer-messages (index end &rest events)
+  "Answer the captured `/messages' request INDEX, from 0, with a page.
+The page ends at END and holds EVENTS."
+  (funcall (plist-get (nth index (neoment-test-requests-to "/messages")) :callback)
+           `(:ok ((chunk . ,events) (end . ,end)))))
+
+(ert-deftest neoment-room-history-late-page-after-close ()
+  (neoment-room-test
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    (let (result)
+      (neoment-room-load-history "!r:s" (lambda (r) (setq result r)))
+      (neoment-room-set-tracked room nil)
+      (neoment-room-test-answer-messages
+       0 "t1" (neoment-room-test-history-event "$old" "old" 5))
+      (should-not (neoment-room-prev-batch room))
+      (should-not (neoment-room-get-message room "$old"))
+      (should (equal result '(:ok nil))))))
+
+(ert-deftest neoment-room-history-late-page-after-close-and-reopen ()
+  (neoment-room-test
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    (neoment-room-load-history "!r:s")
+    (neoment-room-set-tracked room nil)
+    (neoment-room-set-tracked room t)
+    (neoment-room-load-history "!r:s")
+    (should (= (length (neoment-test-requests-to "/messages")) 2))
+    (neoment-room-test-answer-messages
+     0 "t1" (neoment-room-test-history-event "$old" "old" 5))
+    (should-not (neoment-room-prev-batch room))
+    (should-not (neoment-room-get-message room "$old"))
+    (neoment-room-test-answer-messages
+     1 "t2" (neoment-room-test-history-event "$new" "new" 50))
+    (should (equal (neoment-room-prev-batch room) "t2"))
+    (should (neoment-room-get-message room "$new"))))
+
+(ert-deftest neoment-room-history-late-empty-page-no-refetch ()
+  (neoment-room-test
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    (neoment-room-load-history "!r:s")
+    (neoment-room-set-tracked room nil)
+    (neoment-room-test-answer-messages 0 "t1")
+    (should (= (length (neoment-test-requests-to "/messages")) 1))
+    (should-not (neoment-room-prev-batch room))))
+
+(ert-deftest neoment-room-history-page-kept-while-tracked ()
+  ;; The room stays tracked, as next to a thread buffer: the token is
+  ;; kept, so the page still answers it.
+  (neoment-room-test
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    (neoment-room-load-history "!r:s")
+    (neoment-room-set-tracked room t)
+    (neoment-room-test-answer-messages
+     0 "t1" (neoment-room-test-history-event "$old" "old" 5))
+    (should (equal (neoment-room-prev-batch room) "t1"))
+    (should (neoment-room-get-message room "$old"))))
+
+(ert-deftest neoment-room-history-late-page-reopen-starts-from-sync ()
+  (neoment-room-test
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    (neoment-room-set-tracked room nil)
+    (save-window-excursion
+      (kill-buffer (neoment-room-open "!r:s"))
+      (should-not (neoment-room-is-tracked room))
+      (neoment-room-test-answer-messages
+       0 "t1" (neoment-room-test-history-event "$old" "old" 5))
+      (should-not (neoment-room-prev-batch room))
+      (let ((buffer (neoment-room-open "!r:s")))
+        (unwind-protect
+            (let ((requests (neoment-test-requests-to "/messages")))
+              (should (= (length requests) 2))
+              (should (equal (alist-get 'from (plist-get (nth 1 requests) :query))
+                             "s1")))
+          (kill-buffer buffer))))))
+
 (ert-deftest neoment-room-open-and-kill ()
   (neoment-room-test
     (neoment-room-test-msg room "$1" "@alice:s" "old" 1)

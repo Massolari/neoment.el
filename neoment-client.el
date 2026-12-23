@@ -85,6 +85,11 @@ insertion order, oldest first."
   (state-ids (make-hash-table :test 'equal)) ; ids seen only in state blocks
   (messages (make-hash-table :test 'equal))
   prev-batch                            ; nil, a token string, or `end'
+  ;; Advanced whenever the history token is reset (see
+  ;; `neoment-room-set-tracked'), so a history page requested before
+  ;; can be ignored; whoever resets `prev-batch' must advance it.  In
+  ;; memory only, never written by `neoment-storage'.
+  (history-generation 0)
   ;; Both only while tracked, in memory only, never written by
   ;; `neoment-storage'; see `neoment-gap'.
   gaps                                  ; list of `neoment-gap', oldest first
@@ -477,7 +482,8 @@ being tracked, and their timestamps can still be looked up."
     (clrhash (neoment-room-state-ids room))
     (setf (neoment-room-prev-batch room) nil
           (neoment-room-gaps room) nil
-          (neoment-room-timeline-end room) nil))
+          (neoment-room-timeline-end room) nil)
+    (cl-incf (neoment-room-history-generation room)))
   (setf (neoment-room-is-tracked room) tracked)
   (unless tracked
     (run-hook-with-args 'neoment-client-room-untracked-functions room))

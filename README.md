@@ -310,6 +310,13 @@ mentions, which matches anywhere in the name but never inserts a common part of 
 works there, but `substring`, `flex` and `partial-completion` can insert the common part of the
 names (`:tears_of` becomes `:_with_tears_of_joy`).
 
+While you write, the other members of the room see that you are typing. The notice ends when you
+make no change for 10 seconds, clear the text, or close the buffer by sending, cancelling or
+killing it; only the compose buffer you changed last has one. Opening an edit does not send a
+notice until you change its text, and nothing is sent for a room you have not joined or cannot
+post in. When you quit Neoment or log out, the server ends the notice within 30 seconds. Set
+`neoment-send-typing-notifications` to `nil` to send no typing notices.
+
 ### Spaces (`neoment-space-mode-map`) and room information (`neoment-room-info-mode-map`)
 
 The space buffer loads every page of the space hierarchy before showing the tree, so large spaces
@@ -607,6 +614,7 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-reply-quote-max-lines` | `3` | Rows of text shown in a reply quote, counting 80 columns as one row (`nil` shows quotes in full) |
 | `neoment-show-read-receipts` | `t` | Show a `Read by` line under the messages other members have read up to |
 | `neoment-read-receipt-type` | `public` | Receipt sent when you read a room or thread: `public` (`m.read`) or `private` (`m.read.private`) |
+| `neoment-send-typing-notifications` | `t` | Tell the room that you are typing while you write in a compose buffer |
 | `neoment-rooms-display-last-message` | `message` | `no`, `message`, `sender_message`, `sender_message_inline` |
 | `neoment-rooms-room-title-format` | `room_space` | `space_room`, `room` or `room_space` |
 | `neoment-rooms-show-superseded-rooms` | `nil` | List rooms replaced by an upgraded room you joined (`U` in the room list toggles it for the session) |

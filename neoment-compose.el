@@ -29,6 +29,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 'neoment-config)
 (require 'neoment-faces)
 (require 'neoment-client)
 (require 'neoment-http)
@@ -467,6 +468,78 @@ case of a word inside the name, as `tears_of'."
                   (replace-match emoji t t))))
             :exclusive (if (consp matches) t 'no)))))
 
+;;;; Typing notifications
+
+(defvar neoment-compose--typing nil
+  "The active typing notice, a plist (:room-id :buffer :sent), or nil.
+:buffer is the compose buffer changed last and :sent the time, as by
+`float-time', when the notice was last sent.")
+
+(defvar neoment-compose--typing-timer nil
+  "Timer that ends the typing notice after a pause, or nil.")
+
+(defconst neoment-compose--typing-pause 10
+  "Seconds without a change after which the typing notice ends.")
+
+(defconst neoment-compose--typing-interval 20
+  "Seconds after which a change sends the typing notice again.
+It is shorter than the server timeout, see `neoment-api-set-typing'.")
+
+(defun neoment-compose--typing-forget ()
+  "Drop the typing notice and its timer without sending anything."
+  (when neoment-compose--typing-timer
+    (cancel-timer neoment-compose--typing-timer))
+  (setq neoment-compose--typing-timer nil
+        neoment-compose--typing nil))
+
+;; Quitting contacts no server, and a new client must not end the notice
+;; of the old one.
+(add-hook 'neoment-http-shutdown-hook #'neoment-compose--typing-forget)
+(add-hook 'neoment-client-reset-hook #'neoment-compose--typing-forget)
+
+(defun neoment-compose--typing-stop (&optional buffer)
+  "End the active typing notice.
+With BUFFER, do it only when the notice belongs to BUFFER."
+  (when (and neoment-compose--typing
+             (or (null buffer)
+                 (eq buffer (plist-get neoment-compose--typing :buffer))))
+    (let ((room-id (plist-get neoment-compose--typing :room-id)))
+      (neoment-compose--typing-forget)
+      (neoment-api-set-typing room-id nil))))
+
+(defun neoment-compose--typing-stop-current ()
+  "End the typing notice of the current buffer, if any."
+  (neoment-compose--typing-stop (current-buffer)))
+
+(defun neoment-compose--typing-after-change (&rest _)
+  "Send, keep or end the typing notice after a change in the current buffer."
+  (save-match-data
+    (save-current-buffer
+      (let ((room (neoment-has-room neoment--room-id)))
+        (cond
+         ((string-blank-p (buffer-string))
+          (neoment-compose--typing-stop-current))
+         ((and neoment-send-typing-notifications room
+               (neoment-room-can-send-p room "m.room.message"))
+          (unless (equal (plist-get neoment-compose--typing :room-id)
+                         neoment--room-id)
+            (neoment-compose--typing-stop))
+          (let* ((now (float-time))
+                 (sent (plist-get neoment-compose--typing :sent))
+                 (send (or (null sent)
+                           (>= (- now sent) neoment-compose--typing-interval))))
+            ;; The state goes first: a request that ends the session at
+            ;; once clears it.
+            (neoment-compose--typing-forget)
+            (setq neoment-compose--typing (list :room-id neoment--room-id
+                                                :buffer (current-buffer)
+                                                :sent (if send now sent))
+                  neoment-compose--typing-timer
+                  (run-at-time neoment-compose--typing-pause nil
+                               #'neoment-compose--typing-stop))
+            (when send
+              (neoment-api-set-typing neoment--room-id t)))))))))
+
 ;;;; Mode
 
 (defconst neoment-compose-font-lock-keywords
@@ -585,7 +658,10 @@ not a caption, and the buffer starts empty."
                        (stringp content)
                        (equal (plist-get attachment :filename) content))
             (insert (string-trim (neoment-compose--edit-text message room-id)
-                                 "\n+" "\n+"))))))
+                                 "\n+" "\n+")))))
+      ;; After the prefill, which is not typing.
+      (add-hook 'after-change-functions #'neoment-compose--typing-after-change nil t)
+      (add-hook 'kill-buffer-hook #'neoment-compose--typing-stop-current nil t))
     (let ((window (display-buffer buffer '((display-buffer-below-selected)
                                            (window-height . 10)))))
       (when window

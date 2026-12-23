@@ -144,6 +144,28 @@
                                           'neoment-room-directory-mode))
                                     (buffer-list))))))))))
 
+(ert-deftest neoment-quit-drops-typing-notice ()
+  (neoment-test-with-temp-dir
+    (neoment-test-with-messages
+      (let ((neoment--client nil)
+            (neoment-send-typing-notifications t))
+        (neoment-test-new-client)
+        (neoment-get-room "!r:s")
+        (neoment-test-with-http (lambda (_) 'pending)
+          (save-window-excursion
+            (let ((buffer (neoment-compose-open "!r:s")))
+              (with-current-buffer buffer (insert "hi"))
+              (should (= (length neoment-test--requests) 1))
+              (should neoment-compose--typing-timer)
+              (neoment-quit-test--capturing (neoment-quit))
+              (should-not (buffer-live-p buffer))
+              (should (= (length neoment-test--requests) 1))
+              (should-not neoment-compose--typing)
+              (should-not (seq-some (lambda (timer)
+                                      (eq (timer--function timer)
+                                          #'neoment-compose--typing-stop))
+                                    timer-list)))))))))
+
 (ert-deftest neoment-quit-kills-sessions-buffer ()
   (neoment-test-with-temp-dir
     (neoment-test-with-messages

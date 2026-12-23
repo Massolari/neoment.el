@@ -1263,7 +1263,8 @@ reaction bubbles no keymap."
                   '(neoment-decoration t))
             lines))
     ;; Typing
-    (let ((typing (and (not read-only) (neoment-room-typing room))))
+    (let ((typing (and (not read-only)
+                       (remove (neoment-user-id) (neoment-room-typing room)))))
       (when typing
         (push (cons (propertize (concat "Typing: "
                                         (mapconcat (lambda (id)

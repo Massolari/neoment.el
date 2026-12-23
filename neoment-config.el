@@ -143,6 +143,12 @@ read toggle always sends a private receipt."
   :type '(choice (const :tag "Public (m.read)" public)
                  (const :tag "Private (m.read.private)" private)))
 
+(defcustom neoment-send-typing-notifications t
+  "Whether other members see that you are typing.
+When non-nil, writing in a compose buffer sends typing notifications to
+its room."
+  :type 'boolean)
+
 (defcustom neoment-rooms-display-last-message 'message
   "How the room list shows the last message of each room."
   :type '(choice (const :tag "Do not show" no)

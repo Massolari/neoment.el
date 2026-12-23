@@ -195,6 +195,35 @@ at the bottom); otherwise they are fully visible."
       (should (= (length neoment-test--requests) 2))
       (should (equal again a1)))))
 
+;;;; Private media files
+
+(ert-deftest neoment-media-download-private-mode ()
+  (skip-unless (not (memq system-type '(windows-nt ms-dos))))
+  (neoment-media-test
+    ;; The HTTP layer writes the file with mode 0644.
+    (let ((neoment-media-test--http
+           (lambda (args)
+             (let ((out (plist-get args :output-file)))
+               (with-temp-file out (insert "data"))
+               (set-file-modes out #o644)
+               (list :ok out))))
+          r)
+      (neoment-media-download "mxc://s/doc" "doc.pdf" (lambda (x) (setq r x)))
+      (should (file-exists-p (plist-get r :ok)))
+      (should (= (logand #o777 (file-modes (plist-get r :ok))) #o600))
+      (should (= (logand #o777 (file-modes (neoment-storage-media-dir))) #o700)))
+    ;; A file left by an older version is reused and tightened.
+    (let ((path (expand-file-name (neoment-media--file-name "mxc://s/old" "old.pdf")
+                                  (neoment-storage-media-dir)))
+          (calls (length neoment-test--requests))
+          r)
+      (write-region "old" nil path nil 'silent)
+      (set-file-modes path #o644)
+      (neoment-media-download "mxc://s/old" "old.pdf" (lambda (x) (setq r x)))
+      (should (equal (plist-get r :ok) path))
+      (should (= (length neoment-test--requests) calls))
+      (should (= (logand #o777 (file-modes path)) #o600)))))
+
 ;;;; 8.2 Inline images
 
 (ert-deftest neoment-media-terminal-shows-bubble-only ()
@@ -1429,6 +1458,21 @@ In BODY, `got' holds the (PATH ATTACHMENT) handler calls, newest first."
         (should (= (length got) calls))
         (should (neoment-test-message-p "Error fetching attachment: Disk full"))))))
 
+(ert-deftest neoment-media-open-image-private-mode ()
+  (skip-unless (not (memq system-type '(windows-nt ms-dos))))
+  (neoment-media-test-images '(("mxc://s/p" . png))
+    (let* ((modes nil)
+           (neoment-on-open-attachment-function
+            (lambda (path att)
+              (push (logand #o777 (file-modes path)) modes)
+              (push (list path att) got))))
+      (neoment-media-open-image "mxc://s/p" "Dev" 'avatar)
+      (should (equal modes '(#o600)))
+      ;; A copy that already exists with mode 0644 is tightened.
+      (set-file-modes (car (car got)) #o644)
+      (neoment-media-open-image "mxc://s/p" "Dev" 'avatar)
+      (should (equal modes '(#o600 #o600))))))
+
 (defmacro neoment-media-test-file-tool (output &rest body)
   "Run BODY with the `file' tool stubbed to print OUTPUT.
 The stub checks that stderr is discarded and that it runs in an
@@ -1813,16 +1857,38 @@ existing directory."
                                               :attachment '(:type file :filename "doc.pdf"
                                                                   :mxc-url "mxc://s/doc"))))
             (target (expand-file-name "out" user-emacs-directory)))
-        (make-directory target)
-        (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) target)))
-          (neoment-room-save-attachment))
-        (should (file-exists-p (expand-file-name "doc.pdf" target)))
-        (should (neoment-test-message-p
-                 (concat "Attachment saved to " (expand-file-name "doc.pdf" target))))
-        (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) "")))
-          (neoment-room-save-attachment))
-        (should (neoment-test-message-p "Save location not provided"))
-        (kill-buffer buffer)))))
+        (unwind-protect
+            (progn
+              (make-directory target)
+              (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) target)))
+                (neoment-room-save-attachment))
+              (should (file-exists-p (expand-file-name "doc.pdf" target)))
+              (should (neoment-test-message-p
+                       (concat "Attachment saved to " (expand-file-name "doc.pdf" target))))
+              (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) "")))
+                (neoment-room-save-attachment))
+              (should (neoment-test-message-p "Save location not provided"))
+              (skip-unless (not (memq system-type '(windows-nt ms-dos))))
+              ;; A new saved file gets the default mode, not the 0600 of
+              ;; the media copy.
+              (let ((saved (expand-file-name "new.pdf" target)))
+                (with-file-modes #o644
+                  (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) saved)))
+                    (neoment-room-save-attachment)))
+                (should (= (logand #o777 (file-modes saved)) #o644))
+                (should (= (logand #o777
+                                   (file-modes
+                                    (expand-file-name
+                                     (neoment-media--file-name "mxc://s/doc" "doc.pdf")
+                                     (neoment-storage-media-dir))))
+                           #o600))
+                ;; Saving over an existing file keeps its mode.
+                (set-file-modes saved #o640)
+                (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) saved))
+                          ((symbol-function 'y-or-n-p) (lambda (_) t)))
+                  (neoment-room-save-attachment))
+                (should (= (logand #o777 (file-modes saved)) #o640))))
+          (kill-buffer buffer))))))
 
 (ert-deftest neoment-media-save-attachment-default-from-body ()
   (neoment-media-test

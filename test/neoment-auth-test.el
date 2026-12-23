@@ -327,8 +327,7 @@ STUBS is a plist with :method-choice and :password."
    (neoment-storage-session-file)
    `((user_id . "@me:s") (homeserver . "https://hs") (device_id . "DEV")
      (access_token . "AT") (refresh_token . ,(or refresh-token :null))
-     (last_save . ,(- (truncate (float-time)) (* age-days 86400))))
-   t))
+     (last_save . ,(- (truncate (float-time)) (* age-days 86400))))))
 
 (ert-deftest neoment-auth-session-restore-rules ()
   (neoment-auth-test-env
@@ -363,7 +362,9 @@ STUBS is a plist with :method-choice and :password."
       (should-not (file-exists-p (neoment-storage-cache-file))))
     (neoment-storage-save-session)
     (should (= (file-modes (neoment-storage-session-file)) #o600))
-    (should (file-exists-p (neoment-storage-cache-file)))))
+    (should (file-exists-p (neoment-storage-cache-file)))
+    (skip-unless (not (memq system-type '(windows-nt ms-dos))))
+    (should (= (file-modes (neoment-storage-cache-file)) #o600))))
 
 ;;;; 2.7 Logout and clear cache
 

@@ -22,11 +22,17 @@
 ;; Where Neoment keeps its files, and the JSON helpers to read and write
 ;; them:
 ;;
-;; - neoment/data.json            session credentials (mode 0600)
+;; - neoment/data.json            session credentials
 ;; - neoment/ui_state.json        fold state of the room list
 ;; - neoment/oauth_clients.json   OAuth client ids per issuer
 ;; - neoment/cache/cache.json     compact room cache
 ;; - neoment/cache/media/         downloaded media
+;;
+;; All these files are written with mode 0600, and the directories
+;; `neoment/', `neoment/cache/' and `neoment/cache/media/' have mode
+;; 0700.  Media files downloaded by an older version are tightened to
+;; 0600 when they are next used; until then the 0700 directory
+;; protects them.
 
 ;;; Code:
 
@@ -44,11 +50,39 @@
   "Return the directory holding Neoment's cache."
   (file-name-as-directory (expand-file-name "cache" (neoment-storage-dir))))
 
+(defun neoment-storage--set-private-modes (file mode)
+  "Set the mode of FILE to MODE, ignoring file system errors.
+Some file systems, and Windows, reject or ignore Unix modes."
+  (condition-case nil
+      (set-file-modes file mode)
+    (file-error nil)))
+
+(defun neoment-storage--ensure-private-dir (dir)
+  "Create DIR with mode 0700 and make it and its data parents 0700.
+The parents of DIR up to and including `neoment-storage-dir' are set
+to 0700 too, but never a directory above `neoment-storage-dir'.  When
+DIR is not inside `neoment-storage-dir', only DIR, and any missing
+parents created for it, get mode 0700.  Paths are compared as
+strings, without following symbolic links, so the walk never leaves
+`neoment-storage-dir'."
+  (let* ((dir (directory-file-name (expand-file-name dir)))
+         (top (directory-file-name (expand-file-name (neoment-storage-dir))))
+         (prefix (file-name-as-directory top)))
+    (with-file-modes #o700
+      (make-directory dir t))
+    (neoment-storage--set-private-modes dir #o700)
+    ;; Climb while CURRENT is strictly inside TOP; the last parent set
+    ;; is TOP itself.
+    (let ((current dir))
+      (while (string-prefix-p prefix current)
+        (setq current (directory-file-name (file-name-directory current)))
+        (neoment-storage--set-private-modes current #o700)))))
+
 (defun neoment-storage-media-dir ()
   "Return the directory holding downloaded media, creating it."
   (let ((dir (file-name-as-directory
               (expand-file-name "media" (neoment-storage-cache-dir)))))
-    (make-directory dir t)
+    (neoment-storage--ensure-private-dir dir)
     dir))
 
 (defun neoment-storage-file (name)
@@ -82,17 +116,18 @@
           (neoment-json-decode (buffer-string)))
       (error nil))))
 
-(defun neoment-storage-write-json (file object &optional private)
+(defun neoment-storage-write-json (file object)
   "Write OBJECT as JSON to FILE.
-With PRIVATE, the file is only readable by the user (mode 0600)."
-  (make-directory (file-name-directory file) t)
+The file is only readable by the user (mode 0600), and its directory
+is made private (see `neoment-storage--ensure-private-dir')."
+  (neoment-storage--ensure-private-dir (file-name-directory file))
   (let ((json (neoment-json-encode object))
         (coding-system-for-write 'utf-8-unix))
-    (if private
-        (with-file-modes #o600
-          (write-region json nil file nil 'silent)
-          (set-file-modes file #o600))
-      (write-region json nil file nil 'silent))))
+    (when (file-exists-p file)
+      (neoment-storage--set-private-modes file #o600))
+    (with-file-modes #o600
+      (write-region json nil file nil 'silent))
+    (neoment-storage--set-private-modes file #o600)))
 
 (defun neoment-storage-delete (file)
   "Delete FILE when it exists."
@@ -648,8 +683,7 @@ Nothing is written when `neoment-save-session' is nil."
       (neoment-storage-write-json (neoment-storage-cache-file)
                                   (neoment-storage-cache-json client))
       (neoment-storage-write-json (neoment-storage-session-file)
-                                  (neoment-storage-session-json client)
-                                  t)
+                                  (neoment-storage-session-json client))
       t)))
 
 (defun neoment-storage-read-session ()

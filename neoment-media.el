@@ -116,7 +116,9 @@ reused and concurrent downloads of the same file are merged."
       (let ((path (expand-file-name (neoment-media--file-name mxc name)
                                     (neoment-storage-media-dir))))
         (cond
-         ((file-exists-p path) (funcall callback (list :ok path)))
+         ((file-exists-p path)
+          (neoment-storage--set-private-modes path #o600)
+          (funcall callback (list :ok path)))
          ((gethash path neoment-media--downloads)
           (push callback (gethash path neoment-media--downloads)))
          (t
@@ -134,6 +136,7 @@ reused and concurrent downloads of the same file are merged."
                      (progn
                        (when (file-exists-p part) (delete-file part))
                        (setq final (list :error (plist-get result :error))))
+                   (neoment-storage--set-private-modes part #o600)
                    (rename-file part path t)
                    (setq final (list :ok path)))
                  (dolist (cb (reverse callbacks))
@@ -758,7 +761,9 @@ it defaults to `neoment-media--call-handler'."
                 filename (concat base (cdr detected))
                 target (expand-file-name (neoment-media--file-name mxc filename)
                                          (neoment-storage-media-dir)))
-          (copy-file cache target t))
+          (with-file-modes #o600
+            (copy-file cache target t))
+          (neoment-storage--set-private-modes target #o600))
       (error
        (neoment-notify--error
         (concat "Error fetching attachment: " (error-message-string err)))
@@ -1125,7 +1130,14 @@ only when the user agrees, otherwise a free name is picked."
                    (neoment-notify--error
                     (concat "Error fetching attachment: "
                             (neoment-http-error-message (plist-get result :error))))
-                 (copy-file (plist-get result :ok) target t)
+                 ;; The media copy is 0600: a new saved file gets the
+                 ;; user's default mode instead.  An existing one keeps
+                 ;; its mode.
+                 (let ((new (not (file-exists-p target))))
+                   (copy-file (plist-get result :ok) target t)
+                   (when new
+                     (neoment-storage--set-private-modes
+                      target (logand #o666 (default-file-modes)))))
                  (neoment-notify--message (concat "Attachment saved to " target))))))))))))
 
 ;;;; Upload

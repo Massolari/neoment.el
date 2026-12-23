@@ -400,8 +400,7 @@ In BODY, `delays' holds the scheduled delays and `result' the outcome."
     (neoment-storage-write-json
      (neoment-storage-session-file)
      '((user_id . "@me:s") (homeserver . "https://hs.example") (access_token . "AT2")
-       (refresh_token . "ROTATED") (expires_at . 9999999999))
-     t)
+       (refresh_token . "ROTATED") (expires_at . 9999999999)))
     (let (result)
       (neoment-test-with-http (lambda (_) '(:error (:status 400 :errcode "M_UNKNOWN_TOKEN" :error "used")))
         (neoment-token-refresh (lambda (r) (setq result r))))

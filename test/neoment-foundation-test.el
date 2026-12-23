@@ -565,7 +565,7 @@ RESPONDER gets the plz keyword arguments and returns (then VALUE) or
 (ert-deftest neoment-storage-data-file-mode ()
   (neoment-test-with-temp-dir
     (neoment-storage-write-json (neoment-storage-session-file)
-                                '((access_token . "x")) t)
+                                '((access_token . "x")))
     (should (file-exists-p (neoment-storage-session-file)))
     (should (= (file-modes (neoment-storage-session-file)) #o600))
     (should (string-prefix-p user-emacs-directory (neoment-storage-session-file)))
@@ -596,6 +596,136 @@ RESPONDER gets the plz keyword arguments and returns (then VALUE) or
     (neoment-storage-set-oauth-client-id "https://auth/" nil)
     (should-not (neoment-storage-oauth-client-id "https://auth/"))
     (should (equal (neoment-storage-oauth-client-id "https://other/") "def"))))
+
+;;;; Private storage modes
+
+(defmacro neoment-storage-test-private (&rest body)
+  "Run BODY with a temporary data directory and a client, on Unix only."
+  (declare (indent 0))
+  `(progn
+     (skip-unless (not (memq system-type '(windows-nt ms-dos))))
+     (neoment-test-with-temp-dir
+       (let ((neoment-save-session t)
+             (neoment--client nil))
+         (neoment-test-new-client)
+         ,@body))))
+
+(defun neoment-storage-test-mode (file)
+  "Return the permission bits of FILE."
+  (logand #o777 (file-modes file)))
+
+(ert-deftest neoment-storage-private-files ()
+  (neoment-storage-test-private
+    (neoment-storage-save-session)
+    (should (= (neoment-storage-test-mode (neoment-storage-session-file)) #o600))
+    (should (= (neoment-storage-test-mode (neoment-storage-cache-file)) #o600))
+    (neoment-storage-save-ui-state '(("People" . t)) nil)
+    (should (= (neoment-storage-test-mode (neoment-storage-ui-state-file)) #o600))
+    (neoment-storage-set-oauth-client-id "https://auth/" "abc")
+    (should (= (neoment-storage-test-mode (neoment-storage-oauth-clients-file))
+               #o600))))
+
+(ert-deftest neoment-storage-private-files-tightened ()
+  (neoment-storage-test-private
+    (make-directory (neoment-storage-cache-dir) t)
+    (write-region "{}" nil (neoment-storage-cache-file) nil 'silent)
+    (set-file-modes (neoment-storage-cache-file) #o644)
+    (neoment-storage-save-session)
+    (should (= (neoment-storage-test-mode (neoment-storage-cache-file)) #o600))
+    (should (neoment-storage-read-json (neoment-storage-cache-file)))))
+
+;; The existing file is tightened before it is written, so the new
+;; content is never readable by others, even briefly.
+(ert-deftest neoment-storage-private-file-tightened-before-write ()
+  (neoment-storage-test-private
+    (let ((file (neoment-storage-cache-file))
+          (modes nil))
+      (make-directory (neoment-storage-cache-dir) t)
+      (write-region "{}" nil file nil 'silent)
+      (set-file-modes file #o644)
+      (cl-letf* ((orig (symbol-function 'write-region))
+                 ((symbol-function 'write-region)
+                  (lambda (start end filename &rest args)
+                    (when (equal (expand-file-name filename) file)
+                      (push (neoment-storage-test-mode filename) modes))
+                    (apply orig start end filename args))))
+        (neoment-storage-write-json file '((a . 1))))
+      (should (equal modes '(#o600))))))
+
+;; A DIR that is a symbolic link into `neoment-storage-dir' must not
+;; make the walk climb the link's own parents.
+(ert-deftest neoment-storage-private-dir-symlink ()
+  (neoment-storage-test-private
+    (let* ((outside (file-name-as-directory
+                     (make-temp-file "neoment-test-outside" t)))
+           (dir (expand-file-name "x/m" outside))
+           (top (directory-file-name (neoment-storage-dir)))
+           (changed nil))
+      (unwind-protect
+          (progn
+            (make-directory (neoment-storage-cache-dir) t)
+            (make-directory (expand-file-name "x" outside))
+            (condition-case nil
+                (make-symbolic-link (directory-file-name
+                                     (neoment-storage-cache-dir))
+                                    dir)
+              (error (ert-skip "Symbolic links are not supported")))
+            (cl-letf (((symbol-function 'set-file-modes)
+                       (lambda (file &rest _)
+                         (push (directory-file-name (expand-file-name file))
+                               changed))))
+              (neoment-storage--ensure-private-dir dir))
+            (should changed)
+            (dolist (file changed)
+              (should (or (equal file dir)
+                          (equal file top)
+                          (string-prefix-p (file-name-as-directory top)
+                                           file)))))
+        (delete-directory outside t)))))
+
+(ert-deftest neoment-storage-private-dirs ()
+  (neoment-storage-test-private
+    (set-file-modes user-emacs-directory #o755)
+    (neoment-storage-save-session)
+    (should (= (neoment-storage-test-mode (neoment-storage-dir)) #o700))
+    (should (= (neoment-storage-test-mode (neoment-storage-cache-dir)) #o700))
+    (should (= (neoment-storage-test-mode user-emacs-directory) #o755)))
+  ;; Directories from an older version are tightened.
+  (neoment-storage-test-private
+    (set-file-modes user-emacs-directory #o755)
+    (make-directory (neoment-storage-cache-dir) t)
+    (set-file-modes (neoment-storage-dir) #o755)
+    (set-file-modes (neoment-storage-cache-dir) #o755)
+    (neoment-storage-save-session)
+    (should (= (neoment-storage-test-mode (neoment-storage-dir)) #o700))
+    (should (= (neoment-storage-test-mode (neoment-storage-cache-dir)) #o700))
+    (should (= (neoment-storage-test-mode user-emacs-directory) #o755))))
+
+(ert-deftest neoment-storage-private-media-dir ()
+  (neoment-storage-test-private
+    (set-file-modes user-emacs-directory #o755)
+    (make-directory (neoment-storage-cache-dir) t)
+    (set-file-modes (neoment-storage-dir) #o755)
+    (set-file-modes (neoment-storage-cache-dir) #o755)
+    (let ((dir (neoment-storage-media-dir)))
+      (should (file-directory-p dir))
+      (should (= (neoment-storage-test-mode dir) #o700)))
+    (should (= (neoment-storage-test-mode (neoment-storage-dir)) #o700))
+    (should (= (neoment-storage-test-mode (neoment-storage-cache-dir)) #o700))
+    (should (= (neoment-storage-test-mode user-emacs-directory) #o755))))
+
+(ert-deftest neoment-storage-private-mode-error-ignored ()
+  (neoment-test-with-temp-dir
+    (let ((neoment-save-session t)
+          (neoment--client nil))
+      (neoment-test-new-client)
+      (cl-letf (((symbol-function 'set-file-modes)
+                 (lambda (file &rest _)
+                   (signal 'file-error (list "Operation not permitted" file)))))
+        (should (neoment-storage-save-session)))
+      (should (file-exists-p (neoment-storage-cache-file)))
+      (should (neoment-storage-read-json (neoment-storage-cache-file)))
+      (should (neoment-storage-read-json (neoment-storage-session-file))))))
 
 (provide 'neoment-foundation-test)
 ;;; neoment-foundation-test.el ends here

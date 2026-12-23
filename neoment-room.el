@@ -53,6 +53,8 @@
 (autoload 'neoment-room-upload "neoment-media" nil t)
 (autoload 'neoment-room-upload-clipboard-image "neoment-media" nil t)
 (autoload 'neoment-room-toggle-image-zoom "neoment-media" nil t)
+;; neoment-search requires this file too.
+(autoload 'neoment-search "neoment-search" nil t)
 
 (defconst neoment-room-name-width 19
   "Width of the sender name in the left margin.")
@@ -1002,6 +1004,14 @@ With an attachment, they are the lines of its caption, if any."
       (setq body (or (neoment-room--attachment-caption attachment body) "")))
     (split-string (neoment-room--style-body body) "\n" t)))
 
+(defun neoment-room--char-columns (string pos)
+  "Return the columns the character of the styled STRING at POS takes.
+Hidden markup takes none."
+  (if (and neoment-room-hide-markup
+           (eq (get-text-property pos 'invisible string) 'neoment-markup))
+      0
+    (char-width (aref string pos))))
+
 (defun neoment-room--truncate-quote (lines)
   "Return the styled LINES cut to `neoment-reply-quote-max-lines' rows.
 Return nil when no visible text has to be left out.  Hidden markup takes
@@ -1018,11 +1028,7 @@ no columns, and lines without visible text take no rows and are dropped."
               (visible nil))
           (while (and (not cut) (< pos (length line)))
             (let* ((char (aref line pos))
-                   (width (if (and neoment-room-hide-markup
-                                   (eq (get-text-property pos 'invisible line)
-                                       'neoment-markup))
-                              0
-                            (char-width char))))
+                   (width (neoment-room--char-columns line pos)))
               (setq columns (+ columns width))
               (when (and (not end) (> columns (* rows neoment-room--quote-row-width)))
                 (setq end pos))
@@ -1413,6 +1419,7 @@ DELETE is passed on to `buffer-substring--filter'."
   "l" #'neoment-toggle-rooms-list
   "q" #'neoment-room-quit
   "g" #'revert-buffer
+  "/" #'neoment-search
   "?" #'describe-mode
   "I" #'neoment-room-invite
   "K" #'neoment-room-kick
@@ -1455,7 +1462,8 @@ DELETE is passed on to `buffer-substring--filter'."
     ("n" "Next message" neoment-room-next-message)
     ("p" "Previous message" neoment-room-previous-message)
     ("P" "Load previous messages" neoment-room-load-previous)
-    ("v" "Pinned messages" neoment-room-list-pinned)]
+    ("v" "Pinned messages" neoment-room-list-pinned)
+    ("/" "Search messages" neoment-search)]
    ["Attachments"
     ("o" "Open" neoment-room-open-attachment)
     ("O" "Open with" neoment-room-open-attachment-with)
@@ -1932,6 +1940,9 @@ change."
 
 ;;;; History
 
+(defvar-local neoment-room--first-load nil
+  "Non-nil while the first messages of the room of the buffer are loading.")
+
 (defun neoment-room-load-history (room-id &optional callback)
   "Load the previous page of ROOM-ID's history.
 CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
@@ -1947,7 +1958,16 @@ token yet."
       (progn
         (neoment-notify--message "No more messages to load")
         (when callback (funcall callback (list :error (list :error "No more messages to load")))))
-    (let ((client neoment--client))
+    (let ((client neoment--client)
+          (buffers (and (not first-query)
+                        (or (null (neoment-room-prev-batch room))
+                            ;; Opening the room buffer next to one of its
+                            ;; threads clears the messages but keeps the
+                            ;; token.
+                            (hash-table-empty-p (neoment-room-messages room)))
+                        (neoment-room-buffers (neoment-room-id room)))))
+      (dolist (buffer buffers)
+        (with-current-buffer buffer (setq neoment-room--first-load t)))
       (neoment-api-request
        'get (neoment-api-room-path (neoment-room-id room) "messages")
        :query `((limit . "20") (dir . "b")
@@ -1956,6 +1976,9 @@ token yet."
                                      (neoment-client-sync-token client))))))
        :callback
        (lambda (result)
+         (dolist (buffer buffers)
+           (when (buffer-live-p buffer)
+             (with-current-buffer buffer (setq neoment-room--first-load nil))))
          (let ((data (plist-get result :ok)))
            (cond
             ((plist-get result :error)
@@ -2830,6 +2853,22 @@ a non-empty string and BODY looks like a file name for the mimetype
           (format "Message forwarded to %s" (neoment-room-display-name target)))
          (neoment-room-open target))))))
 
+(defun neoment-room--show-event-json (id event)
+  "Show the JSON of the raw EVENT, whose id is ID, in a pop-up buffer."
+  (let ((buffer (get-buffer-create (format "*Event: %s*" id))))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (neoment-json-encode event))
+        (json-pretty-print-buffer)
+        (goto-char (point-min)))
+      (if (fboundp 'js-json-mode) (js-json-mode) (js-mode))
+      (setq neoment-room--event-buffer-p t)
+      (setq header-line-format (format "Event: %s" id))
+      (view-mode 1)
+      (local-set-key (kbd "q") #'quit-window))
+    (pop-to-buffer buffer '((display-buffer-at-bottom)))))
+
 (defun neoment-room-show-event ()
   "Show the raw event of the message under the cursor."
   (interactive)
@@ -2841,24 +2880,14 @@ a non-empty string and BODY looks like a file name for the mimetype
                         (gethash (neoment-message-id message) (neoment-room-events room)))))
         (if (not event)
             (neoment-notify--message "Event not found for this message")
-          (let ((buffer (get-buffer-create (format "*Event: %s*" id))))
-            (with-current-buffer buffer
-              (let ((inhibit-read-only t))
-                (erase-buffer)
-                (insert (neoment-json-encode event))
-                (json-pretty-print-buffer)
-                (goto-char (point-min)))
-              (if (fboundp 'js-json-mode) (js-json-mode) (js-mode))
-              (setq neoment-room--event-buffer-p t)
-              (setq header-line-format (format "Event: %s" id))
-              (view-mode 1)
-              (local-set-key (kbd "q") #'quit-window))
-            (pop-to-buffer buffer '((display-buffer-at-bottom)))))))))
+          (neoment-room--show-event-json id event))))))
 
 ;;;; Go to replied message
 
 (defun neoment-room--goto-message (id &optional what)
   "Move point to the message ID (or original id ID).  Return non-nil if found.
+When the selected window does not show the buffer, the point of every
+window showing it moves too.
 WHAT names the message in the message shown when it is found, and
 defaults to \"replied message\"."
   (let ((pos (text-property-any (point-min) (point-max) 'neoment-message id)))
@@ -2877,6 +2906,9 @@ defaults to \"replied message\"."
       (push-mark)
       (goto-char pos)
       (neoment-room--skip-anchor)
+      (unless (eq (window-buffer) (current-buffer))
+        (dolist (window (get-buffer-window-list nil nil t))
+          (set-window-point window (point))))
       (neoment-notify--message (format "Found %s" (or what "replied message")))
       t)))
 
@@ -3007,111 +3039,134 @@ CALLBACK gets `:unavailable'."
                         (neoment-events--event-message-fields room-id data)
                       :unavailable))))))))
 
-(defun neoment-room--show-room-buffer (room-id callback)
+(defun neoment-room--show-room-buffer (room-id callback &optional what)
   "Select the room buffer of ROOM-ID, opening it when needed, then call CALLBACK.
 CALLBACK is called with the buffer, made current, once the buffer shows
 its messages: at once when it exists, after its first history page when
 it has to be opened, so that no search or second history load starts
-before that page arrives.  The current buffer is kept when it is the
-room buffer."
-  (if (and (eq major-mode 'neoment-room-mode)
+before that page arrives.  When that page is already loading, say so and
+do nothing else.  The current buffer is kept when it is the room buffer.
+WHAT names the message to reach in the message shown when the buffer was
+killed meanwhile, and defaults to \"pinned message\"."
+  (let* ((existing (neoment-room--find-buffer room-id))
+         (window (and existing (get-buffer-window existing))))
+    (cond
+     ((and existing (buffer-local-value 'neoment-room--first-load existing))
+      (neoment-notify--message "Already loading"))
+     ((and (eq major-mode 'neoment-room-mode)
            (equal neoment--room-id room-id)
            (null neoment--thread-root-id))
-      (funcall callback (current-buffer))
-    (let* ((existing (neoment-room--find-buffer room-id))
-           (window (and existing (get-buffer-window existing))))
-      (if window
-          (progn (select-window window)
-                 (set-buffer existing)
-                 (funcall callback existing))
-        (neoment-room-open
-         room-id
-         (lambda ()
-           (if-let* ((buffer (neoment-room--find-buffer room-id)))
-               (progn (set-buffer buffer)
-                      (funcall callback buffer))
-             (neoment-notify--message
-              "The room buffer was closed before the pinned message was reached"
-              'warn))))))))
+      (funcall callback (current-buffer)))
+     (window
+      (select-window window)
+      (set-buffer existing)
+      (funcall callback existing))
+     (t
+      (neoment-room-open
+       room-id
+       (lambda ()
+         (if-let* ((buffer (neoment-room--find-buffer room-id)))
+             (progn (set-buffer buffer)
+                    (funcall callback buffer))
+           (neoment-notify--message
+            (format "The room buffer was closed before the %s was reached"
+                    (or what "pinned message"))
+            'warn))))))))
 
-(defun neoment-room--offer-load-to-pinned (buffer id ts question &optional found)
+(defun neoment-room--offer-load-to-pinned (buffer id ts question &optional found what)
   "Offer to load history in the room BUFFER until the message ID is reached.
 TS is the timestamp of the message, and QUESTION a format string that
 gets its date.  On yes, pages are loaded as by `neoment-room--load-and-find',
-which FOUND is passed to.  BUFFER is current."
-  (let* ((room (neoment-room--buffer-room))
+which FOUND is passed to.  BUFFER is current.
+WHAT names the message in messages, and defaults to \"pinned message\"."
+  (let* ((what (or what "pinned message"))
+         (room (neoment-room--buffer-room))
          (oldest (and room (neoment-room--oldest-timestamp room))))
     (cond
      ;; Within the loaded messages, yet not shown: loading more would
      ;; not reach it.
      ((or (null room) (not (numberp ts)) (and oldest (<= oldest ts)))
       (neoment-notify--message
-       "The pinned message was not found in the room timeline" 'warn))
+       (format "The %s was not found in the room timeline" what) 'warn))
      ((y-or-n-p (format question (neoment-room--pinned-time ts)))
-      (neoment-room--load-and-find buffer id "pinned message" ts found)))))
+      (neoment-room--load-and-find buffer id what ts found)))))
 
-(defun neoment-room--goto-thread-reply (room-id root-id id)
+(defun neoment-room--goto-thread-reply (room-id root-id id &optional what)
   "Open the thread ROOT-ID of ROOM-ID and move to its reply ID there.
-Show that it was not found when the thread buffer does not show it."
-  (neoment-room-open-thread-buffer room-id root-id)
-  (let ((buffer (neoment-room--find-buffer room-id root-id)))
+Show that it was not found when the thread buffer does not show it.
+WHAT names the message in messages, and defaults to \"pinned message\"."
+  (let ((minibuffer (and (window-minibuffer-p) (selected-window))))
+    (neoment-room-open-thread-buffer room-id root-id)
+    ;; The history may arrive while the user is typing there.
+    (when minibuffer (select-window minibuffer)))
+  (let ((what (or what "pinned message"))
+        (buffer (neoment-room--find-buffer room-id root-id)))
     (when buffer (set-buffer buffer))
     (unless (and buffer
-                 (or (neoment-room--goto-message id "pinned message")
+                 (or (neoment-room--goto-message id what)
                      ;; A new thread buffer is only rendered later.
                      (progn (neoment-room-render-buffer)
-                            (neoment-room--goto-message id "pinned message"))))
+                            (neoment-room--goto-message id what))))
       (neoment-notify--message
-       "The pinned message was not found in its thread" 'warn))))
+       (format "The %s was not found in its thread" what) 'warn))))
 
-(defun neoment-room--goto-pinned-reply (room-id id message)
+(defun neoment-room--goto-pinned-reply (room-id id message &optional what)
   "Go to the pinned thread reply MESSAGE, whose event id is ID, of ROOM-ID.
 A reply is newer than its root and the timeline has no gaps, so the
 reply is loaded once the root is.  When the root is not loaded, history
 is loaded in the room buffer until it is, after one question, and then
-the thread opens."
-  (let ((root-id (neoment-message-thread-root-id message)))
+the thread opens.  WHAT names the message in messages, and defaults to
+\"pinned message\"."
+  (let ((what (or what "pinned message"))
+        (root-id (neoment-message-thread-root-id message)))
     (if (neoment-room--loaded-message room-id root-id)
-        (neoment-room--goto-thread-reply room-id root-id id)
+        (neoment-room--goto-thread-reply room-id root-id id what)
       (neoment-room--fetch-pinned-event
        room-id root-id
        (lambda (root)
          (if (not (neoment-message-p root))
-             (neoment-notify--error "The thread of the pinned message is not available")
+             (neoment-notify--error
+              (format "The thread of the %s is not available" what))
            (neoment-room--show-room-buffer
             room-id
             (lambda (buffer)
               (let ((found (lambda ()
                              (when (neoment-room--loaded-message room-id root-id)
-                               (neoment-room--goto-thread-reply room-id root-id id)
+                               (neoment-room--goto-thread-reply
+                                room-id root-id id what)
                                t))))
                 (unless (funcall found)
                   (neoment-room--offer-load-to-pinned
                    buffer root-id (neoment-message-timestamp root)
-                   (concat "The thread of the pinned message (%s) is older than"
+                   (concat "The thread of the " what " (%s) is older than"
                            " the loaded messages. Load messages until it is reached? ")
-                   found)))))))))))
+                   found what))))
+            what)))))))
 
-(defun neoment-room--goto-pinned (room-id id message)
+(defun neoment-room--goto-pinned (room-id id message &optional what)
   "Go to the pinned MESSAGE, whose event id is ID, of ROOM-ID.
 MESSAGE is a message or `:unavailable'.  A thread reply is shown in its
 thread buffer.  Any other message is shown in the room buffer; when it
 is older than the loaded messages, history is loaded until it is
-reached, after one question."
-  (cond
-   ((not (neoment-message-p message))
-    (neoment-notify--error "The pinned message is not available"))
-   ((neoment-message-thread-root-id message)
-    (neoment-room--goto-pinned-reply room-id id message))
-   (t
-    (neoment-room--show-room-buffer
-     room-id
-     (lambda (buffer)
-       (unless (neoment-room--goto-message id "pinned message")
-         (neoment-room--offer-load-to-pinned
-          buffer id (neoment-message-timestamp message)
-          (concat "The pinned message (%s) is older than the loaded"
-                  " messages. Load messages until it is reached? "))))))))
+reached, after one question.  WHAT names the message in every question
+and message, and defaults to \"pinned message\"."
+  (let ((what (or what "pinned message")))
+    (cond
+     ((not (neoment-message-p message))
+      (neoment-notify--error (format "The %s is not available" what)))
+     ((neoment-message-thread-root-id message)
+      (neoment-room--goto-pinned-reply room-id id message what))
+     (t
+      (neoment-room--show-room-buffer
+       room-id
+       (lambda (buffer)
+         (unless (neoment-room--goto-message id what)
+           (neoment-room--offer-load-to-pinned
+            buffer id (neoment-message-timestamp message)
+            (concat "The " what " (%s) is older than the loaded"
+                    " messages. Load messages until it is reached? ")
+            nil what)))
+       what)))))
 
 (defun neoment-room-goto-pinned-at-point ()
   "Go to the message named by the pin notice at point.

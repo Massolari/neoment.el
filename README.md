@@ -52,6 +52,7 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-room-directory` | Browse and search the public room directory of your homeserver (or of another server with `S`), and join rooms from it |
 | `neoment-create-space` | Create a private (invite only) or public space; also `C` or `c s` in the room list, `create_space` in `neoment-command` and "Create a space" in `neoment-menu` |
 | `neoment-preview-room` | Read the recent messages of a room id or alias without joining it, and join it from there |
+| `neoment-search` | Search messages with the homeserver, in the room of the current room or thread buffer, or in all joined rooms (anywhere else, or with `C-u`); also `/` in room buffers, `search` in `neoment-command` and "Search messages" (`g`) in `neoment-menu` |
 | `neoment-logout` | Log out and delete the saved session |
 | `neoment-devices` | List the account's sessions; rename them and log out the others; also `devices` in `neoment-command` and "Sessions" (`D`) in `neoment-menu` |
 | `neoment-pick-room` | Pick a room and open it |
@@ -122,6 +123,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `x` | `neoment-room-toggle-pin` (pin the message at point, or unpin it when it is pinned) |
 | `v` | `neoment-room-list-pinned` (choose one of the room's pinned messages with completion and go to it) |
 | `P` | `neoment-room-load-previous` |
+| `/` | `neoment-search` (search the messages of the room; with `C-u`, of all joined rooms) |
 | `L` | `neoment-room-leave` |
 | `I` | `neoment-room-invite` (read a user id with completion over the users you know) |
 | `K` / `B` | `neoment-room-kick` / `neoment-room-ban` the sender of the message at point, after a confirmation and an optional reason; with `C-u`, or off a message, read the member with completion |
@@ -136,7 +138,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `[` | `neoment-room-goto-predecessor` (go to the room this one continues after an upgrade) |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages) and its *Navigate* group `v` (pinned messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `!` (`neoment-room-toggle-read-only`, whether only moderators can send messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages) and its *Navigate* group `v` (pinned messages) and `/` (search messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+` and `X` (`neoment-room-unban`, choosing among the banned users), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `!` (`neoment-room-toggle-read-only`, whether only moderators can send messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
 
 Moderation commands check your power level first and say which level they need, so `d`
 (`neoment-room-redact`) on someone else's message tells you when you may not redact it before
@@ -488,6 +490,51 @@ its room directory with other servers`, and `g` tries again.
 | `q` | `quit-window` |
 | `?` | `describe-mode` |
 
+### Message search (`neoment-search-mode-map`)
+
+`neoment-search` (also `/` in room and thread buffers, `search` in `neoment-command` and "Search
+messages" in `neoment-menu`) asks for a term and searches your messages with the homeserver, which
+covers the whole history you may read without loading it. In a room or thread buffer it searches
+that room; with `C-u`, or anywhere else, all joined rooms. The results open next to the room list,
+in `*neoment: search <room name>*` or `*neoment: search all rooms*`: each scope has its own buffer,
+reused by its next search.
+
+Each result shows its time, its room (when all rooms are searched, or when it comes from the old
+room of an upgrade), its sender and its text, with the matches highlighted. The messages just
+before (`↑`) and after (`↓`) it are under it; every key works on them as on the result. The header
+line shows the term, the scope, the order and about how many results there are.
+
+Results come `neoment-search-page-size` at a time (20 by default). When there are more, the last
+line is `Load more…`: `RET` on it, or `+` anywhere, adds the next page at the end; nothing is
+loaded by itself. `o` switches between newest first and most relevant first; a new search starts in
+the order of `neoment-search-order`. Some servers give only one page of the most relevant results;
+raise `neoment-search-page-size` to see more of them.
+
+`RET` on a result opens its room with the cursor on the message (`C-u C-SPC` goes back), in its
+thread buffer for a thread reply. When the message (or, for a thread reply, its thread's first
+message) is older than the loaded messages, Neoment asks once and then loads history until it
+reaches it, as for a pinned message. While the first messages of the room are still loading, another
+jump into it only says `Already loading`.
+
+Servers can't search encrypted messages, so those are never found. An edited message is found by
+its original text: one that only matches after its edit is not listed. Some servers have no
+message search; the buffer then says so.
+
+| Key | Command |
+| --- | --- |
+| `RET` | `neoment-search-goto` (go to the message; load more on `Load more…`) |
+| `n` / `p` | `neoment-search-next` / `neoment-search-previous` |
+| `s` | `neoment-search-change-term` (search another term in the same scope and order) |
+| `a` | `neoment-search-toggle-scope` (search all rooms, or again the room the search was started from) |
+| `o` | `neoment-search-toggle-order` |
+| `+` | `neoment-search-load-more` |
+| `g` | `neoment-search-reload` (run the search again) |
+| `V` | `neoment-search-show-event` (JSON of the result's event) |
+| `f` / `F` | `neoment-pick-room` / `neoment-pick-open-room` |
+| `l` | `neoment-toggle-rooms-list` |
+| `q` | `quit-window` |
+| `?` | `describe-mode` |
+
 ### Room preview (`neoment-preview-mode-map`)
 
 `neoment-preview-room` (also `p` in the room directory and in the space buffer, `preview_room` in
@@ -595,7 +642,7 @@ No evil bindings are shipped. Configure the states yourself, for example:
   (dolist (mode '(neoment-rooms-mode neoment-room-mode neoment-space-mode
                   neoment-room-info-mode neoment-room-directory-mode
                   neoment-preview-mode neoment-profile-mode
-                  neoment-devices-mode))
+                  neoment-devices-mode neoment-search-mode))
     (evil-set-initial-state mode 'emacs)))
 ```
 
@@ -628,6 +675,8 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-rooms-room-title-format` | `room_space` | `space_room`, `room` or `room_space` |
 | `neoment-rooms-show-superseded-rooms` | `nil` | List rooms replaced by an upgraded room you joined (`U` in the room list toggles it for the session) |
 | `neoment-room-directory-servers` | `("matrix.org")` | Servers offered by `S` in the room directory, after your own |
+| `neoment-search-order` | `recent` | Order of a new message search: `recent` (newest first) or `rank` (most relevant first) |
+| `neoment-search-page-size` | `20` | Messages requested per page of a message search |
 | `neoment-icons` | Nerd Font glyphs | Alist of icons, see below |
 | `neoment-icon-font-family` | `"Symbols Nerd Font Mono"` | Font for icon glyphs in GUI frames, `nil` to disable |
 

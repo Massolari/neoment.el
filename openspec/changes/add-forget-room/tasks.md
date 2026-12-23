@@ -13,8 +13,8 @@
 
 ## 3. Removal notice
 
-- [x] 3.1 Call `neoment-sync-acknowledge-function` with the text and the room id or nil, following the option, in `neoment-sync--process-left`, and forget at once with `t`, as in design.md "Removal notice". Update the variable's docstring and the acknowledge stubs of the existing tests. Verify with ERT tests in `test/neoment-sync-test.el` for the arguments with each value of the option and every scenario of "Automatic forget after a removal", plus the initial sync and an unknown room.
-- [x] 3.2 Rewrite `neoment-sync--acknowledge` with `read-multiple-choice` and the confirmation of `f`. Verify with ERT tests, stubbing the prompts, for every scenario of "Removal notice", and that `message-box` is not called in a GUI frame (stub `display-graphic-p`).
+- [x] 3.1 Call `neoment-sync-acknowledge-function` with the text, the room id or nil, and the room name, following the option, in `neoment-sync--process-left`, and forget at once with `t`, as in design.md "Removal notice". Update the variable's docstring and the acknowledge stubs of the existing tests. Verify with ERT tests in `test/neoment-sync-test.el` for the arguments with each value of the option and every scenario of "Automatic forget after a removal", plus the initial sync and an unknown room.
+- [x] 3.2 Rewrite `neoment-sync--acknowledge` with `read-char-from-minibuffer` and the typed confirmation of `f`. Verify with ERT tests, stubbing the prompts, for the scenarios of "Removal notice" and "Forget from the notice", and that `message-box` is not called in a GUI frame (stub `display-graphic-p`). Stacked notices, `C-g` from the timer and an open `M-x` need a real `emacs -nw`: check them on the current Emacs and on 29.1.
 - [x] 3.3 Describe the notice and its `f` key in the README paragraph of task 2.3. Verify the text matches the specs.
 
 ## 4. Integration

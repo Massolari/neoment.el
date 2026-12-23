@@ -721,7 +721,7 @@ MEMBERSHIP is the new membership of @me:s, \"leave\" by default."
       (setf (neoment-client-sync-token neoment--client) "s1")
       (setf (neoment-room-name (neoment-get-room "!r:s")) "dev")
       (neoment-test-set-member-name "!r:s" "@mod:s" "@mod:s")
-      (let ((neoment-sync-acknowledge-function (lambda (text _room-id) (push text dialogs))))
+      (let ((neoment-sync-acknowledge-function (lambda (text &rest _) (push text dialogs))))
         (neoment-sync-process (neoment-sync-test-leave "@mod:s")))
       (should-not (neoment-has-room "!r:s"))
       (should (equal dialogs
@@ -731,7 +731,7 @@ MEMBERSHIP is the new membership of @me:s, \"leave\" by default."
     (let ((dialogs nil))
       (setf (neoment-client-sync-token neoment--client) "s1")
       (neoment-get-room "!r:s")
-      (let ((neoment-sync-acknowledge-function (lambda (text _room-id) (push text dialogs))))
+      (let ((neoment-sync-acknowledge-function (lambda (text &rest _) (push text dialogs))))
         (neoment-sync-process (neoment-sync-test-leave "@me:s")))
       (should-not (neoment-has-room "!r:s"))
       (should-not dialogs)))
@@ -739,7 +739,7 @@ MEMBERSHIP is the new membership of @me:s, \"leave\" by default."
   (neoment-sync-test (lambda (_) 'pending)
     (let ((dialogs nil))
       (neoment-get-room "!r:s")
-      (let ((neoment-sync-acknowledge-function (lambda (text _room-id) (push text dialogs))))
+      (let ((neoment-sync-acknowledge-function (lambda (text &rest _) (push text dialogs))))
         (neoment-sync-process (neoment-sync-test-leave "@mod:s")))
       (should-not dialogs)))
   ;; Unknown room: not created.
@@ -777,7 +777,7 @@ killed afterwards."
       (neoment-get-room "!other:s")
       (neoment-test-set-member-name "!r:s" "@mod:s" "@mod:s")
       (neoment-sync-test-with-room-buffers (room thread other)
-        (let ((neoment-sync-acknowledge-function (lambda (text _room-id) (push text dialogs))))
+        (let ((neoment-sync-acknowledge-function (lambda (text &rest _) (push text dialogs))))
           (neoment-sync-process (neoment-sync-test-leave "@mod:s")))
         (should-not (neoment-has-room "!r:s"))
         (should-not (buffer-live-p room))
@@ -793,7 +793,7 @@ killed afterwards."
       (neoment-get-room "!other:s")
       (neoment-test-set-member-name "!r:s" "@mod:s" "@mod:s")
       (neoment-sync-test-with-room-buffers (room thread other)
-        (let ((neoment-sync-acknowledge-function (lambda (text _room-id) (push text dialogs))))
+        (let ((neoment-sync-acknowledge-function (lambda (text &rest _) (push text dialogs))))
           (neoment-sync-process (neoment-sync-test-leave "@mod:s" "ban")))
         (should-not (neoment-has-room "!r:s"))
         (should-not (buffer-live-p room))
@@ -808,7 +808,7 @@ killed afterwards."
       (neoment-get-room "!r:s")
       (neoment-get-room "!other:s")
       (neoment-sync-test-with-room-buffers (room thread other)
-        (let ((neoment-sync-acknowledge-function (lambda (text _room-id) (push text dialogs))))
+        (let ((neoment-sync-acknowledge-function (lambda (text &rest _) (push text dialogs))))
           (neoment-sync-process (neoment-sync-test-leave "@me:s")))
         (should-not (buffer-live-p room))
         (should-not (buffer-live-p thread))
@@ -820,7 +820,7 @@ killed afterwards."
       (neoment-get-room "!r:s")
       (neoment-get-room "!other:s")
       (neoment-sync-test-with-room-buffers (room thread other)
-        (let ((neoment-sync-acknowledge-function (lambda (text _room-id) (push text dialogs))))
+        (let ((neoment-sync-acknowledge-function (lambda (text &rest _) (push text dialogs))))
           (neoment-sync-process (neoment-sync-test-leave "@mod:s")))
         (should-not (buffer-live-p room))
         (should-not (buffer-live-p thread))
@@ -842,7 +842,7 @@ killed afterwards."
       (neoment-sync-test-with-room-buffers (room thread other)
         (let ((neoment-client-room-removed-functions
                (list failing #'neoment-room-kill-buffers))
-              (neoment-sync-acknowledge-function (lambda (text _room-id) (push text dialogs)))
+              (neoment-sync-acknowledge-function (lambda (text &rest _) (push text dialogs)))
               (updated nil))
           (cl-letf (((symbol-function 'message)
                      (lambda (fmt &rest args)
@@ -866,7 +866,7 @@ killed afterwards."
       (setf (neoment-client-sync-token neoment--client) "s1")
       (setf (neoment-room-name (neoment-get-room "!r:s")) "dev")
       (neoment-test-set-member-name "!r:s" "@mod:s" "Moderator")
-      (let ((neoment-sync-acknowledge-function (lambda (text _room-id) (push text dialogs))))
+      (let ((neoment-sync-acknowledge-function (lambda (text &rest _) (push text dialogs))))
         (neoment-sync-process (neoment-sync-test-leave "@mod:s")))
       (should (string-search "was removed from the room by Moderator" (car dialogs))))))
 
@@ -1050,7 +1050,7 @@ and UPDATED to the ids `neoment-sync-process' returned."
        (unless ,initial
          (setf (neoment-client-sync-token neoment--client) "s1"))
        (neoment-client-set-knocked "!club:s" "Club")
-       (let ((neoment-sync-acknowledge-function (lambda (text _room-id) (push text dialogs)))
+       (let ((neoment-sync-acknowledge-function (lambda (text &rest _) (push text dialogs)))
              (neoment-client-room-removed-functions
               (list (lambda (id) (push id removed)))))
          (setq updated (neoment-sync-process (neoment-sync-test-knock-leave ,sender))))
@@ -1117,7 +1117,7 @@ The arguments of each notice shown are collected in `notices'."
       (neoment-sync-process (neoment-sync-test-leave "@mod:s"))
       (should (equal notices
                      (list (list "Room: dev\n\nMembership: @me:s was removed from the room by @mod:s\n\nPress OK to acknowledge."
-                                 room-id))))
+                                 room-id "dev"))))
       (should-not neoment-test--requests))))
 
 (ert-deftest neoment-sync-automatic-forget ()
@@ -1129,14 +1129,14 @@ The arguments of each notice shown are collected in `notices'."
     (should-not notices)
     (funcall (plist-get (car neoment-test--requests) :callback) '(:ok nil))
     (should (equal notices
-                   '(("Room: dev\n\nMembership: @me:s was kicked and banned from the room by @mod:s\n\nRoom forgotten\n\nPress OK to acknowledge."
-                      nil)))))
+                   '(("Room: dev\n\nMembership: @me:s was kicked and banned from the room by @mod:s\n\nForgot room dev\n\nPress OK to acknowledge."
+                      nil "dev")))))
   (neoment-sync-test-removal t
       (lambda (_) '(:error (:status 429 :error "Too Many Requests")))
     (neoment-sync-process (neoment-sync-test-leave "@mod:s"))
     (should (equal notices
-                   '(("Room: dev\n\nMembership: @me:s was removed from the room by @mod:s\n\nCould not forget the room: Too Many Requests\n\nPress OK to acknowledge."
-                      nil))))))
+                   '(("Room: dev\n\nMembership: @me:s was removed from the room by @mod:s\n\nCould not forget room dev: Too Many Requests\n\nPress OK to acknowledge."
+                      nil "dev"))))))
 
 (ert-deftest neoment-sync-automatic-forget-not-sent ()
   ;; The user's own leave from another client.
@@ -1166,51 +1166,65 @@ The arguments of each notice shown are collected in `notices'."
     (should-not notices)))
 
 (defun neoment-sync-test-acknowledge (room-id key &optional confirm)
-  "Show a notice offering to forget ROOM-ID and answer it with KEY.
+  "Show a notice for ROOM-ID, named dev, and answer it with KEY.
+KEY is a key sequence, looked up as the minibuffer would, or `quit'.
 CONFIRM is a function answering the question asked by `f'.  Return the
-choices offered."
-  (let (offered)
+prompt of the notice."
+  (let ((use-short-answers t)
+        shown)
     (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
               ((symbol-function 'message-box)
                (lambda (&rest _) (ert-fail "Unexpected message-box")))
+              ;; On Emacs 29 it cannot be quit from a timer.
               ((symbol-function 'read-multiple-choice)
-               (lambda (prompt choices &rest _)
-                 (should (equal prompt "Kicked"))
+               (lambda (&rest _) (ert-fail "Unexpected read-multiple-choice")))
+              ((symbol-function 'read-from-minibuffer)
+               (lambda (prompt &optional _initial map &rest _)
+                 (should enable-recursive-minibuffers)
                  (should-not use-dialog-box)
-                 (setq offered choices)
-                 (if (eq key 'quit) (signal 'quit nil) (assq key choices))))
+                 (setq shown prompt)
+                 (when (eq key 'quit) (signal 'quit nil))
+                 (should (eq (lookup-key map key)
+                             'read-char-from-minibuffer-insert-char))
+                 key))
               ((symbol-function 'y-or-n-p)
+               (lambda (&rest _) (ert-fail "Typing could confirm y-or-n-p")))
+              ((symbol-function 'yes-or-no-p)
                (lambda (q)
-                 (should (equal q "Forget the room for good? "))
-                 (funcall (or confirm (lambda () (ert-fail "Unexpected y-or-n-p")))))))
+                 (should (equal q "Forget the room dev for good? "))
+                 (should-not use-short-answers)
+                 (should enable-recursive-minibuffers)
+                 (should-not use-dialog-box)
+                 (funcall (or confirm (lambda () (ert-fail "Unexpected question")))))))
       (condition-case nil
-          (neoment-sync--acknowledge "Kicked" room-id)
+          (neoment-sync--acknowledge "Kicked" room-id "dev")
         (quit nil)))
-    offered))
+    shown))
 
 (ert-deftest neoment-sync-acknowledge-forget ()
   (neoment-sync-test (lambda (_) '(:ok nil))
-    (should (equal (neoment-sync-test-acknowledge "!r:s" ?f (lambda () t))
-                   '((?o "OK") (?f "Forget room"))))
+    (should (equal (neoment-sync-test-acknowledge "!r:s" "f" (lambda () t))
+                   "Kicked (o OK, f Forget room) "))
     (should (equal (neoment-test-request-urls) (list neoment-sync-test-forget-url)))
-    (should (equal neoment-test--messages '("[Neoment] Room forgotten"))))
+    (should (equal neoment-test--messages '("[Neoment] Forgot room dev"))))
   (neoment-sync-test (lambda (_) '(:error (:status 400 :error "User is in the room")))
-    (neoment-sync-test-acknowledge "!r:s" ?f (lambda () t))
-    (let ((message "[Neoment] Could not forget the room: User is in the room"))
+    (neoment-sync-test-acknowledge "!r:s" "f" (lambda () t))
+    (let ((message "[Neoment] Could not forget room dev: User is in the room"))
       (should (equal neoment-test--messages (list message)))
       (should (eq (neoment-test-message-level message) 'error)))))
 
 (ert-deftest neoment-sync-acknowledge-without-forgetting ()
   (neoment-sync-test (lambda (_) 'pending)
-    ;; Declined, acknowledged, quit, and closed without an answer.
-    (neoment-sync-test-acknowledge "!r:s" ?f #'ignore)
-    (dolist (key '(?o quit nil))
-      (neoment-sync-test-acknowledge "!r:s" key))
-    ;; Nothing to forget: OK only.
-    (should (equal (neoment-sync-test-acknowledge nil ?o) '((?o "OK"))))
+    ;; Declined, quit at the question, and closed with every key.
+    (neoment-sync-test-acknowledge "!r:s" "f" #'ignore)
+    (neoment-sync-test-acknowledge "!r:s" "f" (lambda () (signal 'quit nil)))
+    (dolist (key '("o" "\r" quit))
+      (neoment-sync-test-acknowledge "!r:s" key)
+      ;; Nothing to forget: OK only.
+      (should (equal (neoment-sync-test-acknowledge nil key) "Kicked (o OK) ")))
     ;; The user logged out while the notice was open.
     (neoment-sync-test-acknowledge
-     "!r:s" ?f (lambda () (neoment-test-new-client "@other:s") t))
+     "!r:s" "f" (lambda () (neoment-test-new-client "@other:s") t))
     (should-not neoment-test--requests)
     (should-not neoment-test--messages)))
 

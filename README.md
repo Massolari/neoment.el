@@ -160,8 +160,9 @@ forget). With `t`, `L` asks yes or no and always forgets the room, and rejecting
 it too; with `nil`, nothing is forgotten or offered. `C-u L` asks yes or no and forgets the room
 whatever the option says. The room is forgotten only once the server accepted that you left it;
 when only the forgetting fails, the message says so. When someone kicks or bans you, a notice in
-the minibuffer tells you: `o` closes it and, with `ask`, `f` forgets the room after a yes or no
-question. With `t` the room is forgotten at once and the notice says whether that worked.
+the minibuffer tells you: `o`, `RET` or `C-g` closes it and, with `ask`, `f` forgets the room once
+you type `yes` in full. With `t` the room is forgotten at once and the notice says whether that
+worked.
 
 Room upgrades: when a room has been upgraded, the upgrade notice, the new room's address and
 `Press RET here or ] to go to the new room.` follow its last message (only the `Typing:` line

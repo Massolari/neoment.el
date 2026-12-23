@@ -3,42 +3,57 @@
 ## ADDED Requirements
 
 ### Requirement: Removal notice
-The dialog shown when another user removes the user from a room SHALL be asked in the minibuffer, in GUI and terminal frames alike, with the choice `o` OK. When `neoment-forget-on-leave` is `ask` it SHALL also offer `f` Forget room, which asks `Forget the room for good? ` and on yes sends the forget request (see room-membership) and shows `Room forgotten` or the error `Could not forget the room: <e>`. Any other way to close the notice SHALL send nothing.
-
-#### Scenario: Forget from the notice
-- **WHEN** the user was kicked from `!r:s`, presses `f` in the notice and answers yes
-- **THEN** `POST /_matrix/client/v3/rooms/%21r%3As/forget` is sent and `Room forgotten` is shown
-
-#### Scenario: Forget declined
-- **WHEN** the user presses `f` in the notice and answers no
-- **THEN** no request is sent
+The dialog shown when another user removes the user from a room SHALL be asked in the minibuffer, in GUI and terminal frames alike, also when the minibuffer is already in use. Its prompt SHALL list the keys: `o` OK and, when `neoment-forget-on-leave` is `ask`, `f` Forget room. `o`, `RET` and `C-g` SHALL close the notice and send nothing, on every supported Emacs version.
 
 #### Scenario: Acknowledged
-- **WHEN** the user presses `o` in the notice, or quits it with `C-g`
-- **THEN** no request is sent
-
-#### Scenario: Forget fails
-- **WHEN** the user forgets the room from the notice and the server refuses, for example because the user joined it again from another client
-- **THEN** the error `Could not forget the room: <e>` is shown
+- **WHEN** the user presses `o` or `RET` in the notice, or quits it with `C-g`
+- **THEN** the notice closes and no request is sent
 
 #### Scenario: Forget turned off
 - **WHEN** `neoment-forget-on-leave` is `nil` and another user kicks the user
 - **THEN** the notice offers OK only
+
+#### Scenario: Several rooms at once
+- **WHEN** one sync reports that the user was kicked from two rooms
+- **THEN** both notices are shown one after the other, each naming its room
+
+#### Scenario: Minibuffer in use
+- **WHEN** the notice opens while the user is typing a command name after `M-x`, and the user closes it
+- **THEN** the `M-x` prompt is back with the text typed so far
+
+### Requirement: Forget from the notice
+`f` in the notice SHALL ask `Forget the room <name> for good? ` and send the forget request (see room-membership) only once the user typed `yes` in full, whatever `use-short-answers` says. The client SHALL then show `Forgot room <name>` or the error `Could not forget room <name>: <e>`.
+
+#### Scenario: Forget confirmed
+- **WHEN** the user was kicked from `!r:s` named `dev`, presses `f` in the notice and types `yes`
+- **THEN** `POST /_matrix/client/v3/rooms/%21r%3As/forget` is sent and `Forgot room dev` is shown
+
+#### Scenario: Forget declined
+- **WHEN** the user presses `f` in the notice and answers no, or quits the question with `C-g`
+- **THEN** no request is sent
+
+#### Scenario: Notice opens while typing
+- **WHEN** the notice opens while the user is typing `for you`, so that `f` picks Forget room
+- **THEN** the rest of the text does not confirm the question and no request is sent
+
+#### Scenario: Forget fails
+- **WHEN** the user forgets the room `dev` from the notice and the server refuses, for example because the user joined it again from another client
+- **THEN** the error `Could not forget room dev: <e>` is shown
 
 #### Scenario: Session ended while the notice is open
 - **WHEN** the user logs out while the notice is open and then chooses to forget the room
 - **THEN** no request is sent
 
 ### Requirement: Automatic forget after a removal
-When `neoment-forget-on-leave` is `t` and a removal calls for that dialog (see Left rooms), the client SHALL send the forget request without asking, then show the dialog, offering OK only, with a line `Room forgotten` or `Could not forget the room: <e>` before `Press OK to acknowledge.` The user's own leaves arriving in `rooms.leave`, rooms left in the initial sync, unknown rooms and declined knocks SHALL NOT be forgotten.
+When `neoment-forget-on-leave` is `t` and a removal calls for that dialog (see Left rooms), the client SHALL send the forget request without asking, then show the dialog, offering OK only, with a line `Forgot room <name>` or `Could not forget room <name>: <e>` before `Press OK to acknowledge.` The user's own leaves arriving in `rooms.leave`, rooms left in the initial sync, unknown rooms and declined knocks SHALL NOT be forgotten.
 
 #### Scenario: Banned with automatic forget
 - **WHEN** the option is `t` and `@mod` bans the user from the known room `dev`
-- **THEN** the forget request is sent and the dialog shows `Room: dev\n\n<membership text>\n\nRoom forgotten\n\nPress OK to acknowledge.`
+- **THEN** the forget request is sent and the dialog shows `Room: dev\n\n<membership text>\n\nForgot room dev\n\nPress OK to acknowledge.`
 
 #### Scenario: Automatic forget fails
-- **WHEN** the option is `t`, the user is kicked and the forget fails with `Too Many Requests`
-- **THEN** the dialog is still shown, with the line `Could not forget the room: Too Many Requests`
+- **WHEN** the option is `t`, the user is kicked from `dev` and the forget fails with `Too Many Requests`
+- **THEN** the dialog is still shown, with the line `Could not forget room dev: Too Many Requests`
 
 #### Scenario: Left from another client
 - **WHEN** the option is `t` and the user's own leave, sent from another client, arrives in `rooms.leave`

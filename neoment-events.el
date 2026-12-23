@@ -1422,22 +1422,28 @@ state key other than \"\".  Return non-nil when the slot changed."
   "Apply the fetched `m.room.create' EVENT to ROOM.
 EVENT is the whole event, or an alist holding only its `content' when
 the server ignored `format=event'.  Make the creators of ROOM known and
-set them, its room type and its room version.  Return a plist
-\(:creators-changed B :type-changed B :version-changed B)."
+set them, its room type, its room version and its predecessor.  Return
+a plist (:creators-changed B :type-changed B :version-changed B
+:predecessor-changed B)."
   (let* ((content (alist-get 'content event))
          (creators (neoment-creators-from-create-event event))
          (room-type (neoment-room-type-from-create-content content))
          (version (neoment-room-version-from-create-content content))
+         (predecessor (neoment-room-predecessor-from-create-event event))
          (creators-changed (not (equal creators (neoment-room-creators room))))
          (type-changed (not (equal room-type (neoment-room-room-type room))))
-         (version-changed (not (equal version (neoment-room-room-version room)))))
+         (version-changed (not (equal version (neoment-room-room-version room))))
+         (predecessor-changed
+          (not (equal predecessor (neoment-room-predecessor room)))))
     (setf (neoment-room-creators-known room) t
           (neoment-room-creators room) creators
           (neoment-room-room-type room) room-type
-          (neoment-room-room-version room) version)
+          (neoment-room-room-version room) version
+          (neoment-room-predecessor room) predecessor)
     (list :creators-changed creators-changed
           :type-changed type-changed
-          :version-changed version-changed)))
+          :version-changed version-changed
+          :predecessor-changed predecessor-changed)))
 
 (defun neoment-events--space-child-via-p (via)
   "Return non-nil when VIA is a valid `via' of an `m.space.child' event.
@@ -1509,7 +1515,10 @@ when the room changed in a way that needs a re-render."
               (setf (neoment-room-tombstone room)
                     (list :body (or (neoment-events--string (alist-get 'body content))
                                     "This room has been upgraded")
-                          :replacement-room (alist-get 'replacement_room content))))))
+                          :replacement-room (neoment-events--non-empty-string
+                                             (alist-get 'replacement_room content))
+                          :sender (neoment-events--string
+                                   (alist-get 'sender event)))))))
          (neoment-events--add-state-message
           room event (neoment-events--room-state-text (neoment-room-id room) event))
          t)
@@ -1548,10 +1557,14 @@ when the room changed in a way that needs a re-render."
                (version (neoment-events--set-room-state
                          room event is-history #'neoment-room-room-version
                          (lambda (r v) (setf (neoment-room-room-version r) v))
-                         (lambda () (neoment-room-version-from-create-content content)))))
+                         (lambda () (neoment-room-version-from-create-content content))))
+               (predecessor (neoment-events--set-room-state
+                             room event is-history #'neoment-room-predecessor
+                             (lambda (r v) (setf (neoment-room-predecessor r) v))
+                             (lambda () (neoment-room-predecessor-from-create-event event)))))
            (unless (or is-history (not (equal (alist-get 'state_key event) "")))
              (setf (neoment-room-creators-known room) t))
-           (or creators room-type version)))
+           (or creators room-type version predecessor)))
         ("m.room.join_rules"
          ;; A content without a string rule keeps the known join rules.
          (neoment-events--set-room-state

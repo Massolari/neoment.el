@@ -685,7 +685,8 @@ Its timeline holds message $a at 10, the reaction to it and message $c at 110."
     (neoment-events-handle room (neoment-test-event "m.room.tombstone"
                                                     :content '((replacement_room . "!new:s"))))
     (should (equal (neoment-room-tombstone room)
-                   '(:body "This room has been upgraded" :replacement-room "!new:s")))
+                   '(:body "This room has been upgraded" :replacement-room "!new:s"
+                     :sender "@alice:s")))
     (neoment-events-handle room (neoment-test-event "m.space.child" :state-key "!child:s"
                                                     :content '((via "s"))))
     (should (equal (neoment-room-space-rooms room) '("!child:s")))
@@ -880,7 +881,15 @@ Its timeline holds message $a at 10, the reaction to it and message $c at 110."
     (should (equal (neoment-events-test-state-text room "$tomb")
                    "Alice upgraded the room"))
     (should (equal (neoment-room-tombstone room)
-                   '(:body "Moved" :replacement-room "!new:s")))))
+                   '(:body "Moved" :replacement-room "!new:s" :sender "@alice:s")))))
+
+(ert-deftest neoment-events-room-tombstone-records-sender ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.tombstone" :sender "@admin:s" :state-key ""
+                              :content '((replacement_room . "!new:s"))))
+    (should (equal (plist-get (neoment-room-tombstone room) :replacement-room) "!new:s"))
+    (should (equal (plist-get (neoment-room-tombstone room) :sender) "@admin:s"))))
 
 (ert-deftest neoment-events-untracked-room-no-state-text ()
   (neoment-events-test
@@ -4848,7 +4857,7 @@ The room also saw the older message `$old' while it was tracked."
                                      "power_levels" "creators" "creators_known"
                                      "room_type" "join_rules" "room_version"
                                      "history_visibility" "guest_access" "canonical_alias"
-                                     "events"
+                                     "predecessor" "events"
                                      "pending_events" "typing"
                                      "is_tracked")
                                #'string<)))
@@ -6773,13 +6782,147 @@ Each element of EDITS is (ID BODY TS).  Return the room."
     (let ((event '((type . "m.room.create") (sender . "@a:s") (state_key . "")
                    (content . ((room_version . "12") (type . "m.space"))))))
       (should (equal (neoment-events-apply-fetched-create room event)
-                     '(:creators-changed t :type-changed t :version-changed t)))
+                     '(:creators-changed t :type-changed t :version-changed t
+                       :predecessor-changed nil)))
       (should (neoment-room-creators-known room))
       (should (equal (neoment-room-creators room) '("@a:s")))
       (should (equal (neoment-room-room-type room) "m.space"))
       (should (equal (neoment-room-room-version room) "12"))
       (should (equal (neoment-events-apply-fetched-create room event)
-                     '(:creators-changed nil :type-changed nil :version-changed nil))))))
+                     '(:creators-changed nil :type-changed nil :version-changed nil
+                       :predecessor-changed nil))))))
+
+;;;; Room predecessor (issue #301)
+
+(defun neoment-events-test-create (content &rest props)
+  "Return an `m.room.create' event from @admin:s with CONTENT and PROPS."
+  (apply #'neoment-test-event "m.room.create" :sender "@admin:s" :state-key ""
+         :content content props))
+
+(ert-deftest neoment-room-predecessor-from-create-event ()
+  (should (equal (neoment-room-predecessor-from-create-event
+                  (neoment-events-test-create
+                   '((room_version . "10")
+                     (predecessor . ((room_id . "!old:s") (event_id . "$tomb"))))))
+                 '(:room-id "!old:s" :event-id "$tomb" :sender "@admin:s")))
+  (should (equal (neoment-room-predecessor-from-create-event
+                  (neoment-events-test-create
+                   '((room_version . "12") (predecessor . ((room_id . "!old"))))))
+                 '(:room-id "!old" :sender "@admin:s")))
+  ;; A content-only event (format=event ignored) has no sender.
+  (should (equal (neoment-room-predecessor-from-create-event
+                  '((content . ((predecessor . ((room_id . "!old:s") (event_id . 5)))))))
+                 '(:room-id "!old:s")))
+  (dolist (content '(((room_version . "10"))
+                     ((predecessor . "!old:s"))
+                     ((predecessor . ("!old:s" "x")))
+                     ((predecessor . 5))
+                     ((predecessor . ((room_id . 5))))
+                     ((predecessor . ((room_id . ""))))
+                     ((predecessor . ((event_id . "$tomb"))))
+                     nil))
+    (should-not (neoment-room-predecessor-from-create-event
+                 (neoment-events-test-create content))))
+  (should-not (neoment-room-predecessor-from-create-event
+               '((content . "x")))))
+
+(ert-deftest neoment-events-create-sets-predecessor ()
+  (neoment-events-test
+    (should (neoment-events-handle
+             room (neoment-events-test-create
+                   '((room_version . "10")
+                     (predecessor . ((room_id . "!old:s") (event_id . "$tomb")))))))
+    (should (equal (neoment-room-predecessor room)
+                   '(:room-id "!old:s" :event-id "$tomb" :sender "@admin:s")))
+    ;; The same content again changes nothing.
+    (should-not (neoment-events-handle
+                 room (neoment-events-test-create
+                       '((room_version . "10")
+                         (predecessor . ((room_id . "!old:s") (event_id . "$tomb")))))))
+    ;; A malformed predecessor counts as none, without an error.
+    (should (neoment-events-handle
+             room (neoment-events-test-create
+                   '((room_version . "10") (predecessor . "!old:s")))))
+    (should-not (neoment-room-predecessor room))))
+
+(ert-deftest neoment-events-history-create-keeps-no-predecessor ()
+  (neoment-events-test
+    (should-not (neoment-events-handle
+                 room (neoment-events-test-create
+                       '((room_version . "10")
+                         (predecessor . ((room_id . "!old:s")))))
+                 t))
+    (should-not (neoment-room-predecessor room))
+    ;; A state key other than "" changes nothing either.
+    (neoment-events-handle
+     room (neoment-test-event "m.room.create" :sender "@admin:s" :state-key "x"
+                              :content '((predecessor . ((room_id . "!old:s"))))))
+    (should-not (neoment-room-predecessor room))))
+
+(ert-deftest neoment-events-apply-fetched-create-sets-predecessor ()
+  (neoment-events-test
+    (let ((event (neoment-events-test-create
+                  '((room_version . "10") (predecessor . ((room_id . "!old:s")))))))
+      (should (plist-get (neoment-events-apply-fetched-create room event)
+                         :predecessor-changed))
+      (should (equal (neoment-room-predecessor room)
+                     '(:room-id "!old:s" :sender "@admin:s")))
+      (should-not (plist-get (neoment-events-apply-fetched-create room event)
+                             :predecessor-changed)))))
+
+(ert-deftest neoment-storage-predecessor-round-trip ()
+  (neoment-events-test
+    (setf (neoment-room-creators-known room) t
+          (neoment-room-room-version room) "10")
+    ;; No predecessor is saved as null, and stays known.
+    (should (eq (alist-get 'predecessor (neoment-storage--room-to-json room)) :null))
+    (let ((restored (neoment-events-test-round-trip room)))
+      (should-not (neoment-room-predecessor restored))
+      (should (neoment-room-creators-known restored)))
+    (setf (neoment-room-predecessor room)
+          '(:room-id "!old:s" :event-id "$tomb" :sender "@admin:s"))
+    (let ((restored (neoment-events-test-round-trip room)))
+      (should (equal (neoment-room-predecessor restored)
+                     '(:room-id "!old:s" :event-id "$tomb" :sender "@admin:s")))
+      (should (neoment-room-creators-known restored)))))
+
+(ert-deftest neoment-storage-predecessor-drops-empty-event-id ()
+  (neoment-events-test
+    (should (equal (neoment-room-predecessor
+                    (neoment-storage--room-from-json
+                     (neoment-json-decode
+                      "{\"id\": \"!r:s\", \"predecessor\":
+                        {\"room_id\": \"!old:s\", \"event_id\": \"\"}}")))
+                   '(:room-id "!old:s")))))
+
+(ert-deftest neoment-storage-tombstone-sender-round-trip ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.tombstone" :sender "@admin:s" :state-key ""
+                              :content '((replacement_room . "!new:s"))))
+    (let ((tombstone (neoment-room-tombstone (neoment-events-test-round-trip room))))
+      (should (equal (plist-get tombstone :replacement-room) "!new:s"))
+      (should (equal (plist-get tombstone :sender) "@admin:s")))))
+
+(ert-deftest neoment-storage-older-cache-without-predecessor ()
+  ;; A cache written before the predecessor was saved: the create event
+  ;; is fetched again on open.
+  (neoment-events-test
+    (let ((restored (neoment-storage--room-from-json
+                     (neoment-json-decode
+                      "{\"id\": \"!r:s\", \"creators_known\": true,
+                        \"room_type\": null, \"room_version\": \"10\"}"))))
+      (should-not (neoment-room-predecessor restored))
+      (should (equal (neoment-room-room-version restored) "10"))
+      (should-not (neoment-room-creators-known restored)))))
+
+(ert-deftest neoment-storage-malformed-predecessor-loads-as-none ()
+  (neoment-events-test
+    (dolist (json '("5" "\"!old:s\"" "[\"!old:s\"]" "{\"room_id\": 5}" "{}"))
+      (should-not (neoment-room-predecessor
+                   (neoment-storage--room-from-json
+                    (neoment-json-decode
+                     (format "{\"id\": \"!r:s\", \"predecessor\": %s}" json))))))))
 
 (defun neoment-events-test-round-trip (room)
   "Return ROOM after saving it to JSON and loading it back."
@@ -6920,7 +7063,8 @@ Each element of EDITS is (ID BODY TS).  Return the room."
     (let ((restored (neoment-storage--room-from-json
                      (neoment-json-decode
                       "{\"id\": \"!r:s\", \"creators_known\": true,
-                        \"room_type\": null, \"room_version\": \"10\"}"))))
+                        \"room_type\": null, \"room_version\": \"10\",
+                        \"predecessor\": null}"))))
       (should-not (neoment-room-join-rules restored))
       (should (equal (neoment-room-room-version restored) "10"))
       (should (neoment-room-creators-known restored)))))
@@ -7237,9 +7381,23 @@ of `room'."
      room (list (neoment-test-event "m.room.tombstone" :id "$tomb" :ts 1 :state-key ""
                                     :content '((body . 5)))))
     (should (equal (neoment-room-tombstone room)
-                   '(:body "This room has been upgraded" :replacement-room nil)))
+                   '(:body "This room has been upgraded" :replacement-room nil
+                     :sender "@alice:s")))
     (should (string-search "This room has been upgraded"
                            (neoment-room-render "!r:s")))))
+
+(ert-deftest neoment-events-room-non-string-tombstone-replacement ()
+  (dolist (replacement '(5 "" ((a . 1)) :false))
+    (neoment-events-test-rendering
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event "m.room.tombstone" :id "$tomb" :ts 1 :state-key ""
+                                      :content `((body . "Moved")
+                                                 (replacement_room . ,replacement)))))
+      (should (neoment-room-tombstone room))
+      (should-not (plist-get (neoment-room-tombstone room) :replacement-room))
+      (let ((text (neoment-room-render "!r:s")))
+        (should (string-search "Moved" text))
+        (should-not (string-search "New room:" text))))))
 
 (ert-deftest neoment-events-invited-non-string-topic-and-avatar ()
   (dolist (json '("5" "[\"x\"]"))

@@ -314,7 +314,25 @@ Each alist maps a name (string) to non-nil when folded."
       (history_visibility . ,(or (neoment-room-history-visibility room) :null))
       (guest_access . ,(or (neoment-room-guest-access room) :null))
       (canonical_alias . ,(neoment-storage--canonical-alias-to-json
-                           (neoment-room-canonical-alias room))))))
+                           (neoment-room-canonical-alias room)))
+      (predecessor . ,(if (neoment-room-predecessor room)
+                          (neoment-storage--plist-to-alist
+                           (neoment-room-predecessor room))
+                        :null)))))
+
+(defun neoment-storage--predecessor-from-json (value)
+  "Return the predecessor plist of the cached VALUE, or nil.
+VALUE must be an object with a non-empty `room_id' string; `event_id'
+is kept when it is a non-empty string and `sender' when it is a string."
+  (when (and (consp value) (proper-list-p value))
+    (let ((room-id (alist-get 'room_id value))
+          (event-id (alist-get 'event_id value))
+          (sender (alist-get 'sender value)))
+      (when (and (stringp room-id) (not (string-empty-p room-id)))
+        (append (list :room-id room-id)
+                (and (stringp event-id) (not (string-empty-p event-id))
+                     (list :event-id event-id))
+                (and (stringp sender) (list :sender sender)))))))
 
 (defun neoment-storage--canonical-alias-to-json (canonical-alias)
   "Return the CANONICAL-ALIAS plist as JSON, or `:null' when unknown.
@@ -479,9 +497,11 @@ aliases is then treated as no explicit name."
                ;; fetched again too, for the room type; until then its
                ;; spaces are known by their children only.
                ;; Likewise without the room_version key, for the room
-               ;; version.
+               ;; version, and without the predecessor key, for the
+               ;; predecessor.
                :creators-known (and (assq 'room_type data)
                                     (assq 'room_version data)
+                                    (assq 'predecessor data)
                                     (neoment-storage--parse-bool
                                      (alist-get 'creators_known data)))
                :room-type (let ((type (alist-get 'room_type data)))
@@ -505,6 +525,11 @@ aliases is then treated as no explicit name."
                :canonical-alias (let ((value (alist-get 'canonical_alias data)))
                                   (and (consp value)
                                        (neoment-canonical-alias-from-content value)))
+               ;; Missing in a cache from an older version: unknown
+               ;; until the create event is fetched again (see
+               ;; creators-known above).
+               :predecessor (neoment-storage--predecessor-from-json
+                             (alist-get 'predecessor data))
                :is-tracked nil)))
     (let ((fully-read (alist-get 'fully_read data))
           (fully-read-ts (alist-get 'fully_read_ts data)))

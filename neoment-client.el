@@ -128,6 +128,8 @@ insertion order, oldest first."
   directory-visibility
   guest-access                          ; nil = unknown, else the string of
                                         ; `m.room.guest_access'
+  predecessor                           ; nil, else plist, see
+                                        ; `neoment-room-predecessor-from-create-event'
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 
@@ -1058,6 +1060,26 @@ is an integer string of 12 or more, and nil otherwise."
 It is the `type' string, such as \"m.space\"."
   (let ((type (and (consp content) (alist-get 'type content))))
     (and (stringp type) type)))
+
+(defun neoment-room-predecessor-from-create-event (event)
+  "Return the predecessor of the `m.room.create' EVENT, or nil.
+The result is a plist (:room-id R :event-id E :sender S): R is the
+`room_id' of the `predecessor' object in the content, E its `event_id'
+\(left out when it is not a non-empty string) and S the sender of EVENT
+\(left out when EVENT has none).
+It is nil when `predecessor' is missing, is not an object, or has no
+non-empty `room_id' string."
+  (let* ((content (alist-get 'content event))
+         (predecessor (and (consp content) (alist-get 'predecessor content)))
+         (room-id (and (consp predecessor) (proper-list-p predecessor)
+                       (alist-get 'room_id predecessor)))
+         (event-id (and room-id (alist-get 'event_id predecessor)))
+         (sender (alist-get 'sender event)))
+    (when (and (stringp room-id) (not (string-empty-p room-id)))
+      (append (list :room-id room-id)
+              (and (stringp event-id) (not (string-empty-p event-id))
+                   (list :event-id event-id))
+              (and (stringp sender) (list :sender sender))))))
 
 (defun neoment-room-version-from-create-content (content)
   "Return the room version in the `m.room.create' CONTENT.

@@ -1715,6 +1715,14 @@ list of questions asked, newest first, and `opened' the rooms opened."
         (ert-info ((format "%s runs %s" key command))
           (should (eq (neoment-actions-test-menu-command key) command)))))))
 
+(ert-deftest neoment-room-menu-upgrade-keys ()
+  (should (eq (neoment-actions-test-menu-command "]") 'neoment-room-goto-replacement))
+  (should (eq (neoment-actions-test-menu-command "[") 'neoment-room-goto-predecessor))
+  (should (memq 'neoment-room--may-goto-replacement-p
+                (flatten-tree (transient-get-suffix 'neoment-room-menu "]"))))
+  (should (memq 'neoment-room--may-goto-predecessor-p
+                (flatten-tree (transient-get-suffix 'neoment-room-menu "[")))))
+
 (ert-deftest neoment-room-menu-player-key ()
   (should (eq (neoment-actions-test-menu-command "M") 'neoment-player-menu)))
 

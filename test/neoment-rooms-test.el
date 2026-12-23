@@ -27,6 +27,7 @@
              (neoment-rooms--fold-loaded nil)
              (neoment-rooms-display-last-message 'message)
              (neoment-rooms-room-title-format 'room_space)
+             (neoment-rooms-show-superseded-rooms nil)
              (neoment-icons neoment-default-icons)
              (neoment--bubble-edges neoment-faces-bubble-edges-nerd))
          (neoment-test-new-client)
@@ -454,6 +455,235 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
         (should (member "    ▼ Sub" lines))
         (should (member (concat "      " (neoment-icon 'room) "  b 1m") lines))
         (should-not (seq-find (lambda (l) (string-search "notmember" l)) lines))))))
+
+;;;; Superseded rooms (#302)
+
+(defun neoment-rooms-test-upgrade (old new &optional join)
+  "Tombstone room OLD with replacement NEW; with JOIN, the user joins NEW."
+  (setf (neoment-room-tombstone (neoment-get-room old))
+        (list :body "upgraded" :replacement-room new :sender "@admin:s"))
+  (when join
+    (puthash "@me:s" t (neoment-room-members (neoment-get-room new)))))
+
+(defun neoment-rooms-test-shows (text)
+  "Return non-nil when a rendered room list line contains TEXT."
+  (seq-find (lambda (l) (string-search text l)) (neoment-rooms-test-lines)))
+
+(defun neoment-rooms-test-header (name)
+  "Return the rendered header line of section NAME, or nil."
+  (seq-find (lambda (l) (string-match-p (concat name " ([0-9]+)\\'") l))
+            (neoment-rooms-test-lines)))
+
+(ert-deftest neoment-rooms-superseded-predicate ()
+  (neoment-rooms-test
+    (let ((old (neoment-rooms-test-room "!old:s" "old")))
+      ;; No tombstone.
+      (should-not (neoment-rooms--superseded-p old))
+      ;; Tombstone without a replacement.
+      (setf (neoment-room-tombstone old) (list :body "gone" :replacement-room nil))
+      (should-not (neoment-rooms--superseded-p old))
+      ;; Replacement unknown to the client.
+      (setf (neoment-room-tombstone old) (list :body "up" :replacement-room "!new:s"))
+      (should-not (neoment-rooms--superseded-p old))
+      (should-not (neoment-has-room "!new:s"))
+      ;; Replacement known but not joined.
+      (neoment-get-room "!new:s")
+      (should-not (neoment-rooms--superseded-p old))
+      (should-not (neoment-rooms--hidden-p old))
+      ;; Replacement joined.
+      (neoment-rooms-test-upgrade "!old:s" "!new:s" t)
+      (should (neoment-rooms--superseded-p old))
+      (should (neoment-rooms--hidden-p old))
+      (let ((neoment-rooms-show-superseded-rooms t))
+        (should (neoment-rooms--superseded-p old))
+        (should-not (neoment-rooms--hidden-p old))))))
+
+(ert-deftest neoment-rooms-superseded-self-replacement ()
+  (neoment-rooms-test
+    (let ((old (neoment-rooms-test-room "!old:s" "oldroom" :ago 2)))
+      ;; A tombstone naming the room itself does not supersede it.
+      (setf (neoment-room-tombstone old)
+            (list :body "up" :replacement-room "!old:s" :sender "@admin:s"))
+      (should (neoment-room-is-member-p "!old:s"))
+      (should-not (neoment-rooms--superseded-p old))
+      (should-not (neoment-rooms--hidden-p old))
+      (should (neoment-rooms-test-shows "oldroom")))))
+
+(ert-deftest neoment-rooms-superseded-hidden-from-rooms ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!old:s" "oldroom" :ago 2)
+    (neoment-rooms-test-room "!new:s" "newroom" :ago 1)
+    (neoment-rooms-test-upgrade "!old:s" "!new:s" t)
+    (should-not (neoment-rooms-test-shows "oldroom"))
+    (should (neoment-rooms-test-shows "newroom"))
+    (should (string-suffix-p "Rooms (1)" (neoment-rooms-test-header "Rooms")))))
+
+(ert-deftest neoment-rooms-superseded-replacement-not-joined ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!old:s" "oldroom" :ago 2)
+    (neoment-get-room "!new:s")
+    (neoment-rooms-test-upgrade "!old:s" "!new:s")
+    (should (neoment-rooms-test-shows "oldroom"))
+    (should (string-suffix-p "Rooms (1)" (neoment-rooms-test-header "Rooms")))
+    ;; A tombstone without a replacement keeps the room too.
+    (setf (neoment-room-tombstone (neoment-get-room "!old:s")) (list :body "gone"))
+    (should (neoment-rooms-test-shows "oldroom"))))
+
+(ert-deftest neoment-rooms-superseded-joined-later ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!old:s" "oldroom" :ago 2)
+    (should (neoment-rooms-test-shows "oldroom"))
+    ;; The tombstone arrives first; the replacement is not joined yet.
+    (setf (neoment-room-tombstone (neoment-get-room "!old:s"))
+          (list :body "up" :replacement-room "!new:s"))
+    (should (neoment-rooms-test-shows "oldroom"))
+    ;; A later sync reports the join of the replacement.
+    (neoment-rooms-test-room "!new:s" "newroom" :ago 1)
+    (should-not (neoment-rooms-test-shows "oldroom"))
+    (should (neoment-rooms-test-shows "newroom"))))
+
+(ert-deftest neoment-rooms-superseded-replacement-left ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!old:s" "oldroom" :ago 2)
+    (neoment-rooms-test-room "!new:s" "newroom" :ago 1)
+    (neoment-rooms-test-upgrade "!old:s" "!new:s" t)
+    (should-not (neoment-rooms-test-shows "oldroom"))
+    ;; The user leaves the replacement: the old room is listed again.
+    (remhash "@me:s" (neoment-room-members (neoment-get-room "!new:s")))
+    (should-not (neoment-room-is-member-p "!new:s"))
+    (should (neoment-rooms-test-shows "oldroom"))
+    (should-not (neoment-rooms-test-shows "newroom"))
+    (should (string-suffix-p "Rooms (1)" (neoment-rooms-test-header "Rooms")))))
+
+(ert-deftest neoment-rooms-superseded-favorite ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!old:s" "oldfav" :ago 2 :fav t)
+    (neoment-rooms-test-room "!other:s" "otherfav" :ago 3 :fav t)
+    (neoment-rooms-test-room "!new:s" "newroom" :ago 1)
+    (neoment-rooms-test-upgrade "!old:s" "!new:s" t)
+    (should-not (neoment-rooms-test-shows "oldfav"))
+    (should (string-suffix-p "Favorites (1)" (neoment-rooms-test-header "Favorites")))
+    (should-not (memq (neoment-get-room "!old:s")
+                      (alist-get 'favorites (neoment-rooms--classify nil))))))
+
+(ert-deftest neoment-rooms-superseded-open-in-buffers ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!old:s" "oldroom" :ago 2)
+    (neoment-rooms-test-room "!new:s" "newroom" :ago 1)
+    (neoment-rooms-test-upgrade "!old:s" "!new:s" t)
+    (should (equal (mapcar #'neoment-room-id
+                           (alist-get 'buffers (neoment-rooms--classify '("!old:s"))))
+                   '("!old:s")))
+    (let ((lines (neoment-rooms-test-lines '("!old:s"))))
+      (should (seq-find (lambda (l) (string-suffix-p "Buffers (1)" l)) lines))
+      (should (seq-find (lambda (l) (string-search "oldroom" l)) lines)))))
+
+(ert-deftest neoment-rooms-superseded-unread ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!old:s" "oldroom" :ago 2 :unread t :highlights 3)
+    (neoment-rooms-test-room "!new:s" "newroom" :ago 1)
+    (neoment-rooms-test-upgrade "!old:s" "!new:s" t)
+    (let ((lines (neoment-rooms-test-lines)))
+      (should-not (seq-find (lambda (l) (string-search "oldroom" l)) lines))
+      ;; Highlights show the bell badge.
+      (should-not (seq-find (lambda (l) (string-search (neoment-icon 'bell) l))
+                            lines)))
+    ;; Shown, the same room has its line and badge, so the checks above
+    ;; are not vacuous.
+    (let* ((neoment-rooms-show-superseded-rooms t)
+           (line (seq-find (lambda (l) (string-search "oldroom" l))
+                           (neoment-rooms-test-lines))))
+      (should line)
+      (should (string-search (neoment-icon 'bell) line)))))
+
+(ert-deftest neoment-rooms-superseded-dm ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!olddm:s" "olddm" :ago 2 :direct t)
+    (neoment-rooms-test-room "!newdm:s" "newdm" :ago 1 :direct t)
+    (neoment-rooms-test-upgrade "!olddm:s" "!newdm:s" t)
+    (should-not (neoment-rooms-test-shows "olddm"))
+    (should (neoment-rooms-test-shows "newdm"))
+    (should (string-suffix-p "People (1)" (neoment-rooms-test-header "People")))
+    (should (equal (mapcar #'neoment-room-id
+                           (alist-get 'people (neoment-rooms--classify nil)))
+                   '("!newdm:s")))))
+
+(ert-deftest neoment-rooms-superseded-top-level-space ()
+  (neoment-rooms-test
+    (let ((old (neoment-rooms-test-room "!oldsp:s" "OldSpace"))
+          (new (neoment-rooms-test-room "!newsp:s" "NewSpace")))
+      (setf (neoment-room-room-type old) "m.space"
+            (neoment-room-room-type new) "m.space")
+      (neoment-rooms-test-upgrade "!oldsp:s" "!newsp:s" t)
+      (let ((lines (neoment-rooms-test-lines)))
+        (should (member (concat "▼ " (neoment-icon 'space) "  Spaces (1)") lines))
+        (should (member "  ▶ NewSpace" lines))
+        (should-not (seq-find (lambda (l) (string-search "OldSpace" l)) lines)))
+      (should (equal (mapcar #'neoment-room-id
+                             (alist-get 'spaces (neoment-rooms--classify nil)))
+                     '("!newsp:s"))))))
+
+(ert-deftest neoment-rooms-superseded-space-child ()
+  (neoment-rooms-test
+    (let ((top (neoment-rooms-test-room "!top:s" "Top")))
+      (neoment-rooms-test-room "!old:s" "oldroom" :ago 2)
+      (neoment-rooms-test-room "!new:s" "newroom" :ago 1)
+      (neoment-room-add-space-child top "!old:s")
+      (neoment-room-add-space-child top "!new:s")
+      (neoment-rooms-test-upgrade "!old:s" "!new:s" t)
+      ;; Load the fold state before unfolding the space.
+      (neoment-rooms-test-lines)
+      (setq neoment-rooms--fold-spaces '(("!top:s")))
+      (let ((lines (neoment-rooms-test-lines)))
+        (should (member "  ▼ Top" lines))
+        (should (member (concat "    " (neoment-icon 'room) "  newroom 1m") lines))
+        (should-not (seq-find (lambda (l) (string-search "oldroom" l)) lines)))
+      (let* ((neoment-rooms-show-superseded-rooms t)
+             (lines (neoment-rooms-test-lines)))
+        (should (member (concat "    " (neoment-icon 'room) "  newroom 1m") lines))
+        (should (member (concat "    " (neoment-icon 'room) "  oldroom 2m") lines))))))
+
+(ert-deftest neoment-rooms-toggle-superseded-key ()
+  (should (eq (keymap-lookup neoment-rooms-mode-map "U")
+              #'neoment-rooms-toggle-superseded)))
+
+(ert-deftest neoment-rooms-toggle-superseded ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!old:s" "oldroom" :ago 2)
+    (neoment-rooms-test-room "!new:s" "newroom" :ago 1)
+    (neoment-rooms-test-upgrade "!old:s" "!new:s" t)
+    (with-current-buffer (neoment-rooms-test-buffer)
+      (unwind-protect
+          (progn
+            (should-not (string-search "oldroom" (buffer-string)))
+            (neoment-rooms-toggle-superseded)
+            (should neoment-rooms-show-superseded-rooms)
+            (should (equal (car (last neoment-test--messages))
+                             "[Neoment] Superseded rooms shown"))
+            (should (string-search "oldroom" (buffer-string)))
+            (should (string-search "newroom" (buffer-string)))
+            (neoment-rooms-test-goto "oldroom")
+            (should (equal (neoment-rooms-test-line-room) "!old:s"))
+            (let ((line (line-number-at-pos)))
+              (neoment-rooms-toggle-superseded)
+              (should-not neoment-rooms-show-superseded-rooms)
+              (should (equal (car (last neoment-test--messages))
+                             "[Neoment] Superseded rooms hidden"))
+              (should-not (string-search "oldroom" (buffer-string)))
+              (should (= (line-number-at-pos) line))))
+        (kill-buffer)))))
+
+(ert-deftest neoment-rooms-superseded-in-picker ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!old:s" "oldroom" :ago 2)
+    (neoment-rooms-test-room "!new:s" "newroom" :ago 1)
+    (neoment-rooms-test-upgrade "!old:s" "!new:s" t)
+    (let (ids)
+      (cl-letf (((symbol-function 'neoment-rooms-pick)
+                 (lambda (room-ids &rest _) (setq ids room-ids))))
+        (neoment-pick-room))
+      (should (member "!old:s" ids))
+      (should (member "!new:s" ids)))))
 
 (ert-deftest neoment-rooms-space-child-removed-by-sync ()
   (neoment-rooms-test

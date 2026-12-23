@@ -50,6 +50,7 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-knock` | Knock on a room id or alias with an optional reason; a member accepts by inviting you |
 | `neoment-create-room` | Create a room: name, topic, who can join (invite only or public), an address and room directory publication for a public room, and users to invite; all from the minibuffer. Created rooms are not encrypted; also `c r` in the room list, `create_room` in `neoment-command` and "Create a room" in `neoment-menu` |
 | `neoment-room-directory` | Browse and search the public room directory of your homeserver (or of another server with `S`), and join rooms from it |
+| `neoment-left-rooms` | List the rooms you left, were kicked or banned from and have not forgotten, to forget them for good or join them again; also `left_rooms` in `neoment-command` and "Left rooms" (`x`) in `neoment-menu` |
 | `neoment-create-space` | Create a private (invite only) or public space; also `C` or `c s` in the room list, `create_space` in `neoment-command` and "Create a space" in `neoment-menu` |
 | `neoment-preview-room` | Read the recent messages of a room id or alias without joining it, and join it from there |
 | `neoment-search` | Search messages with the homeserver, in the room of the current room or thread buffer, or in all joined rooms (anywhere else, or with `C-u`); also `/` in room buffers, `search` in `neoment-command` and "Search messages" (`g`) in `neoment-menu` |
@@ -163,7 +164,8 @@ whatever the option says. The room is forgotten only once the server accepted th
 when only the forgetting fails, the message says so. When someone kicks or bans you, a notice in
 the minibuffer tells you: `o`, `RET` or `C-g` closes it and, with `ask`, `f` forgets the room once
 you type `yes` in full. With `t` the room is forgotten at once and the notice says whether that
-worked.
+worked. Rooms left without forgetting them can be forgotten later from `neoment-left-rooms` (see
+[Left rooms](#left-rooms-neoment-left-rooms-mode-map)).
 
 Room upgrades: when a room has been upgraded, the upgrade notice, the new room's address and
 `Press RET here or ] to go to the new room.` follow its last message (only the `Typing:` line
@@ -528,6 +530,40 @@ its room directory with other servers`, and `g` tries again.
 | `q` | `quit-window` |
 | `?` | `describe-mode` |
 
+### Left rooms (`neoment-left-rooms-mode-map`)
+
+`neoment-left-rooms` (also `left_rooms` in `neoment-command` and "Left rooms" in `neoment-menu`)
+lists, next to the room list, the rooms you left, were kicked from or were banned from and have
+not forgotten, whether you left them from neoment or from another client. Left rooms stay out of
+the room list and the room pickers; this buffer is the only place they show. Each line shows the
+room's name (else its alias, else its id), the date you left, and what happened: `left`,
+`kicked by <who>`, `banned by <who>`, `invite rejected`, `invite withdrawn by <who>`, `knock
+withdrawn` or `knock declined by <who>`, followed by `: <reason>` when one was given. The most
+recent come first; the header line shows how many rooms are listed.
+
+The list is loaded from the server when the buffer is created and when you press `g`; it is not
+updated by itself, and running `neoment-left-rooms` again shows the buffer as it is. Every
+command acts on the room on the current line.
+
+`f` asks whether to forget the room for good (type `yes` in full). Forgetting removes the room
+from your account's history on the server: it is no longer listed here or by your other clients,
+and its history can no longer be read unless you join it again. This cannot be undone. The line
+goes away once the server forgot the room; if it refuses (for example because you joined the room
+again from another client), the error is shown and the line stays.
+
+`j` joins the room again, without asking, and opens it; a room that requires knocking asks for an
+optional reason and knocks instead. If the server refuses the join (for example because you are
+banned), the error is shown and the line stays.
+
+| Key | Command |
+| --- | --- |
+| `f` | `neoment-left-rooms-forget` (forget the room for good, after a yes or no question) |
+| `j` | `neoment-left-rooms-join` (join the room again and open it, or knock) |
+| `n` / `p` | `next-line` / `previous-line` |
+| `g` | `neoment-left-rooms-reload` |
+| `q` | `quit-window` |
+| `?` | `describe-mode` |
+
 ### Message search (`neoment-search-mode-map`)
 
 `neoment-search` (also `/` in room and thread buffers, `search` in `neoment-command` and "Search
@@ -680,7 +716,8 @@ No evil bindings are shipped. Configure the states yourself, for example:
   (dolist (mode '(neoment-rooms-mode neoment-room-mode neoment-space-mode
                   neoment-room-info-mode neoment-room-directory-mode
                   neoment-preview-mode neoment-profile-mode
-                  neoment-devices-mode neoment-search-mode))
+                  neoment-devices-mode neoment-search-mode
+                  neoment-left-rooms-mode))
     (evil-set-initial-state mode 'emacs)))
 ```
 

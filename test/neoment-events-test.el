@@ -7592,5 +7592,144 @@ PROPS are those of `neoment-test-event'; :prev is the previous list."
                       "{\"id\": \"!r:s\", \"pinned_events\": [\"$a\", 1, \"$a\"]}")))
                    '("$a")))))
 
+;;;; Local echoes (issue #328)
+
+(ert-deftest neoment-echo-list ()
+  (let ((neoment-echo--list nil)
+        (neoment-echo--event-ids (make-hash-table :test 'equal)))
+    (let ((one (neoment-echo--create :txn-id "1" :room-id "!r:s"))
+          (other (neoment-echo--create :txn-id "2" :room-id "!b:s"))
+          (two (neoment-echo--create :txn-id "3" :room-id "!r:s")))
+      (mapc #'neoment-echo-add (list one other two))
+      (should (equal (neoment-echo-in-room "!r:s") (list one two)))
+      (should (eq (neoment-echo-find "2") other))
+      (neoment-echo-remove one "$1")
+      (neoment-echo-remove other)
+      (should (equal neoment-echo--list (list two)))
+      (should-not (neoment-echo-find "1"))
+      (should (equal (neoment-echo-replacement "1") "$1"))
+      (should-not (neoment-echo-replacement "2"))
+      (neoment-echo-drop-all)
+      (should-not neoment-echo--list)
+      (should-not (neoment-echo-replacement "1")))))
+
+(ert-deftest neoment-echo-message-is-as-received ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-text "olá 👋" :id "$a"))
+    (neoment-test-set-member-name "!r:s" "@bob:s" "Bob")
+    (dolist (args `((:reply-to "$a" :reply-sender "@alice:s")
+                    (:thread-root-id "$a")
+                    (:thread-root-id "$a" :reply-to "$a")
+                    (:attachment (:filename "a.png" :url "mxc://s/a" :size 5
+                                  :mimetype "image/png" :width 4 :height 3
+                                  :thumbnail (:mxc-url "mxc://s/t" :width 2)))))
+      (let* ((echo (apply #'neoment-test-send "**ação** 👍 @bob:s\nmore" args))
+             (sent (neoment-echo-message echo))
+             (event (neoment-test-echo-event echo "$1" :no-txn t))
+             (received (neoment-events--resolved-message room event)))
+        (should (equal (neoment-message-id sent) (neoment-echo-txn-id echo)))
+        (should (equal (neoment-message-sender sent) "@me:s"))
+        (should (< (abs (- (neoment-message-timestamp sent) (neoment--now-ms))) 5000))
+        (should (member "@bob:s" (neoment-message-mentions sent)))
+        (should (equal (and (neoment-message-replying-to sent) t)
+                       (and (plist-get args :reply-to) t)))
+        (setf (neoment-message-id sent) "$1"
+              (neoment-message-timestamp sent) 1000)
+        (should (equal sent received))))
+    ;; Compose sends no emotes, but the content is converted as any other.
+    (let ((emote '((msgtype . "m.emote") (body . "waves"))))
+      (should (equal (neoment-message-msgtype
+                      (neoment-events-echo-message room emote "t"))
+                     "m.emote")))))
+
+(ert-deftest neoment-echo-sync-before-answer ()
+  (dolist (tracked '(t nil))
+    (neoment-events-test
+      (neoment-room-set-tracked room tracked)
+      (let ((echo (neoment-test-send "hello")))
+        (should (equal (neoment-echo-in-room "!r:s") (list echo)))
+        (should-not (neoment-room-last-message room))
+        (should-not (neoment-room-last-activity room))
+        (neoment-events-handle room (neoment-test-echo-event echo "$1"))
+        (should-not neoment-echo--list)
+        (neoment-test-answer-send 0 '(:ok ((event_id . "$1"))))
+        (should-not neoment-echo--list)
+        (should (= (hash-table-count (neoment-room-messages room)) 1))
+        ;; The success still moves the fully read marker.
+        (should (equal (neoment-room-fully-read room) "$1"))))))
+
+(ert-deftest neoment-echo-answer-before-sync ()
+  (dolist (tracked '(t nil))
+    (dolist (no-txn '(nil t))
+      (neoment-events-test
+        (neoment-room-set-tracked room tracked)
+        (let ((echo (neoment-test-send "hello")))
+          (neoment-test-answer-send 0 '(:ok ((event_id . "$1"))))
+          (should (eq (neoment-echo-state echo) 'sent))
+          (should (equal neoment-echo--list (list echo)))
+          (should-not (neoment-room-last-message room))
+          (neoment-events-handle room (neoment-test-echo-event echo "$1" :no-txn no-txn))
+          (should-not neoment-echo--list)
+          (should (= (hash-table-count (neoment-room-messages room)) 1)))))))
+
+(ert-deftest neoment-echo-server-without-transaction-ids ()
+  (dolist (tracked '(t nil))
+    (neoment-events-test
+      (neoment-room-set-tracked room tracked)
+      (let ((echo (neoment-test-send "hello")))
+        (neoment-events-handle room (neoment-test-echo-event echo "$1" :no-txn t))
+        (should neoment-echo--list)
+        (neoment-test-answer-send 0 '(:ok ((event_id . "$1"))))
+        (should-not neoment-echo--list)
+        (should (equal (neoment-echo-replacement (neoment-echo-txn-id echo)) "$1"))))))
+
+(ert-deftest neoment-echo-room-opened-again ()
+  (neoment-events-test
+    (let ((echo (neoment-test-send "hello")))
+      (neoment-test-answer-send 0 '(:ok ((event_id . "$1"))))
+      (neoment-room-set-tracked room nil)
+      (neoment-room-set-tracked room t)
+      (should neoment-echo--list)
+      (neoment-events-handle-multiple
+       room (list (neoment-test-echo-event echo "$1" :no-txn t)) t)
+      (should-not neoment-echo--list)
+      (should (neoment-room-get-message room "$1")))))
+
+(ert-deftest neoment-echo-kept-for-other-events ()
+  (neoment-events-test
+    (let* ((echo (neoment-test-send "hello"))
+           (event (neoment-test-echo-event echo "$1")))
+      ;; Another user, and another room.
+      (neoment-events-handle room (cons '(sender . "@bob:s")
+                                        (assq-delete-all 'sender (copy-alist event))))
+      (should neoment-echo--list)
+      (neoment-events-handle (neoment-get-room "!b:s") event)
+      (should neoment-echo--list)
+      ;; The user's own messages without a transaction id.
+      (neoment-events-handle room (neoment-events-test-text "x" :id "$2" :sender "@me:s"))
+      (should neoment-echo--list))))
+
+(ert-deftest neoment-echo-never-saved-or-read ()
+  (neoment-test-with-temp-dir
+    (neoment-events-test
+      (setf (neoment-client-sync-token neoment--client) "s1")
+      (neoment-events-handle
+       room (neoment-events-test-text "from bob" :id "$b" :sender "@bob:s" :ts 5000))
+      (neoment-test-send "unconfirmed")
+      (neoment-storage-save-session)
+      (let ((cache (directory-files-recursively user-emacs-directory "cache\\.json\\'")))
+        (should cache)
+        (with-temp-buffer
+          (insert-file-contents (car cache))
+          (should (string-search "from bob" (buffer-string)))
+          (should-not (string-search "unconfirmed" (buffer-string)))
+          (should-not (string-search "neoment-el-" (buffer-string)))))
+      (should (equal (neoment-message-id (neoment-room-last-message room)) "$b"))
+      (neoment-room-mark-read "!r:s")
+      (let ((markers (car (neoment-test-requests-to "/read_markers"))))
+        (should markers)
+        (should (equal (alist-get 'm.fully_read (plist-get markers :json)) "$b"))
+        (should (equal (alist-get 'm.read (plist-get markers :json)) "$b"))))))
+
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

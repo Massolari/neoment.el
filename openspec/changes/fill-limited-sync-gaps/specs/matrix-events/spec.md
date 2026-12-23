@@ -40,6 +40,17 @@ Edits, reactions and redactions among the skipped events, or received by the lim
 - **WHEN** the skipped events hold a redaction of the loaded message `$1`
 - **THEN** `$1` is shown as redacted
 
+### Requirement: Own messages in a gap
+An event of the user's own message loaded for a gap SHALL replace its local echo, as any event does. An own event fetched because a limited sync skipped it SHALL NOT end the loading of the gap it is in.
+
+#### Scenario: Echo event in a gap page
+- **WHEN** a gap page holds the event of a local echo before that event is fetched alone
+- **THEN** the message is shown exactly once, at its place in the gap, also after the fetch is answered
+
+#### Scenario: Own event fetched inside a gap
+- **WHEN** the own message `$3` is fetched alone, and a gap page then holds `$3` and has an `end`
+- **THEN** the next page is requested, and `$3` is shown once
+
 ### Requirement: Gaps are not kept
 The gaps of a room SHALL be forgotten when its last buffer is closed, and SHALL NOT be saved in the cache.
 

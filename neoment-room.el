@@ -37,6 +37,7 @@
 (require 'neoment-config)
 (require 'neoment-faces)
 (require 'neoment-client)
+(require 'neoment-echo)
 (require 'neoment-http)
 (require 'neoment-events)
 (require 'neoment-gap)
@@ -1070,6 +1071,49 @@ no columns, and lines without visible text take no rows and are dropped."
         (setcar shown (concat (car shown) (propertize "…" 'neoment-decoration t)))
         (nreverse shown)))))
 
+(defun neoment-room--visible-echoes (room thread-root-id)
+  "Return the local echoes of ROOM shown in the buffer, in sending order.
+With THREAD-ROOT-ID, those of that thread.  Otherwise those of the main
+timeline and of the threads that have no buffer."
+  (let ((room-id (neoment-room-id room)))
+    (seq-filter (lambda (echo)
+                  (let ((root-id (neoment-message-thread-root-id
+                                  (neoment-echo-message echo))))
+                    (or (equal root-id thread-root-id)
+                        (and (not thread-root-id)
+                             (not (neoment-room--find-buffer room-id root-id))))))
+                (neoment-echo-in-room room-id))))
+
+(defun neoment-room--mark-echo-lines (lines echo thread-root-id)
+  "Return the message LINES of ECHO with the marks of its state.
+THREAD-ROOT-ID is the thread of the buffer, if any."
+  (let* ((state (neoment-echo-state echo))
+         (last (car (last lines)))
+         (mark (lambda (text)
+                 (setcar last (concat (car last)
+                                      (propertize text 'face 'neoment-comment
+                                                  'neoment-decoration t))))))
+    (when (eq state 'sending)
+      (dolist (line lines)
+        (add-face-text-property 0 (length (car line)) 'neoment-comment nil (car line))))
+    (when (and (not thread-root-id)
+               (neoment-message-thread-root-id (neoment-echo-message echo)))
+      (funcall mark " (in thread)"))
+    (when (eq state 'sending)
+      (funcall mark " (sending...)"))
+    (if (not (eq state 'failed))
+        lines
+      (append lines
+              (list (list (propertize
+                           (format "Not sent: %s. Press %s to send again or %s to discard."
+                                   (string-remove-suffix "." (neoment-echo-error echo))
+                                   (neoment-room--command-key 'neoment-room-send-again)
+                                   (neoment-room--command-key
+                                    'neoment-room-discard-unsent))
+                           'face 'neoment-send-error)
+                          'neoment-decoration t
+                          'neoment-message (neoment-echo-txn-id echo)))))))
+
 (defun neoment-room--message-lines (room message thread-root-id &optional readers)
   "Return the lines of MESSAGE in ROOM as (TEXT . PROPERTIES) pairs.
 THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
@@ -1222,12 +1266,13 @@ With THREAD-ROOT-ID, render that thread instead."
 
 (defun neoment-room-render-room (room &optional thread-root-id read-only)
   "Return the timeline text of the room struct ROOM.
-With THREAD-ROOT-ID, render that thread instead.  With READ-ONLY, for a
-room the user has not joined, leave out the unread marker, the read
-receipt lines, the typing line and the read-only notice, and give the
-reaction bubbles no keymap."
+The local echoes come after the messages.  With THREAD-ROOT-ID, render
+that thread instead.  With READ-ONLY, for a room the user has not
+joined, leave out the unread marker, the read receipt lines, the typing
+line and the read-only notice, and give the reaction bubbles no keymap."
   (let* ((neoment-room--read-only-render read-only)
          (messages (neoment-room--visible-messages room thread-root-id))
+         (echoes (neoment-room--visible-echoes room thread-root-id))
          (anchor (and (not read-only)
                       (neoment-room--unread-anchor room messages
                                                    (neoment-room-fully-read room))))
@@ -1238,12 +1283,17 @@ reaction bubbles no keymap."
          (gaps (neoment-room--visible-gaps room thread-root-id))
          (last-date nil)
          (lines nil))
-    (when messages
+    (when (or messages echoes)
       ;; Line 1 holds the date of the first message.
       (push (cons "" '(neoment-decoration t)) lines)
       (cl-loop
-       for (message . rest) on messages
-       do (let ((date (neoment-room--date (or (neoment-message-timestamp message) 0))))
+       for item in (append messages echoes)
+       do (let* ((echo (and (neoment-echo-p item) item))
+                 (message (if echo (neoment-echo-message echo) item))
+                 (date (neoment-room--date (or (neoment-message-timestamp message) 0)))
+                 (message-lines (neoment-room--message-lines
+                                 room message thread-root-id
+                                 (and placement (gethash message placement)))))
             (unless (equal date last-date)
               (let ((separator (neoment-room--date-separator
                                 (or (neoment-message-timestamp message) 0))))
@@ -1251,15 +1301,19 @@ reaction bubbles no keymap."
                     (setcar (car lines) separator)
                   (push (cons separator '(neoment-decoration t)) lines))))
             (setq last-date date)
-            (while (and gaps (<= (neoment-gap-ts (car gaps))
-                                 (or (neoment-message-timestamp message) 0)))
+            ;; A gap after the last message goes above the echoes, whose
+            ;; timestamps are local.
+            (while (and gaps (or echo
+                                 (<= (neoment-gap-ts (car gaps))
+                                     (or (neoment-message-timestamp message) 0))))
               (push (neoment-room--gap-line (pop gaps)) lines))
-            (dolist (line (neoment-room--message-lines
-                           room message thread-root-id
-                           (and placement (gethash message placement))))
+            (dolist (line (if echo
+                              (neoment-room--mark-echo-lines message-lines echo
+                                                             thread-root-id)
+                            message-lines))
               (push line lines))
             (when (and (eq message anchor)
-                       (neoment-room--more-after-p rest))
+                       (neoment-room--more-after-p (cdr (memq message messages))))
               (push (cons (neoment-room--unread-marker) '(neoment-decoration t)) lines)))))
     (dolist (gap gaps)
       (push (neoment-room--gap-line gap) lines))
@@ -1433,6 +1487,8 @@ DELETE is passed on to `buffer-substring--filter'."
   "TAB" #'neoment-room-toggle-reply-quote
   "x" #'neoment-room-toggle-pin
   "v" #'neoment-room-list-pinned
+  "y" #'neoment-room-send-again
+  "k" #'neoment-room-discard-unsent
   "P" #'neoment-room-load-previous
   "L" #'neoment-room-leave
   "o" #'neoment-room-open-attachment
@@ -1486,7 +1542,11 @@ DELETE is passed on to `buffer-substring--filter'."
     ("V" "Show event" neoment-room-show-event)
     ("W" "Who read" neoment-room-show-read-receipts)
     ("TAB" "Toggle reply quote" neoment-room-toggle-reply-quote)
-    ("x" "Pin or unpin" neoment-room-toggle-pin :inapt-if-not neoment-room--may-pin-p)]
+    ("x" "Pin or unpin" neoment-room-toggle-pin :inapt-if-not neoment-room--may-pin-p)
+    ("y" "Send again" neoment-room-send-again
+     :inapt-if-not neoment-room--menu-unsent-p)
+    ("k" "Discard unsent" neoment-room-discard-unsent
+     :inapt-if-not neoment-room--menu-unsent-p)]
    ["Navigate"
     ("n" "Next message" neoment-room-next-message)
     ("p" "Previous message" neoment-room-previous-message)
@@ -1662,7 +1722,8 @@ first `forward-char' from it."
 The room stays tracked while another room or thread buffer of it is live.
 Refresh the room list once the buffer is gone when a room buffer was
 killed, since the list shows open room buffers, or when the room was
-untracked."
+untracked.  The other buffers of the room are rendered again when a
+thread buffer was killed, as the room buffer then shows its local echoes."
   (when (and neoment--room-id
              (neoment-has-room neoment--room-id))
     (let* ((buffer (current-buffer))
@@ -1670,6 +1731,8 @@ untracked."
                                 (neoment-room-buffers neoment--room-id)))))
       (when last
         (neoment-room-set-tracked (neoment-get-room neoment--room-id) nil))
+      (when (and neoment--thread-root-id (not last))
+        (neoment-room-refresh neoment--room-id))
       (when (or last (not neoment--thread-root-id))
         (run-at-time 0 nil (lambda ()
                              (unless (buffer-live-p buffer)
@@ -1727,17 +1790,22 @@ LINE 0 is `point-min'; a LINE past the last line is `point-max'."
     (point)))
 
 (defun neoment-room--position-anchor (pos)
-  "Return (KEY OFFSET IMAGE-P) locating POS by its message.
+  "Return (KEY OFFSET IMAGE-P LINE . COLUMN) locating POS by its message.
+LINE leaves out uncounted lines, see `neoment-room--text-line-number',
+and COLUMN counts the characters of the line before POS.
 OFFSET counts the characters of the message before POS, leaving out
 inline image text.  IMAGE-P is non-nil when POS is on an image line.
 
-For a POS off any message, return (nil COLUMN GAP ABOVE DISTANCE LINE).
-COLUMN counts the characters of the line before POS.  GAP is the gap
-whose line POS is on, ABOVE the key of the nearest message above and
-DISTANCE the number of lines from its last line, or 0 at the end of the
-buffer after that message.  LINE is used when there is neither; it
-leaves out uncounted lines, see `neoment-room--text-line-number'."
-  (let ((key (get-text-property pos 'neoment-message)))
+For a POS off any message, return (nil GAP ABOVE DISTANCE LINE . COLUMN).
+GAP is the gap whose line POS is on.  ABOVE is the key of the nearest
+message above, or t on a line below every message, such as the typing
+line.  DISTANCE is the number of lines from the last line of that
+message, or 0 at the end of the buffer after it."
+  (let ((key (get-text-property pos 'neoment-message))
+        (line (cons (neoment-room--text-line-number pos)
+                    (save-excursion
+                      (goto-char pos)
+                      (- pos (line-beginning-position))))))
     (if key
         (let ((start (or (previous-single-property-change (1+ pos) 'neoment-message)
                          (point-min))))
@@ -1745,24 +1813,24 @@ leaves out uncounted lines, see `neoment-room--text-line-number'."
                       (equal (get-text-property (1- start) 'neoment-message) key))
             (setq start (or (previous-single-property-change start 'neoment-message)
                             (point-min))))
-          (list key (neoment-room--text-length start pos)
-                (save-excursion
-                  (goto-char pos)
-                  (and (get-text-property (line-beginning-position) 'neoment-image) t))))
-      (save-excursion
-        (goto-char pos)
-        (let ((bol (line-beginning-position))
-              (end pos))
-          ;; END is the end of the message above.
-          (while (and (> end (point-min))
-                      (not (get-text-property (1- end) 'neoment-message)))
-            (setq end (or (previous-single-property-change end 'neoment-message)
-                          (point-min))))
-          (list nil (- pos bol)
-                (get-text-property bol 'neoment-gap)
-                (and (> end (point-min)) (get-text-property (1- end) 'neoment-message))
-                (if (= end (point-max)) 0 (1+ (count-lines end bol)))
-                (neoment-room--text-line-number pos)))))))
+          `(,key ,(neoment-room--text-length start pos)
+                 ,(save-excursion
+                    (goto-char pos)
+                    (and (get-text-property (line-beginning-position) 'neoment-image) t))
+                 . ,line))
+      (let* ((bol (- pos (cdr line)))
+             (gap (get-text-property bol 'neoment-gap))
+             (end (neoment-room--message-end-before pos))
+             (lines (cond ((null end) nil)
+                          ((= end (point-max)) 0)
+                          (t (1+ (count-lines end bol)))))
+             (above (cond ((null end) nil)
+                          ((and (null gap) (> lines 0)
+                                (not (text-property-not-all pos (point-max)
+                                                            'neoment-message nil)))
+                           t)
+                          (t (get-text-property (1- end) 'neoment-message)))))
+        `(nil ,gap ,above ,lines . ,line)))))
 
 (defun neoment-room--message-position (key)
   "Return the first position whose `neoment-message' is `equal' to KEY, or nil.
@@ -1777,56 +1845,83 @@ message's effective id."
                       (point-max)))))
     found))
 
-(defun neoment-room--message-end (key)
-  "Return the end of the message with KEY, after its last newline, or nil."
-  (let ((pos (neoment-room--message-position key)))
-    (while (and pos (equal (get-text-property pos 'neoment-message) key))
-      (setq pos (or (next-single-property-change pos 'neoment-message)
-                    (point-max))))
-    pos))
+(defun neoment-room--anchor-message-position (key)
+  "Return the first position of the message with KEY, or nil.
+A local echo that is gone is found as the message replacing it."
+  (or (neoment-room--message-position key)
+      (when-let* ((replacement (neoment-echo-replacement key)))
+        (neoment-room--message-position replacement))))
 
-(defun neoment-room--line-anchor-position (column gap above distance line)
+(defun neoment-room--message-end-before (pos)
+  "Return the end of the last message before POS, or nil.
+That is the position after its last newline, or `point-max'."
+  (while (and (> pos (point-min))
+              (not (get-text-property (1- pos) 'neoment-message)))
+    (setq pos (or (previous-single-property-change pos 'neoment-message)
+                  (point-min))))
+  (and (> pos (point-min)) pos))
+
+(defun neoment-room--message-end (key)
+  "Return the end of the message with KEY, or nil.
+See `neoment-room--message-end-before'.  With KEY t, that of the last
+message."
+  (if (eq key t)
+      (neoment-room--message-end-before (point-max))
+    (when-let* ((pos (neoment-room--anchor-message-position key)))
+      (let ((shown (get-text-property pos 'neoment-message)))
+        (while (equal (get-text-property pos 'neoment-message) shown)
+          (setq pos (or (next-single-property-change pos 'neoment-message)
+                        (point-max)))))
+      pos)))
+
+(defun neoment-room--line-anchor-position (gap above distance line)
   "Return the position of an anchor off any message.
-See `neoment-room--position-anchor' for COLUMN, GAP, ABOVE, DISTANCE
-and LINE.  When the line of GAP is gone, the message above counts."
+See `neoment-room--position-anchor' for GAP, ABOVE and DISTANCE.  When
+the line of GAP is gone, the message above counts.  LINE is the
+\(LINE . COLUMN) used when neither is shown."
   (let ((start (and gap (text-property-any (point-min) (point-max) 'neoment-gap gap)))
         (end (and above (neoment-room--message-end above))))
     (save-excursion
-      (goto-char (or start end (neoment-room--text-line-position line)))
+      (goto-char (or start end (neoment-room--text-line-position (car line))))
       (if (and end (not start) (or (zerop distance) (not (bolp))))
           ;; The end of the message's last line, also when nothing
           ;; follows the message any more.
           (if (and (bolp) (not (eobp))) (1- (point)) (point))
         (when (and end (not start))
           (forward-line (1- distance)))
-        (min (+ (point) column) (line-end-position))))))
+        (min (+ (point) (cdr line)) (line-end-position))))))
 
 (defun neoment-room--anchor-position (anchor)
   "Return the buffer position of ANCHOR, see `neoment-room--position-anchor'.
-An anchor on an image line resolves to that image when it is shown."
-  (if (car anchor)
-      (let* ((key (car anchor))
-             (pos (neoment-room--message-position key)))
-        (cond
-         ((null pos) (point-max))
-         ((and (nth 2 anchor) (neoment-room--image-position key)))
-         (t
-          (let ((end (or (next-single-property-change pos 'neoment-message) (point-max)))
-                (target pos)
-                (remaining (nth 1 anchor)))
-            (while (and (> remaining 0) (< target end))
-              (unless (get-text-property target 'neoment-image)
-                (setq remaining (1- remaining)))
-              (setq target (1+ target)))
-            (min target (max pos (1- end)))))))
-    (apply #'neoment-room--line-anchor-position (cdr anchor))))
+An anchor on an image line resolves to that image when it is shown.  An
+anchor on a local echo that is gone resolves to the message replacing it.
+An anchor on a message that is not shown anymore resolves to its line."
+  (pcase anchor
+    (`(nil ,gap ,above ,distance . ,line)
+     (neoment-room--line-anchor-position gap above distance line))
+    (`(,key ,offset ,image-p . ,line)
+     (let ((pos (neoment-room--anchor-message-position key)))
+       (cond
+        ((null pos) (neoment-room--line-anchor-position nil nil nil line))
+        ((and image-p (neoment-room--image-position key)))
+        (t
+         (let ((end (or (next-single-property-change pos 'neoment-message) (point-max)))
+               (target pos)
+               (remaining offset))
+           (while (and (> remaining 0) (< target end))
+             (unless (get-text-property target 'neoment-image)
+               (setq remaining (1- remaining)))
+             (setq target (1+ target)))
+           (min target (max pos (1- end))))))))))
 
 (defun neoment-room--start-position (anchor)
   "Return the window start position of ANCHOR.
 An anchor on an image line starts at a line start, whether the image is
-still shown or not."
+still shown or not.  So does one at the end of the buffer, which would
+leave the window blank."
   (let ((pos (neoment-room--anchor-position anchor)))
-    (if (or (get-text-property pos 'neoment-image)
+    (if (or (= pos (point-max))
+            (get-text-property pos 'neoment-image)
             (and (car anchor) (nth 2 anchor)))
         (save-excursion (goto-char pos) (line-beginning-position))
       pos)))
@@ -2271,13 +2366,22 @@ room: code shared by room and preview buffers uses this."
 (defun neoment-room-message-at-point (&optional silent)
   "Return the message owning the current line.
 Show `No message under the cursor' and return nil when there is none,
-unless SILENT."
+unless SILENT.  A local echo is not a message of the room yet: say so."
   (let* ((key (get-text-property (line-beginning-position) 'neoment-message))
          (room (neoment-room--buffer-room))
          (message (and key room (neoment-room-get-message room key))))
     (or message
-        (progn (unless silent (neoment-notify--message "No message under the cursor"))
+        (progn (unless silent
+                 (neoment-notify--message
+                  (if (neoment-room--echo-at-point)
+                      "This message is not in the room yet"
+                    "No message under the cursor")))
                nil))))
+
+(defun neoment-room--echo-at-point ()
+  "Return the local echo owning the current line, or nil."
+  (when-let* ((key (get-text-property (line-beginning-position) 'neoment-message)))
+    (neoment-echo-find key)))
 
 (defun neoment-room--move-message (direction)
   "Move to the header of the next message in DIRECTION (1 or -1)."
@@ -2370,6 +2474,41 @@ Otherwise show an error and return nil."
                                            (neoment-message-attachment message)
                                            (neoment-message-content message))))))))
 
+(declare-function neoment-compose-send-echo "neoment-compose")
+
+(defun neoment-room--unsent-at-point ()
+  "Return the local echo under the cursor when its message was not sent.
+Otherwise show why there is none and return nil."
+  (let ((echo (neoment-room--echo-at-point)))
+    (cond
+     ((null echo)
+      (neoment-notify--message "No unsent message under the cursor")
+      nil)
+     ((not (eq (neoment-echo-state echo) 'failed))
+      (neoment-notify--message "This message is already being sent")
+      nil)
+     (t echo))))
+
+(defun neoment-room-send-again ()
+  "Send the message under the cursor again, after it failed to send."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (let ((echo (neoment-room--unsent-at-point)))
+    (when (and echo (neoment-room--ensure-can-post neoment--room-id))
+      (require 'neoment-compose)
+      (neoment-compose-send-echo echo))))
+
+(defun neoment-room-discard-unsent ()
+  "Discard the message under the cursor, after it failed to send.
+Its text, as written, goes to the kill ring."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (when-let* ((echo (neoment-room--unsent-at-point)))
+    (neoment-echo-remove echo)
+    (kill-new (alist-get 'body (neoment-echo-content echo)))
+    (neoment-client-mark-room-changed neoment--room-id)
+    (neoment-notify--message "Message discarded; its text is in the kill ring")))
+
 (defun neoment-room-open-thread-buffer (room-id root-id)
   "Show the thread ROOT-ID of ROOM-ID in a window to the right."
   (let ((existing (neoment-room--find-buffer room-id root-id)))
@@ -2390,7 +2529,8 @@ Otherwise show an error and return nil."
                                                (direction . right)
                                                (window-width . 50)))))
           (when window (select-window window)))
-        (neoment-ui-schedule buffer #'neoment-room-render-buffer)
+        ;; The room buffer too: it no longer shows the thread's echoes.
+        (neoment-room-refresh room-id)
         buffer))))
 
 (defun neoment-room-open-thread ()
@@ -2678,6 +2818,15 @@ the replacement room opens once the server created it."
                   (current-buffer))))
     (when-let* ((room-id (buffer-local-value 'neoment--room-id buffer)))
       (neoment-has-room room-id))))
+
+(defun neoment-room--menu-unsent-p ()
+  "Return non-nil when the menu was opened on a message that was not sent."
+  (when (neoment-room--menu-room)
+    (with-current-buffer (if (buffer-live-p transient--original-buffer)
+                             transient--original-buffer
+                           (current-buffer))
+      (let ((echo (neoment-room--echo-at-point)))
+        (and echo (eq (neoment-echo-state echo) 'failed))))))
 
 (defun neoment-room--menu-allows-p (check)
   "Return non-nil when CHECK allows an action in the menu's room.

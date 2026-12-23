@@ -49,7 +49,7 @@ Gaps SHALL be recorded only for rooms with an open room or thread buffer, and ne
 
 #### Scenario: Closed room
 - **WHEN** a limited sync arrives for a room without an open buffer
-- **THEN** no request is sent and only its last message is kept, as before
+- **THEN** no gap request is sent and only its last message is kept, as before
 
 #### Scenario: First sync
 - **WHEN** the first sync brings limited timelines for every room

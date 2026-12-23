@@ -17,6 +17,10 @@ Every gap of a room SHALL be shown as one line at its place, above the first mes
 - **WHEN** a limited sync brings only a reaction, newer than every message shown
 - **THEN** the line is shown after the last message
 
+#### Scenario: Local echoes
+- **WHEN** a gap is after the last received message, or no message is loaded, and a message is being sent
+- **THEN** the line is shown above the echo of that message
+
 #### Scenario: Thread buffer
 - **WHEN** a gap is newer than the root of an open thread
 - **THEN** the line is shown in the thread buffer too, and the skipped replies of that thread are shown there once loaded
@@ -34,7 +38,7 @@ Every gap of a room SHALL be shown as one line at its place, above the first mes
 - **THEN** the error is shown and the line offers `RET` again
 
 ### Requirement: Inserted messages keep positions
-When messages or missing messages lines are inserted above the cursor or window start, both SHALL stay on the same text. A position on a line that belongs to no message SHALL keep its distance to the message before it, and a position at the end of the buffer after a message SHALL stay at the end of that message. Dates, sender headers, the unread marker and read receipts SHALL be placed as if the messages had always been loaded.
+When messages or missing messages lines are inserted above the cursor or window start, both SHALL stay on the same text. A position on a line that belongs to no message SHALL keep its distance to the message before it, or to the last message when it is below every message, and a position at the end of the buffer after a message SHALL stay at the end of that message. Dates, sender headers, the unread marker and read receipts SHALL be placed as if the messages had always been loaded.
 
 #### Scenario: Cursor at the end of the buffer
 - **WHEN** the cursor is at the end of the buffer, after the last message, and three skipped messages are inserted above that message
@@ -51,6 +55,10 @@ When messages or missing messages lines are inserted above the cursor or window 
 #### Scenario: Cursor on the missing messages line
 - **WHEN** the cursor is on the missing messages line below a date separator, and messages of the day before are loaded below the line, which moves above that separator
 - **THEN** the cursor is still on the missing messages line
+
+#### Scenario: Echo replaced by a skipped event
+- **WHEN** the cursor is on the typing line below a local echo, and a gap page brings the event of that echo and places it above other messages
+- **THEN** the cursor is still on the typing line
 
 #### Scenario: Skipped messages from another day
 - **WHEN** a gap between a message of Monday and one of Wednesday is filled with messages of Tuesday

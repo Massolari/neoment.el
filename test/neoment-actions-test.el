@@ -2754,5 +2754,150 @@ default the first candidate.  `jumps' records the calls of
     (should (equal (plist-get (car (last neoment-test--requests)) :url)
                    "https://hs.example/_matrix/client/v3/capabilities"))))
 
+;;;; Local echoes (issue #328)
+
+(defmacro neoment-actions-echo-test (state &rest body)
+  "Run BODY as `neoment-actions-test' with point on the echo `**hello**'.
+STATE is `sending', `sent' or `failed'.  Requests are not answered."
+  (declare (indent 1))
+  `(neoment-actions-test
+     (setq neoment-actions-test--http (lambda (_) 'pending))
+     (neoment-actions-test-msg "$a" "@alice:s" "from alice" 0)
+     (let ((echo (neoment-test-send "**hello**")))
+       (pcase ,state
+         ('sent (neoment-test-answer-send 0 '(:ok ((event_id . "$1")))))
+         ('failed (neoment-test-answer-send 0 '(:error (:status 500 :error "nope")))))
+       (should (eq (neoment-echo-state echo) ,state))
+       (neoment-actions-test-render)
+       (neoment-actions-test-goto "**hello**")
+       (setq neoment-test--messages nil
+             neoment-test--requests nil)
+       ,@body)))
+
+(ert-deftest neoment-actions-echo-refuses-commands ()
+  (require 'neoment-media)
+  (dolist (state '(sending sent failed))
+    (neoment-actions-echo-test state
+      (let ((buffers (buffer-list)))
+        (dolist (key '("r" "e" "t" "a" "A" "d" "w" "m" "x" "V" "W" "o" "O" "s" "R" "TAB"))
+          (ert-info ((format "%s on a %s message" key state))
+            (setq neoment-test--messages nil)
+            (call-interactively (keymap-lookup neoment-room-mode-map key))
+            (should (equal neoment-test--messages
+                           '("[Neoment] This message is not in the room yet")))))
+        (should-not neoment-test--requests)
+        (should-not (seq-difference (seq-filter #'buffer-live-p (buffer-list)) buffers))))))
+
+(ert-deftest neoment-actions-echo-navigation-and-moderation ()
+  (neoment-actions-echo-test 'failed
+    (neoment-room-previous-message)
+    (should (looking-at-p "from alice"))
+    (neoment-room-next-message)
+    (should (looking-at-p "\\*\\*hello"))
+    (should-not neoment-test--messages)
+    ;; Off a message, a member is asked for.
+    (should-not (neoment-room--moderation-target))
+    (should-not neoment-test--messages)
+    ;; The failed message is not used by a new one.
+    (let ((compose (progn (neoment-room-compose) (current-buffer))))
+      (should (eq major-mode 'neoment-compose-mode))
+      (should (string-empty-p (buffer-string)))
+      (should-not neoment-test--requests)
+      (kill-buffer compose))))
+
+(ert-deftest neoment-actions-echo-copy ()
+  (dolist (state '(sending failed))
+    (neoment-actions-echo-test state
+      (kill-ring-save (line-beginning-position) (point-max))
+      (should (equal (string-trim (substring-no-properties (current-kill 0)))
+                     "**hello**")))))
+
+(ert-deftest neoment-actions-send-again ()
+  (neoment-actions-echo-test 'failed
+    ;; On the reason line.
+    (forward-line 1)
+    (should (looking-at-p "Not sent: nope"))
+    (neoment-room-send-again)
+    (should (eq (neoment-echo-state echo) 'sending))
+    (should (= (length neoment-test--requests) 1))
+    (should (string-suffix-p (neoment-echo-txn-id echo)
+                             (car (neoment-test-request-urls))))
+    (neoment-actions-test-render)
+    (should (string-search "**hello** (sending...)" (buffer-string)))))
+
+(ert-deftest neoment-actions-send-again-not-allowed ()
+  (neoment-actions-echo-test 'failed
+    (setf (neoment-room-power-levels room)
+          (neoment-power-levels-from-content '((events_default . 50))))
+    (neoment-room-send-again)
+    (should (neoment-test-message-p "You do not have permission to post to this room"))
+    (should-not neoment-test--requests)
+    (should (eq (neoment-echo-state echo) 'failed))
+    (should (neoment-echo-in-room "!r:s"))))
+
+(ert-deftest neoment-actions-discard-unsent ()
+  (neoment-actions-echo-test 'failed
+    (neoment-room-discard-unsent)
+    (should (neoment-test-message-p "Message discarded; its text is in the kill ring"))
+    (should-not neoment-test--requests)
+    (neoment-actions-test-render)
+    (should-not (string-search "hello" (buffer-string)))
+    (neoment-room-compose)
+    (yank)
+    (should (equal (buffer-string) "**hello**"))
+    (kill-buffer)))
+
+(ert-deftest neoment-actions-unsent-keys-elsewhere ()
+  (dolist (command '(neoment-room-send-again neoment-room-discard-unsent))
+    (dolist (state '(sending sent))
+      (neoment-actions-echo-test state
+        (funcall command)
+        (should (equal neoment-test--messages
+                       '("[Neoment] This message is already being sent")))
+        (should-not neoment-test--requests)
+        (should (neoment-echo-in-room "!r:s"))))
+    (neoment-actions-echo-test 'failed
+      (neoment-actions-test-goto "from alice")
+      (funcall command)
+      (should (equal neoment-test--messages
+                     '("[Neoment] No unsent message under the cursor")))
+      (should (neoment-echo-in-room "!r:s"))
+      (should-not neoment-test--requests))))
+
+(ert-deftest neoment-room-menu-unsent-keys ()
+  (should (eq (keymap-lookup neoment-room-mode-map "y") 'neoment-room-send-again))
+  (should (eq (keymap-lookup neoment-room-mode-map "k") 'neoment-room-discard-unsent))
+  (dolist (key '("y" "k"))
+    (should (memq 'neoment-room--menu-unsent-p
+                  (flatten-tree (transient-get-suffix 'neoment-room-menu key)))))
+  (dolist (state '(sending sent failed))
+    (neoment-actions-echo-test state
+      (let ((transient--original-buffer (current-buffer)))
+        (should (eq (and (neoment-room--menu-unsent-p) t) (eq state 'failed)))
+        (neoment-actions-test-goto "from alice")
+        (should-not (neoment-room--menu-unsent-p))))))
+
+(ert-deftest neoment-actions-forward-echo ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) 'pending))
+    (let ((target (neoment-get-room "!t:s")))
+      (setf (neoment-room-name target) "target")
+      (puthash "@me:s" t (neoment-room-members target)))
+    (neoment-actions-test-standard)
+    (neoment-actions-test-goto "mine")
+    (cl-letf (((symbol-function 'neoment-room-open) #'ignore)
+              (neoment-room-picker-function
+               (lambda (_items callback _p) (funcall callback "!t:s"))))
+      (neoment-room-forward))
+    (should-not (neoment-echo-in-room "!r:s"))
+    (should (string-search "mine (sending...)" (neoment-room-render "!t:s")))
+    (neoment-test-answer-send 0 '(:error (:status 500 :error "nope")))
+    (should (neoment-test-message-p "Message to target not sent: nope"))
+    (should (string-search "mine\nNot sent: nope." (neoment-room-render "!t:s")))
+    (neoment-compose-send-echo (car (neoment-echo-in-room "!t:s")))
+    (let ((sends (neoment-test-requests-to "/send/")))
+      (should (= (length sends) 2))
+      (should (equal (plist-get (car sends) :url) (plist-get (cadr sends) :url))))))
+
 (provide 'neoment-actions-test)
 ;;; neoment-actions-test.el ends here

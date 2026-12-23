@@ -5052,5 +5052,392 @@ counts the pages requested and `questions' collects the questions."
               (when-let* ((main (neoment-room--find-buffer "!r:s")))
                 (kill-buffer main)))))))))
 
+;;;; Local echoes (issue #328)
+
+(defun neoment-room-test-echo-lines (&optional thread)
+  "Return the rendered lines of !r:s (THREAD), without the margin and dates."
+  (seq-remove (lambda (line) (string-search "──" line))
+              (split-string (neoment-room-test-plain "!r:s" thread) "\n")))
+
+(defun neoment-room-test-fail (index)
+  "Make the send request number INDEX fail."
+  (neoment-test-answer-send index '(:error (:status nil :error "Network error"))))
+
+(ert-deftest neoment-room-echo-position ()
+  (neoment-room-test
+    ;; The local clock is behind the server's.
+    (neoment-room-test-msg room "$b" "@bob:s" "from bob" (+ (neoment--now-ms) 86400000))
+    (let ((one (neoment-test-send "one"))
+          (two (neoment-test-send "two")))
+      (should (equal (neoment-room-test-echo-lines)
+                     '(" from bob" " one (sending...)" " two (sending...)")))
+      (neoment-test-answer-send 1 '(:ok ((event_id . "$2"))))
+      (should (equal (neoment-room-test-echo-lines)
+                     '(" from bob" " one (sending...)" " two")))
+      ;; Received while it is sent.
+      (neoment-room-test-msg room "$c" "@carol:s" "from carol" (+ (neoment--now-ms) 86400001))
+      (neoment-events-handle room (neoment-test-echo-event two "$2" :ts 1000))
+      (should (equal (neoment-room-test-echo-lines)
+                     '(" two" " from bob" " from carol" " one (sending...)")))
+      (neoment-events-handle room (neoment-test-echo-event one "$1" :ts 900))
+      (should (equal (neoment-room-test-echo-lines)
+                     '(" one" " two" " from bob" " from carol"))))))
+
+(ert-deftest neoment-room-echo-in-empty-room ()
+  (neoment-room-test
+    (neoment-test-send "first")
+    (let ((lines (neoment-room-test-displayed "!r:s")))
+      (should (= (length lines) 2))
+      (should (equal (car lines) (substring-no-properties
+                                  (neoment-room--date-separator (neoment--now-ms)))))
+      (should (string-suffix-p " Me first (sending...)" (nth 1 lines))))))
+
+(ert-deftest neoment-room-echo-states ()
+  (neoment-room-test
+    (let ((echo (neoment-test-send "hello **you**\nmore")))
+      (should (equal (neoment-room-test-echo-lines)
+                     '(" hello **you**" "more (sending...)")))
+      ;; Dimmed on every line.
+      (let ((text (neoment-room-render "!r:s")))
+        (dolist (word '("hello" "you" "more" "(sending"))
+          (should (memq 'neoment-comment
+                        (ensure-list (get-text-property (string-search word text)
+                                                        'face text))))))
+      (neoment-room-test-fail 0)
+      (should (equal (neoment-room-test-echo-lines)
+                     '(" hello **you**" "more"
+                       "Not sent: Network error. Press y to send again or k to discard.")))
+      (let* ((text (neoment-room-render "!r:s"))
+             (pos (string-search "Not sent" text)))
+        (should (eq (get-text-property pos 'face text) 'neoment-send-error))
+        (should (equal (get-text-property pos 'neoment-message text)
+                       (neoment-echo-txn-id echo)))
+        (should-not (memq 'neoment-comment
+                          (ensure-list (get-text-property (string-search "hello" text)
+                                                          'face text)))))
+      ;; Confirmed: no mark.
+      (neoment-compose-send-echo echo)
+      (neoment-test-answer-send 1 '(:ok ((event_id . "$1"))))
+      (let ((sent (neoment-room-render "!r:s"))
+            (id (neoment-echo-txn-id echo)))
+        (setf (neoment-message-timestamp (neoment-echo-message echo)) 1000)
+        (setq sent (neoment-room-render "!r:s"))
+        (neoment-events-handle room (neoment-test-echo-event echo "$1" :ts 1000))
+        (should (equal (substring-no-properties sent)
+                       (neoment-room-test-plain "!r:s")))
+        (should-not (string-search id (format "%S" (neoment-room-render "!r:s"))))))))
+
+(ert-deftest neoment-room-echo-reply-and-attachment ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$b" "@bob:s" "question" 1000)
+    (neoment-test-send "**yes** @bob:s" :reply-to "$b" :reply-sender "@bob:s")
+    (neoment-test-send "look" :attachment '(:filename "a.png" :url "mxc://s/a"
+                                                       :mimetype "image/png"))
+    (let ((text (neoment-room-test-plain "!r:s")))
+      (should (string-search "┃ Bob:\n┃ question\n**yes** " text))
+      (should (string-search "Image: a.png" text))
+      (should (string-search "look (sending...)" text)))))
+
+(ert-deftest neoment-room-echo-rebound-key ()
+  (neoment-room-test
+    (neoment-test-send "hello")
+    (neoment-room-test-fail 0)
+    (let ((neoment-room-mode-map (copy-keymap neoment-room-mode-map)))
+      (keymap-unset neoment-room-mode-map "y" t)
+      (keymap-set neoment-room-mode-map "Y" #'neoment-room-send-again)
+      (should (string-search "Press Y to send again" (neoment-room-test-plain "!r:s"))))))
+
+(ert-deftest neoment-room-echo-no-marker-or-receipts ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$b" "@bob:s" "from bob" 1000)
+    (setf (neoment-room-fully-read room) "$b")
+    (neoment-events-handle
+     room (neoment-test-event
+           "m.receipt" :content '(($b . ((m.read . ((@alice:s . ((ts . 9999999999999))))))))))
+    (neoment-test-send "hello")
+    (let ((lines (neoment-room-test-echo-lines)))
+      (should (= (length lines) 3))
+      (should (equal (car lines) " from bob"))
+      (should (string-search "Read by Alice" (nth 1 lines)))
+      (should (equal (nth 2 lines) " hello (sending...)")))
+    ;; A message from Bob still gets the marker, above the echo.
+    (neoment-room-test-msg room "$b2" "@bob:s" "again" 2000)
+    (let ((text (neoment-room-test-plain "!r:s")))
+      (should (< (string-search "from bob" text)
+                 (string-search (substring-no-properties (neoment-room--unread-marker)) text)
+                 (string-search "again" text)
+                 (string-search "hello" text))))))
+
+(ert-deftest neoment-room-echo-not-in-other-rooms ()
+  (neoment-room-test
+    (neoment-get-room "!b:s")
+    (neoment-test-send "hello")
+    (should-not (string-search "hello" (neoment-room-render "!b:s")))))
+
+(ert-deftest neoment-room-echo-thread ()
+  (neoment-room-test
+    (setq neoment-client-room-changed-functions (list #'neoment-room-refresh))
+    (neoment-room-test-msg room "$a" "@alice:s" "root" 1000)
+    (neoment-room-test-selected
+      (delete-other-windows)
+      (neoment-room-render-buffer)
+      (neoment-test-send "in it" :thread-root-id "$a")
+      (neoment-ui-flush)
+      (should (string-search "in it (in thread) (sending...)" (buffer-string)))
+      (neoment-room-test-fail 0)
+      (neoment-ui-flush)
+      (should (string-search "in it (in thread)\nNot sent: Network error." (buffer-string)))
+      ;; Opening the thread moves the echo there; killing it moves it back.
+      (let ((thread (neoment-room-open-thread-buffer "!r:s" "$a")))
+        (neoment-ui-flush)
+        (with-current-buffer thread
+          (should (string-search "in it\nNot sent" (buffer-string))))
+        (with-current-buffer buffer
+          (should-not (string-search "in it" (buffer-string))))
+        (kill-buffer thread)
+        (neoment-ui-flush)
+        (with-current-buffer buffer
+          (should (string-search "in it (in thread)" (buffer-string)))
+          ;; `y' sends it to the thread.
+          (goto-char (point-min))
+          (search-forward "in it")
+          (neoment-room-send-again)
+          (should (equal (neoment-json-get
+                          (plist-get (nth 1 (neoment-test-requests-to "/send/")) :json)
+                          'm.relates_to 'event_id)
+                         "$a"))))
+      ;; Other threads do not show it.
+      (should-not (string-search "in it" (neoment-room-render "!r:s" "$other"))))))
+
+(ert-deftest neoment-room-echo-replaced-keeps-cursor ()
+  (dolist (answer-first '(t nil))
+    (neoment-room-test
+      (neoment-room-test-msg room "$a" "@alice:s" "first" 1000)
+      (neoment-room-test-selected
+        (let ((echo (neoment-test-send "hello\nthere"))
+              (w (selected-window)))
+          (neoment-room-render-buffer)
+          (goto-char (point-min))
+          (search-forward "he")
+          (set-window-point w (point))
+          (set-window-start w (line-beginning-position) t)
+          ;; Bob's message was received after it was sent.
+          (neoment-room-test-msg room "$b" "@bob:s" "from bob" 3000)
+          (when answer-first
+            (neoment-test-answer-send 0 '(:ok ((event_id . "$1"))))
+            (neoment-room-render-buffer)
+            (should (looking-at-p "llo\nthere")))
+          (neoment-events-handle
+           room (neoment-test-echo-event echo "$1" :ts 2000 :no-txn answer-first))
+          (neoment-room-render-buffer)
+          (should (looking-at-p "llo\nthere\n"))
+          (should (equal (get-text-property (point) 'neoment-message) "$1"))
+          (should (string-search " from bob" (buffer-substring (point) (point-max))))
+          (should (= (window-point w) (point)))
+          (should (= (window-start w) (line-beginning-position))))))))
+
+(ert-deftest neoment-room-echo-keeps-cursor-elsewhere ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "first message" 1000)
+    (neoment-room-test-selected
+      (neoment-room-render-buffer)
+      (goto-char (point-max))
+      (search-backward "message")
+      (let ((point (point)) (start (window-start)) (echo nil))
+        (dolist (step (list (lambda () (setq echo (neoment-test-send "hello")))
+                            (lambda () (neoment-room-test-fail 0))
+                            (lambda () (neoment-events-handle
+                                        room (neoment-test-echo-event echo "$1" :ts 2000)))))
+          (funcall step)
+          (neoment-room-render-buffer)
+          (should (= (point) point))
+          (should (= (window-start) start)))))))
+
+(ert-deftest neoment-room-echo-cursor-at-end-of-buffer ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "first" 1000)
+    (neoment-room-test-selected
+      (let ((one (neoment-test-send "one"))
+            (two (neoment-test-send "two"))
+            (w (selected-window))
+            (ts 2000))
+        (cl-flet ((render-after-message ()
+                    (neoment-room-test-msg room (format "$b%d" ts) "@bob:s" "x\ny" (cl-incf ts))
+                    (neoment-room-render-buffer)
+                    (should (= (window-point w) (point)))
+                    (should (eolp))))
+          (neoment-room-render-buffer)
+          (goto-char (point-max))
+          (set-window-point w (point))
+          (render-after-message)
+          (should (eq (neoment-room--echo-at-point) two))
+          ;; It fails: still at the end, now on the reason line.
+          (neoment-room-test-fail 0)
+          (neoment-room-test-fail 1)
+          (render-after-message)
+          (should (eobp))
+          (should (eq (neoment-room--echo-at-point) two))
+          ;; Its event replaces it above the other failed echo.
+          (neoment-events-handle room (neoment-test-echo-event two "$2" :ts 9000))
+          (render-after-message)
+          (should (equal (get-text-property (line-beginning-position) 'neoment-message)
+                         "$2"))
+          (should-not (eobp))
+          ;; The last echo is replaced too.
+          (goto-char (point-max))
+          (set-window-point w (point))
+          (should (eq (neoment-room--echo-at-point) one))
+          (neoment-events-handle room (neoment-test-echo-event one "$1" :ts 9001))
+          (render-after-message)
+          (should (eobp))
+          (should (equal (get-text-property (line-beginning-position) 'neoment-message)
+                         "$1")))))))
+
+(ert-deftest neoment-room-echo-gone-keeps-line ()
+  (dolist (gone '(replaced discarded thread-opened))
+    (neoment-room-test
+      (neoment-room-test-msg room "$a" "@alice:s" "root" 1000)
+      (neoment-room-test-msg room "$b" "@bob:s" "from bob" 2000)
+      (neoment-room-test-selected
+        (let ((echo (neoment-test-send "in it" :thread-root-id "$a"))
+              (w (selected-window)))
+          (neoment-room-test-fail 0)
+          (neoment-test-send "after")
+          (neoment-room-render-buffer)
+          (goto-char (point-min))
+          (search-forward "in ")
+          (set-window-point w (point))
+          (set-window-start w (line-beginning-position) t)
+          (let ((line (line-number-at-pos)))
+            (cl-letf* ((find (symbol-function 'neoment-room--find-buffer))
+                       ((symbol-function 'neoment-room--find-buffer)
+                        (lambda (room-id &optional root-id)
+                          (or (and root-id (eq gone 'thread-opened) buffer)
+                              (funcall find room-id root-id)))))
+              (pcase gone
+                ('replaced
+                 (neoment-events-handle room (neoment-test-echo-event echo "$1" :ts 4000)))
+                ('discarded (neoment-room-discard-unsent)))
+              (neoment-room-render-buffer)
+              (should-not (string-search "in it" (buffer-string)))
+              (should (= (line-number-at-pos) line))
+              (should (= (window-point w) (point)))
+              (should (= (window-start w) (line-beginning-position)))
+              ;; Nothing is left on the line of the last echo.
+              (neoment-room-test-fail 1)
+              (neoment-room-render-buffer)
+              (goto-char (point-max))
+              (set-window-point w (point))
+              (set-window-start w (line-beginning-position) t)
+              (neoment-room-discard-unsent)
+              (neoment-room-render-buffer)
+              (should (string-search "from bob" (thing-at-point 'line)))
+              (should (= (window-start w) (line-beginning-position)))
+              (should (< (window-start w) (point-max))))))))))
+
+(ert-deftest neoment-room-echo-reason-period ()
+  (neoment-room-test
+    (neoment-test-send "hello")
+    (neoment-test-answer-send 0 '(:error (:status nil :error "Too large.")))
+    (should (string-search "\nNot sent: Too large. Press y"
+                           (neoment-room-test-plain "!r:s")))))
+
+;;;; Local echoes and missing messages
+
+(ert-deftest neoment-room-gap-line-and-echoes ()
+  (neoment-room-test
+    (neoment-test-send "one")
+    (neoment-test-send "two")
+    ;; Only echoes, whatever the clocks say.
+    (let ((gap (neoment-room-test-gap room (+ (neoment--now-ms) 86400000))))
+      (should (equal (neoment-room-test-echo-lines)
+                     (list neoment-room-test-gap-text " one (sending...)" " two (sending...)")))
+      ;; After the last received message.
+      (neoment-room-test-msg room "$b" "@bob:s" "from bob" (neoment-room-test-ts 9 0 0))
+      (should (equal (neoment-room-test-echo-lines)
+                     (list " from bob" neoment-room-test-gap-text
+                           " one (sending...)" " two (sending...)")))
+      ;; Before it.
+      (setf (neoment-gap-ts gap) (neoment-room-test-ts 9 0 0))
+      (should (equal (neoment-room-test-echo-lines)
+                     (list neoment-room-test-gap-text " from bob"
+                           " one (sending...)" " two (sending...)"))))))
+
+(ert-deftest neoment-room-gap-line-and-echo-keys ()
+  (neoment-room-test
+    (neoment-test-send "one")
+    (neoment-room-test-fail 0)
+    (setf (neoment-room-prev-batch room) "h1")
+    (let ((gap (neoment-room-test-gap room (neoment-room-test-ts 9 0 0)))
+          (buffer (neoment-room-test-buffer))
+          (composed 0))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer buffer)
+            (cl-letf (((symbol-function 'neoment-room-compose)
+                       (lambda () (interactive) (cl-incf composed))))
+              ;; `y' and `k' do nothing to the echo below the line.
+              (neoment-room-test-goto "missing here")
+              (dolist (key '("y" "k"))
+                (setq neoment-test--messages nil)
+                (call-interactively (key-binding (kbd key)))
+                (should (neoment-test-message-p "No unsent message under the cursor")))
+              ;; RET on the echo and its failure does not load the gap.
+              (dolist (text '("one" "Not sent"))
+                (neoment-room-test-goto text)
+                (neoment-room-test-ret))
+              (should (= 2 composed))
+              (should (eq (neoment-gap-state gap) 'stopped))
+              (neoment-room-test-goto "missing here")
+              (neoment-room-test-ret)
+              (should (eq (neoment-gap-state gap) 'loading))
+              ;; The echo has its own keys.
+              (neoment-room-test-goto "Not sent")
+              (call-interactively (key-binding (kbd "y")))
+              (should (= 2 (length (neoment-test-requests-to "/send/"))))))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-room-gap-filled-keeps-cursor-on-echo-and-below ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$9" "@bob:s" "from bob" (neoment-room-test-ts 9 0 0))
+    (setf (neoment-room-typing room) '("@bob:s"))
+    (let ((gap (neoment-room-test-gap room (neoment-room-test-ts 9 0 0)))
+          (echo (neoment-test-send "one"))
+          (failed (neoment-test-send "two"))
+          (buffer (neoment-room-test-buffer)))
+      (neoment-room-test-fail 1)
+      (unwind-protect
+          (with-current-buffer buffer
+            (neoment-room-render-buffer)
+            ;; The event of the first echo comes with the gap, and moves
+            ;; above Bob's message.
+            (neoment-room-test-goto "Typing: ")
+            (forward-char 3)
+            (neoment-events-handle
+             room (neoment-test-echo-event echo "$3" :ts (neoment-room-test-ts 8 0 0)) t)
+            (setf (neoment-room-gaps room) (remq gap (neoment-room-gaps room)))
+            (neoment-room-render-buffer)
+            (should (looking-at "ing: Bob"))
+            ;; Also when the last echo is replaced.
+            (neoment-events-handle
+             room (neoment-test-echo-event failed "$4" :ts (neoment-room-test-ts 8 1 0)) t)
+            (neoment-room-render-buffer)
+            (should (looking-at "ing: Bob"))
+            ;; At the end of the buffer, the cursor follows the echo.
+            (setf (neoment-room-typing room) nil)
+            (let ((last (neoment-test-send "three")))
+              (neoment-room-render-buffer)
+              (goto-char (point-max))
+              (neoment-room-test-msg room "$5" "@bob:s" "skipped" (neoment-room-test-ts 8 2 0))
+              (neoment-room-render-buffer)
+              (should (eobp))
+              (neoment-events-handle
+               room (neoment-test-echo-event last "$6" :ts (neoment-room-test-ts 8 3 0)) t)
+              (neoment-room-render-buffer)
+              (should (looking-back "three" (line-beginning-position)))
+              (should (eolp))
+              (should-not (eobp))))
+        (kill-buffer buffer)))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

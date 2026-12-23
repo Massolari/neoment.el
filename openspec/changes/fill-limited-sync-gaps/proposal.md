@@ -29,4 +29,4 @@ None.
 - New `neoment-gap.el`; changes in `neoment-sync.el`, `neoment-room.el` (history page, rendering, position anchors), `neoment-events.el` and `neoment-client.el` (two room slots). README and tests.
 - More `GET /rooms/<r>/messages` requests, only for rooms with an open buffer.
 - The sync filter, the cache file and closed rooms do not change.
-- Overlaps with #333, not merged yet; see design.md.
+- Works together with the local echoes of #333; see design.md.

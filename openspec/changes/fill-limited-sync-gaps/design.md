@@ -42,7 +42,7 @@ The gap is exactly the range (`to`, `from`]: everything up to `to` was in an ear
 Not every server can be trusted to stop there, so the client also stops at `stop-id`. `timeline-end` is the id of the last event of the last non-empty timeline applied while tracked. When it is nil, the first non-empty history page sets it to its newest event, and also fills in the `stop-id` of gaps recorded before that page. A gap copies it before its own timeline is applied. The page holding `stop-id` is applied whole: servers may order `/messages` differently from sync, so events after `stop-id` in the page may be skipped ones, and the others are duplicates or contiguous older history.
 
 Rejected:
-- *Stop at any known event*, as the issue suggests. The raw events table holds single events from the middle of a gap: an edit bundled with a message loaded by `P`, or an own message fetched by #333. Stopping there would lose the older rest silently.
+- *Stop at any known event*, as the issue suggests. The raw events table holds single events from the middle of a gap: an edit bundled with a message loaded by `P`, or an own message fetched for its local echo. Stopping there would lose the older rest silently.
 - *Only `to`.* A server that ignores it would load old history up to the limit and then claim that messages are missing.
 - *Only `stop-id`.* An event that arrived late through federation can be far back in `/messages` order.
 - *Stop at a short page.* Servers filter events after applying the limit.
@@ -82,19 +82,19 @@ Nothing new: `neoment-room-set-unread-activity` and `neoment-room-set-last-activ
 The loading text is also shown during normal short gaps. With a queue over many rooms the wait can last seconds, and a silent one is the bug being fixed.
 
 ### Positions
-A position off a message is anchored to the nearest message above it: its id, the number of counted lines after that message's last line, and the column. Without a message above, the line number is used as today. `point-max` after a message gets distance 0, so it stays at the end of the last message. Inline image lines and predecessor lines stay uncounted.
+A position off a message is anchored to the nearest message above it, or, below every message, to the last one: its id, the number of counted lines after that message's last line, and the column. Without a message above, the line number is used as today. `point-max` after a message gets distance 0, so it stays at the end of the last message. Inline image lines and predecessor lines stay uncounted.
 
 A position on the missing messages line is anchored to its gap instead, while the line is shown: the line can move over a date separator when messages are loaded below it, so its distance to the message above can change. So the cursor stays on the line after `RET`; when the gap is filled, it is on what follows the message above.
 
-### Combining with #333 (branch `fix/issue-328`)
-Neither branch needs the other. Points for whichever is merged second:
+### Together with local echoes (#333)
+Local echoes were merged while this change was in review. How the two work together:
 
-- `neoment-sync--process-joined-room`: both add code after the timeline. Keep both. #333's `neoment-events-recover-echoes` is still needed for closed rooms and for gaps that stopped, and duplicates are ignored. In a room whose gap is filled it is one redundant request per waiting echo; skipping it there is an optional later cleanup, not part of the merge.
-- An own message fetched alone lies inside a gap, which is why stopping at any known event is rejected here. #333 fetches with `neoment-events-handle-multiple`, which must not set `timeline-end`; only `neoment-gap-note-timeline` and `neoment-gap-note-history` do.
-- History pages go through `neoment-events--handle-message`, where #333 removes the echo.
-- `neoment-room--position-anchor` and `neoment-room--anchor-position` conflict in text. #333 adds a line and column fallback to every anchor, a nil offset for the end of the buffer after an echo, and the echo's replacement id. Keep its fallback and replacement lookup; the rule here covers the end of the buffer after any message, so its echo-only condition goes away. An anchor to a message above must also look up the replacement id. Tests of both branches must pass.
-- `neoment-room-render-room`: gap lines go before messages, in the loop over messages and echoes; a gap after the last message goes above the echoes. Compare `ts` with received messages only, as echoes have the local time.
-- #333's archived design lists gaps in general as a non-goal; its main specs do not contradict this change.
+- `neoment-sync--process-joined-room` first looks for the events of waiting echoes (`neoment-events-recover-echoes`), then notes the timeline. The first is still needed for closed rooms and for gaps that stopped. In a room whose gap is filled it is one redundant request per waiting echo; whichever answer comes second is ignored by id. Skipping it there is an optional later cleanup.
+- An own message fetched alone lies inside a gap, which is why stopping at any known event is rejected here. It is handled as a live event, but does not set `timeline-end`: only `neoment-gap-note-timeline` and `neoment-gap-note-history` do. Until the gap is filled, it is shown above the line, although older messages may be missing too.
+- Gap pages go through `neoment-events--handle-message`, which removes the echo of an own event.
+- Echoes are always last and have the local time, so gap lines are placed by comparing `ts` with received messages only. A gap after the last message goes above the echoes, below their date separator if they have one.
+- The end of the buffer after an echo needs no rule of its own: it is the end of the message above, and a message above is also looked up under the id that replaced its echo. An anchor whose message is gone still uses its line and column.
+- A line below every message, such as the typing line, is anchored to the last message of the new text, not to the one that was last before. Otherwise a replaced echo, whose message may move up, would pull the cursor off that line.
 
 ## Risks / Trade-offs
 

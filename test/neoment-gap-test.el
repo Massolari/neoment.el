@@ -591,6 +591,43 @@ The answer must be ignored and the gap of another room loaded next."
     (dolist (id '("$gone" "$3"))
       (should (neoment-message-was-redacted (neoment-room-get-message room id))))))
 
+;;;; Local echoes
+
+(defun neoment-gap-test-echo-in-gap ()
+  "Send a message, confirmed as $3, and skip its event in a limited sync.
+Return its echo."
+  (let ((echo (neoment-test-send "one")))
+    (neoment-test-answer-send 0 '(:ok ((event_id . "$3"))))
+    (neoment-gap-test-start)
+    (should (= 1 (length (neoment-test-requests-to "/event/"))))
+    (should (= 1 (length (neoment-gap-test-requests))))
+    echo))
+
+(ert-deftest neoment-gap-own-event-fetched-inside-it ()
+  (neoment-gap-test
+    (let ((event (neoment-test-echo-event (neoment-gap-test-echo-in-gap) "$3" :ts 300)))
+      (neoment-gap-test-answer `(:ok ,event) (car (neoment-test-requests-to "/event/")))
+      (should-not neoment-echo--list)
+      (should (equal (neoment-gap-test-ids room) '("$1" "$3" "$9")))
+      (should (equal (neoment-room-timeline-end room) "$9"))
+      ;; It neither ends the gap nor is added twice.
+      (neoment-gap-test-answer (neoment-gap-test-page
+                                "g1" event (neoment-gap-test-text "$4" 400)))
+      (should (= 2 (length (neoment-gap-test-requests))))
+      (neoment-gap-test-answer (neoment-gap-test-page nil (neoment-gap-test-text "$2" 200)))
+      (should (equal (neoment-gap-test-ids room) '("$1" "$2" "$3" "$4" "$9"))))))
+
+(ert-deftest neoment-gap-page-holds-echo-event ()
+  (neoment-gap-test
+    (let ((event (neoment-test-echo-event (neoment-gap-test-echo-in-gap) "$3" :ts 300))
+          (other (neoment-test-send "two")))
+      (neoment-gap-test-answer (neoment-gap-test-page
+                                nil (neoment-gap-test-text "$2" 200) event))
+      (should (equal neoment-echo--list (list other)))
+      (should (equal (neoment-gap-test-ids room) '("$1" "$2" "$3" "$9")))
+      (neoment-gap-test-answer `(:ok ,event) (car (neoment-test-requests-to "/event/")))
+      (should (equal (neoment-gap-test-ids room) '("$1" "$2" "$3" "$9"))))))
+
 ;;;; Integration
 
 (ert-deftest neoment-gap-open-room-and-thread ()

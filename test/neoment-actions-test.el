@@ -1678,6 +1678,7 @@ list of questions asked, newest first, and `opened' the rooms opened."
                    ("R" . neoment-room-goto-replied) ("m" . neoment-room-set-read-marker)
                    ("V" . neoment-room-show-event) ("W" . neoment-room-show-read-receipts)
                    ("TAB" . neoment-room-toggle-reply-quote)
+                   ("x" . neoment-room-toggle-pin) ("v" . neoment-room-list-pinned)
                    ("P" . neoment-room-load-previous)
                    ("L" . neoment-room-leave) ("o" . neoment-room-open-attachment)
                    ("s" . neoment-room-save-attachment) ("u" . neoment-room-upload)
@@ -2383,6 +2384,209 @@ The first, `I agree', has a reaction, a thread and a receipt."
     (neoment-room-toggle-reply-quote)
     (should (equal (get-text-property (point) 'neoment-message) "$c"))
     (should (looking-back "me too" (line-beginning-position)))))
+
+;;;; Pinned messages (issue #305)
+
+(defun neoment-actions-test-pin-route (routes)
+  "Return an HTTP handler answering by URL from ROUTES.
+ROUTES is a list of (SUBSTRING . RESULT); other requests stay pending."
+  (lambda (args)
+    (let ((url (plist-get args :url)))
+      (or (cdr (seq-find (lambda (route) (string-search (car route) url)) routes))
+          'pending))))
+
+(defconst neoment-actions-test-pin-state "/state/m.room.pinned_events/"
+  "URL part of the pin state of a room.")
+
+(defmacro neoment-actions-test-pinned-list (&rest body)
+  "Run BODY with `completing-read' answering `answer' and recording `candidates'.
+`answer' is a function of the candidates returning the choice; by
+default the first candidate.  `jumps' records the calls of
+`neoment-room--goto-pinned' as (ID MESSAGE)."
+  (declare (indent 0))
+  `(let ((candidates nil)
+         (answer #'car)
+         (jumps nil))
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (_prompt table &rest _)
+                  (setq candidates (all-completions "" table))
+                  (funcall answer candidates)))
+               ((symbol-function 'neoment-room--goto-pinned)
+                (lambda (_room-id id message) (push (list id message) jumps))))
+       ,@body)))
+
+(ert-deftest neoment-actions-list-pinned-order-and-labels ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (setq neoment-actions-test--http
+          (neoment-actions-test-pin-route
+           `((,neoment-actions-test-pin-state . (:ok ((pinned "$a" "$old" "$gone" "$b"))))
+             ("/event/%24old" . (:ok ((type . "m.room.message") (event_id . "$old")
+                                      (sender . "@bob:s") (origin_server_ts . 1000)
+                                      (content . ((msgtype . "m.text")
+                                                  (body . "ancient\nmore"))))))
+             ("/event/%24gone" . (:error (:status 404 :errcode "M_NOT_FOUND"))))))
+    (neoment-actions-test-pinned-list
+      (neoment-room-list-pinned)
+      ;; Newest pin first.
+      (should (equal candidates
+                     '("2026-11-23 09:02  Bob: line1"
+                       "[Unavailable message] $gone"
+                       "1970-01-01 00:00  Bob: ancient"
+                       "2026-11-23 09:00  Alice: hello")))
+      (should (equal (caar jumps) "$b"))
+      (should (equal (neoment-room-pinned-events room) '("$a" "$old" "$gone" "$b")))
+      ;; The fetched event is not added to the room.
+      (should-not (neoment-room-get-message room "$old"))
+      ;; The chosen candidate jumps to its message.
+      (setq answer (lambda (c) (nth 2 c)) jumps nil)
+      (neoment-room-list-pinned)
+      (should (equal (caar jumps) "$old"))
+      (should (equal (neoment-message-content (cadar jumps)) "ancient\nmore"))
+      (setq answer (lambda (c) (nth 1 c)) jumps nil)
+      (neoment-room-list-pinned)
+      (should (equal (car jumps) '("$gone" :unavailable))))))
+
+(ert-deftest neoment-actions-list-pinned-label-collision ()
+  (neoment-actions-test
+    (neoment-actions-test-msg "$a" "@alice:s" "same" 0)
+    (neoment-actions-test-msg "$b" "@alice:s" "same" 0)
+    (neoment-actions-test-render)
+    (setq neoment-actions-test--http
+          (neoment-actions-test-pin-route
+           `((,neoment-actions-test-pin-state . (:ok ((pinned "$a" "$b")))))))
+    (neoment-actions-test-pinned-list
+      (neoment-room-list-pinned)
+      (should (equal candidates '("2026-11-23 09:00  Alice: same"
+                                  "2026-11-23 09:00  Alice: same (2)"))))))
+
+(ert-deftest neoment-actions-list-pinned-none-and-errors ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (setq neoment-actions-test--http
+          (neoment-actions-test-pin-route
+           `((,neoment-actions-test-pin-state . (:error (:status 404 :errcode "M_NOT_FOUND"))))))
+    (neoment-actions-test-pinned-list
+      (neoment-room-list-pinned)
+      (should (neoment-test-message-p "No pinned messages in this room"))
+      (should-not candidates)
+      (setq neoment-actions-test--http
+            (neoment-actions-test-pin-route
+             `((,neoment-actions-test-pin-state . (:error (:error "Timeout"))))))
+      (neoment-room-list-pinned)
+      (should (neoment-test-message-p "Failed to load the pinned messages: Timeout"))
+      (should-not candidates)))
+  ;; Not a joined room.
+  (neoment-actions-test
+    (setq neoment--room-id "!nope:s")
+    (neoment-room-list-pinned)
+    (should (neoment-test-message-p "Only available in joined rooms"))
+    (should-not neoment-test--requests)))
+
+(defun neoment-actions-test-pin-sent ()
+  "Return the JSON of the pin state sent, or nil."
+  (let ((req (seq-find (lambda (r) (eq (plist-get r :method) 'put))
+                       (neoment-actions-test-requests-to
+                        neoment-actions-test-pin-state))))
+    (and req (neoment-json-encode (plist-get req :json)))))
+
+(defmacro neoment-actions-test-toggle (state text &rest body)
+  "Run BODY after pressing `x' on TEXT with the server pin STATE result."
+  (declare (indent 2))
+  `(neoment-actions-test
+     (neoment-actions-test-standard)
+     (setq neoment-actions-test--http
+           (lambda (args)
+             (if (and (string-search neoment-actions-test-pin-state (plist-get args :url))
+                      (not (eq (plist-get args :method) 'put)))
+                 ,state
+               '(:ok ((event_id . "$new"))))))
+     (neoment-actions-test-goto ,text)
+     (call-interactively (keymap-lookup neoment-room-mode-map "x"))
+     ,@body))
+
+(ert-deftest neoment-actions-toggle-pin ()
+  (neoment-actions-test-toggle '(:ok ((pinned "$a"))) "line1"
+    (should (equal (neoment-actions-test-pin-sent) "{\"pinned\":[\"$a\",\"$b\"]}"))
+    (should (neoment-test-message-p "Message pinned")))
+  (neoment-actions-test-toggle '(:ok ((pinned "$a" "$b"))) "hello"
+    (should (equal (neoment-actions-test-pin-sent) "{\"pinned\":[\"$b\"]}"))
+    (should (neoment-test-message-p "Message unpinned")))
+  (neoment-actions-test-toggle '(:ok ((pinned "$a"))) "hello"
+    (should (equal (neoment-actions-test-pin-sent) "{\"pinned\":[]}")))
+  (neoment-actions-test-toggle '(:error (:status 404 :errcode "M_NOT_FOUND")) "hello"
+    (should (equal (neoment-actions-test-pin-sent) "{\"pinned\":[\"$a\"]}")))
+  (neoment-actions-test-toggle '(:error (:error "Timeout")) "hello"
+    (should (neoment-test-message-p "Failed to load the pinned messages: Timeout"))
+    (should-not (neoment-actions-test-pin-sent)))
+  (neoment-actions-test-toggle '(:ok nil) "Carol joined"
+    (should (neoment-test-message-p "Only messages can be pinned"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-actions-toggle-pin-edited-message ()
+  (neoment-actions-test
+    (neoment-actions-test-msg "$orig" "@alice:s" "edited text" 0
+                              :edit-data '(:id "$orig" :timestamp 2))
+    (setf (neoment-message-id (neoment-room-get-message room "$orig")) "$edit")
+    (neoment-actions-test-render)
+    (setq neoment-actions-test--http
+          (lambda (args)
+            (if (eq (plist-get args :method) 'put)
+                '(:ok ((event_id . "$new")))
+              '(:ok ((pinned))))))
+    (neoment-actions-test-goto "edited text")
+    (neoment-room-toggle-pin)
+    (should (equal (neoment-actions-test-pin-sent) "{\"pinned\":[\"$orig\"]}"))))
+
+(ert-deftest neoment-actions-toggle-pin-permission ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (setf (neoment-room-power-levels room)
+          (neoment-power-levels-from-content
+           '((users . ((@me:s . 0))) (events . ((m.room.pinned_events . 50))))))
+    (neoment-actions-test-goto "hello")
+    (neoment-room-toggle-pin)
+    (should (neoment-test-message-p "You need power level 50 to pin messages in dev"))
+    (should-not neoment-test--requests))
+  ;; Unknown power levels: the server decides.
+  (neoment-actions-test-toggle '(:ok ((pinned))) "hello"
+    (should-not (neoment-room-power-levels room))
+    (should (neoment-actions-test-pin-sent)))
+  ;; Server refusals.
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (setq neoment-actions-test--http
+          (lambda (args)
+            (if (eq (plist-get args :method) 'put)
+                '(:error (:status 403 :errcode "M_FORBIDDEN" :error "No way"))
+              '(:ok ((pinned))))))
+    (neoment-actions-test-goto "hello")
+    (neoment-room-toggle-pin)
+    (should (neoment-test-message-p "Not allowed to pin messages in dev: No way"))
+    (setq neoment-actions-test--http
+          (lambda (args)
+            (if (eq (plist-get args :method) 'put)
+                '(:error (:error "Timeout"))
+              '(:ok ((pinned))))))
+    (neoment-room-toggle-pin)
+    (should (neoment-test-message-p "Failed to pin messages: Timeout"))))
+
+(ert-deftest neoment-room-menu-pin-keys ()
+  (should (eq (neoment-actions-test-menu-command "x") 'neoment-room-toggle-pin))
+  (should (eq (neoment-actions-test-menu-command "v") 'neoment-room-list-pinned))
+  (should (memq 'neoment-room--may-pin-p
+                (flatten-tree (transient-get-suffix 'neoment-room-menu "x"))))
+  (should-not (memq 'neoment-room--may-pin-p
+                    (flatten-tree (transient-get-suffix 'neoment-room-menu "v"))))
+  (neoment-actions-test
+    ;; Unknown power levels: allowed, the server decides.
+    (should (neoment-room--may-pin-p))
+    (setf (neoment-room-power-levels room) (neoment-power-levels-from-content nil))
+    (should-not (neoment-room--may-pin-p))
+    (setf (neoment-room-power-levels room)
+          (neoment-power-levels-from-content
+           '((users . ((@me:s . 50))))))
+    (should (neoment-room--may-pin-p))))
 
 (provide 'neoment-actions-test)
 ;;; neoment-actions-test.el ends here

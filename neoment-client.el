@@ -130,6 +130,8 @@ insertion order, oldest first."
                                         ; `m.room.guest_access'
   predecessor                           ; nil, else plist, see
                                         ; `neoment-room-predecessor-from-create-event'
+  pinned-events                         ; event ids of `m.room.pinned_events',
+                                        ; oldest pin first, nil = none
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 
@@ -155,7 +157,8 @@ insertion order, oldest first."
   is-sticker                            ; from an `m.sticker' event
   msgtype                               ; msgtype string of the version shown, or nil
   thread-root-id thread-replies-count
-  placeholder)
+  placeholder
+  pinned-id)                            ; event id a pin notice refers to, not persisted
 
 ;;;; The current client
 

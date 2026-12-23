@@ -4421,5 +4421,233 @@ Return the quoted message."
         (kill-buffer (car buffers))
         (kill-buffer (cdr buffers))))))
 
+;;;; Pinned messages (issue #305)
+
+(defun neoment-room-test-line-of (room-id text)
+  "Return the displayed line of ROOM-ID holding TEXT."
+  (seq-find (lambda (line) (string-search text line))
+            (neoment-room-test-displayed room-id)))
+
+(ert-deftest neoment-room-render-pinned-indicator ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "first\nsecond" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$b" "@bob:s" "other" (neoment-room-test-ts 9 1 0))
+    (neoment-room-test-msg room "$c" "@bob:s" "changed" (neoment-room-test-ts 9 2 0)
+                           :edit-data '(:id "$c" :timestamp 2))
+    (setf (neoment-room-pinned-events room) '("$a" "$c"))
+    (should (string-suffix-p "second (pinned)" (neoment-room-test-line-of "!r:s" "second")))
+    (should-not (string-search "(pinned)" (neoment-room-test-line-of "!r:s" "first")))
+    (should-not (string-search "(pinned)" (neoment-room-test-line-of "!r:s" "other")))
+    (should (string-suffix-p "changed (edited) (pinned)"
+                             (neoment-room-test-line-of "!r:s" "changed")))
+    ;; The indicator is a decoration: left out of copied text.
+    (let ((buffer (neoment-room-test-buffer)))
+      (unwind-protect
+          (with-current-buffer buffer
+            (goto-char (point-min))
+            (search-forward "second")
+            (should (equal (filter-buffer-substring (line-beginning-position)
+                                                    (line-end-position))
+                           "second"))
+            (should (equal (get-text-property (1- (line-end-position)) 'neoment-message)
+                           "$a")))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-room-render-pinned-indicator-goes-after-sync ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "hello" (neoment-room-test-ts 9 0 0))
+    (setf (neoment-room-pinned-events room) '("$a"))
+    (should (string-search "hello (pinned)" (neoment-room-test-plain "!r:s")))
+    (should (neoment-events-handle
+             room (neoment-test-event "m.room.pinned_events" :id "$p" :sender "@bob:s"
+                                      :state-key "" :ts (neoment-room-test-ts 9 5 0)
+                                      :content '((pinned)))))
+    (let ((text (neoment-room-test-plain "!r:s")))
+      (should-not (string-search "(pinned)" text))
+      (should (string-search "Bob unpinned a message" text)))))
+
+(ert-deftest neoment-room-pin-notice-ret ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "hello" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$n1" "@bob:s" "Bob pinned a message"
+                           (neoment-room-test-ts 9 1 0) :is-state t :pinned-id "$a")
+    (neoment-room-test-msg room "$n2" "@bob:s" "Bob changed the pinned messages"
+                           (neoment-room-test-ts 9 2 0) :is-state t)
+    (neoment-room-test-msg room "$z" "@alice:s" "after" (neoment-room-test-ts 9 3 0))
+    ;; A read-only render has no keymap on the notice.
+    (let* ((text (neoment-room-render-room room nil t))
+           (pos (string-search "Bob pinned" text)))
+      (should pos)
+      (should-not (get-text-property pos 'keymap text)))
+    (let ((buffer (neoment-room-test-buffer))
+          (called nil))
+      (unwind-protect
+          (with-current-buffer buffer
+            (cl-letf (((symbol-function 'neoment-room--goto-pinned)
+                       (lambda (room-id id message)
+                         (push (list room-id id (neoment-message-id message)) called)))
+                      ((symbol-function 'neoment-room-compose)
+                       (lambda () (interactive) (push 'compose called))))
+              (call-interactively (neoment-room-test-key-at "Bob pinned"))
+              (should (equal called '(("!r:s" "$a" "$a"))))
+              (setq called nil)
+              (call-interactively (neoment-room-test-key-at "Bob changed"))
+              (call-interactively (neoment-room-test-key-at "hello"))
+              ;; The start of the line after the notice composes too.
+              (neoment-room-test-key-at "Bob changed")
+              (forward-line 0)
+              (call-interactively (key-binding (kbd "RET")))
+              (should (equal called '(compose compose compose)))))
+        (kill-buffer buffer)))))
+
+(defmacro neoment-room-test-pin-history (pages &rest body)
+  "Run BODY in a room buffer `buffer' whose history requests answer PAGES.
+PAGES is a list of history page results, served in order; `served'
+counts the pages requested and `questions' collects the questions."
+  (declare (indent 1))
+  `(let ((pages ,pages)
+         (served 0)
+         (questions nil))
+     (neoment-test-with-http
+         (lambda (args)
+           (if (not (string-search "/messages" (plist-get args :url)))
+               'pending
+             (cl-incf served)
+             (or (pop pages) (error "No more pages"))))
+       (cl-letf (((symbol-function 'y-or-n-p) (lambda (q) (push q questions) t)))
+         (save-window-excursion
+           (let ((buffer (neoment-room-test-buffer)))
+             (unwind-protect
+                 (progn (switch-to-buffer buffer)
+                        (with-current-buffer buffer ,@body))
+               (kill-buffer buffer))))))))
+
+(defun neoment-room-test-page (end &rest events)
+  "Return a history page result with the token END and EVENTS."
+  `(:ok ((end . ,end) (chunk . ,events))))
+
+(defun neoment-room-test-page-msg (id ts)
+  "Return an `m.room.message' event ID at TS."
+  `((type . "m.room.message") (event_id . ,id) (sender . "@alice:s")
+    (origin_server_ts . ,ts) (content . ((msgtype . "m.text") (body . ,id)))))
+
+(ert-deftest neoment-room-load-and-find-to-timestamp ()
+  ;; Found on the third page, with no extra question.
+  (neoment-room-test
+    (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
+    (neoment-room-test-pin-history
+        (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 11 0 0)))
+              (neoment-room-test-page "t2" (neoment-room-test-page-msg "$p2" (neoment-room-test-ts 10 0 0)))
+              (neoment-room-test-page "t3" (neoment-room-test-page-msg "$pin" (neoment-room-test-ts 9 0 0))))
+      (neoment-room--load-and-find buffer "$pin" "pinned message" (neoment-room-test-ts 9 0 0))
+      (should (= served 3))
+      (should-not questions)
+      (should (equal (get-text-property (point) 'neoment-message) "$pin"))
+      (should (neoment-test-message-p "Found pinned message"))))
+  ;; Passed without finding it.
+  (neoment-room-test
+    (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
+    (neoment-room-test-pin-history
+        (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 8 0 0))))
+      (neoment-room--load-and-find buffer "$pin" "pinned message" (neoment-room-test-ts 9 0 0))
+      (should (= served 1))
+      (should (neoment-test-message-p
+               "The pinned message was not found in the room timeline"))))
+  ;; History exhausted.
+  (neoment-room-test
+    (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
+    (neoment-room-test-pin-history
+        (list `(:ok ((chunk . (,(neoment-room-test-page-msg "$p1" (neoment-room-test-ts 11 0 0)))))))
+      (neoment-room--load-and-find buffer "$pin" "pinned message" (neoment-room-test-ts 9 0 0))
+      (should (= served 1))
+      (should (neoment-test-message-p
+               "The pinned message was not found in the room history")))))
+
+(defconst neoment-room-test-pinned-path
+  "/_matrix/client/v3/rooms/%21r%3As/state/m.room.pinned_events/")
+
+(ert-deftest neoment-room-fetch-pinned ()
+  (neoment-room-test
+    (let ((changed nil) (got nil))
+      (let ((neoment-client-room-changed-functions (list (lambda (id) (push id changed)))))
+        ;; Success records the list.
+        (neoment-room-test-with-api (lambda (_) '(:ok ((pinned "$a" "$b"))))
+          (neoment-room--fetch-pinned "!r:s" (lambda (p e) (setq got (list p e))))
+          (should (equal (caar requests) neoment-room-test-pinned-path)))
+        (should (equal got '(("$a" "$b") nil)))
+        (should (equal (neoment-room-pinned-events room) '("$a" "$b")))
+        (should (equal changed '("!r:s")))
+        ;; Another error records nothing and passes the error on.
+        (neoment-room-test-with-api (lambda (_) '(:error (:status 500 :error "boom")))
+          (neoment-room--fetch-pinned "!r:s" (lambda (p e) (setq got (list p e)))))
+        (should (equal got '(nil (:status 500 :error "boom"))))
+        (should (equal (neoment-room-pinned-events room) '("$a" "$b")))
+        ;; 404 means none.
+        (neoment-room-test-with-api (lambda (_) '(:error (:status 404 :errcode "M_NOT_FOUND")))
+          (neoment-room--fetch-pinned "!r:s" (lambda (p e) (setq got (list p e)))))
+        (should (equal got '(nil nil)))
+        (should-not (neoment-room-pinned-events room))
+        (should (equal changed '("!r:s" "!r:s")))))))
+
+(ert-deftest neoment-room-goto-pinned-branches ()
+  ;; Unavailable.
+  (neoment-room-test
+    (neoment-room-test-pin-history nil
+      (neoment-room--goto-pinned "!r:s" "$x" :unavailable)
+      (should (neoment-test-message-p "The pinned message is not available"))))
+  ;; Loaded: point moves, the mark is pushed.
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "hello" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$b" "@bob:s" "later" (neoment-room-test-ts 9 5 0))
+    (neoment-room-test-pin-history nil
+      (goto-char (point-max))
+      (let ((from (point)))
+        (neoment-room--goto-pinned "!r:s" "$a" (neoment-room-get-message room "$a"))
+        (should (equal (get-text-property (point) 'neoment-message) "$a"))
+        (should (= (mark t) from))
+        (should (neoment-test-message-p "Found pinned message")))))
+  ;; Not loaded: one question with the date, then the bounded load.
+  (neoment-room-test
+    (neoment-room-test-msg room "$b" "@bob:s" "later" (neoment-room-test-ts 9 5 0))
+    (let ((old (neoment-message--create :id "$old" :sender "@alice:s" :content "old"
+                                        :timestamp (neoment-room-test-ts 8 0 0))))
+      (neoment-room-test-pin-history
+          (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$p" (neoment-room-test-ts 9 0 0)))
+                (neoment-room-test-page "t2" (neoment-room-test-page-msg "$old" (neoment-room-test-ts 8 0 0))))
+        (neoment-room--goto-pinned "!r:s" "$old" old)
+        (should (equal questions
+                       '("The pinned message (2026-11-23 08:00) is older than the loaded messages. Load messages until it is reached? ")))
+        (should (= served 2))
+        (should (equal (get-text-property (point) 'neoment-message) "$old")))))
+  ;; Declined: nothing is loaded.
+  (neoment-room-test
+    (neoment-room-test-msg room "$b" "@bob:s" "later" (neoment-room-test-ts 9 5 0))
+    (neoment-room-test-pin-history nil
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil)))
+        (let ((from (point)))
+          (neoment-room--goto-pinned
+           "!r:s" "$old" (neoment-message--create :id "$old" :sender "@alice:s"
+                                                  :timestamp (neoment-room-test-ts 8 0 0)))
+          (should (= served 0))
+          (should (= (point) from))))))
+  ;; From a thread buffer: the room buffer is selected.
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "hello" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-thread-messages room)
+    (neoment-room-test-pin-history nil
+      (neoment-room-test-thread
+        (neoment-room--goto-pinned "!r:s" "$a" (neoment-room-get-message room "$a"))
+        (should (eq (window-buffer (selected-window)) (neoment-room--find-buffer "!r:s")))
+        (should (equal (get-text-property (point) 'neoment-message) "$a")))))
+  ;; A thread reply opens its thread buffer.
+  (neoment-room-test
+    (neoment-room-test-thread-messages room)
+    (neoment-room-test-pin-history nil
+      (let ((opened nil))
+        (cl-letf (((symbol-function 'neoment-room-open-thread-buffer)
+                   (lambda (room-id root) (push (list room-id root) opened))))
+          (neoment-room--goto-pinned "!r:s" "$r1" (neoment-room-get-message room "$r1")))
+        (should (equal opened '(("!r:s" "$root"))))))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

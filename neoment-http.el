@@ -889,6 +889,39 @@ CALLBACK receives the result, (:ok ...) or (:error ERR)."
    'post (neoment-api-room-path room-id "forget")
    :callback callback))
 
+(defun neoment-api--left-rooms-filter (not-rooms)
+  "Return the sync filter of the left rooms request, as an alist.
+NOT-ROOMS, when non-nil, is the list of room ids left out of it."
+  `((presence . ((not_types . ["*"])))
+    (account_data . ((not_types . ["*"])))
+    (room . ((include_leave . t)
+             ,@(and not-rooms `((not_rooms . ,(vconcat not-rooms))))
+             (account_data . ((not_types . ["*"])))
+             (ephemeral . ((not_types . ["*"])))
+             (state . ((lazy_load_members . t)
+                       (types . ["m.room.name" "m.room.canonical_alias"
+                                 "m.room.create" "m.room.join_rules"
+                                 "m.room.member"])))
+             (timeline . ((limit . 1)
+                          (lazy_load_members . t)
+                          (types . ["m.room.member"])))))))
+
+(defun neoment-api-left-rooms (not-rooms callback)
+  "Request the rooms the user left with a one-off sync.
+The sync has no `since', so the server returns the left rooms that
+were not forgotten, and `set_presence=offline', so the user's presence
+is not changed.  NOT-ROOMS, when non-nil, is the list of room ids left
+out of the response.  The response is not applied to the client.
+CALLBACK receives (:ok RESPONSE) or (:error ERR)."
+  (neoment-api-request
+   'get "/_matrix/client/v3/sync"
+   :query `((filter . ,(neoment-json-encode
+                        (neoment-api--left-rooms-filter not-rooms)))
+            (set_presence . "offline")
+            (timeout . "0"))
+   :timeout 120
+   :callback callback))
+
 (defun neoment-api-set-tag (room-id tag add callback)
   "Add (when ADD) or remove TAG on ROOM-ID and call CALLBACK."
   (neoment-api-request

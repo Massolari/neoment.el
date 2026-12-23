@@ -126,10 +126,10 @@ When ROOM-ID is non-nil, offer to forget that room, called NAME."
        room-id
        (lambda (result)
          (if (plist-get result :error)
-             (neoment-notify--error (neoment-sync--forget-text name result))
-           (neoment-notify--message (neoment-sync--forget-text name result))))))))
+             (neoment-notify--error (neoment-sync-forget-text name result))
+           (neoment-notify--message (neoment-sync-forget-text name result))))))))
 
-(defun neoment-sync--forget-text (name result)
+(defun neoment-sync-forget-text (name result)
   "Return the text telling the RESULT of forgetting the room called NAME."
   (if-let* ((err (plist-get result :error)))
       (format "Could not forget room %s: %s" name (neoment-http-error-message err))
@@ -149,7 +149,7 @@ the notice tells the result."
         (neoment-api-forget
          room-id
          (lambda (result)
-           (show (concat text "\n\n" (neoment-sync--forget-text name result)) nil)))
+           (show (concat text "\n\n" (neoment-sync-forget-text name result)) nil)))
       (show text (and (eq neoment-forget-on-leave 'ask) room-id)))))
 
 ;;;; Processing
@@ -158,9 +158,10 @@ the notice tells the result."
   "Return KEY (a parsed JSON key) as a string."
   (if (symbolp key) (symbol-name key) key))
 
-(defun neoment-sync--knock-name (room-id events)
-  "Return the display name of the knocked room ROOM-ID from EVENTS.
-EVENTS is the room's `knock_state'.  The name is the non-empty
+(defun neoment-sync-room-name-from-state (room-id events)
+  "Return the display name of the room ROOM-ID from the state EVENTS.
+EVENTS is a list of state events, such as a knocked room's
+`knock_state' or a left room's state.  The name is the non-empty
 `m.room.name', else the canonical alias or its first alternative
 alias, else ROOM-ID."
   (let (name alias)
@@ -191,7 +192,7 @@ do not become joined or invited rooms."
         (neoment-events--guard room-id nil
           (neoment-client-set-knocked
            room-id
-           (neoment-sync--knock-name
+           (neoment-sync-room-name-from-state
             room-id (neoment-json-get (cdr pair) 'knock_state 'events)))
           (push room-id updated))))
     updated))

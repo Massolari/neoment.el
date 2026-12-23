@@ -67,11 +67,14 @@ Alternative: *always a new id.* Rejected: sending again after a lost answer woul
 ### Closing from a callback
 `neoment-compose--close` looks for the compose window on all frames, deletes it only when `window-deletable-p` returns `t`, and selects the room window only when the compose window was the selected one.
 
-Leaving the minibuffer restores the window layout from when it was entered. If the send succeeded in between, the compose window would come back showing another buffer. The sending helper therefore also makes the compose window dedicated while sending: Emacs does not restore a dedicated window whose buffer was killed. A window that cannot be deleted is made undedicated before its buffer is killed, since that could delete its frame.
+Leaving the minibuffer restores the window layout from when it was entered. If the send succeeded in between, the compose window would come back showing another buffer. The sending helper therefore also makes every window of the compose buffer dedicated while sending: Emacs does not restore a dedicated window whose buffer was killed. The windows are made undedicated before the buffer is killed, since that could delete their frame.
+
+If the send failed in between, the compose window comes back dedicated, although the buffer is no longer sending. The same happens when returning to a tab left during the send. The helper therefore also adds a buffer-local `window-configuration-change-hook`, which makes the dedication of the buffer's windows match the mark again. It is added on the first send, so a dedication the user chose before is left alone until then.
 
 ## Risks / Trade-offs
 
 - [The compose window stays visible for the round trip] → Focus has already moved, so the user can go on, including writing another message in a new buffer.
+- [Several unanswered sends each keep a 10-line window, so on a small frame a further compose buffer can take over the room window until they finish] → Accepted: it needs several slow sends at once, and each ends within its timeout.
 - [Two messages sent quickly can arrive out of order] → Already so today, since requests run concurrently.
 - [`C-c C-k` during a send does not take the message back] → Documented in the README; the message shows up in the room and can be redacted.
 - [Buffer closed during a send that then fails] → The text is lost; closing is an explicit discard, and the error is still shown unless the session ended first. Documented in the README.

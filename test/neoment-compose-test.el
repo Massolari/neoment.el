@@ -1774,6 +1774,52 @@ buffers are killed at the end."
       (set-window-configuration configuration)
       (should (one-window-p)))))
 
+;; The windows of other frames need a terminal, which batch mode lacks.
+(ert-deftest neoment-compose-sent-window-not-deletable ()
+  (neoment-compose-sending-test
+    (let ((buffer (neoment-compose-test--start "hello"))
+          (dedicated 'not-killed))
+      (delete-other-windows (get-buffer-window buffer))
+      (with-current-buffer buffer
+        (add-hook 'kill-buffer-hook
+                  (lambda ()
+                    (setq dedicated (window-dedicated-p (get-buffer-window buffer))))
+                  nil t))
+      (neoment-compose-test--answer '(:ok ((event_id . "$sent"))))
+      (should-not (buffer-live-p buffer))
+      (should-not dedicated)
+      (should (one-window-p)))))
+
+(ert-deftest neoment-compose-failed-window-restored ()
+  ;; As when the user leaves the minibuffer after the send failed.
+  (neoment-compose-sending-test
+    (let* ((buffer (neoment-compose-test--start "hello"))
+           (configuration (current-window-configuration)))
+      (neoment-compose-test--answer neoment-compose-test-network-error)
+      (set-window-configuration configuration)
+      ;; Redisplay does this, but not in batch mode.
+      (run-window-configuration-change-hook)
+      (neoment-compose-test--should-be-editable buffer "hello"))))
+
+(ert-deftest neoment-compose-failed-send-two-windows ()
+  (neoment-compose-sending-test
+    (let ((buffer (neoment-compose-test--start "hello"))
+          (other (split-window-right)))
+      (set-window-buffer other buffer)
+      (run-window-configuration-change-hook)
+      (should (window-dedicated-p other))
+      (neoment-compose-test--answer neoment-compose-test-network-error)
+      (should (= (length (get-buffer-window-list buffer)) 2))
+      (should-not (seq-some #'window-dedicated-p (get-buffer-window-list buffer))))))
+
+(ert-deftest neoment-compose-late-success-keeps-cleared-buffer ()
+  (neoment-compose-sending-test
+    (let ((buffer (neoment-compose-test--start "hello")))
+      (neoment-compose--clear-sending)
+      (with-current-buffer buffer (insert " all"))
+      (neoment-compose-test--answer '(:ok ((event_id . "$sent"))))
+      (neoment-compose-test--should-be-editable buffer "hello all"))))
+
 (ert-deftest neoment-compose-failed-send-keeps-text ()
   (neoment-compose-sending-test
     (let* ((other (split-window-right))

@@ -697,14 +697,18 @@ Return to its room only when its window is the selected one."
          (room-window neoment-compose--room-window)
          (window (get-buffer-window buffer t))
          (selected (eq window (selected-window))))
-    (when window
-      (if (eq (window-deletable-p window) t)
-          (delete-window window)
-        ;; Killing the buffer of a dedicated window can delete its frame.
-        (set-window-dedicated-p window nil)))
+    ;; Killing the buffer of a dedicated window can delete its frame.
+    (neoment-compose--set-sending nil)
+    (when (and window (eq (window-deletable-p window) t))
+      (delete-window window))
     (kill-buffer buffer)
     (when (and selected (window-live-p room-window))
       (select-window room-window))))
+
+(defun neoment-compose--update-dedicated ()
+  "Make the windows of the current buffer dedicated only while it is sent."
+  (dolist (window (get-buffer-window-list nil nil t))
+    (set-window-dedicated-p window neoment-compose--sending)))
 
 (defun neoment-compose--set-sending (sending)
   "Mark the current buffer as being sent, or as editable if SENDING is nil."
@@ -712,9 +716,11 @@ Return to its room only when its window is the selected one."
         buffer-read-only sending
         mode-line-process (and sending " Sending..."))
   ;; Leaving the minibuffer restores the windows, but not a dedicated one
-  ;; whose buffer was killed meanwhile.
-  (let ((window (get-buffer-window nil t)))
-    (when window (set-window-dedicated-p window sending)))
+  ;; whose buffer was killed meanwhile.  After a failed send the window
+  ;; comes back dedicated: the hook corrects it.
+  (neoment-compose--update-dedicated)
+  (add-hook 'window-configuration-change-hook
+            #'neoment-compose--update-dedicated nil t)
   (force-mode-line-update))
 
 (defun neoment-compose--clear-sending ()

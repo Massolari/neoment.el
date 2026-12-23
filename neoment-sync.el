@@ -212,10 +212,11 @@ Return non-nil when the room changed."
       (when (neoment-events-handle-multiple
              room (neoment-json-get data 'timeline 'events))
         (setq changed t))
+      ;; Before the echo requests, whose errors must not lose the gap.
+      (when (neoment-gap-note-timeline room (alist-get 'timeline data))
+        (setq changed t))
       (when neoment-events--timeline-limited
         (neoment-events-recover-echoes room)))
-    (when (neoment-gap-note-timeline room (alist-get 'timeline data))
-      (setq changed t))
     (when (alist-get 'm.joined_member_count summary)
       (setf (neoment-room-joined-member-count room)
             (alist-get 'm.joined_member_count summary)))

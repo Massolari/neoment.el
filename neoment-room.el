@@ -1798,9 +1798,10 @@ inline image text.  IMAGE-P is non-nil when POS is on an image line.
 
 For a POS off any message, return (nil GAP ABOVE DISTANCE LINE . COLUMN).
 GAP is the gap whose line POS is on.  ABOVE is the key of the nearest
-message above, or t on a line below every message, such as the typing
-line.  DISTANCE is the number of lines from the last line of that
-message, or 0 at the end of the buffer after it."
+message above.  DISTANCE is the number of lines from the last line of
+that message, or 0 at the end of the buffer after it.  On a line below
+every message and gap line, such as the typing line, ABOVE is t and
+DISTANCE counts from the lowest of those."
   (let ((key (get-text-property pos 'neoment-message))
         (line (cons (neoment-room--text-line-number pos)
                     (save-excursion
@@ -1820,16 +1821,14 @@ message, or 0 at the end of the buffer after it."
                  . ,line))
       (let* ((bol (- pos (cdr line)))
              (gap (get-text-property bol 'neoment-gap))
-             (end (neoment-room--message-end-before pos))
+             (tail (neoment-room--tail-start))
+             (below (and tail (< tail (point-max)) (>= pos tail)))
+             (end (if below tail (neoment-room--property-end 'neoment-message pos)))
              (lines (cond ((null end) nil)
                           ((= end (point-max)) 0)
                           (t (1+ (count-lines end bol)))))
-             (above (cond ((null end) nil)
-                          ((and (null gap) (> lines 0)
-                                (not (text-property-not-all pos (point-max)
-                                                            'neoment-message nil)))
-                           t)
-                          (t (get-text-property (1- end) 'neoment-message)))))
+             (above (or below
+                        (and end (get-text-property (1- end) 'neoment-message)))))
         `(nil ,gap ,above ,lines . ,line)))))
 
 (defun neoment-room--message-position (key)
@@ -1852,21 +1851,27 @@ A local echo that is gone is found as the message replacing it."
       (when-let* ((replacement (neoment-echo-replacement key)))
         (neoment-room--message-position replacement))))
 
-(defun neoment-room--message-end-before (pos)
-  "Return the end of the last message before POS, or nil.
-That is the position after its last newline, or `point-max'."
-  (while (and (> pos (point-min))
-              (not (get-text-property (1- pos) 'neoment-message)))
-    (setq pos (or (previous-single-property-change pos 'neoment-message)
-                  (point-min))))
+(defun neoment-room--property-end (property pos)
+  "Return the end of the last text before POS with PROPERTY, or nil.
+For a message or gap line, that is the position after its last newline,
+or `point-max'."
+  (while (and (> pos (point-min)) (not (get-text-property (1- pos) property)))
+    (setq pos (or (previous-single-property-change pos property) (point-min))))
   (and (> pos (point-min)) pos))
+
+(defun neoment-room--tail-start ()
+  "Return the position below every message and gap line, or nil without any."
+  (let ((message-end (neoment-room--property-end 'neoment-message (point-max)))
+        (gap-end (neoment-room--property-end 'neoment-gap (point-max))))
+    (if (and message-end gap-end)
+        (max message-end gap-end)
+      (or message-end gap-end))))
 
 (defun neoment-room--message-end (key)
   "Return the end of the message with KEY, or nil.
-See `neoment-room--message-end-before'.  With KEY t, that of the last
-message."
+With KEY t, return `neoment-room--tail-start'."
   (if (eq key t)
-      (neoment-room--message-end-before (point-max))
+      (neoment-room--tail-start)
     (when-let* ((pos (neoment-room--anchor-message-position key)))
       (let ((shown (get-text-property pos 'neoment-message)))
         (while (equal (get-text-property pos 'neoment-message) shown)

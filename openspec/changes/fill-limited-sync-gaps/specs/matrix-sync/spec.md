@@ -64,7 +64,7 @@ Gaps SHALL be recorded only for rooms with an open room or thread buffer, and ne
 - **THEN** the newest page is loaded from the current sync position and the earlier gap is dropped, as that page and the ones before it cover it
 
 ### Requirement: One gap request at a time
-The client SHALL have at most one gap request in flight, for all rooms together. When several gaps wait, the one with the fewest pages loaded SHALL be next, so that every room gets its first page before any room gets its second. Sync requests SHALL NOT wait for gap requests.
+The client SHALL have at most one gap request in flight, for all rooms together. When several gaps wait, the one that waits for longest SHALL be next; a gap waits again, behind the others, after each page. So the rooms of one sync all get their first page before any gets its second. A request that cannot be sent, or that the user quits, SHALL count as failed. Sync requests SHALL NOT wait for gap requests.
 
 #### Scenario: Reconnection with many open rooms
 - **WHEN** one sync brings limited timelines for 30 open rooms
@@ -73,6 +73,14 @@ The client SHALL have at most one gap request in flight, for all rooms together.
 #### Scenario: One room fails
 - **WHEN** the request for one room fails while others wait
 - **THEN** the other rooms are still loaded
+
+#### Scenario: Busy room
+- **WHEN** a gap waits for its second page while every sync adds a new gap in another room
+- **THEN** it gets that page before the gaps that were recorded after it began to wait
+
+#### Scenario: Request cannot be sent
+- **WHEN** sending a gap request at the end of a sync signals an error
+- **THEN** the sync succeeds, the gap's line offers `RET`, and the next gap is requested
 
 ### Requirement: Several gaps in one room
 A limited sync that arrives while an earlier gap of the same room is not filled SHALL add a separate gap with its own limits. Each SHALL end where the other begins.

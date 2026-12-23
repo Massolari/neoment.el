@@ -26,7 +26,7 @@ Every gap of a room SHALL be shown as one line at its place, above the first mes
 - **THEN** the line is shown in the thread buffer too, and the skipped replies of that thread are shown there once loaded
 
 ### Requirement: Loading missing messages by key
-`RET` on the missing messages line SHALL load up to 5 more pages of that gap, from where loading stopped, before the first page of any gap that has pages loaded. While it already waits or loads, `RET` SHALL show `Already loading`. When a load asked for by the user fails, the client SHALL show `Error loading missing messages: <e>`; a load the user did not ask for SHALL fail with the line only.
+`RET` on the missing messages line SHALL load up to 5 more pages of that gap, from where loading stopped, waiting behind the gaps that already wait. While it already waits or loads, `RET` SHALL show `Already loading`. When a load asked for by the user fails, the client SHALL show `Error loading missing messages: <e>`; a load the user did not ask for SHALL fail with the line only.
 
 #### Scenario: Load more of a gap
 - **GIVEN** the cursor is on the line of a gap whose loading stopped
@@ -38,7 +38,7 @@ Every gap of a room SHALL be shown as one line at its place, above the first mes
 - **THEN** the error is shown and the line offers `RET` again
 
 ### Requirement: Inserted messages keep positions
-When messages or missing messages lines are inserted above the cursor or window start, both SHALL stay on the same text. A position on a line that belongs to no message SHALL keep its distance to the message before it, or to the last message when it is below every message, and a position at the end of the buffer after a message SHALL stay at the end of that message. Dates, sender headers, the unread marker and read receipts SHALL be placed as if the messages had always been loaded.
+When messages or missing messages lines are inserted above the cursor or window start, both SHALL stay on the same text. A position on a line of no message SHALL keep its distance to the message before it, or, below them all, to the last message or missing messages line. One at the end of the buffer after a message SHALL stay at the end of it. Dates, sender headers, the unread marker and read receipts SHALL be placed as if the messages had always been loaded.
 
 #### Scenario: Cursor at the end of the buffer
 - **WHEN** the cursor is at the end of the buffer, after the last message, and three skipped messages are inserted above that message
@@ -55,6 +55,10 @@ When messages or missing messages lines are inserted above the cursor or window 
 #### Scenario: Cursor on the missing messages line
 - **WHEN** the cursor is on the missing messages line below a date separator, and messages of the day before are loaded below the line, which moves above that separator
 - **THEN** the cursor is still on the missing messages line
+
+#### Scenario: Missing messages line below the last message
+- **WHEN** the cursor is on the typing line, the upgrade notice or the notice that the user cannot post, and a missing messages line appears after the last message and is then replaced by messages
+- **THEN** the cursor is still on the same line
 
 #### Scenario: Echo replaced by a skipped event
 - **WHEN** the cursor is on the typing line below a local echo, and a gap page brings the event of that echo and places it above other messages

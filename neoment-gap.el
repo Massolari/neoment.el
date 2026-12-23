@@ -49,7 +49,10 @@
 Only one is in flight, so one that never ends would block the others.")
 
 (defvar neoment-gap--in-flight nil
-  "Non-nil while a gap request is in flight.")
+  "The gap request in flight, a list holding its gap, or nil.")
+
+(defvar neoment-gap--count 0
+  "Last place given in the line of gaps to load.")
 
 (cl-defstruct (neoment-gap (:constructor neoment-gap--create)
                            (:copier nil))
@@ -59,6 +62,7 @@ Only one is in flight, so one that never ends would block the others.")
   stop-id                               ; newest timeline event before the gap
   ts                                    ; of the oldest event loaded after the gap
   (state 'pending)                      ; `pending', `loading' or `stopped'
+  (turn (cl-incf neoment-gap--count))   ; place in line, lowest is next
   (pages 0)                             ; loaded since the last user action
   manual)                               ; non-nil once the user asked for it
 
@@ -114,17 +118,22 @@ The first page tells where the gaps recorded while it was loading end."
 
 ;;;; Loading
 
+(defun neoment-gap--wait (gap)
+  "Put GAP at the end of the line of gaps to load."
+  (setf (neoment-gap-state gap) 'pending
+        (neoment-gap-turn gap) (cl-incf neoment-gap--count)))
+
 (defun neoment-gap--next ()
   "Return (ROOM . GAP) for the next gap to load, or nil.
-That is the pending gap with the fewest pages loaded.  A room without
-its first history page has to wait for it."
+That is the pending gap that waits for longest.  A room without its
+first history page has to wait for it."
   (let (best)
     (dolist (room (neoment-rooms))
       (when (and (neoment-room-is-tracked room) (neoment-room-prev-batch room))
         (dolist (gap (neoment-room-gaps room))
           (when (and (eq (neoment-gap-state gap) 'pending)
                      (or (null best)
-                         (< (neoment-gap-pages gap) (neoment-gap-pages (cdr best)))))
+                         (< (neoment-gap-turn gap) (neoment-gap-turn (cdr best)))))
             (setq best (cons room gap))))))
     best))
 
@@ -132,18 +141,38 @@ its first history page has to wait for it."
   "Load a page of the next gap, unless a gap request is in flight."
   (unless neoment-gap--in-flight
     (pcase (neoment-gap--next)
-      (`(,room . ,gap)
-       (setq neoment-gap--in-flight t)
-       (setf (neoment-gap-state gap) 'loading)
-       (neoment-api-request
-        'get (neoment-api-room-path (neoment-room-id room) "messages")
-        :query `((limit . ,(number-to-string neoment-gap-page-size)) (dir . "b")
-                 (from . ,(neoment-gap-from gap)) (to . ,(neoment-gap-to gap)))
-        :timeout neoment-gap-timeout
-        :callback (lambda (result)
-                    (setq neoment-gap--in-flight nil)
-                    (neoment-gap--handle room gap result)
-                    (neoment-gap-fill)))))))
+      (`(,room . ,gap) (neoment-gap--request room gap)))))
+
+(defun neoment-gap--request (room gap)
+  "Request the next page of GAP of ROOM.
+An error while sending counts as a failed request, so it does not reach
+the caller.  When the user quits, GAP stops loading."
+  (let* ((request (list gap))
+         (sent nil)
+         (callback (lambda (result)
+                     ;; An answer to a request that was given up is late.
+                     (when (eq neoment-gap--in-flight request)
+                       (setq neoment-gap--in-flight nil)
+                       (unwind-protect (neoment-gap--handle room gap result)
+                         (neoment-gap-fill))))))
+    (setq neoment-gap--in-flight request)
+    (setf (neoment-gap-state gap) 'loading)
+    (unwind-protect
+        (progn
+          (condition-case err
+              (neoment-api-request
+               'get (neoment-api-room-path (neoment-room-id room) "messages")
+               :query `((limit . ,(number-to-string neoment-gap-page-size)) (dir . "b")
+                        (from . ,(neoment-gap-from gap)) (to . ,(neoment-gap-to gap)))
+               :timeout neoment-gap-timeout
+               :callback callback)
+            (error (funcall callback
+                            (list :error (list :error (error-message-string err))))))
+          (setq sent t))
+      (when (and (not sent) (eq neoment-gap--in-flight request))
+        (setq neoment-gap--in-flight nil)
+        (setf (neoment-gap-state gap) 'stopped)
+        (neoment-client-mark-room-changed (neoment-room-id room))))))
 
 (defun neoment-gap--handle (room gap result)
   "Handle the RESULT of a request for GAP of ROOM.
@@ -151,39 +180,43 @@ Nothing happens when ROOM was left or closed, or GAP was dropped."
   (when (and (neoment-gap--open-p room) (memq gap (neoment-room-gaps room)))
     ;; Set first, so that an error below leaves the gap for the user.
     (setf (neoment-gap-state gap) 'stopped)
-    (if-let* ((err (plist-get result :error)))
-        (when (neoment-gap-manual gap)
-          (neoment-notify--error (concat "Error loading missing messages: "
-                                         (neoment-http-error-message err))))
-      (let* ((data (plist-get result :ok))
-             (events (neoment-gap--objects (alist-get 'chunk data)))
-             (end (alist-get 'end data))
-             (stop-id (neoment-gap-stop-id gap)))
-        (neoment-events-handle-history-page room data)
-        (cl-incf (neoment-gap-pages gap))
-        (setf (neoment-gap-ts gap) (neoment-gap--oldest events (neoment-gap-ts gap)))
-        (cond
-         ;; The last page was applied whole too: servers
-         ;; may order /messages differently from sync.
-         ((or (null end)
-              (equal end (neoment-gap-from gap))
-              (and stop-id
-                   (seq-some (lambda (event) (equal (alist-get 'event_id event) stop-id))
-                             events)))
-          (setf (neoment-room-gaps room) (remq gap (neoment-room-gaps room))))
-         (t
-          (setf (neoment-gap-from gap) end)
-          (when (< (neoment-gap-pages gap) neoment-gap-max-pages)
-            (setf (neoment-gap-state gap) 'pending))))))
-    (neoment-client-mark-room-changed (neoment-room-id room))))
+    (unwind-protect
+        (if-let* ((err (plist-get result :error)))
+            (when (neoment-gap-manual gap)
+              (neoment-notify--error (concat "Error loading missing messages: "
+                                             (neoment-http-error-message err))))
+          (neoment-gap--apply-page room gap (plist-get result :ok)))
+      (neoment-client-mark-room-changed (neoment-room-id room)))))
+
+(defun neoment-gap--apply-page (room gap data)
+  "Apply DATA, a page of GAP of ROOM, and note how far GAP is loaded."
+  (let ((events (neoment-gap--objects (alist-get 'chunk data)))
+        (end (alist-get 'end data))
+        (stop-id (neoment-gap-stop-id gap)))
+    (neoment-events-handle-history-page room data)
+    (cl-incf (neoment-gap-pages gap))
+    (setf (neoment-gap-ts gap) (neoment-gap--oldest events (neoment-gap-ts gap)))
+    (cond
+     ;; The last page was applied whole too: servers may order
+     ;; /messages differently from sync.
+     ((or (null end)
+          (equal end (neoment-gap-from gap))
+          (and stop-id
+               (seq-some (lambda (event) (equal (alist-get 'event_id event) stop-id))
+                         events)))
+      (setf (neoment-room-gaps room) (remq gap (neoment-room-gaps room))))
+     (t
+      (setf (neoment-gap-from gap) end)
+      (when (< (neoment-gap-pages gap) neoment-gap-max-pages)
+        (neoment-gap--wait gap))))))
 
 (defun neoment-gap-load-more (room gap)
   "Load more of GAP of ROOM, at the user's request."
   (if (not (eq (neoment-gap-state gap) 'stopped))
       (neoment-notify--message "Already loading")
-    (setf (neoment-gap-state gap) 'pending
-          (neoment-gap-pages gap) 0
+    (setf (neoment-gap-pages gap) 0
           (neoment-gap-manual gap) t)
+    (neoment-gap--wait gap)
     (neoment-gap-fill)
     (neoment-client-mark-room-changed (neoment-room-id room))))
 

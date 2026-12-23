@@ -5342,6 +5342,47 @@ counts the pages requested and `questions' collects the questions."
     (should (string-search "\nNot sent: Too large. Press y"
                            (neoment-room-test-plain "!r:s")))))
 
+(ert-deftest neoment-room-gap-below-keeps-lines-under-timeline ()
+  (dolist (case (list (list "Typing: " (lambda (room)
+                                        (setf (neoment-room-typing room) '("@bob:s"))))
+                      (list "Moved" (lambda (room)
+                                      (setf (neoment-room-tombstone room)
+                                            '(:body "Moved" :replacement-room "!new:s"))))
+                      (list "New room: " (lambda (room)
+                                           (setf (neoment-room-tombstone room)
+                                                 '(:body "Moved" :replacement-room "!new:s"))))
+                      (list "You do not have permission"
+                            (lambda (room)
+                              (setf (neoment-room-power-levels room)
+                                    (neoment-power-levels-from-content
+                                     '((events_default . 50))))))))
+    (neoment-room-test
+      (neoment-room-test-msg room "$1" "@alice:s" "one" (neoment-room-test-ts 8 0 0))
+      (funcall (cadr case) room)
+      (let ((buffer (neoment-room-test-buffer)))
+        (unwind-protect
+            (with-current-buffer buffer
+              (neoment-room-test-goto (car case))
+              (forward-char 2)
+              (cl-flet ((check ()
+                          (neoment-room-render-buffer)
+                          (should (looking-at (regexp-quote (substring (car case) 2))))))
+                ;; A line below the last message appears, a page is loaded
+                ;; below it, and it goes.
+                (let ((gap (neoment-room-test-gap room (neoment-room-test-ts 9 0 0)
+                                                  :state 'loading)))
+                  (check)
+                  (neoment-room-test-msg room "$3" "@bob:s" "three\nlines"
+                                         (neoment-room-test-ts 8 40 0))
+                  (setf (neoment-gap-ts gap) (neoment-room-test-ts 8 40 0))
+                  (check)
+                  (setf (neoment-gap-ts gap) (neoment-room-test-ts 9 0 0))
+                  (check))
+                (setf (neoment-room-gaps room) nil)
+                (neoment-room-test-msg room "$2" "@bob:s" "two" (neoment-room-test-ts 8 30 0))
+                (check)))
+          (kill-buffer buffer))))))
+
 ;;;; Local echoes and missing messages
 
 (ert-deftest neoment-room-gap-line-and-echoes ()

@@ -55,13 +55,13 @@ A normal gap takes one or two small requests. At the limit, or after an error, t
 Rejected: *load without a bound* (thousands of events after a holiday, rendered and requested for nothing); *drop everything and reload from the newest page* as if the room were opened again (loses the messages and the place the user is reading).
 
 ### One request at a time, chosen by scanning the rooms
-`neoment-gap-fill` returns when a gap request is in flight. Otherwise it takes, among the `pending` gaps of joined tracked rooms with a non-nil `prev-batch`, the one with the fewest `pages`, and requests one page. The callback clears the in-flight flag first, applies the page, updates the gap and calls `neoment-gap-fill` again. It is called at the end of `neoment-sync-process`, after the token is stored, when a first history page arrives, and by `RET`. A gap waiting for its next page is `pending`.
+`neoment-gap-fill` returns when a gap request is in flight. Otherwise it takes, among the `pending` gaps of joined tracked rooms with a non-nil `prev-batch`, the one that waits for longest, and requests one page. The callback clears the in-flight flag first, applies the page, updates the gap and calls `neoment-gap-fill` again. It is called at the end of `neoment-sync-process`, after the token is stored, when a first history page arrives, and by `RET`. A gap waiting for its next page is `pending`.
 
-There is no queue: a left room is not in `neoment-rooms`, and a closed one has no gaps. The page counter alone makes rooms take turns, and gives `RET` its priority. Requests have a 60 second timeout, as a stuck one would block the others. The flag is cleared on `neoment-client-reset-hook` and `neoment-http-shutdown-hook`, where callbacks are dropped.
+There is no queue: a left room is not in `neoment-rooms`, and a closed one has no gaps. A gap takes its place in line, a number from a growing counter, whenever it becomes `pending`: when it is recorded, after each page and on `RET`; the lowest number is next. So the rooms of one sync all get their first page before any gets its second, and new gaps cannot keep an older one waiting forever. Requests have a 60 second timeout, as a stuck one would block the others. For the same reason, an error while sending counts as a failed request, which also keeps it out of `neoment-sync-process`, and a quit clears the flag and stops the gap. An error while a page is applied leaves the gap stopped and the next one is still requested. A late answer to a request that was given up is ignored. The flag is cleared on `neoment-client-reset-hook` and `neoment-http-shutdown-hook`, where callbacks are dropped.
 
 The answer is applied only when `neoment-has-room` returns the same struct and the gap is still in its `gaps` (`memq`). Closing, reopening, leaving and joining again all fail that check.
 
-Rejected: *one request per room in parallel* (30 rooms after sleep); *N at a time* (more state, little gain for a few open rooms).
+Rejected: *fewest pages first* (every limited sync of a busy room adds a gap with no page, which can keep one that needs a second page waiting forever); *one request per room in parallel* (30 rooms after sleep); *N at a time* (more state, little gain for a few open rooms).
 
 ### The room that is still opening
 A room is tracked before its first page arrives, and that page starts at the token of the moment it was requested. A limited sync in between leaves a real gap, so it is recorded and waits: `prev-batch` is nil. When a request that starts from the current sync token (`prev-batch` nil and no FIRST-QUERY) succeeds, the gaps recorded before it was sent are dropped, because that history is contiguous back from that token. This covers `P` after a failed first load. They are not dropped when it is sent: if it then failed while an earlier first request succeeded, they would be lost.
@@ -82,19 +82,19 @@ Nothing new: `neoment-room-set-unread-activity` and `neoment-room-set-last-activ
 The loading text is also shown during normal short gaps. With a queue over many rooms the wait can last seconds, and a silent one is the bug being fixed.
 
 ### Positions
-A position off a message is anchored to the nearest message above it, or, below every message, to the last one: its id, the number of counted lines after that message's last line, and the column. Without a message above, the line number is used as today. `point-max` after a message gets distance 0, so it stays at the end of the last message. Inline image lines and predecessor lines stay uncounted.
+A position off a message is anchored to the nearest message above it, or, below every message, to the last message or missing messages line: its id, the number of counted lines after that message's last line, and the column. Without a message above, the line number is used as today. `point-max` after a message gets distance 0, so it stays at the end of the last message. Inline image lines and predecessor lines stay uncounted.
 
 A position on the missing messages line is anchored to its gap instead, while the line is shown: the line can move over a date separator when messages are loaded below it, so its distance to the message above can change. So the cursor stays on the line after `RET`; when the gap is filled, it is on what follows the message above.
 
 ### Together with local echoes (#333)
 Local echoes were merged while this change was in review. How the two work together:
 
-- `neoment-sync--process-joined-room` first looks for the events of waiting echoes (`neoment-events-recover-echoes`), then notes the timeline. The first is still needed for closed rooms and for gaps that stopped. In a room whose gap is filled it is one redundant request per waiting echo; whichever answer comes second is ignored by id. Skipping it there is an optional later cleanup.
+- `neoment-sync--process-joined-room` first notes the timeline, then looks for the events of waiting echoes (`neoment-events-recover-echoes`), so that an error from those requests cannot lose the gap. They are still needed for closed rooms and for gaps that stopped. In a room whose gap is filled it is one redundant request per waiting echo; whichever answer comes second is ignored by id. Skipping it there is an optional later cleanup.
 - An own message fetched alone lies inside a gap, which is why stopping at any known event is rejected here. It is handled as a live event, but does not set `timeline-end`: only `neoment-gap-note-timeline` and `neoment-gap-note-history` do. Until the gap is filled, it is shown above the line, although older messages may be missing too.
 - Gap pages go through `neoment-events--handle-message`, which removes the echo of an own event.
 - Echoes are always last and have the local time, so gap lines are placed by comparing `ts` with received messages only. A gap after the last message goes above the echoes, below their date separator if they have one.
 - The end of the buffer after an echo needs no rule of its own: it is the end of the message above, and a message above is also looked up under the id that replaced its echo. An anchor whose message is gone still uses its line and column.
-- A line below every message, such as the typing line, is anchored to the last message of the new text, not to the one that was last before. Otherwise a replaced echo, whose message may move up, would pull the cursor off that line.
+- A line below every message, such as the typing line, is anchored to the last message or missing messages line of the new text, not to the one that was last before. Otherwise a replaced echo, whose message may move up, or a gap line shown after the last message would pull the cursor off that line.
 
 ## Risks / Trade-offs
 

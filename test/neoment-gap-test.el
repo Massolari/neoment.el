@@ -338,6 +338,117 @@ The sync token stays the same."
     (should (equal (neoment-gap-test-ids room) '("$1" "$2" "$3" "$4" "$5" "$6" "$7")))
     (should-not (neoment-room-gaps room))))
 
+;;;; Order and failures
+
+(ert-deftest neoment-gap-busy-room-does-not-starve-another ()
+  (neoment-gap-test
+    (neoment-gap-test-open-room "!busy:s")
+    (cl-flet ((busy (n)
+                (neoment-gap-test-sync
+                 (format "b%d" n)
+                 `("!busy:s" . ,(neoment-gap-test-limited
+                                 (format "q%d" n)
+                                 (neoment-gap-test-text (format "$b%d" n) (* n 1000)))))))
+      (neoment-gap-test-start)
+      (busy 1)
+      (neoment-gap-test-answer (neoment-gap-test-page "g1"))
+      ;; Every sync adds a gap with no page yet.
+      (busy 2)
+      (neoment-gap-test-answer (neoment-gap-test-page nil))
+      (should (equal (mapcar #'car (neoment-gap-test-ranges)) '("p2" "q1" "g1")))
+      ;; RET waits behind the gaps that already wait.
+      (neoment-gap-test-answer '(:error (:status 500 :error "boom")))
+      (busy 3)
+      (neoment-gap-load-more room (car (neoment-room-gaps room)))
+      (dotimes (_ 2)
+        (neoment-gap-test-answer (neoment-gap-test-page nil)))
+      (should (equal (mapcar #'car (neoment-gap-test-ranges))
+                     '("p2" "q1" "g1" "q2" "q3" "g1"))))))
+
+(defmacro neoment-gap-test-changed (&rest body)
+  "Run BODY collecting the ids of changed rooms in `changed'."
+  (declare (indent 0))
+  `(let* ((changed nil)
+          (neoment-client-room-changed-functions
+           (list (lambda (id) (push id changed)))))
+     ,@body))
+
+(ert-deftest neoment-gap-send-quit ()
+  (neoment-gap-test
+    (neoment-gap-test-start)
+    (neoment-gap-test-answer '(:error (:status 500 :error "boom")))
+    (let ((gap (car (neoment-room-gaps room)))
+          (late nil))
+      (neoment-gap-test-changed
+        (cl-letf (((symbol-function 'neoment-http-request)
+                   (lambda (&rest args)
+                     (setq late (plist-get args :callback))
+                     (signal 'quit nil))))
+          (should (eq 'quit (condition-case nil (neoment-gap-load-more room gap)
+                              (quit 'quit)))))
+        (should-not neoment-gap--in-flight)
+        (should (eq (neoment-gap-state gap) 'stopped))
+        (should (equal changed '("!r:s"))))
+      ;; It can be loaded again, and the late answer is ignored.
+      (neoment-gap-load-more room gap)
+      (should (= 2 (length (neoment-gap-test-requests))))
+      (funcall late (neoment-gap-test-page nil (neoment-gap-test-text "$2" 200)))
+      (should neoment-gap--in-flight)
+      (should (equal (neoment-gap-test-ids room) '("$1" "$9"))))))
+
+(ert-deftest neoment-gap-send-error-during-sync ()
+  (neoment-gap-test
+    (neoment-gap-test-changed
+      (let ((other (neoment-gap-test-open-room "!other:s"))
+            (sends 0))
+        (cl-letf (((symbol-function 'neoment-http-request)
+                   (lambda (&rest _)
+                     (cl-incf sends)
+                     (signal 'file-error '("Doing vfork" "Too many open files")))))
+          (should (seq-set-equal-p
+                   (neoment-gap-test-sync
+                    "s2"
+                    `("!r:s" . ,(neoment-gap-test-limited
+                                 "p2" (neoment-gap-test-text "$9" 900)))
+                    `("!other:s" . ,(neoment-gap-test-limited
+                                     "p3" (neoment-gap-test-text "$o" 900))))
+                   '("!r:s" "!other:s"))))
+        (should (equal (neoment-client-sync-token neoment--client) "s2"))
+        (should (= sends 2))
+        (should (seq-set-equal-p changed '("!r:s" "!other:s")))
+        (should-not neoment-gap--in-flight)
+        (dolist (r (list room other))
+          (should (eq (neoment-gap-state (car (neoment-room-gaps r))) 'stopped)))
+        ;; A load the user asked for shows the error.
+        (cl-letf (((symbol-function 'neoment-http-request)
+                   (lambda (&rest _) (error "No curl"))))
+          (neoment-gap-load-more room (car (neoment-room-gaps room))))
+        (should (neoment-test-message-p "Error loading missing messages: No curl"))))))
+
+(ert-deftest neoment-gap-page-error-goes-on ()
+  (neoment-gap-test
+    (neoment-gap-test-start)
+    (neoment-gap-test-open-room "!other:s")
+    (neoment-gap-test-sync "s3" `("!other:s" . ,(neoment-gap-test-limited
+                                                 "p3" (neoment-gap-test-text "$o" 200))))
+    (neoment-gap-test-changed
+      (cl-letf (((symbol-function 'neoment-events-handle-history-page)
+                 (lambda (&rest _) (error "Boom"))))
+        (neoment-gap-test-answer (neoment-gap-test-page "g1")))
+      (should (equal changed '("!r:s"))))
+    (should (eq (neoment-gap-state (car (neoment-room-gaps room))) 'stopped))
+    (should (equal (neoment-gap-test-ranges) '(("p2" . "s1") ("p3" . "s2"))))))
+
+(ert-deftest neoment-gap-recorded-when-echo-recovery-fails ()
+  (neoment-gap-test
+    (let ((debug-on-error nil))
+      (cl-letf (((symbol-function 'neoment-events-recover-echoes)
+                 (lambda (_) (error "Boom"))))
+        (neoment-gap-test-start)))
+    (should (= 1 (length (neoment-room-gaps room))))
+    (should (equal (neoment-room-timeline-end room) "$9"))
+    (should (= 1 (length (neoment-gap-test-requests))))))
+
 ;;;; Late answers
 
 (defmacro neoment-gap-test-late (&rest body)
@@ -675,7 +786,7 @@ Return its echo."
                                         (neoment-gap-test-text "$50" 510)))
               (should (equal (shown main) '("$1" "$2" "Loading missing" "$50" "$6"
                                             "Loading missing")))
-              ;; The other gap has no page yet, so it goes first.
+              ;; The other gap waits for longer, so it goes first.
               (neoment-gap-test-answer (neoment-gap-test-page
                                         nil (neoment-gap-test-text "$7" 700)))
               (neoment-gap-test-answer (neoment-gap-test-page

@@ -156,6 +156,13 @@ read toggle always sends a private receipt."
                  (const :tag "Room" room)
                  (const :tag "Room, then space" room_space)))
 
+(defcustom neoment-rooms-show-superseded-rooms nil
+  "Non-nil to list rooms superseded by an upgraded room you joined.
+A room is superseded when its tombstone names a replacement room that
+you are a member of.  When nil, the room list leaves it out, except
+under Buffers while it is open."
+  :type 'boolean)
+
 (defconst neoment-default-icons
   '((invite . "")
     (buffer . "\U000F0BAB")

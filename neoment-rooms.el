@@ -152,6 +152,19 @@ recent activity comes first."
   (seq-filter (lambda (r) (neoment-room-is-member-p (neoment-room-id r)))
               (neoment-rooms)))
 
+(defun neoment-rooms--superseded-p (room)
+  "Return non-nil when ROOM is superseded by a room the user joined.
+ROOM is superseded when its tombstone names a replacement room and the
+user is a member of that room."
+  (let ((replacement (plist-get (neoment-room-tombstone room) :replacement-room)))
+    (and replacement (neoment-room-is-member-p replacement))))
+
+(defun neoment-rooms--hidden-p (room)
+  "Return non-nil when the room list leaves ROOM out as superseded.
+See `neoment-rooms-show-superseded-rooms'."
+  (and (not neoment-rooms-show-superseded-rooms)
+       (neoment-rooms--superseded-p room)))
+
 (defun neoment-rooms--classify (open-ids)
   "Return an alist SECTION -> rooms, with OPEN-IDS open in buffers."
   (let ((result (mapcar (lambda (s) (list (car s))) neoment-rooms-sections)))
@@ -163,6 +176,8 @@ recent activity comes first."
         (let ((id (neoment-room-id room)))
           (cond
            ((member id open-ids) (add 'buffers room))
+           ;; Superseded: left out, but only after Buffers.
+           ((neoment-rooms--hidden-p room))
            ((neoment-room-is-favorite room) (add 'favorites room))
            ((neoment-room-is-direct room) (add 'people room))
            ((neoment-room-is-lowpriority room) (add 'low_priority room))
@@ -363,7 +378,8 @@ from a cycle of spaces, is not shown again, so the recursion ends."
       (dolist (child-id (neoment-room-space-rooms space))
         (let ((child (neoment-has-room child-id)))
           (when (and child (neoment-room-is-member-p child-id)
-                     (not (member child-id visited)))
+                     (not (member child-id visited))
+                     (not (neoment-rooms--hidden-p child)))
             (setq lines
                   (append lines
                           (if (neoment-room-is-space child-id)
@@ -523,6 +539,17 @@ does, the list is rendered again once a window shows it."
                                     t)))
             (neoment-ui-schedule buffer #'neoment-rooms-refresh)))))))
 
+(defun neoment-rooms-toggle-superseded ()
+  "Show or hide the rooms superseded by an upgraded room you joined.
+This flips `neoment-rooms-show-superseded-rooms' for the session."
+  (interactive)
+  (setq neoment-rooms-show-superseded-rooms
+        (not neoment-rooms-show-superseded-rooms))
+  (neoment-notify--message (if neoment-rooms-show-superseded-rooms
+                               "Superseded rooms shown"
+                             "Superseded rooms hidden"))
+  (neoment-rooms-refresh))
+
 ;;;###autoload
 (defun neoment-rooms-quit ()
   "Ask for confirmation, then run `neoment-quit'."
@@ -564,6 +591,7 @@ does, the list is rendered again once a window shows it."
   "r" #'neoment-rooms-toggle-read
   "s" #'neoment-rooms-change-status
   "u" #'neoment-rooms-refresh-room-state
+  "U" #'neoment-rooms-toggle-superseded
   "/" #'neoment-room-directory
   "C" #'neoment-create-space
   "?" #'describe-mode)

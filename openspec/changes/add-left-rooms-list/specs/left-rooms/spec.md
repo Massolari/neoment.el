@@ -88,7 +88,7 @@ Each room of `rooms.leave` SHALL have one line with its name, its status and the
 - **THEN** its line shows `#dev:s`
 
 ### Requirement: Left room status
-The status SHALL come from the user's last `m.room.member` event in the room's timeline, else in its state: `banned by <who>` for `ban`; for `leave` sent by the user, `invite rejected` after an invite, `knock withdrawn` after a knock, else `left`; for `leave` sent by another user, `invite withdrawn by <who>` after an invite, `knock declined by <who>` after a knock, else `kicked by <who>`. A non-empty `reason` SHALL follow as `: <reason>`, first line only.
+The status SHALL come from the user's last `m.room.member` event in the room's timeline, else in its state: `banned by <who>` for `ban`; for `leave` sent by the user, `invite rejected` after an invite, `knock withdrawn` after a knock, else `left`; for `leave` sent by another user, `invite withdrawn by <who>` after an invite, `knock declined by <who>` after a knock, `unbanned by <who>` after a ban, else `kicked by <who>`. A non-empty `reason` SHALL follow as `: <reason>`, first line only.
 
 #### Scenario: Left
 - **WHEN** the user's last membership event is a `leave` the user sent, with no previous invite or knock
@@ -101,6 +101,10 @@ The status SHALL come from the user's last `m.room.member` event in the room's t
 #### Scenario: Banned
 - **WHEN** `@mod:s` sent the user's `ban` and has no display name in the response
 - **THEN** the status is `banned by @mod:s`
+
+#### Scenario: Unbanned
+- **WHEN** `@mod:s`, named `Mod`, sent the user's `leave` and its previous membership was `ban`
+- **THEN** the status is `unbanned by Mod`
 
 #### Scenario: Rejected invite
 - **WHEN** the user sent their own `leave` and its previous membership was `invite`
@@ -157,15 +161,26 @@ When the request fails, `Failed to load left rooms: <e>` SHALL be shown as an er
 - **THEN** the buffer shows `Could not load left rooms; press g to try again`
 
 ### Requirement: Stale left rooms responses
-Each reload SHALL start a new load. A response SHALL be dropped, changing nothing and showing nothing, when it belongs to an older load, when its buffer was killed, or when the session that sent it is no longer the current one (logout or account switch).
+Each reload SHALL start a new load. A response SHALL be dropped, changing nothing and showing nothing, when it belongs to an older load, when its buffer was killed, or when the session that sent it is no longer the current one.
 
 #### Scenario: Older load answers late
 - **WHEN** the user presses `g` twice and the first response arrives after the second
 - **THEN** the buffer shows the rooms of the second response
 
+#### Scenario: Response for another session
+- **WHEN** the response arrives after another session became the current one
+- **THEN** the buffer is not changed and no message is shown
+
+### Requirement: Left rooms buffer ends with the session
+The left rooms buffer SHALL be killed when the session ends, on logout and when another account logs in, also while a request is in flight. `neoment-left-rooms` SHALL then create a new buffer and send a new request for the current session.
+
 #### Scenario: Logout before the answer
 - **WHEN** the user logs out while the request is in flight and its response arrives
-- **THEN** the buffer is not changed and no message is shown
+- **THEN** the buffer was killed at logout, the response changes nothing and no message is shown
+
+#### Scenario: Reopened after an account switch
+- **WHEN** the list was loaded for `@me:s`, the user logs in as `@other:s` and runs `neoment-left-rooms`
+- **THEN** a new buffer shows `Loading…`, a new request is sent, and only its response lists rooms
 
 ### Requirement: Left rooms reload
 `g` SHALL send the left rooms request again and replace the listed rooms with its result. Point SHALL stay on the room it was on when that room is still listed, and go to the first line otherwise. Without an active session, `g` SHALL show `Not logged in` and send nothing.
@@ -177,8 +192,8 @@ Each reload SHALL start a new load. A response SHALL be dropped, changing nothin
 ### Requirement: Left rooms actions require the list's session
 `f` and `j` SHALL act only for the session that loaded the list. Without an active session they SHALL show `Not logged in`; when another session is current they SHALL show `This list belongs to another session; press g to reload`. In both cases nothing SHALL be sent.
 
-#### Scenario: After an account switch
-- **WHEN** the list was loaded for `@me:s`, the user logs in as `@other:s` and presses `f` on a room
+#### Scenario: Another session is current
+- **WHEN** the list was loaded for `@me:s`, another session is current without the buffer having been killed, and the user presses `f` on a room
 - **THEN** `This list belongs to another session; press g to reload` is shown and no request is sent
 
 ### Requirement: No room at point

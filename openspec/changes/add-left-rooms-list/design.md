@@ -5,9 +5,9 @@
 See proposal.md for the motivation and specs/left-rooms/spec.md for the behavior.
 
 - The main sync (`neoment-sync.el`) uses a fixed inline filter without `include_leave`, and `neoment-sync-process` applies a whole response to `neoment--client` (rooms, knocks, invites, token, gaps, hooks). The left rooms request must not go through it.
-- `neoment-api-request` already drops a callback when the client it was sent for is no longer `neoment--client`, which covers logout (the client is reset) and account switches.
+- `neoment-api-request` already drops a callback when the client it was sent for is no longer `neoment--client`, which covers logout (the client is reset) and account switches; a dropped callback would leave the buffer loading, so the buffer is killed on `neoment-client-reset-hook`, as the message search buffers are.
 - `neoment-room-directory.el` is the model for a keyboard list buffer: buffer-local state, a load counter checked with `neoment-ui-load-current-p`, a pure render function returning the text, `neoment-ui-replace-text` keeping point on the same item, a text property carrying the entry on each line, `special-mode` with `hl-line-mode`, and the buffer shown in `neoment-rooms-target-window`.
-- Reusable pieces: `neoment-api-forget` (from #334), `neoment-rooms-join-or-knock` (join with `:confirmed t`, knock rules, member-already-opens, open-when-free), `neoment-sync--room-key` and `neoment-sync--knock-name` (name from a list of state events: name, else canonical alias or first alt alias, else room id), `neoment-http-error-message`, `neoment-room-time-zone`.
+- Reusable pieces: `neoment-api-forget` (from #334), `neoment-rooms-join-or-knock` (join with `:confirmed t`, knock rules, member-already-opens, open-when-free), `neoment-sync--room-key`, `neoment-sync--knock-name` (name from a list of state events: name, else canonical alias or first alt alias, else room id) and `neoment-sync--forget-text` (the forget result messages), `neoment-http-error-message`, `neoment-room-time-zone`.
 
 ## Goals / Non-Goals
 
@@ -53,19 +53,19 @@ The timeline keeps only member events with limit 1: for a left room the timeline
 ### Response parsing is pure
 `neoment-left-rooms--entries (response user-id)` turns `rooms.leave` into a list of plists `(:room-id :name :status :date :timestamp :space :join-rule :via)`, sorted as the spec says, without touching any global state. This is what the tests drive directly, and it is what keeps the client untouched: the response never reaches `neoment-sync-process`, `neoment-get-room` or the client token.
 - Membership event: last `m.room.member` with `state_key` = user in the timeline, else in the state (same search as `neoment-sync--removal-event`, but also accepting events without a leave/ban check so a status is always derived).
-- Previous membership: `unsigned.prev_content.membership`, used to tell rejected/withdrawn invites and withdrawn/declined knocks from leaves and kicks.
+- Previous membership: `unsigned.prev_content.membership`, used to tell rejected/withdrawn invites, withdrawn/declined knocks and unbans from leaves and kicks.
 - `:via`: the server part of the room id (when it has one; v12 room ids may not) and of the sender of the membership event. `neoment-api--via` adds the user's server and `matrix.org`.
 - Name: `neoment-sync--knock-name` already implements the name → alias → room id fallback over a list of state events; reuse it, renaming it to a non-private `neoment-sync-room-name-from-state` (keeping the knock caller) so a module does not call another's `--` function.
 
 ### Buffer state and loads
-Buffer-local: `--entries`, `--loading`, `--failed` (nil, t or the error line), `--load` (counter) and `--client` (the client the list was loaded for). A response is applied only when `neoment-ui-load-current-p` holds and `--client` is still `neoment--client`; `neoment-api-request` already drops callbacks of a replaced client, the explicit check also covers the buffer outliving a logout. `f` and `j` compare `--client` with `neoment--client` before sending anything.
+Buffer-local: `--entries`, `--loading`, `--failed` (nil, t or the error line), `--load` (counter) and `--client` (the client the list was loaded for). A response is applied only when `neoment-ui-load-current-p` holds and `--client` is still `neoment--client`; `neoment-api-request` already drops callbacks of a replaced client, the explicit check is a second guard. `neoment-left-rooms--kill-buffer` on `neoment-client-reset-hook` kills the buffer when the session ends (logout, login as another account), like `neoment-search--kill-buffers`: a request in flight at the reset never answers, so the buffer would otherwise stay `Loading…`, or list the previous account's rooms, and `neoment-left-rooms` would reuse it. `f` and `j` compare `--client` with `neoment--client` before sending anything.
 
 ### Rendering
 `neoment-left-rooms-render (entries loading failed width)` returns the text, as the directory does. Columns: name padded/truncated to at most 40 columns with `…`, the date (`%Y-%m-%d %H:%M`, 16 columns, blank when unknown), then the status truncated to the remaining width. Each room line carries the entry in the `neoment-left-rooms-room` property; `neoment-ui-replace-text` keyed on the room id keeps point. After a line is removed, the buffer is re-rendered with the same line number as fallback, which gives the "next room" behavior of the spec.
 
 ### Actions reuse existing flows
-- `f`: `yes-or-no-p` (as the removal notice does, since forgetting cannot be undone) then `neoment-api-forget`; the callback removes the entry by room id (if the buffer is live and the entry still listed) and re-renders. Messages reuse the wording of `neoment-sync--forget-text`.
-- `j`: `neoment-rooms-join-or-knock` with `:confirmed t`, `:join-rule`, `:via`, `:is-space` and `:on-joined` removing the line. This brings the existing behaviors for free: an already joined room just opens, `knock` asks only a reason, `knock_restricted` offers a knock on `M_FORBIDDEN`, errors read `Error joining room: <e>`, and the room is not opened over a busy minibuffer.
+- `f`: `yes-or-no-p` (as the removal notice does, since forgetting cannot be undone) then `neoment-api-forget`; the callback removes the entry by room id (if the buffer is live and the entry still listed) and re-renders. Messages come from `neoment-sync--forget-text`, made public as `neoment-sync-forget-text` so the module does not call another's `--` function.
+- `j`: `neoment-rooms-join-or-knock` with `:confirmed t`, `:name` (the entry's name, a new key passed as the display name to `neoment-rooms--join` / `neoment-rooms-join-or-open`, never as the knock target; existing callers do not pass it), `:join-rule`, `:via`, `:is-space` and `:on-joined` removing the line. This brings the existing behaviors for free: an already joined room just opens, `knock` asks only a reason, `knock_restricted` offers a knock on `M_FORBIDDEN`, errors read `Error joining room: <e>`, and the room is not opened over a busy minibuffer.
 *Alternative*: ask "Join this room?" first, as `RET` in the directory does. Rejected: `j` is an explicit key in a list whose only purpose is acting on these rooms.
 
 ### Keys and entry points
@@ -78,7 +78,7 @@ Buffer-local: `--entries`, `--loading`, `--failed` (nil, t or the error line), `
 - [Left rooms may have little state, so names can be missing] → the room id fallback; the status and date still identify the room.
 - [Some servers may not return old left rooms on an initial sync, or may cap them] → nothing to do client-side; the list shows what the server returns.
 - [The snapshot goes stale (a room forgotten or rejoined from another client)] → `g` reloads; a refused forget or join shows the server's error and keeps the line.
-- [Renaming `neoment-sync--knock-name`] → only one caller and its tests; a mechanical rename.
+- [Renaming `neoment-sync--knock-name` and `neoment-sync--forget-text`] → few callers in `neoment-sync.el`; mechanical renames.
 
 ## Open Questions
 

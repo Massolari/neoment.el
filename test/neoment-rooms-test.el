@@ -1687,6 +1687,31 @@ the choices offered."
         (should-not (neoment-test-message-p
                      "Emacs not opened: minibuffer is busy; open it from the room list"))))))
 
+(ert-deftest neoment-rooms-join-or-knock-name ()
+  ;; NAME names the joined room in messages, in place of ALIAS.
+  (neoment-rooms-test
+    (neoment-test-with-http (lambda (args)
+                              (if (string-search "/join/" (plist-get args :url))
+                                  '(:ok ((room_id . "!d:s")))
+                                'pending))
+      (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () 'window)))
+        (neoment-rooms-join-or-knock "!d:s" :alias "#dev:s" :name "Dev" :confirmed t)
+        (should (neoment-test-message-p
+                 "Dev not opened: minibuffer is busy; open it from the room list"))
+        ;; Without NAME, ALIAS names it, as before.
+        (neoment-rooms-join-or-knock "!d:s" :alias "#dev:s" :confirmed t)
+        (should (neoment-test-message-p
+                 "#dev:s not opened: minibuffer is busy; open it from the room list"))))))
+
+(ert-deftest neoment-rooms-join-or-knock-name-not-knock-target ()
+  ;; A knock still goes to ALIAS, else ROOM-ID, whatever NAME is.
+  (neoment-rooms-test
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "")))
+      (neoment-rooms-join-or-knock "!k:s" :name "Knocky" :join-rule "knock"
+                                   :confirmed t))
+    (should (seq-find (lambda (url) (string-search "/knock/%21k%3As" url))
+                      (neoment-test-request-urls)))))
+
 (ert-deftest neoment-rooms-pickers ()
   (neoment-rooms-test
     (neoment-rooms-test-room "!r:s" "dev" :ago 5 :notifications 1)

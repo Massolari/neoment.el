@@ -740,26 +740,29 @@ Return non-nil when the message was shown."
      (format "You already knocked on %s; waiting for a member to accept" target))
     t))
 
-(cl-defun neoment-rooms-join-or-knock (room-id &key alias join-rule via is-space
-                                               on-joined confirmed)
+(cl-defun neoment-rooms-join-or-knock (room-id &key alias name join-rule via
+                                               is-space on-joined confirmed)
   "Open, join or knock on ROOM-ID, as its JOIN-RULE asks.
 A room the user is a member of opens; an invite is answered; a
 `knock' room offers to knock; a `knock_restricted' room is joined,
 offering to knock when the join is refused; any other room offers to
 join.  ALIAS, the room's canonical alias, names the room in knocks and
-messages.  Joins and knocks go through the servers VIA.  The room
-opens in the space buffer when IS-SPACE is non-nil.  ON-JOINED, when
-non-nil, is called with the joined room id before the room opens.
-With CONFIRMED non-nil, the user already chose to join or knock, so
-the join or knock is not asked again, and an invite is accepted by
-joining; a knock still asks its reason."
+messages.  NAME, when non-nil, names the room in join messages instead
+of ALIAS; knocks still go to ALIAS, else ROOM-ID.  Joins and knocks go
+through the servers VIA.  The room opens in the space buffer when
+IS-SPACE is non-nil.  ON-JOINED, when non-nil, is called with the
+joined room id before the room opens.  With CONFIRMED non-nil, the
+user already chose to join or knock, so the join or knock is not asked
+again, and an invite is accepted by joining; a knock still asks its
+reason."
   (let ((target (or alias room-id))
+        (name (or name alias))
         (join (if confirmed #'neoment-rooms--join #'neoment-rooms-join-or-open)))
     (cond
      ((neoment-room-is-member-p room-id)
-      (neoment-rooms-join-or-open room-id via is-space nil on-joined alias))
+      (neoment-rooms-join-or-open room-id via is-space nil on-joined name))
      ((and confirmed (neoment-has-invited-room room-id))
-      (neoment-rooms--join room-id via is-space nil on-joined alias))
+      (neoment-rooms--join room-id via is-space nil on-joined name))
      ((neoment-has-invited-room room-id)
       (neoment-rooms--handle-invite room-id is-space on-joined))
      ((equal join-rule "knock")
@@ -777,8 +780,8 @@ joining; a knock still asks its reason."
              (neoment-room--offer-knock target err via)
            (neoment-notify--error
             (concat "Error joining room: " (neoment-http-error-message err)))))
-       on-joined alias))
-     (t (funcall join room-id via is-space nil on-joined alias)))))
+       on-joined name))
+     (t (funcall join room-id via is-space nil on-joined name)))))
 
 ;;;; Actions
 

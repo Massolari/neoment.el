@@ -141,6 +141,11 @@ opened, newest first."
            (with-current-buffer (neoment-left-rooms)
              ,@body))))))
 
+(defun neoment-left-rooms-test-reset-and-login (user-id)
+  "Reset the client, as logout does, then log in as USER-ID."
+  (neoment-client-reset "https://hs.example")
+  (neoment-test-new-client user-id))
+
 (defun neoment-left-rooms-test-urls (part)
   "Return the URLs of the captured requests containing PART."
   (seq-filter (lambda (url) (string-search part url)) (neoment-test-request-urls)))
@@ -250,6 +255,15 @@ opened, newest first."
                    :timeline (list (neoment-left-rooms-test-member
                                     "@me:s" "ban" :sender "@mod:s"))))
                  "banned by @mod:s")))
+
+(ert-deftest neoment-left-rooms-status-unbanned ()
+  (should (equal (neoment-left-rooms-test-status
+                  (neoment-left-rooms-test-data
+                   :timeline (list (neoment-left-rooms-test-member
+                                    "@me:s" "leave" :sender "@mod:s" :previous "ban"))
+                   :state (list (neoment-left-rooms-test-member
+                                 "@mod:s" "join" :displayname "Mod"))))
+                 "unbanned by Mod")))
 
 (ert-deftest neoment-left-rooms-status-invite-rejected ()
   (should (equal (neoment-left-rooms-test-status
@@ -547,19 +561,35 @@ opened, newest first."
     (should-not neoment-test--messages)))
 
 (ert-deftest neoment-left-rooms-logout-before-answer ()
+  ;; The reset at logout kills the buffer, so it never stays loading.
+  (neoment-left-rooms-test
+    (let ((buffer (neoment-left-rooms)))
+      (neoment-client-reset "https://hs.example")
+      (should-not (buffer-live-p buffer))
+      (should-not (get-buffer neoment-left-rooms-buffer-name))
+      (neoment-left-rooms-test-answer 0 (neoment-left-rooms-test-ok '(("!a:s" . "a"))))
+      (neoment-left-rooms-test-answer 0 '(:error (:status 500 :error "x")))
+      (should-not (get-buffer neoment-left-rooms-buffer-name))
+      (should-not neoment-test--messages))))
+
+(ert-deftest neoment-left-rooms-reopen-after-reset ()
+  ;; After a reset (logout, or login as another account) the command
+  ;; creates a new buffer and loads it for the new session.
   (neoment-left-rooms-test
     (with-current-buffer (neoment-left-rooms)
-      (let ((text (buffer-string)))
-        (neoment-test-new-client "@other:s")
+      (neoment-left-rooms-test-answer 0 (neoment-left-rooms-test-ok '(("!a:s" . "a")))))
+    (neoment-left-rooms-test-reset-and-login "@other:s")
+    (let ((buffer (neoment-left-rooms)))
+      (should (= (length (neoment-left-rooms-test-sync-requests)) 2))
+      (with-current-buffer buffer
+        (should (equal (neoment-left-rooms-test-lines) '("Loading…")))
+        (should-not (neoment-left-rooms-test-ids))
+        ;; The late answer of the old session changes nothing.
         (neoment-left-rooms-test-answer 0 (neoment-left-rooms-test-ok '(("!a:s" . "a"))))
-        (neoment-left-rooms-test-answer 0 '(:error (:status 500 :error "x")))
-        (should (equal (buffer-string) text))
-        (should-not neoment-test--messages)
-        ;; Logged out entirely.
-        (setq neoment--client nil)
-        (neoment-left-rooms-test-answer 0 (neoment-left-rooms-test-ok '(("!a:s" . "a"))))
-        (should (equal (buffer-string) text))
-        (should-not neoment-test--messages)))))
+        (should (equal (neoment-left-rooms-test-lines) '("Loading…")))
+        (neoment-left-rooms-test-answer 1 (neoment-left-rooms-test-ok '(("!b:s" . "b"))))
+        (should (equal (neoment-left-rooms-test-ids) '("!b:s")))
+        (should (eq neoment-left-rooms--client neoment--client))))))
 
 (ert-deftest neoment-left-rooms-handle-other-client ()
   ;; Even if the HTTP layer delivered it, an answer for an old client is dropped.
@@ -850,6 +880,9 @@ opened, newest first."
         (lambda (_) '(:ok ((room_id . "!d:s"))))
       (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () t)))
         (neoment-left-rooms-join))
+      ;; The message names the room by its name in the list.
+      (should (neoment-test-message-p
+               "dev not opened: minibuffer is busy; open it from the room list"))
       (should-not opened)
       (should-not (neoment-left-rooms-test-ids)))))
 

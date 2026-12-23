@@ -126,10 +126,10 @@ When ROOM-ID is non-nil, offer to forget that room, called NAME."
        room-id
        (lambda (result)
          (if (plist-get result :error)
-             (neoment-notify--error (neoment-sync--forget-text name result))
-           (neoment-notify--message (neoment-sync--forget-text name result))))))))
+             (neoment-notify--error (neoment-sync-forget-text name result))
+           (neoment-notify--message (neoment-sync-forget-text name result))))))))
 
-(defun neoment-sync--forget-text (name result)
+(defun neoment-sync-forget-text (name result)
   "Return the text telling the RESULT of forgetting the room called NAME."
   (if-let* ((err (plist-get result :error)))
       (format "Could not forget room %s: %s" name (neoment-http-error-message err))
@@ -149,7 +149,7 @@ the notice tells the result."
         (neoment-api-forget
          room-id
          (lambda (result)
-           (show (concat text "\n\n" (neoment-sync--forget-text name result)) nil)))
+           (show (concat text "\n\n" (neoment-sync-forget-text name result)) nil)))
       (show text (and (eq neoment-forget-on-leave 'ask) room-id)))))
 
 ;;;; Processing

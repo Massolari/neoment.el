@@ -537,13 +537,14 @@ lists, next to the room list, the rooms you left, were kicked from or were banne
 not forgotten, whether you left them from neoment or from another client. Left rooms stay out of
 the room list and the room pickers; this buffer is the only place they show. Each line shows the
 room's name (else its alias, else its id), the date you left, and what happened: `left`,
-`kicked by <who>`, `banned by <who>`, `invite rejected`, `invite withdrawn by <who>`, `knock
-withdrawn` or `knock declined by <who>`, followed by `: <reason>` when one was given. The most
-recent come first; the header line shows how many rooms are listed.
+`kicked by <who>`, `banned by <who>`, `unbanned by <who>`, `invite rejected`, `invite withdrawn
+by <who>`, `knock withdrawn` or `knock declined by <who>`, followed by `: <reason>` when one was
+given. The most recent come first; the header line shows how many rooms are listed.
 
 The list is loaded from the server when the buffer is created and when you press `g`; it is not
-updated by itself, and running `neoment-left-rooms` again shows the buffer as it is. Every
-command acts on the room on the current line.
+updated by itself, and running `neoment-left-rooms` again shows the buffer as it is. Logging out
+or logging in as another account closes the buffer. Every command acts on the room on the
+current line.
 
 `f` asks whether to forget the room for good (type `yes` in full). Forgetting removes the room
 from your account's history on the server: it is no longer listed here or by your other clients,

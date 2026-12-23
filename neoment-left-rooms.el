@@ -145,6 +145,7 @@ name the sender.  A nil EVENT is `left'."
                 (_ "left")))
              ((equal previous "invite") (concat "invite withdrawn by " who))
              ((equal previous "knock") (concat "knock declined by " who))
+             ((equal previous "ban") (concat "unbanned by " who))
              (t (concat "kicked by " who)))))
       (if reason (concat status ": " reason) status))))
 
@@ -374,12 +375,10 @@ The line is removed once the server forgot the room."
         (neoment-api-forget
          room-id
          (lambda (result)
-           (if-let* ((err (plist-get result :error)))
-               (neoment-notify--error
-                (format "Could not forget room %s: %s" name
-                        (neoment-http-error-message err)))
+           (if (plist-get result :error)
+               (neoment-notify--error (neoment-sync-forget-text name result))
              (neoment-left-rooms--remove buffer room-id)
-             (neoment-notify--message (concat "Forgot room " name)))))))))
+             (neoment-notify--message (neoment-sync-forget-text name result)))))))))
 
 (defun neoment-left-rooms-join ()
   "Join the room on the current line again and open it.
@@ -392,12 +391,22 @@ is removed once the room was joined."
       (neoment-rooms-join-or-knock
        room-id
        :confirmed t
+       :name (plist-get entry :name)
        :join-rule (plist-get entry :join-rule)
        :via (plist-get entry :via)
        :is-space (plist-get entry :space)
        :on-joined (lambda (_joined) (neoment-left-rooms--remove buffer room-id))))))
 
 ;;;; Buffer
+
+(defun neoment-left-rooms--kill-buffer ()
+  "Kill the left rooms buffer, which belongs to the ended session.
+A request in flight at the reset never answers, so the buffer would
+otherwise stay loading, or list another account's rooms."
+  (when-let* ((buffer (get-buffer neoment-left-rooms-buffer-name)))
+    (kill-buffer buffer)))
+
+(add-hook 'neoment-client-reset-hook #'neoment-left-rooms--kill-buffer)
 
 (defvar-keymap neoment-left-rooms-mode-map
   :doc "Keymap of `neoment-left-rooms-mode'."

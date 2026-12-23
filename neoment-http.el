@@ -881,6 +881,13 @@ M_FORBIDDEN counts as success.  On success the room is forgotten."
                    (neoment-remove-room room-id)
                    (funcall callback (list :ok nil)))))))
 
+(defun neoment-api-forget (room-id callback)
+  "Remove the left room ROOM-ID from the account's history.
+CALLBACK receives the result, (:ok ...) or (:error ERR)."
+  (neoment-api-request
+   'post (neoment-api-room-path room-id "forget")
+   :callback callback))
+
 (defun neoment-api-set-tag (room-id tag add callback)
   "Add (when ADD) or remove TAG on ROOM-ID and call CALLBACK."
   (neoment-api-request

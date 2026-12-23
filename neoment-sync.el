@@ -56,7 +56,9 @@
   "Functions called with the list of changed room ids after each sync.")
 
 (defvar neoment-sync-acknowledge-function #'neoment-sync--acknowledge
-  "Function called with the text of a removal notice to acknowledge.")
+  "Function called with (TEXT ROOM-ID) to show a removal notice.
+TEXT is the notice to acknowledge.  ROOM-ID is the room the notice
+offers to forget, or nil to offer nothing.")
 
 (defvar neoment-sync--running nil
   "Non-nil while the sync loop should keep running.")
@@ -96,11 +98,45 @@ The status starts over when the client changes."
   (cl-loop for (k v) on props by #'cddr
            do (setq neoment-sync--status (plist-put neoment-sync--status k v))))
 
-(defun neoment-sync--acknowledge (text)
-  "Show TEXT in a dialog the user must acknowledge."
-  (if (display-graphic-p)
-      (message-box "%s" text)
-    (read-char-choice (concat text " (press o) ") '(?o ?O ?\r ?\n ?\s))))
+(defun neoment-sync--acknowledge (text room-id)
+  "Show TEXT in the minibuffer until the user acknowledges it.
+When ROOM-ID is non-nil, offer to forget that room."
+  (let ((client neoment--client)
+        ;; Ask in the minibuffer even after a mouse click.
+        (use-dialog-box nil))
+    (when (and (eq (car (read-multiple-choice
+                         text `((?o "OK") ,@(and room-id '((?f "Forget room"))))))
+                   ?f)
+               (y-or-n-p "Forget the room for good? ")
+               ;; The user may have logged out while the notice was open.
+               (eq client neoment--client))
+      (neoment-api-forget
+       room-id
+       (lambda (result)
+         (if (plist-get result :error)
+             (neoment-notify--error (neoment-sync--forget-text result))
+           (neoment-notify--message (neoment-sync--forget-text result))))))))
+
+(defun neoment-sync--forget-text (result)
+  "Return the text telling the RESULT of a forget request."
+  (if-let* ((err (plist-get result :error)))
+      (concat "Could not forget the room: " (neoment-http-error-message err))
+    "Room forgotten"))
+
+(defun neoment-sync--notify-removal (room-id text)
+  "Show TEXT, telling that another user removed the user from ROOM-ID.
+`neoment-forget-on-leave' decides whether the notice offers to forget
+the room, or the room is forgotten first and the notice tells the result."
+  (cl-flet ((show (text room-id)
+              (neoment--defer neoment-sync-acknowledge-function
+                              (concat text "\n\nPress OK to acknowledge.")
+                              room-id)))
+    (if (eq neoment-forget-on-leave t)
+        (neoment-api-forget
+         room-id
+         (lambda (result)
+           (show (concat text "\n\n" (neoment-sync--forget-text result)) nil)))
+      (show text (and (eq neoment-forget-on-leave 'ask) room-id)))))
 
 ;;;; Processing
 
@@ -290,10 +326,9 @@ INITIAL is non-nil for the first sync.  Return the removed room ids."
               (neoment-remove-room room-id)
               (push room-id removed)
               (when message
-                (neoment--defer
-                 neoment-sync-acknowledge-function
-                 (format "Room: %s\n\n%s\n\nPress OK to acknowledge."
-                         name (neoment-message-content message)))))))))
+                (neoment-sync--notify-removal
+                 room-id (format "Room: %s\n\n%s"
+                                 name (neoment-message-content message)))))))))
     removed))
 
 (defun neoment-sync--process-account-data (events)

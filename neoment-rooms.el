@@ -797,15 +797,30 @@ Show a message and return nil when there is none, unless SILENT."
   "Return non-nil when the line at point is an invited room."
   (get-text-property (line-beginning-position) 'neoment-invited))
 
+(defun neoment-rooms-forget-left (room-id name)
+  "Forget the room ROOM-ID, called NAME, that was just left."
+  (neoment-api-forget
+   room-id
+   (lambda (result)
+     (if (plist-get result :error)
+         (neoment-notify--error
+          (format "Left room %s, but could not forget it: %s" name
+                  (neoment-http-error-message (plist-get result :error))))
+       (neoment-notify--message (concat "Left and forgot room " name))))))
+
 (defun neoment-rooms--handle-invite (room-id &optional is-space on-joined)
   "Ask whether to join or reject the invite to ROOM-ID.
-On join, the room opens as a space when IS-SPACE is non-nil (see
-`neoment-rooms-open-room').  ON-JOINED, when non-nil, is called with
-the joined room id before the room opens."
+A rejected room is also forgotten when the answer or
+`neoment-forget-on-leave' says so.  On join, the room opens as a space
+when IS-SPACE is non-nil (see `neoment-rooms-open-room').  ON-JOINED,
+when non-nil, is called with the joined room id before the room opens."
   (let* ((name (neoment-room-display-name room-id))
          (answer (car (read-multiple-choice
                        (concat "You have been invited to join the room: " name)
-                       '((?j "Join") (?r "Reject") (?c "Cancel"))))))
+                       `((?j "Join") (?r "Reject")
+                         ,@(and (eq neoment-forget-on-leave 'ask)
+                                '((?f "Reject and forget")))
+                         (?c "Cancel"))))))
     (pcase answer
       (?j (neoment-api-join
            room-id nil
@@ -817,15 +832,18 @@ the joined room id before the room opens."
                (let ((joined (or (plist-get result :ok) room-id)))
                  (when on-joined (funcall on-joined joined))
                  (neoment-rooms-open-room-when-free joined is-space name))))))
-      (?r (neoment-api-leave
-           room-id
-           (lambda (result)
-             (if (plist-get result :error)
-                 (neoment-notify--error
-                  (concat "Error leaving room: "
-                          (neoment-http-error-message (plist-get result :error))))
-               (neoment-notify--message (concat "Left room: " name))
-               (neoment-rooms-refresh))))))))
+      ((or ?r ?f)
+       (neoment-api-leave
+        room-id
+        (lambda (result)
+          (if (plist-get result :error)
+              (neoment-notify--error
+               (concat "Error leaving room: "
+                       (neoment-http-error-message (plist-get result :error))))
+            (if (or (eq answer ?f) (eq neoment-forget-on-leave t))
+                (neoment-rooms-forget-left room-id name)
+              (neoment-notify--message (concat "Left room: " name)))
+            (neoment-rooms-refresh))))))))
 
 (defun neoment-rooms-enter ()
   "Open the room or space on the current line, or answer its invite."

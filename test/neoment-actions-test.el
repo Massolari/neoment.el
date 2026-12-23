@@ -1222,58 +1222,206 @@ shows !other:s.  Both are killed afterwards if still live."
       (should-not (buffer-live-p buffer)))))
 
 (ert-deftest neoment-actions-leave ()
-  (neoment-actions-test
-    (cl-letf (((symbol-function 'y-or-n-p)
-               (lambda (q) (should (equal q "Are you sure you want to leave the room dev? ")) t)))
-      (neoment-room-leave))
-    (should (neoment-test-message-p "Left room dev"))
-    (should-not (neoment-has-room "!r:s"))
-    (should (string-suffix-p "/rooms/%21r%3As/leave" (car (neoment-test-request-urls)))))
-  (neoment-actions-test
-    (setq neoment-actions-test--http (lambda (_) '(:error (:status 404 :error "Not a known room"))))
-    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
-      (neoment-room-leave))
-    (should (neoment-test-message-p "Removed room dev from list"))
-    (should-not (neoment-has-room "!r:s")))
-  (neoment-actions-test
-    (setq neoment-actions-test--http (lambda (_) '(:error (:status 403 :errcode "M_FORBIDDEN" :error "No"))))
-    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
-      (neoment-room-leave))
-    (should (neoment-test-message-p "Left room dev")))
-  (neoment-actions-test
-    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil)))
-      (neoment-room-leave))
-    (should (null neoment-test--requests)))
-  ;; Leaving from the room buffer kills its thread buffers; other rooms stay.
-  (neoment-actions-test
-    (neoment-actions-test-with-other-buffers (thread other)
-      (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+  (let ((neoment-forget-on-leave nil))
+    (neoment-actions-test
+      (cl-letf (((symbol-function 'y-or-n-p)
+                 (lambda (q) (should (equal q "Are you sure you want to leave the room dev? ")) t)))
         (neoment-room-leave))
       (should (neoment-test-message-p "Left room dev"))
-      (should-not (buffer-live-p buffer))
-      (should-not (buffer-live-p thread))
-      (should (buffer-live-p other))))
-  ;; Leaving from a thread buffer kills the main room buffer.
-  (neoment-actions-test
-    (neoment-actions-test-with-other-buffers (thread other)
-      (with-current-buffer thread
-        (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
-          (neoment-room-leave)))
-      (should (neoment-test-message-p "Left room dev"))
-      (should-not (buffer-live-p thread))
-      (should-not (buffer-live-p buffer))
-      (should (buffer-live-p other))))
-  ;; "Not a known room" kills every buffer of the room.
-  (neoment-actions-test
-    (setq neoment-actions-test--http (lambda (_) '(:error (:status 404 :error "Not a known room"))))
-    (neoment-actions-test-with-other-buffers (thread other)
+      (should-not (neoment-has-room "!r:s"))
+      (should (string-suffix-p "/rooms/%21r%3As/leave" (car (neoment-test-request-urls)))))
+    (neoment-actions-test
+      (setq neoment-actions-test--http (lambda (_) '(:error (:status 404 :error "Not a known room"))))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
         (neoment-room-leave))
       (should (neoment-test-message-p "Removed room dev from list"))
-      (should-not (neoment-has-room "!r:s"))
-      (should-not (buffer-live-p buffer))
-      (should-not (buffer-live-p thread))
-      (should (buffer-live-p other)))))
+      (should-not (neoment-has-room "!r:s")))
+    (neoment-actions-test
+      (setq neoment-actions-test--http (lambda (_) '(:error (:status 403 :errcode "M_FORBIDDEN" :error "No"))))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+        (neoment-room-leave))
+      (should (neoment-test-message-p "Left room dev")))
+    (neoment-actions-test
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil)))
+        (neoment-room-leave))
+      (should (null neoment-test--requests)))
+    ;; Leaving from the room buffer kills its thread buffers; other rooms stay.
+    (neoment-actions-test
+      (neoment-actions-test-with-other-buffers (thread other)
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+          (neoment-room-leave))
+        (should (neoment-test-message-p "Left room dev"))
+        (should-not (buffer-live-p buffer))
+        (should-not (buffer-live-p thread))
+        (should (buffer-live-p other))))
+    ;; Leaving from a thread buffer kills the main room buffer.
+    (neoment-actions-test
+      (neoment-actions-test-with-other-buffers (thread other)
+        (with-current-buffer thread
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+            (neoment-room-leave)))
+        (should (neoment-test-message-p "Left room dev"))
+        (should-not (buffer-live-p thread))
+        (should-not (buffer-live-p buffer))
+        (should (buffer-live-p other))))
+    ;; "Not a known room" kills every buffer of the room.
+    (neoment-actions-test
+      (setq neoment-actions-test--http (lambda (_) '(:error (:status 404 :error "Not a known room"))))
+      (neoment-actions-test-with-other-buffers (thread other)
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+          (neoment-room-leave))
+        (should (neoment-test-message-p "Removed room dev from list"))
+        (should-not (neoment-has-room "!r:s"))
+        (should-not (buffer-live-p buffer))
+        (should-not (buffer-live-p thread))
+        (should (buffer-live-p other))))))
+
+(defmacro neoment-actions-test-forget (option &rest body)
+  "Run BODY in a room buffer with `neoment-forget-on-leave' set to OPTION.
+Every request is left unanswered; `neoment-actions-test-answer' answers
+the last one."
+  (declare (indent 1))
+  `(let ((neoment-forget-on-leave ,option))
+     (neoment-actions-test
+       (setq neoment-actions-test--http (lambda (_) 'pending))
+       ,@body)))
+
+(defun neoment-actions-test-answer (result)
+  "Answer the last request with RESULT."
+  (funcall (plist-get (car (last neoment-test--requests)) :callback) result))
+
+(defun neoment-actions-test-paths ()
+  "Return the room actions requested, such as \"%21r%3As/leave\"."
+  (mapcar (lambda (url) (string-remove-prefix
+                         "https://hs.example/_matrix/client/v3/rooms/" url))
+          (neoment-test-request-urls)))
+
+(defun neoment-actions-test-leave-choosing (key)
+  "Leave the room answering its question with KEY, or nil for no answer."
+  (cl-letf (((symbol-function 'read-multiple-choice)
+             (lambda (prompt choices &rest _)
+               (should (equal prompt "Leave the room dev?"))
+               (should (equal choices '((?l "Leave") (?f "Leave and forget")
+                                        (?c "Cancel"))))
+               (assq key choices)))
+            ((symbol-function 'y-or-n-p) (lambda (_) (ert-fail "Unexpected y-or-n-p"))))
+    (call-interactively #'neoment-room-leave)))
+
+(defun neoment-actions-test-leave-confirming (yes &optional arg)
+  "Leave the room with prefix ARG, answering YES to the yes/no question."
+  (let ((asked 0)
+        (current-prefix-arg arg))
+    (cl-letf (((symbol-function 'read-multiple-choice)
+               (lambda (&rest _) (ert-fail "Unexpected read-multiple-choice")))
+              ((symbol-function 'y-or-n-p)
+               (lambda (q)
+                 (should (equal q "Are you sure you want to leave the room dev? "))
+                 (setq asked (1+ asked))
+                 yes)))
+      (call-interactively #'neoment-room-leave))
+    (should (= asked 1))))
+
+(ert-deftest neoment-actions-api-forget ()
+  (neoment-actions-test
+    (let (results)
+      (dolist (answer '((:ok nil) (:error (:status 429 :error "Too Many Requests"))))
+        (setq neoment-actions-test--http (lambda (_) answer))
+        (neoment-api-forget "!r:s" (lambda (r) (push r results)))
+        (should (equal (car results) answer))))
+    (should (equal (neoment-actions-test-paths) '("%21r%3As/forget" "%21r%3As/forget")))
+    (should (eq (plist-get (car neoment-test--requests) :method) 'post))
+    (should (neoment-has-room "!r:s"))
+    (should (buffer-live-p buffer)))
+  ;; The body sent is an empty object.
+  (let ((neoment--client nil)
+        (neoment-http-backend 'url)
+        sent)
+    (neoment-test-new-client)
+    (cl-letf (((symbol-function 'neoment-http--url)
+               (lambda (&rest args) (setq sent args) nil)))
+      (neoment-api-forget "!r:s" #'ignore))
+    (should (equal (seq-take sent 2)
+                   '(post "https://hs.example/_matrix/client/v3/rooms/%21r%3As/forget")))
+    (should (equal (nth 3 sent) "{}"))))
+
+(ert-deftest neoment-actions-leave-only ()
+  (neoment-actions-test-forget 'ask
+    (neoment-actions-test-leave-choosing ?l)
+    (neoment-actions-test-answer '(:ok nil))
+    (should (equal (neoment-actions-test-paths) '("%21r%3As/leave")))
+    (should (neoment-test-message-p "Left room dev")))
+  (neoment-actions-test-forget nil
+    (neoment-actions-test-leave-confirming t)
+    (neoment-actions-test-answer '(:ok nil))
+    (should (equal (neoment-actions-test-paths) '("%21r%3As/leave")))
+    (should (neoment-test-message-p "Left room dev"))))
+
+(ert-deftest neoment-actions-leave-and-forget ()
+  (neoment-actions-test-forget 'ask
+    (neoment-actions-test-leave-choosing ?f)
+    ;; Nothing is forgotten before the leave is answered.
+    (should (equal (neoment-actions-test-paths) '("%21r%3As/leave")))
+    (should (neoment-has-room "!r:s"))
+    (neoment-actions-test-answer '(:ok nil))
+    (should (equal (neoment-actions-test-paths) '("%21r%3As/leave" "%21r%3As/forget")))
+    ;; The room is gone while the forget is pending.
+    (should-not (neoment-has-room "!r:s"))
+    (should-not (buffer-live-p buffer))
+    (should-not neoment-test--messages)
+    (neoment-actions-test-answer '(:ok nil))
+    (should (equal neoment-test--messages '("[Neoment] Left and forgot room dev")))))
+
+(ert-deftest neoment-actions-leave-cancelled ()
+  (dolist (key '(?c nil))
+    (neoment-actions-test-forget 'ask
+      (neoment-actions-test-leave-choosing key)
+      (should-not neoment-test--requests)
+      (should (neoment-has-room "!r:s"))))
+  (neoment-actions-test-forget t
+    (neoment-actions-test-leave-confirming nil)
+    (should-not neoment-test--requests)
+    (should (neoment-has-room "!r:s"))))
+
+(ert-deftest neoment-actions-leave-forget-without-asking ()
+  ;; (OPTION . PREFIX-ARGUMENT)
+  (pcase-dolist (`(,option . ,arg) '((t) (t . (4)) (nil . (4)) (ask . (4))))
+    (neoment-actions-test-forget option
+      (neoment-actions-test-leave-confirming t arg)
+      (neoment-actions-test-answer '(:ok nil))
+      (neoment-actions-test-answer '(:ok nil))
+      (should (equal (neoment-actions-test-paths) '("%21r%3As/leave" "%21r%3As/forget")))
+      (should (neoment-test-message-p "Left and forgot room dev")))))
+
+(ert-deftest neoment-actions-leave-errors-and-forget ()
+  ;; M_FORBIDDEN counts as a successful leave.
+  (neoment-actions-test-forget 'ask
+    (neoment-actions-test-leave-choosing ?f)
+    (neoment-actions-test-answer '(:error (:status 403 :errcode "M_FORBIDDEN" :error "No")))
+    (should (equal (neoment-actions-test-paths) '("%21r%3As/leave" "%21r%3As/forget"))))
+  ;; After any other error nothing is forgotten.
+  (pcase-dolist (`(,err . ,message)
+                 '(((:status 429 :errcode "M_LIMIT_EXCEEDED" :error "Too Many Requests")
+                    . "Error leaving room: Too Many Requests")
+                   ((:status 404 :error "Not a known room")
+                    . "Removed room dev from list")))
+    (neoment-actions-test-forget 'ask
+      (neoment-actions-test-leave-choosing ?f)
+      (neoment-actions-test-answer (list :error err))
+      (should (equal (neoment-actions-test-paths) '("%21r%3As/leave")))
+      (should (equal neoment-test--messages (list (concat "[Neoment] " message)))))))
+
+(ert-deftest neoment-actions-leave-forget-fails ()
+  (neoment-actions-test-forget 'ask
+    (neoment-actions-test-leave-choosing ?f)
+    (neoment-actions-test-answer '(:ok nil))
+    (neoment-actions-test-answer
+     '(:error (:status 429 :errcode "M_LIMIT_EXCEEDED" :error "Too Many Requests")))
+    (let ((message "[Neoment] Left room dev, but could not forget it: Too Many Requests"))
+      (should (equal neoment-test--messages (list message)))
+      (should (eq (neoment-test-message-level message) 'error)))
+    ;; Not retried, and the room stays removed.
+    (should (= (length neoment-test--requests) 2))
+    (should-not (neoment-has-room "!r:s"))))
 
 (ert-deftest neoment-actions-join ()
   (neoment-actions-test

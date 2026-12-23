@@ -149,6 +149,16 @@ When non-nil, writing in a compose buffer sends typing notifications to
 its room."
   :type 'boolean)
 
+(defcustom neoment-forget-on-leave 'ask
+  "Whether rooms you leave or are removed from are forgotten.
+Forgetting removes the room from your account's history on the server.
+`ask' offers it when you leave a room, reject an invite, or are kicked
+or banned; t always forgets the room; nil never does.  With a prefix
+argument, `neoment-room-leave' forgets the room whatever the value."
+  :type '(choice (const :tag "Ask" ask)
+                 (const :tag "Always" t)
+                 (const :tag "Never" nil)))
+
 (defcustom neoment-rooms-display-last-message 'message
   "How the room list shows the last message of each room."
   :type '(choice (const :tag "Do not show" no)
@@ -253,6 +263,7 @@ by its plain counterpart; icons you customised are used unchanged."
 (defconst neoment-config--choices
   '((neoment-login-method nil oauth_device password sso)
     (neoment-http-backend auto plz url)
+    (neoment-forget-on-leave ask t nil)
     (neoment-rooms-display-last-message no message sender_message
                                         sender_message_inline)
     (neoment-rooms-room-title-format space_room room room_space))

@@ -1131,6 +1131,52 @@ which rooms are open by setting the variable `open'."
       (should (neoment-test-message-p "Left room: invroom"))
       (should-not (neoment-has-invited-room "!i:s")))))
 
+(defun neoment-rooms-test-answer-invite (key)
+  "Answer the invite to !i:s with KEY.
+Return (PATHS CHOICES): the room actions requested and the names of
+the choices offered."
+  (let (offered)
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "invroom")
+    (neoment-test-with-http (lambda (_) '(:ok nil))
+      (cl-letf (((symbol-function 'read-multiple-choice)
+                 (lambda (_prompt choices &rest _)
+                   (setq offered choices)
+                   (assq key choices))))
+        (neoment-rooms--handle-invite "!i:s"))
+      (list (mapcar (lambda (url) (string-remove-prefix
+                                   "https://hs.example/_matrix/client/v3/rooms/" url))
+                    (neoment-test-request-urls))
+            offered))))
+
+(ert-deftest neoment-rooms-invite-forget ()
+  ;; (OPTION KEY FORGOTTEN)
+  (pcase-dolist (`(,option ,key ,forgotten)
+                 '((ask ?r nil) (ask ?f t) (t ?r t) (nil ?r nil)))
+    (neoment-rooms-test
+      (let ((neoment-forget-on-leave option))
+        (pcase-let ((`(,paths ,choices) (neoment-rooms-test-answer-invite key)))
+          (should (equal paths (if forgotten '("%21i%3As/leave" "%21i%3As/forget")
+                                 '("%21i%3As/leave"))))
+          (should (equal choices
+                         (if (eq option 'ask)
+                             '((?j "Join") (?r "Reject") (?f "Reject and forget")
+                               (?c "Cancel"))
+                           '((?j "Join") (?r "Reject") (?c "Cancel"))))))
+        (should (equal neoment-test--messages
+                       (if forgotten '("[Neoment] Left and forgot room invroom")
+                         '("[Neoment] Left room: invroom"))))
+        (should-not (neoment-has-invited-room "!i:s"))))))
+
+(ert-deftest neoment-rooms-invite-forget-leave-fails ()
+  (neoment-rooms-test
+    (neoment-get-invited-room "!i:s")
+    (neoment-test-with-http (lambda (_) '(:error (:status 500 :error "boom")))
+      (cl-letf (((symbol-function 'read-multiple-choice)
+                 (lambda (&rest _) '(?f "Reject and forget"))))
+        (neoment-rooms--handle-invite "!i:s"))
+      (should (= (length neoment-test--requests) 1))
+      (should (neoment-test-message-p "Error leaving room: boom")))))
+
 (ert-deftest neoment-rooms-invite-join-minibuffer-busy ()
   (neoment-rooms-test
     (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "invroom")

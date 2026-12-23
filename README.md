@@ -608,8 +608,8 @@ icons you set yourself are never replaced. To use plain icons everywhere:
 ## Not supported
 
 As in the original: end-to-end encryption (encrypted rooms are not readable), voice and video
-calls, per-room display names and avatars, server-wide moderation (policy lists, server ACLs,
-reporting), and room settings other than the name and the topic.
+calls, server-wide moderation (policy lists, server ACLs, reporting), and room upgrades
+(Neoment follows a tombstone to the replacement room but cannot upgrade a room itself).
 
 ## Development
 

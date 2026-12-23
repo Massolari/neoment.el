@@ -658,12 +658,14 @@ that sends the request and returns its process."
   (concat "/_matrix/client/v3/rooms/" (neoment-api-encode room-id)
           (mapconcat (lambda (s) (concat "/" (neoment-api-encode s))) segments "")))
 
-(defun neoment-api-send-event (room-id type content callback)
+(defun neoment-api-send-event (room-id type content callback &optional txn-id)
   "Send an event of TYPE with CONTENT to ROOM-ID.
-CALLBACK receives (:ok EVENT-ID) or (:error ERR)."
+CALLBACK receives (:ok EVENT-ID) or (:error ERR).  TXN-ID is the
+transaction id, by default a new one; the server ignores a repeated one."
   (neoment-api-request
-   'put (neoment-api-room-path room-id "send" type (neoment-api-txn-id))
+   'put (neoment-api-room-path room-id "send" type (or txn-id (neoment-api-txn-id)))
    :json content
+   :timeout 60
    :callback (lambda (result)
                (funcall callback
                         (if (plist-get result :error)

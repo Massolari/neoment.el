@@ -310,9 +310,18 @@ mentions, which matches anywhere in the name but never inserts a common part of 
 works there, but `substring`, `flex` and `partial-completion` can insert the common part of the
 names (`:tears_of` becomes `:_with_tears_of_joy`).
 
+`C-c C-c` returns to the room at once. The compose buffer stays open, read-only and with
+`Sending...` in its mode line, until the server confirms the message, and then closes by itself. If
+the send fails, or gets no answer within 60 seconds, the error is shown and the buffer can be edited
+again, with its text, reply, thread, edited message and attachment: press `C-c C-c` in it to try
+again. Sending the same content again does not duplicate a message the server had already received.
+While the message is being sent, `C-c C-c` only says so, and closing the buffer (`C-c C-k`) discards
+its text but does not stop the send; if that send fails, only the error is shown. If the session
+ends during a send, the buffer can be edited again.
+
 While you write, the other members of the room see that you are typing. The notice ends when you
-make no change for 10 seconds, clear the text, or close the buffer by sending, cancelling or
-killing it; only the compose buffer you changed last has one. Opening an edit does not send a
+make no change for 10 seconds, clear the text, send the message, or close the buffer by cancelling
+or killing it; only the compose buffer you changed last has one. Opening an edit does not send a
 notice until you change its text, and nothing is sent for a room you have not joined or cannot
 post in. When you quit Neoment or log out, the server ends the notice within 30 seconds. Set
 `neoment-send-typing-notifications` to `nil` to send no typing notices.

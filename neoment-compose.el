@@ -55,6 +55,13 @@ are optional too; see `neoment-compose-message-content'.")
 (defvar-local neoment-compose--room-window nil
   "The window of the room the compose buffer belongs to.")
 
+(defvar-local neoment-compose--attempt nil
+  "The last send of this buffer, as (CONTENT . TXN-ID).
+See the ATTEMPT argument of `neoment-compose-send'.")
+
+(defvar-local neoment-compose--sending nil
+  "Non-nil while the message of this buffer is being sent.")
+
 ;;;; Message content
 
 (defun neoment-compose-msgtype (mimetype &optional type)
@@ -234,17 +241,27 @@ MSGTYPE, and any MSGTYPE with ATTACHMENT, is ignored."
           (setq content (append content `((m.relates_to . ,relates)))))))
     content))
 
+(defun neoment-compose--show-error (err)
+  "Show the error ERR of a failed send."
+  (neoment-notify--error (concat "Error sending message: "
+                                 (neoment-http-error-message err))))
+
 (cl-defun neoment-compose-send (room-id body &key reply-to reply-sender
                                         thread-root-id replace replaced-mentions
                                         kept-mentions attachment msgtype
-                                        callback)
+                                        attempt callback)
   "Send BODY to ROOM-ID, see `neoment-compose-message-content'.
 REPLY-TO, REPLY-SENDER, THREAD-ROOT-ID, REPLACE, REPLACED-MENTIONS,
 KEPT-MENTIONS, ATTACHMENT and MSGTYPE are passed to it unchanged.
 On success the room's fully read marker moves to the new event, so
 the user's own message never shows as new, and, unless THREAD-ROOT-ID
 or REPLACE is given, the room's read marker hold is cleared.
-CALLBACK, if non-nil, receives the result and the sent content."
+ATTEMPT, if non-nil, is a cons (CONTENT . TXN-ID) with the previous
+attempt to send this message, or (nil . nil).  Its transaction id is
+used again when the content is the same, so the server ignores a message
+it already has; otherwise ATTEMPT is updated.
+CALLBACK, if non-nil, receives the result and the sent content, and
+reports the errors, which are shown here only without it."
   (let ((content (neoment-compose-message-content
                   body :room-id room-id
                   :reply-to reply-to :reply-sender reply-sender
@@ -252,13 +269,15 @@ CALLBACK, if non-nil, receives the result and the sent content."
                   :replaced-mentions replaced-mentions
                   :kept-mentions kept-mentions :attachment attachment
                   :msgtype msgtype)))
+    (when (and attempt (not (equal content (car attempt))))
+      (setcar attempt content)
+      (setcdr attempt (neoment-api-txn-id)))
     (neoment-api-send-event
      room-id "m.room.message" content
      (lambda (result)
        (if (plist-get result :error)
-           (neoment-notify--error
-            (concat "Error sending message: "
-                    (neoment-http-error-message (plist-get result :error))))
+           (unless callback
+             (neoment-compose--show-error (plist-get result :error)))
          (let ((room (neoment-has-room room-id)))
            (when (and room (plist-get result :ok))
              ;; Only a plain main timeline message ends a marker
@@ -266,7 +285,8 @@ CALLBACK, if non-nil, receives the result and the sent content."
              (unless (or thread-root-id replace)
                (neoment-room-clear-read-hold room))
              (neoment-room-set-fully-read room (plist-get result :ok)))))
-       (when callback (funcall callback result content))))))
+       (when callback (funcall callback result content)))
+     (cdr attempt))))
 
 ;;;; Mention completion
 
@@ -650,7 +670,8 @@ not a caption, and the buffer starts empty."
             neoment-compose--thread-root-id thread-root-id
             neoment-compose--relation relation
             neoment-compose--attachment attachment
-            neoment-compose--room-window room-window)
+            neoment-compose--room-window room-window
+            neoment-compose--attempt (cons nil nil))
       (when editing
         (let* ((message (plist-get relation :message))
                (content (neoment-message-content message)))
@@ -670,18 +691,52 @@ not a caption, and the buffer starts empty."
     buffer))
 
 (defun neoment-compose--close ()
-  "Close the current compose buffer and return to its room."
-  (let ((buffer (current-buffer))
-        (room-window neoment-compose--room-window)
-        (window (get-buffer-window (current-buffer))))
-    (when (and window (window-live-p window) (not (one-window-p t window)))
-      (delete-window window))
+  "Close the current compose buffer.
+Return to its room only when its window is the selected one."
+  (let* ((buffer (current-buffer))
+         (room-window neoment-compose--room-window)
+         (window (get-buffer-window buffer t))
+         (selected (eq window (selected-window))))
+    (when window
+      (if (eq (window-deletable-p window) t)
+          (delete-window window)
+        ;; Killing the buffer of a dedicated window can delete its frame.
+        (set-window-dedicated-p window nil)))
     (kill-buffer buffer)
-    (when (window-live-p room-window)
+    (when (and selected (window-live-p room-window))
       (select-window room-window))))
 
+(defun neoment-compose--set-sending (sending)
+  "Mark the current buffer as being sent, or as editable if SENDING is nil."
+  (setq neoment-compose--sending sending
+        buffer-read-only sending
+        mode-line-process (and sending " Sending..."))
+  ;; Leaving the minibuffer restores the windows, but not a dedicated one
+  ;; whose buffer was killed meanwhile.
+  (let ((window (get-buffer-window nil t)))
+    (when window (set-window-dedicated-p window sending)))
+  (force-mode-line-update))
+
+(defun neoment-compose--clear-sending ()
+  "Make the compose buffers being sent editable again."
+  (dolist (buffer (buffer-list))
+    (when (buffer-local-value 'neoment-compose--sending buffer)
+      (with-current-buffer buffer
+        (neoment-compose--set-sending nil)))))
+
+;; The callbacks of the old client's requests never run.
+(add-hook 'neoment-client-reset-hook #'neoment-compose--clear-sending)
+
+(defun neoment-compose--send-failed (buffer err)
+  "Make the compose BUFFER, if live, editable again and show the error ERR."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (neoment-compose--set-sending nil)))
+  (neoment-compose--show-error err))
+
 (defun neoment-compose-cancel ()
-  "Discard the message and close the compose buffer."
+  "Discard the message and close the compose buffer.
+A message that is already being sent is still sent."
   (interactive)
   (neoment-compose--close))
 
@@ -699,12 +754,16 @@ inside code or markdown links do not count."
         (seq-remove (lambda (user) (member user named)) mentions)))))
 
 (defun neoment-compose-send-and-close ()
-  "Send the message and close the compose buffer.
-Nothing happens when the message is empty and there is no attachment."
+  "Send the message and close the compose buffer once it is sent.
+Until then the buffer is read-only and the room window is selected.  If
+the send fails, the buffer can be edited and sent again.  Nothing
+happens when the message is empty and there is no attachment."
   (interactive)
   (let ((body (string-join (split-string (buffer-string) "\n") "\n"))
         (attachment neoment-compose--attachment))
     (cond
+     (neoment-compose--sending
+      (neoment-notify--message "This message is already being sent"))
      ((and (null attachment) (string-blank-p body)))
      ;; Permission may have been lost since the buffer was opened: keep
      ;; the buffer and its text.
@@ -712,7 +771,8 @@ Nothing happens when the message is empty and there is no attachment."
                                     "m.room.message"))
       (neoment-notify--error neoment-no-post-permission-message))
      (t
-      (let* ((relation neoment-compose--relation)
+      (let* ((buffer (current-buffer))
+             (relation neoment-compose--relation)
              (message (plist-get relation :message))
              (editing (eq (plist-get relation :type) 'replace))
              (room (neoment-has-room neoment--room-id))
@@ -721,43 +781,59 @@ Nothing happens when the message is empty and there is no attachment."
                            (if room
                                (neoment-room-replied-message room message)
                              (neoment-message-replying-to message)))))
-        (neoment-compose-send
-         neoment--room-id body
-         :reply-to (and (eq (plist-get relation :type) 'reply)
-                        (neoment-message-effective-id message))
-         ;; An edit of a reply keeps mentioning the replied-to sender
-         ;; in `m.new_content'.
-         :reply-sender (pcase (plist-get relation :type)
-                         ('reply (neoment-message-sender message))
-                         ('replace (and replied
-                                        (not (neoment-message-placeholder replied))
-                                        (neoment-message-sender replied))))
-         :replace (and editing (neoment-message-effective-id message))
-         ;; The mentions of the version shown, so an edit pings only
-         ;; the users it adds.
-         :replaced-mentions (and editing (neoment-message-mentions message))
-         ;; While the replied-to message is a placeholder its sender is
-         ;; unknown: keep the mentions the shown body does not name,
-         ;; which include that sender.
-         :kept-mentions (and editing replied
-                             (neoment-message-placeholder replied)
-                             (neoment-compose--unnamed-mentions
-                              message neoment--room-id))
-         :thread-root-id neoment-compose--thread-root-id
-         :attachment attachment
-         ;; An edit keeps the msgtype of an emote or a notice.
-         :msgtype (and editing (neoment-message-msgtype message))
-         ;; Until the edit comes back through sync, the message keeps
-         ;; its old mentions: record the new ones so that a quick
-         ;; second edit does not ping the same users again.
-         :callback (and editing
-                        (lambda (result content)
-                          (when (plist-get result :ok)
-                            (setf (neoment-message-mentions message)
-                                  (append (neoment-json-get content 'm.new_content
-                                                            'm.mentions 'user_ids)
-                                          nil)))))))
-      (neoment-compose--close)))))
+        (neoment-compose--typing-stop-current)
+        ;; Before sending, as the callback may run at once.
+        (neoment-compose--set-sending t)
+        (when (window-live-p neoment-compose--room-window)
+          (select-window neoment-compose--room-window))
+        (condition-case err
+            (with-current-buffer buffer
+              (neoment-compose-send
+               neoment--room-id body
+               :reply-to (and (eq (plist-get relation :type) 'reply)
+                              (neoment-message-effective-id message))
+               ;; An edit of a reply keeps mentioning the replied-to sender
+               ;; in `m.new_content'.
+               :reply-sender (pcase (plist-get relation :type)
+                               ('reply (neoment-message-sender message))
+                               ('replace (and replied
+                                              (not (neoment-message-placeholder replied))
+                                              (neoment-message-sender replied))))
+               :replace (and editing (neoment-message-effective-id message))
+               ;; The mentions of the version shown, so an edit pings only
+               ;; the users it adds.
+               :replaced-mentions (and editing (neoment-message-mentions message))
+               ;; While the replied-to message is a placeholder its sender is
+               ;; unknown: keep the mentions the shown body does not name,
+               ;; which include that sender.
+               :kept-mentions (and editing replied
+                                   (neoment-message-placeholder replied)
+                                   (neoment-compose--unnamed-mentions
+                                    message neoment--room-id))
+               :thread-root-id neoment-compose--thread-root-id
+               :attachment attachment
+               :attempt neoment-compose--attempt
+               ;; An edit keeps the msgtype of an emote or a notice.
+               :msgtype (and editing (neoment-message-msgtype message))
+               :callback
+               (lambda (result content)
+                 (if (plist-get result :error)
+                     (neoment-compose--send-failed buffer (plist-get result :error))
+                   ;; Until the edit comes back through sync, the message
+                   ;; keeps its old mentions: record the new ones so that a
+                   ;; quick second edit does not ping the same users again.
+                   (when editing
+                     (setf (neoment-message-mentions message)
+                           (append (neoment-json-get content 'm.new_content
+                                                     'm.mentions 'user_ids)
+                                   nil)))
+                   ;; The text may have changed if the mark was cleared.
+                   (when (and (buffer-live-p buffer)
+                              (buffer-local-value 'neoment-compose--sending buffer))
+                     (with-current-buffer buffer
+                       (neoment-compose--close)))))))
+          ((error quit)
+           (neoment-compose--send-failed buffer (error-message-string err)))))))))
 
 (provide 'neoment-compose)
 ;;; neoment-compose.el ends here

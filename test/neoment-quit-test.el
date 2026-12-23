@@ -533,5 +533,24 @@ The sync loop is stopped and the real token functions are used."
 (ert-deftest neoment-rooms-quit-key ()
   (should (eq (keymap-lookup neoment-rooms-mode-map "Q") 'neoment-rooms-quit)))
 
+(ert-deftest neoment-quit-drops-local-echoes ()
+  (neoment-test-with-temp-dir
+    (neoment-test-with-messages
+      (let ((neoment--client nil))
+        (when (get-buffer "*neoment-unsent*") (kill-buffer "*neoment-unsent*"))
+        (neoment-test-new-client)
+        (neoment-get-room "!r:s")
+        (neoment-test-with-http (lambda (_) 'pending)
+          (neoment-test-send "hello")
+          (should neoment-echo--list)
+          (neoment-quit-test--capturing (neoment-quit))
+          (should-not neoment-echo--list)
+          (should-not (get-buffer "*neoment-unsent*"))
+          ;; The buffer of unsent texts is the user's: quitting keeps it.
+          (with-current-buffer (get-buffer-create "*neoment-unsent*")
+            (neoment-quit-test--capturing (neoment-quit))
+            (should (get-buffer "*neoment-unsent*"))
+            (kill-buffer)))))))
+
 (provide 'neoment-quit-test)
 ;;; neoment-quit-test.el ends here

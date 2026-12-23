@@ -38,6 +38,7 @@
 (require 'neoment-client)
 (require 'neoment-http)
 (require 'neoment-storage)
+(require 'neoment-echo)
 (require 'neoment-events)
 (require 'neoment-sync)
 (require 'neoment-auth)
@@ -125,7 +126,8 @@ homeserver is ended (their results are discarded), a pending login
 stopped, timers and helper processes are removed, and every Neoment
 buffer is killed without confirmation, even a compose buffer with
 unsent text.  A message, upload or other change still being sent is
-aborted and may or may not have reached the server.  Run `neoment' to
+aborted and may or may not have reached the server; a message that
+failed to send is discarded.  Run `neoment' to
 start again."
   (interactive)
   (neoment-sync-stop t)

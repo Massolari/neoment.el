@@ -263,7 +263,7 @@ ATTACHMENT, when non-nil, is the message's and the edit's attachment."
         (should (equal (neoment-room-fully-read room) "$sent"))))
     (neoment-test-with-http (lambda (_) '(:error (:status 500 :error "nope")))
       (neoment-compose-send "!r:s" "x"))
-    (should (neoment-test-message-p "Error sending message: nope"))))
+    (should (neoment-test-message-p "Message to dev not sent: nope"))))
 
 ;;;; 6.4 Mentions
 
@@ -1650,7 +1650,7 @@ so exactly TEXT is sent.  Return the sent content."
                        "You do not have permission to post to this room")))
           (when (buffer-live-p buffer) (kill-buffer buffer)))))))
 
-;;;; Failed sends (issue #326)
+;;;; Failed edits (issue #326)
 
 (defconst neoment-compose-test-network-error
   '(:error (:status nil :error "Network error"))
@@ -1688,6 +1688,15 @@ buffers are killed at the end."
       (neoment-compose-send-and-close))
     buffer))
 
+(defun neoment-compose-test--start-edit (text &rest open-args)
+  "Send TEXT as an edit from a compose buffer opened with OPEN-ARGS.
+Return the buffer."
+  (apply #'neoment-compose-test--start text
+         :relation (list :type 'replace
+                         :message (neoment-message--create :id "$m" :sender "@me:s"
+                                                           :content ""))
+         open-args))
+
 (defun neoment-compose-test--should-be-editable (buffer text)
   "Check that BUFFER is open and editable, holds TEXT and is not sending."
   (should (buffer-live-p buffer))
@@ -1711,11 +1720,11 @@ buffers are killed at the end."
 (ert-deftest neoment-compose-send-attempt ()
   (neoment-compose-test
     (let ((attempt (cons nil nil)))
-      (neoment-compose-send "!r:s" "a" :attempt attempt)
-      (neoment-compose-send "!r:s" "a" :attempt attempt)
-      (neoment-compose-send "!r:s" "b" :attempt attempt)
-      (neoment-compose-send "!r:s" "b")
-      (neoment-compose-send "!r:s" "b"))
+      (neoment-compose-send "!r:s" "a" :replace "$m" :attempt attempt)
+      (neoment-compose-send "!r:s" "a" :replace "$m" :attempt attempt)
+      (neoment-compose-send "!r:s" "b" :replace "$m" :attempt attempt)
+      (neoment-compose-send "!r:s" "b" :replace "$m")
+      (neoment-compose-send "!r:s" "b" :replace "$m"))
     (pcase-let ((`(,first ,same . ,others) (neoment-test-request-urls)))
       (should (equal first same))
       (should (= (length others) 3))
@@ -1725,9 +1734,12 @@ buffers are killed at the end."
   (neoment-compose-test
     (neoment-test-with-http (lambda (_) '(:error (:status 500 :error "nope")))
       (let (result)
-        (neoment-compose-send "!r:s" "x" :callback (lambda (r _) (setq result r)))
+        (neoment-compose-send "!r:s" "x" :replace "$m"
+                              :callback (lambda (r _) (setq result r)))
         (should (plist-get result :error))
-        (should-not neoment-test--messages)))))
+        (should-not neoment-test--messages)
+        (neoment-compose-send "!r:s" "x" :replace "$m")
+        (should (neoment-test-message-p "Error sending message: nope"))))))
 
 (ert-deftest neoment-compose-close-only-window ()
   (neoment-compose-sending-test
@@ -1740,7 +1752,7 @@ buffers are killed at the end."
 (ert-deftest neoment-compose-sending-waits ()
   (neoment-compose-sending-test
     (let* ((height (window-height room-window))
-           (buffer (neoment-compose-test--start "hello")))
+           (buffer (neoment-compose-test--start-edit "hello")))
       (should (eq (selected-window) room-window))
       (should (get-buffer-window buffer))
       (with-current-buffer buffer
@@ -1758,7 +1770,7 @@ buffers are killed at the end."
     (split-window-right)
     (dolist (other (list (next-window) (minibuffer-window)))
       (select-window room-window)
-      (let ((buffer (neoment-compose-test--start "hello")))
+      (let ((buffer (neoment-compose-test--start-edit "hello")))
         (select-window other)
         (neoment-compose-test--answer '(:ok ((event_id . "$sent"))))
         (should-not (buffer-live-p buffer))
@@ -1768,7 +1780,7 @@ buffers are killed at the end."
 (ert-deftest neoment-compose-sent-window-not-restored ()
   ;; As when the user leaves the minibuffer after the message was sent.
   (neoment-compose-sending-test
-    (neoment-compose-test--start "hello")
+    (neoment-compose-test--start-edit "hello")
     (let ((configuration (current-window-configuration)))
       (neoment-compose-test--answer '(:ok ((event_id . "$sent"))))
       (set-window-configuration configuration)
@@ -1777,7 +1789,7 @@ buffers are killed at the end."
 ;; The windows of other frames need a terminal, which batch mode lacks.
 (ert-deftest neoment-compose-sent-window-not-deletable ()
   (neoment-compose-sending-test
-    (let ((buffer (neoment-compose-test--start "hello"))
+    (let ((buffer (neoment-compose-test--start-edit "hello"))
           (dedicated 'not-killed))
       (delete-other-windows (get-buffer-window buffer))
       (with-current-buffer buffer
@@ -1793,7 +1805,7 @@ buffers are killed at the end."
 (ert-deftest neoment-compose-failed-window-restored ()
   ;; As when the user leaves the minibuffer after the send failed.
   (neoment-compose-sending-test
-    (let* ((buffer (neoment-compose-test--start "hello"))
+    (let* ((buffer (neoment-compose-test--start-edit "hello"))
            (configuration (current-window-configuration)))
       (neoment-compose-test--answer neoment-compose-test-network-error)
       (set-window-configuration configuration)
@@ -1803,7 +1815,7 @@ buffers are killed at the end."
 
 (ert-deftest neoment-compose-failed-send-two-windows ()
   (neoment-compose-sending-test
-    (let ((buffer (neoment-compose-test--start "hello"))
+    (let ((buffer (neoment-compose-test--start-edit "hello"))
           (other (split-window-right)))
       (set-window-buffer other buffer)
       (run-window-configuration-change-hook)
@@ -1814,7 +1826,7 @@ buffers are killed at the end."
 
 (ert-deftest neoment-compose-late-success-keeps-cleared-buffer ()
   (neoment-compose-sending-test
-    (let ((buffer (neoment-compose-test--start "hello")))
+    (let ((buffer (neoment-compose-test--start-edit "hello")))
       (neoment-compose--clear-sending)
       (with-current-buffer buffer (insert " all"))
       (neoment-compose-test--answer '(:ok ((event_id . "$sent"))))
@@ -1823,7 +1835,7 @@ buffers are killed at the end."
 (ert-deftest neoment-compose-failed-send-keeps-text ()
   (neoment-compose-sending-test
     (let* ((other (split-window-right))
-           (buffer (neoment-compose-test--start "hello")))
+           (buffer (neoment-compose-test--start-edit "hello")))
       (select-window other)
       (neoment-compose-test--answer neoment-compose-test-network-error)
       (should (equal neoment-test--messages
@@ -1833,17 +1845,13 @@ buffers are killed at the end."
       (neoment-compose-test--should-be-editable buffer "hello"))))
 
 (ert-deftest neoment-compose-send-again ()
-  (let ((message (neoment-message--create :id "$m" :sender "@alice:s" :content "x"))
-        (attachment '(:filename "a.png" :url "mxc://s/a" :mimetype "image/png")))
+  (let ((attachment '(:filename "a.png" :url "mxc://s/a" :mimetype "image/png")))
     (dolist (args (list nil
-                        (list :relation (list :type 'reply :message message))
                         (list :thread-root-id "$root")
-                        (list :relation (list :type 'replace :message message))
                         (list :attachment attachment)
-                        (list :relation (list :type 'reply :message message)
-                              :thread-root-id "$root" :attachment attachment)))
+                        (list :thread-root-id "$root" :attachment attachment)))
       (neoment-compose-sending-test
-        (let ((buffer (apply #'neoment-compose-test--start " hello @bob:s" args)))
+        (let ((buffer (apply #'neoment-compose-test--start-edit " hello @bob:s" args)))
           (neoment-compose-test--answer neoment-compose-test-network-error)
           (with-current-buffer buffer (neoment-compose-send-and-close))
           (pcase-let ((`(,first ,second) neoment-test--requests))
@@ -1875,7 +1883,7 @@ buffers are killed at the end."
   (dolist (case '((error "curl is missing") (quit)))
     (neoment-compose-sending-test
       (neoment-test-with-http (lambda (_) (signal (car case) (cdr case)))
-        (let ((buffer (neoment-compose-test--start "hello")))
+        (let ((buffer (neoment-compose-test--start-edit "hello")))
           (should (equal neoment-test--messages
                          (list (concat "[Neoment] Error sending message: "
                                        (error-message-string case)))))
@@ -1887,7 +1895,7 @@ buffers are killed at the end."
                      "[Neoment] Error sending message: Network error")
                     ((:ok ((event_id . "$sent"))))))
       (neoment-compose-sending-test
-        (with-current-buffer (neoment-compose-test--start "hello")
+        (with-current-buffer (neoment-compose-test--start-edit "hello")
           (funcall close))
         (neoment-compose-test--answer (car case))
         (should (equal neoment-test--messages (cdr case)))
@@ -1898,23 +1906,23 @@ buffers are killed at the end."
 
 (ert-deftest neoment-compose-no-double-send ()
   (neoment-compose-sending-test
-    (let ((buffer (neoment-compose-test--start "ok")))
+    (let ((buffer (neoment-compose-test--start-edit "ok")))
       (with-current-buffer buffer (neoment-compose-send-and-close))
       (should (= (length neoment-test--requests) 1))
       (should (neoment-test-message-p "This message is already being sent"))
       ;; The same text in another buffer is another message.
-      (neoment-compose-test--start "ok")
+      (neoment-compose-test--start-edit "ok")
       (should (= (length (seq-uniq (neoment-test-request-urls))) 2)))))
 
 (ert-deftest neoment-compose-client-reset-while-sending ()
   (neoment-compose-sending-test
-    (let ((buffer (neoment-compose-test--start "hello")))
+    (let ((buffer (neoment-compose-test--start-edit "hello")))
       (neoment-client-reset "https://hs.example")
       (neoment-compose-test--should-be-editable buffer "hello"))))
 
 (ert-deftest neoment-compose-session-expired-while-sending ()
   (neoment-compose-sending-test
-    (let ((buffer (neoment-compose-test--start "hello"))
+    (let ((buffer (neoment-compose-test--start-edit "hello"))
           (neoment-http-unknown-token-function
            (lambda (_client _err _token _retry give-up)
              (neoment-client-reset "https://hs.example")
@@ -2071,7 +2079,7 @@ room, !b:s.  No notice may be left at the end."
 (ert-deftest neoment-compose-typing-while-sending ()
   (neoment-compose-typing-test
     (neoment-test-with-http (lambda (_) 'pending)
-      (let ((buffer (neoment-compose-test--start "hi")))
+      (let ((buffer (neoment-compose-test--start-edit "hi")))
         (should (equal (neoment-compose-test--typing) '(("!r:s" . t) ("!r:s"))))
         (neoment-compose-test--answer neoment-compose-test-network-error)
         (neoment-compose-test--type buffer "!")
@@ -2165,6 +2173,180 @@ room, !b:s.  No notice may be left at the end."
       (should-not (neoment-compose-test--typing-timers))
       (kill-buffer buffer)
       (should (equal (neoment-compose-test--typing) '(("!r:s" . t)))))))
+
+;;;; Local echoes (issue #328)
+
+(defun neoment-compose-test--echo ()
+  "Return the last local echo."
+  (car (last neoment-echo--list)))
+
+(ert-deftest neoment-compose-new-message-closes-at-once ()
+  (dolist (args '(nil
+                  (:relation reply)
+                  (:thread-root-id "$root")
+                  (:attachment (:filename "a.png" :url "mxc://s/a"
+                                          :mimetype "image/png"))))
+    (neoment-compose-sending-test
+      (when (plist-get args :relation)
+        (setq args (list :relation
+                         (list :type 'reply
+                               :message (neoment-message--create
+                                         :id "$m" :sender "@alice:s" :content "x")))))
+      (let* ((height (window-height room-window))
+             (buffer (apply #'neoment-compose-test--start "hello" args)))
+        (should-not (buffer-live-p buffer))
+        (should (eq (selected-window) room-window))
+        (should (= (window-height room-window) height))
+        (should (= (length neoment-test--requests) 1))
+        (should (string-search "hello (" (neoment-room-render "!r:s")))
+        (should-not neoment-test--messages)))))
+
+(ert-deftest neoment-compose-new-message-fails ()
+  (neoment-compose-sending-test
+    (neoment-compose-test--start "hello")
+    (neoment-compose-test--answer neoment-compose-test-network-error)
+    (should (equal neoment-test--messages
+                   '("[Neoment] Message to dev not sent: Network error")))
+    (should (one-window-p))
+    ;; The room's buffer was closed and is opened again.
+    (neoment-room-set-tracked room t)
+    (neoment-room-set-tracked room nil)
+    (neoment-room-set-tracked room t)
+    (should (string-search "hello\nNot sent: Network error."
+                           (neoment-room-render "!r:s")))))
+
+(ert-deftest neoment-compose-new-message-cannot-start ()
+  (dolist (case '((error "curl is missing") (quit)))
+    (neoment-compose-sending-test
+      (neoment-test-with-http (lambda (_) (signal (car case) (cdr case)))
+        (should-not (buffer-live-p (neoment-compose-test--start "hello")))
+        (should (equal neoment-test--messages
+                       (list (concat "[Neoment] Message to dev not sent: "
+                                     (error-message-string case)))))
+        (should (eq (neoment-echo-state (neoment-compose-test--echo)) 'failed))))))
+
+(ert-deftest neoment-compose-no-echo-keeps-text ()
+  (neoment-compose-sending-test
+    (cl-letf (((symbol-function 'neoment-events-echo-message)
+               (lambda (&rest _) (error "Broken"))))
+      (neoment-compose-test--should-be-editable
+       (neoment-compose-test--start "hello") "hello"))
+    (should-not neoment-echo--list)))
+
+(ert-deftest neoment-compose-received-although-failed ()
+  (neoment-compose-sending-test
+    (neoment-compose-test--start "hello")
+    (neoment-events-handle
+     room (neoment-test-echo-event (neoment-compose-test--echo) "$1"))
+    (neoment-compose-test--answer neoment-compose-test-network-error)
+    (should-not neoment-echo--list)
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-compose-echo-sent-again ()
+  (neoment-compose-sending-test
+    (neoment-compose-test--start
+     "look @bob:s" :thread-root-id "$root"
+     :relation (list :type 'reply :message (neoment-message--create
+                                            :id "$m" :sender "@alice:s" :content "x"))
+     :attachment '(:filename "a.png" :url "mxc://s/a" :mimetype "image/png"))
+    (let ((echo (neoment-compose-test--echo)))
+      (neoment-compose-test--answer neoment-compose-test-network-error)
+      (neoment-compose-send-echo echo)
+      (should (eq (neoment-echo-state echo) 'sending))
+      (should (= (length neoment-test--requests) 2))
+      (pcase-let ((`(,first ,second) neoment-test--requests))
+        (should (equal (plist-get first :url) (plist-get second :url)))
+        (should (equal (plist-get first :json) (plist-get second :json))))
+      ;; The first request had reached the server.
+      (neoment-events-handle room (neoment-test-echo-event echo "$1"))
+      (neoment-compose-test--answer '(:ok ((event_id . "$1"))))
+      (should-not neoment-echo--list)))
+  (neoment-compose-sending-test
+    (neoment-compose-test--start "ok")
+    (neoment-compose-test--start "ok")
+    (should (= (length (seq-uniq (neoment-test-request-urls))) 2))
+    (should (= (length neoment-echo--list) 2))))
+
+(ert-deftest neoment-compose-send-refused-when-not-joined ()
+  (dolist (leave (list (lambda () (neoment-remove-room "!r:s"))
+                       (lambda () (neoment-client-reset "https://hs.example"))))
+    (neoment-compose-sending-test
+      (let ((buffer (neoment-compose-open "!r:s")))
+        (insert "hello")
+        (funcall leave)
+        (with-current-buffer buffer (neoment-compose-send-and-close))
+        (should (neoment-test-message-p "You are not in this room"))
+        (should-not neoment-test--requests)
+        (should-not neoment-echo--list)
+        (neoment-compose-test--should-be-editable buffer "hello")))))
+
+(defmacro neoment-compose-unsent-test (&rest body)
+  "Run BODY as `neoment-compose-sending-test', recording the shown buffers.
+They are in `shown'.  The buffer of unsent texts is killed around BODY."
+  (declare (indent 0))
+  `(cl-flet ((kill-unsent ()
+               (when (get-buffer "*neoment-unsent*")
+                 (kill-buffer "*neoment-unsent*"))))
+     (kill-unsent)
+     (unwind-protect
+         (neoment-compose-sending-test
+           (let ((shown nil))
+             (cl-letf (((symbol-function 'neoment--defer)
+                        (lambda (function &rest args)
+                          (should (eq function #'display-buffer))
+                          (push (car args) shown))))
+               ,@body)))
+       (kill-unsent))))
+
+(defun neoment-compose-test--unsent ()
+  "Return the text of the buffer of unsent texts, or nil."
+  (when-let* ((buffer (get-buffer "*neoment-unsent*")))
+    (with-current-buffer buffer (buffer-string))))
+
+(ert-deftest neoment-compose-unsent-when-session-expires ()
+  (neoment-compose-unsent-test
+    (neoment-test-send "earlier")
+    (neoment-compose-test--answer neoment-compose-test-network-error)
+    (neoment-test-send "confirmed")
+    (neoment-compose-test--answer '(:ok ((event_id . "$1"))))
+    (neoment-test-send "hello")
+    (setq neoment-test--messages nil)
+    (let ((neoment-http-unknown-token-function
+           (lambda (_client _err _token _retry give-up)
+             (neoment-client-reset "https://hs.example")
+             (funcall give-up))))
+      (neoment-compose-test--answer
+       '(:error (:status 401 :errcode "M_UNKNOWN_TOKEN" :error "Unknown token"))))
+    (should-not neoment-echo--list)
+    (should-not neoment-test--messages)
+    (should (equal (neoment-compose-test--unsent)
+                   (concat "Message to dev, not confirmed by the server:\nearlier\n\n"
+                           "Message to dev, not confirmed by the server:\nhello\n\n")))
+    (should (equal shown (list (get-buffer "*neoment-unsent*"))))))
+
+(ert-deftest neoment-compose-unsent-when-removed-from-room ()
+  (neoment-compose-unsent-test
+    (neoment-get-room "!b:s")
+    (neoment-compose-send "!b:s" "other")
+    (neoment-test-send "hello")
+    (neoment-compose-test--answer neoment-compose-test-network-error)
+    (neoment-remove-room "!r:s")
+    (should (string-search "dev" (neoment-compose-test--unsent)))
+    (should (string-search "hello" (neoment-compose-test--unsent)))
+    (should-not (string-search "other" (neoment-compose-test--unsent)))
+    (should (= (length neoment-echo--list) 1))
+    ;; Added to what the buffer holds.
+    (neoment-remove-room "!b:s")
+    (should (string-match-p "hello\\(.\\|\n\\)*other" (neoment-compose-test--unsent)))))
+
+(ert-deftest neoment-compose-confirmed-is-not-unsent ()
+  (neoment-compose-unsent-test
+    (neoment-test-send "hello")
+    (neoment-compose-test--answer '(:ok ((event_id . "$1"))))
+    (neoment-client-reset "https://hs.example")
+    (should-not neoment-echo--list)
+    (should-not shown)
+    (should-not (neoment-compose-test--unsent))))
 
 (provide 'neoment-compose-test)
 ;;; neoment-compose-test.el ends here

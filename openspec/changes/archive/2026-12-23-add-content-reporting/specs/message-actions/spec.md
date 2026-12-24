@@ -1,7 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Report a message
-`!` SHALL report the message under the cursor to the user's homeserver admins. It SHALL ask `Report the message "<preview>" from <member> to your homeserver admins? ` with `y-or-n-p`, then read `Reason for reporting this message (optional): `, then send the event report for the message's original event id, never the id of an edit. Answering no or quitting a prompt SHALL send nothing.
+`!` SHALL report the message under the cursor to the user's homeserver admins. It SHALL ask `Report the message "<preview>" from <member> to your homeserver admins? ` with `y-or-n-p`, then read `Reason for reporting this message (optional): `, then send the event report for the message's original event id, never the id of an edit. Answering no or quitting a prompt SHALL send nothing. `!` SHALL be bound in room and thread buffers.
+
+#### Scenario: Report key
+- **WHEN** the user presses `!` on a message in a room or thread buffer
+- **THEN** the report question for that message is asked
 
 #### Scenario: Report a message with a reason
 - **WHEN** the user presses `!` on the message `buy cheap pills` from `@b:s` in `Dev`, answers `y` and enters `spam`
@@ -64,6 +68,13 @@ The *Moderation* group of the room command menu SHALL have `&` `Report`, opening
 - **WHEN** the user presses `M & m` on a message from `@b:s`
 - **THEN** the same command as `!` runs on that message
 
+### Requirement: Report entry in the Message group of the room command menu
+The *Message* group of the room command menu SHALL have `!` report the message, as the room buffer key.
+
+#### Scenario: Report a message from the menu
+- **WHEN** the user presses `M !` on a message
+- **THEN** the message is reported, as with `!`, and the read-only toggle does not run
+
 ## MODIFIED Requirements
 
 ### Requirement: Room mode message keys
@@ -76,7 +87,6 @@ The *Moderation* group of the room command menu SHALL have `&` `Report`, opening
 - `TAB` expand or cut the reply quote
 - `x` pin or unpin the message, `v` list the pinned messages
 - `y` send the failed message again, `k` discard it
-- `!` report the message to the homeserver admins
 
 Each of these keys SHALL call a named interactive command.
 
@@ -88,12 +98,8 @@ Each of these keys SHALL call a named interactive command.
 - **WHEN** the user presses `x` on a message, or `v`, in a room or thread buffer
 - **THEN** `x` toggles the pin of that message and `v` lists the room's pinned messages
 
-#### Scenario: Report key
-- **WHEN** the user presses `!` on a message in a room or thread buffer
-- **THEN** the report question for that message is asked
-
 ### Requirement: Moderation groups in the room command menu
-The room command menu SHALL have a *Moderation* group with `I` invite, `K` kick, `B` ban, `+` set power level, `X` unban and `&` open the report menu, and a *Room settings* group with `E` set the room name, `T` set the room topic, `c` set the room avatar from a file, `C` set it from the clipboard image, `D` remove it, `J` change who can join, `H` set the history visibility, `G` set the guest access, `S` change a permission, `%` toggle read-only and `#` open the addresses menu. The *Message* group SHALL have `!` report the message, as the room buffer key.
+The room command menu SHALL have a *Moderation* group with `I` invite, `K` kick, `B` ban, `+` set power level, `X` unban and `&` open the report menu, and a *Room settings* group with `E` set the room name, `T` set the room topic, `c` set the room avatar from a file, `C` set it from the clipboard image, `D` remove it, `J` change who can join, `H` set the history visibility, `G` set the guest access, `S` change a permission, `%` toggle read-only and `#` open the addresses menu.
 
 #### Scenario: Unban from the menu
 - **WHEN** the user presses `M X` in a room where they may ban and kick
@@ -122,10 +128,6 @@ The room command menu SHALL have a *Moderation* group with `I` invite, `K` kick,
 #### Scenario: Toggle read-only from the menu
 - **WHEN** the user presses `M %` in a room where they may send `m.room.power_levels`
 - **THEN** the read-only toggle runs on the room of the room buffer
-
-#### Scenario: Report a message from the menu
-- **WHEN** the user presses `M !` on a message
-- **THEN** the message is reported, as with `!`, and the read-only toggle does not run
 
 ### Requirement: Inapt entries in the room command menu
 An entry of the *Moderation* or *Room settings* group of the room command menu that the user's power level does not allow (see `room-permissions`, ignoring the target) SHALL be shown as inapt and cannot be picked; with unknown power levels every entry is available. The report entries need no power level and SHALL never be inapt.

@@ -14,7 +14,7 @@ The client SHALL save credentials in `<user-emacs-directory>/neoment/data.json` 
 - **THEN** `data.json` exists with the mode given in "Private data files"
 
 ### Requirement: Compact room cache
-`cache.json` SHALL hold `sync_token`, `invited_rooms`, `knocked_rooms` and `rooms`. Each room in `invited_rooms` SHALL keep only id, name, alias, topic, members and avatar_url. `knocked_rooms` SHALL map each knocked room id to its name. Each room in `rooms` SHALL keep only the fields listed in "Compact joined room fields", with only its last message; its `events`, `pending_events` and `typing` SHALL be empty, `is_tracked` SHALL be false, and `prev_batch` SHALL NOT be saved.
+`cache.json` SHALL hold `sync_token`, `invited_rooms`, `knocked_rooms` and `rooms`. Each room in `invited_rooms` SHALL keep only id, name, alias, topic, members, avatar_url and inviter. `knocked_rooms` SHALL map each knocked room id to its name. Each room in `rooms` SHALL keep only the fields listed in "Compact joined room fields", with only its last message; its `events`, `pending_events` and `typing` SHALL be empty, `is_tracked` SHALL be false, and `prev_batch` SHALL NOT be saved.
 
 #### Scenario: Room with many messages saved
 - **WHEN** a tracked room with 50 loaded messages is saved
@@ -22,7 +22,7 @@ The client SHALL save credentials in `<user-emacs-directory>/neoment/data.json` 
 
 #### Scenario: Saved invited room fields
 - **WHEN** an invited room is saved
-- **THEN** the cached invited room has exactly the keys id, name, alias, topic, members and avatar_url
+- **THEN** the cached invited room has exactly the keys id, name, alias, topic, members, avatar_url and inviter
 
 #### Scenario: Knocked rooms survive a restart
 - **WHEN** knocked room `!club:s` named `Club` is saved and the cache is loaded into a new client
@@ -31,6 +31,10 @@ The client SHALL save credentials in `<user-emacs-directory>/neoment/data.json` 
 #### Scenario: Cache written before knocking existed
 - **WHEN** a cache without `knocked_rooms` is loaded
 - **THEN** it loads without error and no room is knocked
+
+#### Scenario: Cache written before invites kept their inviter
+- **WHEN** a cache whose invited rooms have no `inviter` is loaded
+- **THEN** it loads without error and those invited rooms have no inviter
 
 ### Requirement: Compact joined room fields
 Each room in the `rooms` of `cache.json` SHALL have exactly the fields listed in the Saved room fields scenario: the room's identity, display, unread, receipt, summary and room state fields, and the per-session `events`, `pending_events`, `typing` and `is_tracked`.
@@ -568,3 +572,14 @@ Every file the client writes in its data directories, `data.json`, `cache.json`,
 #### Scenario: Mode change rejected
 - **WHEN** the file system signals an error when the mode of `cache.json` is changed and the session is saved
 - **THEN** `cache.json` holds the new cache and no error is signalled
+
+### Requirement: Cached ignored users
+`cache.json` SHALL also hold `ignored_users`, the list of ignored user ids, saved and loaded with the rest of the cache. A cache without `ignored_users` SHALL load with the ignored list unknown (see `ignored-users`).
+
+#### Scenario: Ignored users survive a restart
+- **WHEN** `@b:s` is ignored, the cache is saved and loaded into a new client
+- **THEN** `@b:s` is ignored in the new client
+
+#### Scenario: Cache written before ignoring existed
+- **WHEN** a cache without `ignored_users` is loaded
+- **THEN** it loads without error and the ignored list is unknown

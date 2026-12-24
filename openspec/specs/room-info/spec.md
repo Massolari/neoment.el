@@ -69,7 +69,7 @@ The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (
 - **THEN** the `Room version:` line follows the `Room Type:` line and precedes the `Access:` line
 
 ### Requirement: Members list
-The members header SHALL read `── Members (<n>) ── [Tab to expand]` when collapsed and `── Members (<n>) ──` when expanded, `<n>` counting the joined members. Expanded, it lists `  - <Name> (<id>)`, with the id in the comment face, or `  - <id>` when there is no display name, followed by the member's role label when it has one. Members are sorted case-insensitively by display name. TAB SHALL toggle the list.
+The members header SHALL read `── Members (<n>) ── [Tab to expand]` when collapsed and `── Members (<n>) ──` when expanded, `<n>` counting the joined members. Expanded, it lists `  - <Name> (<id>)`, with the id in the comment face, or `  - <id>` when there is no display name, followed by the member's role label when it has one, then ` (ignored)` in the comment face when the member is ignored. Members are sorted case-insensitively by display name. TAB SHALL toggle the list.
 
 #### Scenario: Expand members
 - **WHEN** the user presses TAB on a collapsed members header
@@ -78,6 +78,10 @@ The members header SHALL read `── Members (<n>) ── [Tab to expand]` when
 #### Scenario: Admin label
 - **WHEN** `@a:s`, named `Alice`, has level 100 and the list is expanded
 - **THEN** her line reads `  - Alice (@a:s) [Admin]`
+
+#### Scenario: Ignored member marked
+- **WHEN** `@b:s`, named `Bob`, is ignored and the list is expanded
+- **THEN** his line reads `  - Bob (@b:s) (ignored)`
 
 ### Requirement: Status toggles
 `a`, `l` and `d` SHALL toggle favourite, low priority and direct, re-rendering the buffer. On invited rooms they show `Cannot modify status for invited rooms`.
@@ -147,7 +151,7 @@ A member line SHALL end with ` [<label>]` in the role face, the label being `Cre
 - **THEN** the line of `@c:s` has no label
 
 ### Requirement: Invited and banned sections
-Expanded, the member list SHALL be followed by `── Invited (<n>) ──` and `── Banned (<n>) ──`, each listing those users with the member line format and sorting, and each shown only when it has users. A hint line in the comment face, `[RET] actions [k] kick [b] ban [u] unban [P] power level [I] invite`, SHALL follow the expanded members header.
+Expanded, the member list SHALL be followed by `── Invited (<n>) ──` and `── Banned (<n>) ──`, each listing those users with the member line format and sorting, and each shown only when it has users. A hint line in the comment face, `[RET] actions [k] kick [b] ban [u] unban [P] power level [h] ignore [I] invite`, SHALL follow the expanded members header.
 
 #### Scenario: Banned user listed
 - **WHEN** `@b:s` is banned from the room and the list is expanded
@@ -156,6 +160,10 @@ Expanded, the member list SHALL be followed by `── Invited (<n>) ──` and
 #### Scenario: No invites
 - **WHEN** nobody is invited to the room
 - **THEN** no `Invited` section is shown
+
+#### Scenario: Hint names the ignore key
+- **WHEN** the member list is expanded
+- **THEN** the line after the members header reads `[RET] actions [k] kick [b] ban [u] unban [P] power level [h] ignore [I] invite`
 
 ### Requirement: Member line actions
 On a member, invited or banned line, `k` SHALL kick that user (revoking an invite on an invited line), `b` ban them, `u` unban them and `P` set their power level, following `room-moderation`. Off such a line, `k`, `b` and `P` SHALL read the member with `completing-read`, and `u` SHALL read a banned user. `I` SHALL invite a user, `E` set the room name and `T` set the room topic.
@@ -180,20 +188,24 @@ On a member, invited or banned line, `k` SHALL kick that user (revoking an invit
 `RET` on a member, invited or banned line SHALL read an action with `completing-read` (`Action for <member>: `), offering only the actions that apply to that user's membership, and run the chosen one on that user. On an address line `RET` SHALL offer the address actions (see Address actions with RET). On a permission line `RET` SHALL change that permission (see Permission lines). Off such lines `RET` SHALL show `No member on this line`.
 
 #### Scenario: Actions of a joined member
-- **WHEN** the user presses `RET` on the line of another joined member
-- **THEN** the actions are `Open direct message`, `Kick`, `Ban`, `Set power level`, `Report` and `Copy user id`
+- **WHEN** the user presses `RET` on the line of another joined member who is not ignored
+- **THEN** the actions are `Open direct message`, `Kick`, `Ban`, `Set power level`, `Ignore`, `Report` and `Copy user id`
+
+#### Scenario: Actions of an ignored member
+- **WHEN** the user presses `RET` on the line of another joined member who is ignored
+- **THEN** the actions are `Open direct message`, `Kick`, `Ban`, `Set power level`, `Unignore`, `Report` and `Copy user id`
 
 #### Scenario: Actions of an invited user
-- **WHEN** the user presses `RET` on a line of the Invited section
-- **THEN** the actions are `Open direct message`, `Revoke invitation`, `Ban`, `Set power level`, `Report` and `Copy user id`
+- **WHEN** the user presses `RET` on a line of the Invited section, of a user who is not ignored
+- **THEN** the actions are `Open direct message`, `Revoke invitation`, `Ban`, `Set power level`, `Ignore`, `Report` and `Copy user id`
 
 #### Scenario: Actions of a banned user
-- **WHEN** the user presses `RET` on a line of the Banned section
-- **THEN** the actions are `Unban`, `Report` and `Copy user id`
+- **WHEN** the user presses `RET` on a line of the Banned section, of a user who is not ignored
+- **THEN** the actions are `Unban`, `Ignore`, `Report` and `Copy user id`
 
 #### Scenario: Own line
 - **WHEN** the user presses `RET` on their own member line
-- **THEN** the actions are `Set power level` and `Copy user id`, without `Report`
+- **THEN** the actions are `Set power level` and `Copy user id`, without `Report`, `Ignore` or `Unignore`
 
 #### Scenario: Not a member line
 - **WHEN** the user presses `RET` on the `Room ID:` line
@@ -647,3 +659,22 @@ In the room info buffer, `^` SHALL upgrade the room, following `room-upgrades` U
 - **GIVEN** the joined room is tombstoned, so its `Room version:` line has no hint
 - **WHEN** the user presses `^` in its room info buffer
 - **THEN** `This room has already been upgraded` is shown and no request is sent
+
+### Requirement: Ignore key on member lines
+On a member, invited or banned line, `h` SHALL ignore that user, or unignore them when already ignored, following `ignored-users`. Off such a line, `h` SHALL read a user to ignore.
+
+#### Scenario: Ignore from the member line
+- **WHEN** point is on the line of `@b:s`, who is not ignored, and the user presses `h`
+- **THEN** the ignore confirmation names `@b:s`
+
+#### Scenario: Unignore from the member line
+- **WHEN** point is on the line of `@b:s`, who is ignored, and the user presses `h`
+- **THEN** `@b:s` is unignored without a prompt
+
+#### Scenario: Ignore on the own line
+- **WHEN** point is on the user's own line and the user presses `h`
+- **THEN** `You cannot ignore yourself` is shown and nothing is sent
+
+#### Scenario: Ignore off a member line
+- **WHEN** point is on the `Room ID:` line and the user presses `h`
+- **THEN** a user to ignore is read with `completing-read`

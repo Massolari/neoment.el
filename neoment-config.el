@@ -179,6 +179,43 @@ you are a member of.  When nil, the room list leaves it out, except
 under Buffers while it is open."
   :type 'boolean)
 
+(declare-function neoment-room-refresh-all "neoment-room")
+
+(defcustom neoment-url-previews nil
+  "Whether room and thread buffers preview the links of messages.
+When non-nil, the homeserver is asked for the title and description of
+the links of the messages in or near a window, and they are shown in a
+short block under the message.  The homeserver then learns which links
+you looked at, so this is off by default; the preview command
+\<neoment-room-mode-map>\[neoment-room-preview-link] works either way.
+Encrypted rooms get no previews, see
+`neoment-url-previews-in-encrypted-rooms'.  Setting it with Customize
+re-renders the open room buffers."
+  :type 'boolean
+  :initialize #'custom-initialize-default
+  :set (lambda (symbol value)
+         (set-default symbol value)
+         (when (fboundp 'neoment-room-refresh-all)
+           (neoment-room-refresh-all))))
+
+(defcustom neoment-url-previews-in-encrypted-rooms nil
+  "Whether links of encrypted rooms may be previewed.
+When nil, no preview is requested in a room that is encrypted, or
+whose encryption is not known yet: the homeserver would learn links it
+cannot otherwise read.  This applies to the preview command and to
+`neoment-url-previews'."
+  :type 'boolean)
+
+(defcustom neoment-url-preview-max-per-message 1
+  "Most links of one message previewed by `neoment-url-previews'.
+The first links of the message are used, in order."
+  :type 'natnum)
+
+(defcustom neoment-url-preview-description-lines 2
+  "Most description lines of a preview block under a message.
+A longer description is cut and ends in `…'.  0 shows the title only."
+  :type 'natnum)
+
 (defconst neoment-default-icons
   '((invite . "")
     (buffer . "\U000F0BAB")

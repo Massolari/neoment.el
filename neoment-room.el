@@ -55,6 +55,7 @@
 (autoload 'neoment-room-upload "neoment-media" nil t)
 (autoload 'neoment-room-upload-clipboard-image "neoment-media" nil t)
 (autoload 'neoment-room-toggle-image-zoom "neoment-media" nil t)
+(autoload 'neoment-room-preview-link "neoment-media" nil t)
 ;; neoment-search requires this file too.
 (autoload 'neoment-search "neoment-search" nil t)
 
@@ -78,6 +79,12 @@ nil means local time.")
   "Function called to add inline images during a render.
 It is called in the room buffer with no argument, after the text is
 inserted and before point and window starts are restored.")
+
+(defvar neoment-room-url-preview-lookup-function nil
+  "Function returning the cached preview of a URL, or nil.
+It is called with a URL during a render and must have no side effects:
+it returns a plist (:title :description :site :image) only when a
+preview of the URL is already known.  Set by `neoment-media'.")
 
 ;;;; Formatting helpers
 
@@ -486,6 +493,21 @@ nil means MODE gave no faces or failed."
 (defconst neoment-room--mention-url-regexp
   "\\`https://matrix\\.to/#/@[^[:space:]]+:[^[:space:]]+\\'"
   "Regexp matching the URL of a user mention pill.")
+
+(defun neoment-room--candidate-link-p (pos &optional object)
+  "Return the URL of the link at POS in OBJECT when it is a message link.
+OBJECT is a string, or the current buffer when nil.  Spoilers,
+emoticons, mention pills, `mxc://' URLs and the links of a reply quote
+are not message links: `o' does not offer them and they are never
+previewed."
+  (let ((url (get-text-property pos 'neoment-link object)))
+    (and url
+         (not (get-text-property pos 'neoment-spoiler object))
+         (not (get-text-property pos 'neoment-emoticon object))
+         (not (get-text-property pos 'neoment-reply-quote object))
+         (not (neoment-events-mxc-p url))
+         (not (string-match-p neoment-room--mention-url-regexp url))
+         url)))
 
 (defun neoment-room--style-links (string &optional spoilers-only)
   "Style the markdown links of STRING.
@@ -1133,6 +1155,94 @@ THREAD-ROOT-ID is the thread of the buffer, if any."
                           'neoment-decoration t
                           'neoment-message (neoment-echo-txn-id echo)))))))
 
+(declare-function neoment-media-url-previewable-p "neoment-media" (url))
+
+(defconst neoment-room--url-preview-width 72
+  "Columns a preview description is filled to before it is cut.")
+
+(defun neoment-room-url-previews-allowed-p (room)
+  "Return non-nil when the links of ROOM may be previewed.
+That is when ROOM is known to be unencrypted, or when
+`neoment-url-previews-in-encrypted-rooms' is non-nil."
+  (or neoment-url-previews-in-encrypted-rooms
+      (eq (neoment-room-encryption room) 'unencrypted)))
+
+(defun neoment-room--url-preview-candidates (strings previewable)
+  "Return the distinct link URLs of STRINGS that may be previewed, in order.
+STRINGS are rendered lines; a link counts when it is a message link
+\=(see `neoment-room--candidate-link-p') and PREVIEWABLE, a function,
+accepts its URL."
+  (let ((urls nil))
+    (dolist (string strings)
+      (let ((pos 0))
+        (while (< pos (length string))
+          (let ((url (neoment-room--candidate-link-p pos string))
+                (next (or (next-single-property-change pos 'neoment-link string)
+                          (length string))))
+            (when (and url (funcall previewable url)
+                       (not (member url urls)))
+              (push (substring-no-properties url) urls))
+            (setq pos next)))))
+    (nreverse urls)))
+
+(defun neoment-room--url-preview-description (text)
+  "Return the lines of the description TEXT, cut to the allowed number.
+TEXT is filled to `neoment-room--url-preview-width' columns and cut to
+`neoment-url-preview-description-lines' lines; a cut ends in `…'."
+  (let* ((max (max 0 neoment-url-preview-description-lines))
+         (lines (with-temp-buffer
+                  (insert text)
+                  (let ((fill-column neoment-room--url-preview-width))
+                    (fill-region (point-min) (point-max)))
+                  (split-string (buffer-string) "\n" t "[ \t]+"))))
+    (if (<= (length lines) max)
+        lines
+      (let ((shown (seq-take lines max)))
+        (when shown
+          (setcar (last shown) (concat (car (last shown)) "…")))
+        shown))))
+
+(defun neoment-room--url-preview-lines (room message lines props)
+  "Return the preview block lines of MESSAGE in ROOM, or nil.
+LINES are the rendered (TEXT . PROPERTIES) lines of the message so far,
+whose links (not those of a reply quote) are looked up with
+`neoment-room-url-preview-lookup-function', at most
+`neoment-url-preview-max-per-message' of them.  Only with
+`neoment-url-previews' on, in a joined room whose links may be
+previewed, and not for state, redacted or unsent messages.  PROPS, the
+message's properties, are added to each line with `neoment-decoration'
+and `neoment-url-preview'."
+  (when (and neoment-url-previews
+             neoment-room-url-preview-lookup-function
+             (not neoment-room--read-only-render)
+             (not (neoment-message-is-state message))
+             (not (neoment-message-was-redacted message))
+             (not (neoment-echo-find (neoment-message-effective-id message)))
+             (neoment-room-url-previews-allowed-p room))
+    (let ((urls (seq-take (neoment-room--url-preview-candidates
+                           (mapcar #'car lines)
+                           #'neoment-media-url-previewable-p)
+                          (max 0 neoment-url-preview-max-per-message)))
+          (bar (propertize "▎ " 'face 'neoment-url-preview))
+          (line-props (append (list 'neoment-decoration t 'neoment-url-preview t)
+                              props))
+          (block nil))
+      (dolist (url urls)
+        (let* ((preview (funcall neoment-room-url-preview-lookup-function url))
+               (title (plist-get preview :title))
+               (description (plist-get preview :description)))
+          (when title
+            (push (cons (concat bar (propertize title 'face
+                                                '(bold neoment-url-preview)))
+                        line-props)
+                  block))
+          (when description
+            (dolist (line (neoment-room--url-preview-description description))
+              (push (cons (concat bar (propertize line 'face 'neoment-url-preview))
+                          line-props)
+                    block)))))
+      (nreverse block))))
+
 (defun neoment-room--message-lines (room message thread-root-id &optional readers)
   "Return the lines of MESSAGE in ROOM as (TEXT . PROPERTIES) pairs.
 THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
@@ -1259,6 +1369,9 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
             (setcar last (concat (car last)
                                  (propertize " (pinned)" 'face 'neoment-comment
                                              'neoment-decoration t))))))
+      ;; Link previews, under the body
+      (setq lines (append lines (neoment-room--url-preview-lines
+                                 room message lines props)))
       ;; Reactions
       (let ((reactions (neoment-room--reaction-line message)))
         (when reactions
@@ -1527,6 +1640,7 @@ DELETE is passed on to `buffer-substring--filter'."
   "U" #'neoment-room-upload-clipboard-image
   "z" #'neoment-room-toggle-image-zoom
   "O" #'neoment-room-open-attachment-with
+  "b" #'neoment-room-preview-link
   "i" #'neoment-room-show-info
   "N" #'neoment-room-notification-settings
   "f" #'neoment-pick-room
@@ -1585,7 +1699,8 @@ DELETE is passed on to `buffer-substring--filter'."
      :inapt-if-not neoment-room--menu-unsent-p)
     ("k" "Discard unsent" neoment-room-discard-unsent
      :inapt-if-not neoment-room--menu-unsent-p)
-    ("!" "Report message" neoment-room-report)]
+    ("!" "Report message" neoment-room-report)
+    ("b" "Preview link" neoment-room-preview-link)]
    ["Navigate"
     ("n" "Next message" neoment-room-next-message)
     ("p" "Previous message" neoment-room-previous-message)
@@ -1783,23 +1898,33 @@ thread buffer was killed, as the room buffer then shows its local echoes."
 
 ;;;; Position-preserving render
 
+(defun neoment-room--uncounted-text-p (pos)
+  "Return non-nil when the text at POS is not counted in anchor offsets.
+That is the text of inline images and of link preview blocks, which can
+appear after a render."
+  (or (get-text-property pos 'neoment-image)
+      (get-text-property pos 'neoment-url-preview)))
+
 (defun neoment-room--text-length (start end)
-  "Return the number of characters between START and END outside inline images."
+  "Return the number of characters between START and END.
+The text of inline images and link preview blocks is left out, see
+`neoment-room--uncounted-text-p'."
   (let ((count 0)
         (pos start))
     (while (< pos end)
-      (let ((next (next-single-property-change pos 'neoment-image nil end)))
-        (unless (get-text-property pos 'neoment-image)
+      (let ((next (min (next-single-property-change pos 'neoment-image nil end)
+                       (next-single-property-change pos 'neoment-url-preview nil end))))
+        (unless (neoment-room--uncounted-text-p pos)
           (setq count (+ count (- next pos))))
         (setq pos next)))
     count))
 
 (defun neoment-room--uncounted-line-p ()
   "Return non-nil when the line at point is left out of line numbers.
-Those are inline image lines, and the predecessor lines at the top of
-the buffer, which can come and go between renders."
+Those are inline image lines, link preview lines, and the predecessor
+lines at the top of the buffer, which can come and go between renders."
   (let ((bol (line-beginning-position)))
-    (or (get-text-property bol 'neoment-image)
+    (or (neoment-room--uncounted-text-p bol)
         (get-text-property bol 'neoment-predecessor))))
 
 (defun neoment-room--text-line-number (pos)
@@ -1832,12 +1957,22 @@ LINE 0 is `point-min'; a LINE past the last line is `point-max'."
                   (zerop (forward-line 1)))))
     (point)))
 
+(defun neoment-room--url-preview-block-start (pos)
+  "Return the start of the link preview block holding POS.
+POS must be on link preview text."
+  (if (and (> pos (point-min)) (get-text-property (1- pos) 'neoment-url-preview))
+      (or (previous-single-property-change pos 'neoment-url-preview) (point-min))
+    pos))
+
 (defun neoment-room--position-anchor (pos)
-  "Return (KEY OFFSET IMAGE-P LINE . COLUMN) locating POS by its message.
+  "Return (KEY OFFSET FLAG LINE . COLUMN) locating POS by its message.
 LINE leaves out uncounted lines, see `neoment-room--text-line-number',
 and COLUMN counts the characters of the line before POS.
 OFFSET counts the characters of the message before POS, leaving out
-inline image text.  IMAGE-P is non-nil when POS is on an image line.
+inline image and link preview text.  FLAG is t when POS is on an image
+line, (url-preview . BLOCK-OFFSET) when POS is on a link preview block,
+BLOCK-OFFSET counting the characters of the block before POS, and nil
+otherwise.
 
 For a POS off any message, return (nil GAP ABOVE DISTANCE LINE . COLUMN).
 GAP is the gap whose line POS is on.  ABOVE is the key of the nearest
@@ -1858,9 +1993,14 @@ DISTANCE counts from the lowest of those."
             (setq start (or (previous-single-property-change start 'neoment-message)
                             (point-min))))
           `(,key ,(neoment-room--text-length start pos)
-                 ,(save-excursion
-                    (goto-char pos)
-                    (and (get-text-property (line-beginning-position) 'neoment-image) t))
+                 ,(cond
+                   ((get-text-property pos 'neoment-url-preview)
+                    (cons 'url-preview
+                          (- pos (neoment-room--url-preview-block-start pos))))
+                   ((save-excursion
+                      (goto-char pos)
+                      (get-text-property (line-beginning-position) 'neoment-image))
+                    t))
                  . ,line))
       (let* ((bol (- pos (cdr line)))
              (gap (get-text-property bol 'neoment-gap))
@@ -1941,32 +2081,50 @@ the line of GAP is gone, the message above counts.  LINE is the
 
 (defun neoment-room--anchor-position (anchor)
   "Return the buffer position of ANCHOR, see `neoment-room--position-anchor'.
-An anchor on an image line resolves to that image when it is shown.  An
-anchor on a local echo that is gone resolves to the message replacing it.
-An anchor on a message that is not shown anymore resolves to its line."
+An anchor on an image line resolves to that image when it is shown, and
+one on a link preview block to the same place in the block when the
+message still shows one.  Otherwise the counted offset is used; when it
+runs out at a link preview block, the position after the block is used,
+since the block's text was not counted.  An anchor on a local echo that
+is gone resolves to the message replacing it.  An anchor on a message
+that is not shown anymore resolves to its line."
   (pcase anchor
     (`(nil ,gap ,above ,distance . ,line)
      (neoment-room--line-anchor-position gap above distance line))
-    (`(,key ,offset ,image-p . ,line)
-     (let ((pos (neoment-room--anchor-message-position key)))
+    (`(,key ,offset ,flag . ,line)
+     (let* ((pos (neoment-room--anchor-message-position key))
+            (end (and pos (or (next-single-property-change pos 'neoment-message)
+                              (point-max))))
+            (block (and pos (eq (car-safe flag) 'url-preview)
+                        (text-property-not-all pos end 'neoment-url-preview nil))))
        (cond
         ((null pos) (neoment-room--line-anchor-position nil nil nil line))
-        ((and image-p (neoment-room--image-position key)))
+        ((and (eq flag t) (neoment-room--image-position key)))
+        (block
+         (let ((block-end (or (next-single-property-change block 'neoment-url-preview nil end)
+                              end)))
+           (min (+ block (cdr flag)) (1- block-end))))
         (t
-         (let ((end (or (next-single-property-change pos 'neoment-message) (point-max)))
-               (target pos)
+         (let ((target pos)
                (remaining offset))
            (while (and (> remaining 0) (< target end))
-             (unless (get-text-property target 'neoment-image)
+             (unless (neoment-room--uncounted-text-p target)
                (setq remaining (1- remaining)))
              (setq target (1+ target)))
+           ;; Block text sits after the newline of the body, so an offset
+           ;; running out there means the text after the block, unless
+           ;; the anchor was on a block that is gone.
+           (unless (eq (car-safe flag) 'url-preview)
+             (while (and (< target end)
+                         (get-text-property target 'neoment-url-preview))
+               (setq target (1+ target))))
            (min target (max pos (1- end))))))))))
 
 (defun neoment-room--start-position (anchor)
   "Return the window start position of ANCHOR.
-An anchor on an image line starts at a line start, whether the image is
-still shown or not.  So does one at the end of the buffer, which would
-leave the window blank."
+An anchor on an image line or a link preview block starts at a line
+start, whether the image or block is still shown or not.  So does one
+at the end of the buffer, which would leave the window blank."
   (let ((pos (neoment-room--anchor-position anchor)))
     (if (or (= pos (point-max))
             (get-text-property pos 'neoment-image)

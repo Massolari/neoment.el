@@ -139,13 +139,14 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `u` / `U` | `neoment-room-upload` / `neoment-room-upload-clipboard-image` |
 | `z` | `neoment-room-toggle-image-zoom` (on the header line or attachment line of a message with an inline image) |
 | `O` | `neoment-room-open-attachment-with` (open the link, attachment, emoticon or custom reaction at point, or a link chosen from a message without an attachment as with `o`, with a program you choose, like dired's `&`: same suggestions and history, output in `*Async Shell Command*`) |
+| `b` | `neoment-room-preview-link`: show the homeserver's preview of a link (its bold title, description, then site and URL), in a popup near point in GUI frames and in the echo area otherwise. On a link it previews that link; elsewhere on a message it takes the message's links as `o` does (one is used, several are offered with `Preview link: `). `matrix.to` links and non-HTTP links are never previewed: on one, `b` says `This link cannot be previewed`. See [Link previews](#link-previews) |
 | `i` | `neoment-room-show-info` |
 | `N` | `neoment-room-notification-settings` |
 | `]` | `neoment-room-goto-replacement` (go to the room that replaced this one after an upgrade) |
 | `[` | `neoment-room-goto-predecessor` (go to the room this one continues after an upgrade) |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages), `y` and `k` (send again or discard, greyed out unless point is on a message that was not sent), `!` (report the message, as the room key) and its *Navigate* group `v` (pinned messages) and `/` (search messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+`, `X` (`neoment-room-unban`, choosing among the banned users), `h` (`neoment-room-ignore-user`, as the room key), `Y` (`neoment-unignore-user`, choosing among the users you ignore) and `&` (`neoment-room-report-menu`, reporting to your homeserver admins: `m` `neoment-room-report` the message at point, `r` `neoment-room-report-room` the room, `u` `neoment-room-report-user` the sender of the message at point, or with `C-u` or off a message a member read with completion; a room or user report needs a reason, and an old homeserver may not support them; never greyed out, since any member may report), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `%` (`neoment-room-toggle-read-only`, whether only moderators can send messages; it was `!` before `!` reported messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages), `y` and `k` (send again or discard, greyed out unless point is on a message that was not sent), `!` (report the message, as the room key), `b` (preview a link, as the room key) and its *Navigate* group `v` (pinned messages) and `/` (search messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+`, `X` (`neoment-room-unban`, choosing among the banned users), `h` (`neoment-room-ignore-user`, as the room key), `Y` (`neoment-unignore-user`, choosing among the users you ignore) and `&` (`neoment-room-report-menu`, reporting to your homeserver admins: `m` `neoment-room-report` the message at point, `r` `neoment-room-report-room` the room, `u` `neoment-room-report-user` the sender of the message at point, or with `C-u` or off a message a member read with completion; a room or user report needs a reason, and an old homeserver may not support them; never greyed out, since any member may report), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `%` (`neoment-room-toggle-read-only`, whether only moderators can send messages; it was `!` before `!` reported messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
 
 #### Ignoring users
 
@@ -276,6 +277,25 @@ leaves the room's read marker alone; on the thread root, which belongs to the ro
 it sends nothing and says so. A receipt moved back with `m` stays where it is until a reply
 newer than it arrives. The room list's `r` always marks a room read with a private
 receipt.
+
+#### Link previews
+
+`b` asks your homeserver for the title and description of a link
+(`/_matrix/client/v1/media/preview_url`, so the homeserver needs authenticated media, as for
+downloads). With `neoment-url-previews` set to `t`, the messages in or near a window get a
+short block under their body as well: a bar, the bold title and the description cut to
+`neoment-url-preview-description-lines` lines, for the first
+`neoment-url-preview-max-per-message` links of each message. The block is left out when
+copying, and keys such as `r` on it act on its message. Previews are kept in memory for the
+session only, never on disk, and forgotten on logout.
+
+Privacy: the homeserver fetches the page and learns which links you previewed, so automatic
+previews are off by default. In an encrypted room, or one whose encryption is not known yet
+(it is then fetched once), nothing is previewed unless
+`neoment-url-previews-in-encrypted-rooms` is `t`: `b` says `URL previews are disabled in
+encrypted rooms`, or `Could not check whether the room is encrypted` when that check failed
+(automatic previews then leave the room alone until you log in again). A homeserver with previews turned off makes `b` say `URL previews are not
+available on this homeserver`.
 
 ### Audio player (`*neoment-player*`)
 
@@ -771,6 +791,10 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-reaction-images` | `t` | Show custom emoji reaction images in GUI frames (`nil` shows their shortcodes) |
 | `neoment-room-hide-markup` | `t` | Hide markdown markers and link URLs in room buffers (`nil` shows them dimmed) |
 | `neoment-reply-quote-max-lines` | `3` | Rows of text shown in a reply quote, counting 80 columns as one row (`nil` shows quotes in full) |
+| `neoment-url-previews` | `nil` | Preview the links of the messages near the window in a block under them (the homeserver learns the links) |
+| `neoment-url-previews-in-encrypted-rooms` | `nil` | Allow link previews, automatic or with `b`, in encrypted rooms |
+| `neoment-url-preview-max-per-message` | `1` | Links of one message previewed automatically |
+| `neoment-url-preview-description-lines` | `2` | Description lines of a preview block |
 | `neoment-show-read-receipts` | `t` | Show a `Read by` line under the messages other members have read up to |
 | `neoment-read-receipt-type` | `public` | Receipt sent when you read a room or thread: `public` (`m.read`) or `private` (`m.read.private`) |
 | `neoment-send-typing-notifications` | `t` | Tell the room that you are typing while you write in a compose buffer |

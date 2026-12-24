@@ -41,7 +41,7 @@ Each room in the `rooms` of `cache.json` SHALL have exactly the fields listed in
 
 #### Scenario: Saved room fields
 - **WHEN** a joined room is saved
-- **THEN** the cached room has exactly the fields id, name, explicit_name, aliases, tombstone, avatar_url, topic, messages, last_activity, unread_activity, is_direct, is_favorite, is_lowpriority, space_rooms, members, unread_notifications, unread_highlights, joined_member_count, unread, read_receipt, receipts, fully_read, fully_read_ts, summary, power_levels, creators, creators_known, room_type, join_rules, room_version, history_visibility, guest_access, canonical_alias, predecessor, events, pending_events, typing and is_tracked; `events`, `pending_events` and `typing` are empty, `is_tracked` is false, and there is no `prev_batch` key
+- **THEN** the cached room has exactly the fields id, name, explicit_name, aliases, tombstone, avatar_url, topic, messages, last_activity, unread_activity, is_direct, is_favorite, is_lowpriority, space_rooms, members, unread_notifications, unread_highlights, joined_member_count, unread, read_receipt, receipts, fully_read, fully_read_ts, summary, power_levels, creators, creators_known, room_type, join_rules, room_version, history_visibility, guest_access, canonical_alias, predecessor, pinned_events, encrypted, events, pending_events, typing and is_tracked; `events`, `pending_events` and `typing` are empty, `is_tracked` is false, and there is no `prev_batch` key
 
 ### Requirement: Cached fully-read marker
 The cached room SHALL hold `fully_read` and, when the timestamp of that event is known (from its loaded, pending or remembered event, else the kept timestamp), `fully_read_ts`. Loading it SHALL restore both, with the timestamp tied to the loaded `fully_read`. A cache without `fully_read_ts`, or with a null or non-numeric value, SHALL load with no kept timestamp and SHALL NOT signal an error. `fully_read_ts` without `fully_read` SHALL be ignored.
@@ -583,3 +583,18 @@ Every file the client writes in its data directories, `data.json`, `cache.json`,
 #### Scenario: Cache written before ignoring existed
 - **WHEN** a cache without `ignored_users` is loaded
 - **THEN** it loads without error and the ignored list is unknown
+
+### Requirement: Cached room encryption
+Each cached joined room SHALL hold `encrypted`: `true` when the room is encrypted, `false` when it is known to be unencrypted, and `null` when unknown. Restoring the session SHALL bring the value back. A cached room without an `encrypted` key, or with a value that is not a boolean, SHALL load with unknown encryption.
+
+#### Scenario: Encrypted room survives a restart
+- **WHEN** an encrypted room is saved and the session is restored
+- **THEN** the restored room is encrypted
+
+#### Scenario: Unencrypted room survives a restart
+- **WHEN** a room known to be unencrypted is saved and the session is restored
+- **THEN** the restored room is unencrypted and previewing a link in it sends no encryption request
+
+#### Scenario: Cache from an older version
+- **WHEN** a cached room has no `encrypted` key
+- **THEN** the restored room's encryption is unknown

@@ -4899,7 +4899,7 @@ The room also saw the older message `$old' while it was tracked."
                                      "power_levels" "creators" "creators_known"
                                      "room_type" "join_rules" "room_version"
                                      "history_visibility" "guest_access" "canonical_alias"
-                                     "predecessor" "pinned_events" "events"
+                                     "predecessor" "pinned_events" "encrypted" "events"
                                      "pending_events" "typing"
                                      "is_tracked")
                                #'string<)))
@@ -7804,6 +7804,89 @@ PROPS are those of `neoment-test-event'; :prev is the previous list."
         (should markers)
         (should (equal (alist-get 'm.fully_read (plist-get markers :json)) "$b"))
         (should (equal (alist-get 'm.read (plist-get markers :json)) "$b"))))))
+
+;;;; Room encryption (issue #317)
+
+(defun neoment-events-test-encryption (&optional state-key ts)
+  "Return an `m.room.encryption' event with STATE-KEY (default \"\") at TS."
+  (neoment-test-event "m.room.encryption" :state-key (or state-key "")
+                      :ts (or ts 1000)
+                      :content '((algorithm . "m.megolm.v1.aes-sha2"))))
+
+(ert-deftest neoment-events-encryption-unknown-until-seen ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-text "hi"))
+    (should-not (neoment-room-encryption room))))
+
+(ert-deftest neoment-events-encryption-from-state-block ()
+  (neoment-events-test
+    (neoment-sync--process-joined-room
+     "!r:s" `((state . ((events . (,(neoment-events-test-encryption)))))))
+    (should (eq (neoment-room-encryption room) 'encrypted))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-encryption-from-history ()
+  (neoment-events-test
+    (should (neoment-events-handle-multiple
+             room (list (neoment-events-test-encryption)) t))
+    (should (eq (neoment-room-encryption room) 'encrypted))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-encryption-turned-on-later ()
+  (neoment-events-test
+    (setf (neoment-room-encryption room) 'unencrypted)
+    (neoment-sync--process-joined-room
+     "!r:s" `((timeline . ((events . (,(neoment-events-test-encryption)))))))
+    (should (eq (neoment-room-encryption room) 'encrypted))
+    (should (zerop (hash-table-count (neoment-room-messages room))))))
+
+(ert-deftest neoment-events-encryption-changed-only-once ()
+  (neoment-events-test
+    (should (neoment-events-handle room (neoment-events-test-encryption nil 1000)))
+    ;; Already encrypted: nothing to re-render.
+    (should-not (neoment-events-handle room (neoment-events-test-encryption nil 2000)))
+    (should (eq (neoment-room-encryption room) 'encrypted))))
+
+(ert-deftest neoment-events-encryption-other-state-key-ignored ()
+  (neoment-events-test
+    (should-not (neoment-events-handle room (neoment-events-test-encryption "x")))
+    (should-not (neoment-room-encryption room))
+    (setf (neoment-room-encryption room) 'unencrypted)
+    (neoment-events-handle room (neoment-events-test-encryption "x" 2000))
+    (should (eq (neoment-room-encryption room) 'unencrypted))))
+
+(ert-deftest neoment-room-set-encryption-never-downgrades ()
+  (neoment-events-test
+    (should (neoment-room-set-encryption room 'unencrypted))
+    (should-not (neoment-room-set-encryption room 'unencrypted))
+    (should (neoment-room-set-encryption room 'encrypted))
+    (should-not (neoment-room-set-encryption room 'unencrypted))
+    (should (eq (neoment-room-encryption room) 'encrypted))))
+
+(ert-deftest neoment-storage-encryption-round-trip ()
+  (neoment-events-test
+    (should (eq (alist-get 'encrypted (neoment-storage--room-to-json room)) :null))
+    (should-not (neoment-room-encryption (neoment-events-test-round-trip room)))
+    (setf (neoment-room-encryption room) 'encrypted)
+    (should (eq (alist-get 'encrypted (neoment-storage--room-to-json room)) t))
+    (should (eq (neoment-room-encryption (neoment-events-test-round-trip room))
+                'encrypted))
+    (setf (neoment-room-encryption room) 'unencrypted)
+    (should (eq (alist-get 'encrypted (neoment-storage--room-to-json room)) :false))
+    (should (eq (neoment-room-encryption (neoment-events-test-round-trip room))
+                'unencrypted))))
+
+(ert-deftest neoment-storage-older-cache-without-encrypted ()
+  (neoment-events-test
+    (setf (neoment-room-encryption room) 'encrypted)
+    (let ((load (lambda (json)
+                  (neoment-storage--room-from-json
+                   (neoment-json-decode (neoment-json-encode json)))))
+          (json (neoment-storage--room-to-json room)))
+      (should-not (neoment-room-encryption
+                   (funcall load (assq-delete-all 'encrypted (copy-sequence json)))))
+      (setf (alist-get 'encrypted json) "yes")
+      (should-not (neoment-room-encryption (funcall load json))))))
 
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

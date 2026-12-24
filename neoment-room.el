@@ -3264,11 +3264,13 @@ defaults to \"replied message\"."
       (neoment-notify--message (format "Found %s" (or what "replied message")))
       t)))
 
-(defun neoment-room--move-to (pos)
+(defun neoment-room--move-to (pos &optional mark)
   "Set the mark at point and move point to POS, a message position.
-Point skips the margin anchor.  When the selected window does not show
-the buffer, the point of every window showing it moves too."
-  (push-mark)
+When MARK, a position, is non-nil, the mark is set there
+instead of at point.  Point skips the margin anchor.  When the selected
+window does not show the buffer, the point of every window showing it
+moves too."
+  (push-mark mark)
   (goto-char pos)
   (neoment-room--skip-anchor)
   (unless (eq (window-buffer) (current-buffer))
@@ -3367,6 +3369,7 @@ returns non-nil when it reached the message."
 ;;;; Jump to date
 
 (declare-function org-read-date "org")
+(defvar org-read-date-prefer-future)
 
 (defun neoment-room--jump-date (string)
   "Return (DATE . MS) for the date in STRING, any time in it ignored.
@@ -3426,54 +3429,72 @@ by a call to `neoment-room-goto-event'."
                  (neoment-room--load-until-event buffer event-id ts callback t))))
            nil 100))))))
 
-(defun neoment-room--goto-nearest-message (event-id ts)
+(defun neoment-room--goto-nearest-message (event-id ts &optional mark)
   "Move point to the shown message EVENT-ID, or the one nearest to TS.
-When EVENT-ID is not shown, that is the first shown message whose time
-is at or after TS, else the last shown message.  The mark is set where
-point was.  Return non-nil when point moved."
-  (let ((pos (neoment-room--shown-message-position event-id)))
-    (unless pos
-      (let ((room (neoment-room--buffer-room))
-            (run (point-min))
+When EVENT-ID is not shown, or is a state notice, that is the first
+shown message whose time is at or after TS, else the last shown
+message; state notices are never chosen, as with
+`neoment-room-next-message'.  The mark is set where point was, or at
+MARK when non-nil.  Return the message point moved to, or nil when it
+did not move."
+  (let* ((room (neoment-room--buffer-room))
+         (message-at (lambda (pos)
+                       (when-let* ((key (get-text-property pos 'neoment-message)))
+                         (and room (neoment-room-get-message room key)))))
+         (pos (neoment-room--shown-message-position event-id))
+         (found (and pos (funcall message-at pos))))
+    (when (or (null found) (neoment-message-is-state found))
+      (let ((run (point-min))
             (last nil))
+        (setq pos nil found nil)
         (while (and (not pos) run (< run (point-max)))
-          (let* ((key (get-text-property run 'neoment-message))
-                 (message (and key room (neoment-room-get-message room key)))
+          (let* ((message (funcall message-at run))
                  (time (and message (neoment-message-timestamp message))))
             (when (and (numberp time)
+                       (not (neoment-message-is-state message))
                        ;; The first run of each message only.
                        (not (and (> run (point-min))
                                  (equal (get-text-property (1- run) 'neoment-message)
-                                        key))))
+                                        (get-text-property run 'neoment-message)))))
               (if (and ts (>= time ts))
-                  (setq pos run)
-                (setq last run))))
+                  (setq pos run found message)
+                (setq last (cons run message)))))
           (setq run (next-single-property-change run 'neoment-message)))
-        (setq pos (or pos last))))
+        (unless pos
+          (setq pos (car last) found (cdr last)))))
     (when pos
-      (neoment-room--move-to pos)
-      t)))
+      (neoment-room--move-to pos mark)
+      found)))
 
-(defun neoment-room--jump-to-date-place (date event-id event-ts fallback)
+(defun neoment-room--jump-to-date-place (date event-id event-ts fallback origin)
   "Move point to EVENT-ID at EVENT-TS, found for DATE, and say so.
-FALLBACK is non-nil when the event is the latest one before DATE."
-  (if (not (neoment-room--goto-nearest-message event-id event-ts))
-      (neoment-notify--message (format "No messages found near %s" date))
-    (let ((day (format-time-string "%Y-%m-%d" (/ event-ts 1000) neoment-room-time-zone)))
-      (neoment-notify--message
-       (cond
-        (fallback
-         (format "No messages after %s; showing the latest before it" date))
-        ((equal day date) (format "Jumped to %s" date))
-        (t (format "Jumped to %s (first message on %s)" date
-                   (format-time-string "%Y-%m-%d %H:%M" (/ event-ts 1000)
-                                       neoment-room-time-zone))))))))
+FALLBACK is non-nil when the event is the latest one before DATE.
+ORIGIN, an anchor from `neoment-room--position-anchor', is where the
+mark is set.  The time named is that of the message point lands on,
+which is not EVENT-ID when that is not shown."
+  (let* ((landed (neoment-room--goto-nearest-message
+                  event-id event-ts (neoment-room--anchor-position origin)))
+         (landed-ts (and landed (neoment-message-timestamp landed)))
+         (ts (if (numberp landed-ts) landed-ts event-ts)))
+    (neoment-notify--message
+     (cond
+      ((not landed) (format "No messages found near %s" date))
+      (fallback
+       (format "No messages after %s; showing the latest before it" date))
+      ((equal (format-time-string "%Y-%m-%d" (/ ts 1000) neoment-room-time-zone) date)
+       (format "Jumped to %s" date))
+      (t (format "Jumped to %s (first message on %s)" date
+                 (format-time-string "%Y-%m-%d %H:%M" (/ ts 1000)
+                                     neoment-room-time-zone)))))))
 
-(defun neoment-room--jump-to-date-lookup (buffer date ts dir &optional fallback)
+(defun neoment-room--jump-to-date-lookup (buffer date ts dir origin &optional fallback)
   "Ask for the event of the room BUFFER nearest to TS, midnight of DATE.
 DIR is \"f\" or \"b\", as for `neoment-api-timestamp-to-event'.  When
 no event is found after TS, ask once more before it, FALLBACK then
-being non-nil.  The found event is loaded and point moved to it."
+being non-nil.  The found event is loaded and point moved to it, the
+mark being set at ORIGIN, the `neoment-room--position-anchor' of point
+when the jump started, which stays on the same text when the buffer is
+re-rendered."
   (let ((room-id (buffer-local-value 'neoment--room-id buffer)))
     (neoment-api-timestamp-to-event
      room-id ts dir
@@ -3484,7 +3505,7 @@ being non-nil.  The found event is loaded and point moved to it."
                   (errcode (plist-get err :errcode)))
              (cond
               ((and err (equal errcode "M_NOT_FOUND") (equal dir "f"))
-               (neoment-room--jump-to-date-lookup buffer date ts "b" t))
+               (neoment-room--jump-to-date-lookup buffer date ts "b" origin t))
               ((and err (equal errcode "M_NOT_FOUND"))
                (neoment-notify--message (format "No messages found near %s" date)))
               ((and err (or (equal errcode "M_UNRECOGNIZED")
@@ -3500,18 +3521,23 @@ being non-nil.  The found event is loaded and point moved to it."
                   buffer event-id event-ts
                   (lambda ()
                     (neoment-room--jump-to-date-place
-                     date event-id event-ts fallback)))))))))))))
+                     date event-id event-ts fallback origin)))))))))))))
 
 (defun neoment-room-jump-to-date ()
   "Move point to the first message of a date read in the minibuffer.
-The date can be typed, relative (such as -2w) or picked in the
-calendar.  Older history is loaded when needed.  The mark is set
-first, so \\[universal-argument] \\[set-mark-command] goes back.  In a
-thread buffer, the jump happens in the room buffer."
+The date can be typed, relative (such as -2w or -mon) or picked in
+the calendar; a date without a year is in this year.  Older history is
+loaded when needed.  The mark is set where point was when the jump
+started, even when point moved while loading, so
+\\[universal-argument] \\[set-mark-command] goes back.  In a thread
+buffer, the jump happens in the room buffer."
   (interactive)
   (neoment-room--ensure-room-buffer)
   (require 'org)
-  (let* ((jump (neoment-room--jump-date (org-read-date nil nil nil "Jump to date: ")))
+  (let* ((jump (neoment-room--jump-date
+                ;; Without a year, a date is this year's, not next year's.
+                (let ((org-read-date-prefer-future nil))
+                  (org-read-date nil nil nil "Jump to date: "))))
          (date (car jump))
          (ts (cdr jump)))
     (if (neoment-room--future-date-p ts)
@@ -3520,7 +3546,8 @@ thread buffer, the jump happens in the room buffer."
       (neoment-room--show-room-buffer
        neoment--room-id
        (lambda (buffer)
-         (neoment-room--jump-to-date-lookup buffer date ts "f"))
+         (neoment-room--jump-to-date-lookup
+          buffer date ts "f" (neoment-room--position-anchor (point))))
        "message of that date"))))
 
 ;;;; Pinned messages

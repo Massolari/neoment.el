@@ -6020,6 +6020,102 @@ requests by PAGES, in order; a `pending' answer is kept unanswered.
               (should (neoment-test-message-p "Jumped to 2026-11-23")))
           (kill-buffer thread))))))
 
+;; State notices are skipped when choosing the nearest message.
+(ert-deftest neoment-room-goto-nearest-message-skips-state ()
+  (neoment-room-test
+    (neoment-room-test-jump-around room)
+    (neoment-events-handle
+     room (neoment-test-event "m.room.topic" :id "$topic" :ts (neoment-room-test-ts 10 1 0)
+                              :sender "@bob:s" :state-key ""
+                              :content '((topic . "New topic"))))
+    (neoment-room-test-jump nil nil
+      (should (text-property-any (point-min) (point-max) 'neoment-state t))
+      (goto-char (point-min))
+      (let ((landed (neoment-room--goto-nearest-message "$r" (neoment-room-test-ts 10 0 0))))
+        (should (equal (neoment-message-id landed) "$b"))
+        (should (equal (get-text-property (point) 'neoment-message) "$b")))
+      ;; The state notice itself returned: the next message too.
+      (goto-char (point-min))
+      (should (equal (neoment-message-id
+                      (neoment-room--goto-nearest-message "$topic" (neoment-room-test-ts 10 1 0)))
+                     "$b"))
+      (should (equal (get-text-property (point) 'neoment-message) "$b")))))
+
+;; The other-day message names the time of the message landed on.
+(ert-deftest neoment-room-jump-to-date-landed-time ()
+  (neoment-room-test
+    (neoment-room-test-handle-msg room "$mon" "monday" (neoment-room-test-ts 8 15 0 9))
+    (neoment-room-test-jump-new room)
+    (neoment-events-handle
+     room (neoment-test-event "m.reaction" :id "$r" :ts (neoment-room-test-ts 7 0 0 9)
+                              :sender "@bob:s"
+                              :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                          (event_id . "$mon")
+                                                          (key . "+"))))))
+    (neoment-room-test-jump
+        (list `(:ok ((event_id . "$r") (origin_server_ts . ,(neoment-room-test-ts 7 0 0 9)))))
+        nil
+      (neoment-room-test-jump-command "2026-11-07"
+        (neoment-room-jump-to-date))
+      (should (equal (get-text-property (point) 'neoment-message) "$mon"))
+      (should (equal (car (last neoment-test--messages))
+                     "[Neoment] Jumped to 2026-11-07 (first message on 2026-11-09 08:15)")))))
+
+;; The real `org-read-date': a date without a year is this year's.
+(ert-deftest neoment-room-jump-to-date-without-year ()
+  (require 'org)
+  (neoment-room-test
+    (neoment-room-test-jump (list 'pending) nil
+      (let ((now (encode-time (list 0 0 12 24 12 2026 nil nil 0)))
+            (org-read-date-popup-calendar nil)
+            (org-read-date-prefer-future t))
+        (cl-letf (((symbol-function 'current-time) (lambda () now))
+                  ((symbol-function 'read-string) (lambda (&rest _) "11-03")))
+          (neoment-room-jump-to-date)))
+      (should-not (neoment-test-message-p "That date is in the future"))
+      (should (neoment-test-message-p "Looking up 2026-11-03..."))
+      (should (equal (plist-get (car (neoment-room-test-jump-lookups)) :query)
+                     '((ts . "1793664000000") (dir . "f")))))))
+
+;; The mark goes where point was when `j' was pressed, even when point
+;; moved while the event was loading.
+(ert-deftest neoment-room-jump-to-date-mark-origin ()
+  (neoment-room-test
+    (neoment-room-test-jump-new room)
+    (setf (neoment-room-prev-batch room) "t0")
+    (neoment-room-test-jump
+        (list `(:ok ((event_id . "$e") (origin_server_ts . ,(neoment-room-test-ts 9 0 0)))))
+        (list 'pending)
+      ;; Point is 3 characters into $new, which the older page moves.
+      (let ((start (lambda ()
+                     (neoment-room--shown-message-position "$new"))))
+        (goto-char (+ (funcall start) 3))
+        (neoment-room-test-jump-command "2026-11-23"
+          (neoment-room-jump-to-date))
+        (should (= (length (neoment-test-requests-to "/messages")) 1))
+        (goto-char (point-max))
+        (neoment-room-test-answer-messages
+         0 "t1" (neoment-room-test-page-msg "$e" (neoment-room-test-ts 9 0 0)))
+        (should (equal (get-text-property (point) 'neoment-message) "$e"))
+        (should (= (mark t) (+ (funcall start) 3)))))))
+
+;; Killing the room buffer while the lookup is pending: nothing happens.
+(ert-deftest neoment-room-jump-to-date-killed-buffer ()
+  (neoment-room-test
+    (neoment-room-test-jump-new room)
+    (setf (neoment-room-prev-batch room) "t0")
+    (neoment-room-test-jump (list 'pending) nil
+      (neoment-room-test-jump-command "2026-11-23"
+        (neoment-room-jump-to-date))
+      (should (= (length neoment-test--requests) 1))
+      (kill-buffer buffer)
+      (setq neoment-test--messages nil)
+      (funcall
+       (plist-get (car (neoment-room-test-jump-lookups)) :callback)
+       `(:ok ((event_id . "$e") (origin_server_ts . ,(neoment-room-test-ts 9 0 0)))))
+      (should (= (length neoment-test--requests) 1))
+      (should-not neoment-test--messages))))
+
 (ert-deftest neoment-room-jump-to-date-keys ()
   (should (eq (keymap-lookup neoment-room-mode-map "j") 'neoment-room-jump-to-date))
   (should (memq 'neoment-room-jump-to-date

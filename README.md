@@ -128,7 +128,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `!` | `neoment-room-report` (report the message at point to your homeserver admins, after a confirmation that previews it and an optional reason; the report names the original message, not an edit; your own messages cannot be reported) |
 | `y` / `k` | `neoment-room-send-again` / `neoment-room-discard-unsent`: send the message at point again after it failed, or discard it, with its text put in the kill ring (see [Compose buffer](#compose-buffer-neoment-compose-mode-map)) |
 | `P` | `neoment-room-load-previous` |
-| `j` | `neoment-room-jump-to-date`: asks for a date (typed, relative like `-2w`, or picked in the calendar) and moves to the first message of that day, loading older messages when needed; `C-u C-SPC` goes back |
+| `j` | `neoment-room-jump-to-date`: asks for a date (typed, relative like `-2w` or `-mon` to go back, or picked in the calendar; without a year it is this year, while a bare weekday like `mon` means the next one, so use `-mon` for the last one) and moves to the first message of that day, loading older messages when needed; `C-u C-SPC` goes back |
 | `/` | `neoment-search` (search the messages of the room; with `C-u`, of all joined rooms) |
 | `L` | `neoment-room-leave` (leave the room, or leave and forget it; with `C-u`, always leave and forget; see below) |
 | `I` | `neoment-room-invite` (read a user id with completion over the users you know) |

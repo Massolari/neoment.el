@@ -19,4 +19,14 @@
 
 ## 4. Integration
 
-- [x] 4.1 Run `make test` and the linter target used by CI (`test/lint.el` through the Makefile) and verify both pass; run `openspec validate jump-to-date --strict` and verify it passes.
+## 4. Review fixes
+
+- [x] 4.1 Bind `org-read-date-prefer-future` to nil around `org-read-date`, so a date without a year is this year's. Verify with a test running the real `org-read-date` (calendar popup off, `read-string` answering `11-03`) with today 24 December 2026: the request has the `ts` of 2026-11-03 and nothing is refused. Mention `-mon`/`-2w` in the README `j` row.
+- [x] 4.2 Make `neoment-room--goto-nearest-message` return the message it landed on and name that message's time in the other-day text. Verify with a reaction at 07:00 on 9 November before a message at 08:15: `Jumped to 2026-11-07 (first message on 2026-11-09 08:15)`.
+- [x] 4.3 Skip state notices when choosing the nearest message. Verify with a reaction at 10:00, a state notice at 10:01 and a message at 10:03: point lands on 10:03, also when the state notice itself is returned.
+- [x] 4.4 Record point as an anchor when the jump starts in the room buffer and set the mark there when moving. Verify by moving point while a history page is pending: after it arrives, the mark is where `j` was pressed. `R` and pinned tests unchanged.
+- [x] 4.5 Verify with a test that killing the room buffer while the `timestamp_to_event` answer is pending raises no error, shows nothing and sends no further request.
+
+## 5. Integration
+
+- [x] 5.1 Run `make test` and the linter target used by CI (`test/lint.el` through the Makefile) and verify both pass; run `openspec validate jump-to-date --strict` and verify it passes.

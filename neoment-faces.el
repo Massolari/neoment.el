@@ -164,6 +164,10 @@ See `neoment-room-hide-markup'.")
 (defface neoment-link '((t :inherit link))
   "Face for link text in message bodies.")
 
+(defface neoment-url-preview '((t :inherit shadow))
+  "Face for the link preview blocks under messages.
+See `neoment-url-previews'.")
+
 (defface neoment-search-match '((t :inherit match))
   "Face for the matches of a message search in its results.")
 

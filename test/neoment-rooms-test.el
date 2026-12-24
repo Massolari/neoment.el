@@ -1376,6 +1376,45 @@ the choices offered."
     (should (equal (neoment-room-topic (neoment-get-room "!r:s")) "new"))
     (should-not (neoment-room-last-message (neoment-get-room "!r:s")))))
 
+;; Issue #317: a state refresh teaches the room's encryption.
+(ert-deftest neoment-rooms-refresh-state-without-encryption ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+      (should-not (neoment-room-encryption room))
+      (neoment-test-with-http
+          (lambda (_) '(:ok (((type . "m.room.name") (event_id . "$n") (state_key . "")
+                              (content . ((name . "dev")))))))
+        (neoment-rooms-test-at "dev 1m"
+          (neoment-rooms-refresh-room-state)))
+      (should (eq (neoment-room-encryption room) 'unencrypted))
+      (should (neoment-test-message-p "No new state for dev")))))
+
+(ert-deftest neoment-rooms-refresh-state-with-encryption ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+      (setf (neoment-room-encryption room) 'unencrypted)
+      (neoment-test-with-http
+          (lambda (_) '(:ok (((type . "m.room.encryption") (event_id . "$e")
+                              (sender . "@a:s") (state_key . "")
+                              (content . ((algorithm . "m.megolm.v1.aes-sha2")))))))
+        (neoment-rooms-test-at "dev 1m"
+          (neoment-rooms-refresh-room-state)))
+      (should (eq (neoment-room-encryption room) 'encrypted))
+      (should (neoment-test-message-p "State updated for dev"))
+      (should (zerop (hash-table-count (neoment-room-messages room)))))))
+
+(ert-deftest neoment-rooms-refresh-state-never-downgrades-encryption ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+      (setf (neoment-room-encryption room) 'encrypted)
+      (neoment-test-with-http
+          (lambda (_) '(:ok (((type . "m.room.name") (event_id . "$n") (state_key . "")
+                              (content . ((name . "dev")))))))
+        (neoment-rooms-test-at "dev 1m"
+          (neoment-rooms-refresh-room-state)))
+      (should (eq (neoment-room-encryption room) 'encrypted))
+      (should (neoment-test-message-p "No new state for dev")))))
+
 ;; `u' on an invite sends nothing and adds no joined room (#109).
 (ert-deftest neoment-rooms-refresh-state-invite ()
   (neoment-rooms-test

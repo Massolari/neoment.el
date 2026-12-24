@@ -144,6 +144,9 @@ insertion order, oldest first."
                                         ; `neoment-room-predecessor-from-create-event'
   pinned-events                         ; event ids of `m.room.pinned_events',
                                         ; oldest pin first, nil = none
+  ;; nil = unknown, `encrypted' or `unencrypted'.  Saved in the cache;
+  ;; never goes back from `encrypted', see `neoment-room-set-encryption'.
+  encryption
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 
@@ -586,6 +589,16 @@ Newer means a greater timestamp, or an equal one with a smaller age."
                                         timestamp age)
     (setf (neoment-room-last-activity room)
           (list :timestamp timestamp :event-id event-id :age (or age 0)))))
+
+(defun neoment-room-set-encryption (room value)
+  "Set the encryption of ROOM to VALUE, `encrypted' or `unencrypted'.
+An encrypted room stays encrypted: encryption cannot be turned off, so
+a late answer saying otherwise is ignored.  Return non-nil when the
+value changed."
+  (unless (or (eq (neoment-room-encryption room) value)
+              (eq (neoment-room-encryption room) 'encrypted))
+    (setf (neoment-room-encryption room) value)
+    t))
 
 (defun neoment-room-set-unread-activity (room timestamp event-id age)
   "Update the unread activity of ROOM with TIMESTAMP, EVENT-ID and AGE.

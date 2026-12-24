@@ -1670,6 +1670,11 @@ when the room changed in a way that needs a re-render."
          (neoment-events--handle-canonical-alias room event is-history))
         ("m.room.pinned_events"
          (neoment-events--handle-pinned room event is-history))
+        ("m.room.encryption"
+         ;; Unlike other state, history counts too: encryption is never
+         ;; turned off, so an old event is still true now.
+         (and (equal (alist-get 'state_key event) "")
+              (neoment-room-set-encryption room 'encrypted)))
         ("m.room.power_levels"
          (neoment-events--set-room-state
           room event is-history #'neoment-room-power-levels

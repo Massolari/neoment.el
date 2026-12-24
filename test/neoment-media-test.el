@@ -3373,5 +3373,870 @@ attachments are recorded into `got'."
                                (car shell-commands)))
       (should (neoment-test-message-p "Opening URL...")))))
 
+;;;; URL previews (issue #317)
+
+(defvar neoment-media-test--previews nil
+  "Alist of URL -> result answered to preview requests; others stay pending.")
+
+(defvar neoment-media-test--encryption 'pending
+  "Result answered to `m.room.encryption' state requests.")
+
+(defmacro neoment-media-test-preview (&rest body)
+  "Run BODY as `neoment-media-test', with fresh URL preview state.
+The room `room' is unencrypted.  Preview requests are answered from
+`neoment-media-test--previews' and encryption requests with
+`neoment-media-test--encryption'."
+  (declare (indent 0))
+  `(neoment-media-test
+     (let ((neoment-media--url-previews (make-hash-table :test 'equal))
+           (neoment-media--url-preview-requests (make-hash-table :test 'equal))
+           (neoment-media--encryption-requests (make-hash-table :test 'equal))
+           (neoment-media--url-previews-unsupported nil)
+           (neoment-media--popup nil)
+           (neoment-url-previews nil)
+           (neoment-url-previews-in-encrypted-rooms nil)
+           (neoment-url-preview-max-per-message 1)
+           (neoment-url-preview-description-lines 2)
+           (neoment-media-test--previews nil)
+           (neoment-media-test--encryption 'pending)
+           (fallback neoment-media-test--http))
+       (setf (neoment-room-encryption room) 'unencrypted)
+       (setq neoment-media-test--http
+             (lambda (args)
+               (let ((url (plist-get args :url)))
+                 (cond
+                  ((string-search "/preview_url" url)
+                   (or (cdr (assoc (alist-get 'url (plist-get args :query))
+                                   neoment-media-test--previews))
+                       'pending))
+                  ((string-search "m.room.encryption" url)
+                   neoment-media-test--encryption)
+                  (t (funcall fallback args))))))
+       (save-window-excursion
+         (unwind-protect (progn ,@body)
+           (dolist (buffer (buffer-list))
+             (let ((timer (buffer-local-value 'neoment-media--url-preview-timer buffer)))
+               (when (timerp timer) (cancel-timer timer)))))))))
+
+(defun neoment-media-test-preview-requests ()
+  "Return the URLs sent for preview, oldest first."
+  (delq nil (mapcar (lambda (r)
+                      (and (string-search "/preview_url" (plist-get r :url))
+                           (alist-get 'url (plist-get r :query))))
+                    neoment-test--requests)))
+
+(defun neoment-media-test-preview-request-list ()
+  "Return the preview requests sent, oldest first."
+  (seq-filter (lambda (r) (string-search "/preview_url" (plist-get r :url)))
+              neoment-test--requests))
+
+(defun neoment-media-test-preview-request ()
+  "Return the first preview request sent."
+  (car (neoment-media-test-preview-request-list)))
+
+(defun neoment-media-test-encryption-requests ()
+  "Return the encryption state requests sent."
+  (seq-filter (lambda (r) (string-search "m.room.encryption" (plist-get r :url)))
+              neoment-test--requests))
+
+(defun neoment-media-test-ts-message (id content &rest props)
+  "Return the text message ID with CONTENT; PROPS are set, :timestamp too."
+  (let ((message (neoment-media-test-text-message id content)))
+    (cl-loop for (key value) on props by #'cddr
+             do (setf (cl-struct-slot-value 'neoment-message
+                                            (intern (substring (symbol-name key) 1))
+                                            message)
+                      value))
+    message))
+
+(defconst neoment-media-test-example
+  '(:ok ((og:title . "Example") (og:description . "An example page.")
+         (og:site_name . "Example Inc")))
+  "A preview answer for https://example.org.")
+
+(defun neoment-media-test-collect (url &optional ts force)
+  "Request the preview of URL at TS and return the list of results it got."
+  (let ((got nil))
+    (neoment-media-url-preview url (or ts 1000) (lambda (r) (push r got)) force)
+    got))
+
+;;;;; Encryption fetch
+
+(ert-deftest neoment-media-encryption-fetch-found ()
+  (neoment-media-test-preview
+    (setf (neoment-room-encryption room) nil
+          neoment-media-test--encryption '(:ok ((algorithm . "m.megolm.v1.aes-sha2"))))
+    (let ((got 'none))
+      (neoment-media--with-room-encryption room (lambda (v) (setq got v)))
+      (should (eq got 'encrypted))
+      (should (eq (neoment-room-encryption room) 'encrypted))
+      (should (string-suffix-p "/rooms/%21r%3As/state/m.room.encryption/"
+                               (plist-get (car (neoment-media-test-encryption-requests))
+                                          :url)))
+      ;; Known now: no new request.
+      (neoment-media--with-room-encryption room #'ignore)
+      (should (= (length (neoment-media-test-encryption-requests)) 1)))))
+
+(ert-deftest neoment-media-encryption-fetch-not-found ()
+  (neoment-media-test-preview
+    (setf (neoment-room-encryption room) nil
+          neoment-media-test--encryption
+          '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Event not found")))
+    (let ((got 'none))
+      (neoment-media--with-room-encryption room (lambda (v) (setq got v)))
+      (should (eq got 'unencrypted))
+      (should (eq (neoment-room-encryption room) 'unencrypted)))))
+
+(ert-deftest neoment-media-encryption-fetch-failure ()
+  (neoment-media-test-preview
+    (dolist (err '((:status 500 :errcode "M_UNKNOWN") (:status nil :error "Network error")
+                   (:status 404 :errcode nil)))
+      (setf (neoment-room-encryption room) nil
+            neoment-media-test--encryption (list :error err))
+      (let ((got 'none))
+        (neoment-media--with-room-encryption room (lambda (v) (setq got v)))
+        (should-not got)
+        (should-not (neoment-room-encryption room))))
+    ;; A failure is not remembered: the next caller fetches again.
+    (should (= (length (neoment-media-test-encryption-requests)) 3))))
+
+(ert-deftest neoment-media-encryption-fetch-merged ()
+  (neoment-media-test-preview
+    (setf (neoment-room-encryption room) nil)
+    (let ((got nil))
+      (neoment-media--with-room-encryption room (lambda (v) (push (cons 1 v) got)))
+      (neoment-media--with-room-encryption room (lambda (v) (push (cons 2 v) got)))
+      (should (= (length (neoment-media-test-encryption-requests)) 1))
+      (funcall (plist-get (car (neoment-media-test-encryption-requests)) :callback)
+               '(:error (:status 404 :errcode "M_NOT_FOUND")))
+      (should (equal (reverse got) '((1 . unencrypted) (2 . unencrypted)))))))
+
+(ert-deftest neoment-media-encryption-late-404-after-sync ()
+  (neoment-media-test-preview
+    (setf (neoment-room-encryption room) nil)
+    (let ((got 'none))
+      (neoment-media--with-room-encryption room (lambda (v) (setq got v)))
+      ;; A sync makes the room encrypted while the fetch is in flight.
+      (neoment-events-handle
+       room (neoment-test-event "m.room.encryption" :state-key ""
+                                :content '((algorithm . "m.megolm.v1.aes-sha2"))))
+      (funcall (plist-get (car (neoment-media-test-encryption-requests)) :callback)
+               '(:error (:status 404 :errcode "M_NOT_FOUND")))
+      (should (eq got 'encrypted))
+      (should (eq (neoment-room-encryption room) 'encrypted)))))
+
+(ert-deftest neoment-media-encryption-fetch-forgotten-on-reset ()
+  (neoment-media-test-preview
+    (setf (neoment-room-encryption room) nil)
+    (let ((got 'none))
+      (neoment-media--with-room-encryption room (lambda (v) (setq got v)))
+      (let ((callback (plist-get (car (neoment-media-test-encryption-requests)) :callback)))
+        (neoment-media--forget-url-previews)
+        (should (zerop (hash-table-count neoment-media--encryption-requests)))
+        ;; A late answer is dropped.
+        (funcall callback '(:error (:status 404 :errcode "M_NOT_FOUND")))
+        (should (eq got 'none))
+        (should-not (neoment-room-encryption room))))))
+
+;;;;; Previewable URLs and parsing
+
+(ert-deftest neoment-media-url-previewable ()
+  (dolist (url '("https://example.org" "http://example.org/a?b=c#d"
+                 "HTTPS://Example.org/x" "https://matrix.org/blog"))
+    (should (neoment-media-url-previewable-p url)))
+  (dolist (url '("ftp://files.example/x" "mxc://s/abc" "https://matrix.to/#/#dev:s"
+                 "https://matrix.to/#/!room:s/$event?via=s"
+                 "https://matrix.to/#/@alice:s" "https://MATRIX.TO/#/@alice:s"
+                 "mailto:a@example.org" "https:///nohost" "example.org" "" nil 42))
+    (should-not (neoment-media-url-previewable-p url))))
+
+(ert-deftest neoment-media-url-preview-parse ()
+  (should (equal (neoment-media--parse-url-preview nil)
+                 '(:title nil :description nil :site nil :image nil)))
+  (should (equal (neoment-media--parse-url-preview
+                  '((og:title . "Tom &amp; Jerry&#39;s") (og:description . "a &lt;b&gt; &quot;c&quot; &#x263A; &bogus; &#0;")
+                    (og:site_name . "  Site\n\n  Name ") (og:image . "mxc://s/i")
+                    (og:url . "https://x")))
+                 '(:title "Tom & Jerry's" :description "a <b> \"c\" ☺ &bogus; &#0;"
+                          :site "Site Name" :image "mxc://s/i")))
+  ;; Multi-line values and non-breaking spaces collapse; blank values are nil.
+  (should (equal (neoment-media--parse-url-preview
+                  '((og:title . "One\n\ttwo&nbsp;&nbsp;three") (og:description . "  \n ")
+                    (og:site_name . 5)))
+                 '(:title "One two three" :description nil :site nil :image nil))))
+
+;;;;; Fetch and cache
+
+(ert-deftest neoment-media-url-preview-request ()
+  (neoment-media-test-preview
+    (setq neoment-media-test--previews `(("https://example.org/a" . ,neoment-media-test-example)))
+    (let ((got (neoment-media-test-collect "https://example.org/a" 1700000000000)))
+      (should (equal got '((:ok (:title "Example" :description "An example page."
+                                       :site "Example Inc" :image nil))))))
+    (let ((request (neoment-media-test-preview-request)))
+      (should (equal (plist-get request :url)
+                     "https://hs.example/_matrix/client/v1/media/preview_url"))
+      (should (eq (plist-get request :method) 'get))
+      (should (equal (plist-get request :query)
+                     '((url . "https://example.org/a") (ts . "1700000000000"))))
+      (should (equal (alist-get "Authorization" (plist-get request :headers) nil nil #'equal)
+                     "Bearer TOKEN")))))
+
+(ert-deftest neoment-media-url-preview-cached ()
+  (neoment-media-test-preview
+    (setq neoment-media-test--previews '(("https://example.org" . (:ok nil))))
+    (should (equal (neoment-media-test-collect "https://example.org")
+                   '((:ok (:title nil :description nil :site nil :image nil)))))
+    (should (equal (neoment-media-test-collect "https://example.org" 5 t)
+                   '((:ok (:title nil :description nil :site nil :image nil)))))
+    (should (equal (neoment-media-test-preview-requests) '("https://example.org")))))
+
+(ert-deftest neoment-media-url-preview-merged ()
+  (neoment-media-test-preview
+    (let ((got nil))
+      (neoment-media-url-preview "https://example.org" 1 (lambda (r) (push (cons 1 r) got)))
+      (neoment-media-url-preview "https://example.org" 1 (lambda (r) (push (cons 2 r) got)))
+      (should (equal (neoment-media-test-preview-requests) '("https://example.org")))
+      (funcall (plist-get (neoment-media-test-preview-request) :callback) neoment-media-test-example)
+      (should (equal (mapcar #'car (reverse got)) '(1 2)))
+      (should (equal (cdr (nth 0 got)) (cdr (nth 1 got)))))))
+
+(ert-deftest neoment-media-url-preview-permanent-failure ()
+  (neoment-media-test-preview
+    (setq neoment-media-test--previews
+          '(("https://intranet.example" . (:error (:status 403 :errcode "M_FORBIDDEN")))))
+    (should (equal (neoment-media-test-collect "https://intranet.example")
+                   '((:error (:status 403 :errcode "M_FORBIDDEN")))))
+    (neoment-media-test-collect "https://intranet.example")
+    (neoment-media-test-collect "https://intranet.example" 1 t)
+    (should (equal (neoment-media-test-preview-requests) '("https://intranet.example")))))
+
+(ert-deftest neoment-media-url-preview-transient-failure ()
+  (neoment-media-test-preview
+    (dolist (err '((:status nil :error "Network error")
+                   (:status 429 :errcode "M_LIMIT_EXCEEDED")
+                   (:status 502 :errcode "M_UNKNOWN")))
+      (clrhash neoment-media--url-previews)
+      (setq neoment-test--requests nil
+            neoment-media-test--previews `(("https://example.org" . (:error ,err))))
+      (should (equal (neoment-media-test-collect "https://example.org")
+                     `((:error ,err))))
+      ;; Without FORCE the cached failure is returned; with it, a new request.
+      (should (equal (neoment-media-test-collect "https://example.org") `((:error ,err))))
+      (should (= (length (neoment-media-test-preview-requests)) 1))
+      (neoment-media-test-collect "https://example.org" 1 t)
+      (should (= (length (neoment-media-test-preview-requests)) 2)))))
+
+(ert-deftest neoment-media-url-preview-unsupported ()
+  (dolist (err '((:status 404 :errcode "M_UNRECOGNIZED") (:status 400 :errcode "M_UNRECOGNIZED")
+                 (:status 404) (:status 405)))
+    (neoment-media-test-preview
+      (setq neoment-media-test--previews `(("https://example.org" . (:error ,err))))
+      (should (equal (neoment-media-test-collect "https://example.org") '((:unsupported))))
+      (should neoment-media--url-previews-unsupported)
+      (should (equal (neoment-media-test-collect "https://other.example" 1 t)
+                     '((:unsupported))))
+      (should (equal (neoment-media-test-preview-requests) '("https://example.org")))))
+  ;; A 404 naming the URL is a failure of that URL only.
+  (neoment-media-test-preview
+    (setq neoment-media-test--previews
+          '(("https://example.org" . (:error (:status 404 :errcode "M_NOT_FOUND")))))
+    (neoment-media-test-collect "https://example.org")
+    (should-not neoment-media--url-previews-unsupported)))
+
+(ert-deftest neoment-media-url-preview-refused-url-never-sent ()
+  (neoment-media-test-preview
+    (dolist (url '("ftp://files.example/x" "https://matrix.to/#/#dev:s" "mxc://s/x"))
+      (should (eq (car (car (neoment-media-test-collect url 1 t))) :error)))
+    (should-not (neoment-media-test-preview-requests))))
+
+(ert-deftest neoment-media-url-preview-reset ()
+  (neoment-media-test-preview
+    (setq neoment-media-test--previews `(("https://example.org" . ,neoment-media-test-example)))
+    (neoment-media-test-collect "https://example.org")
+    (setq neoment-media--url-previews-unsupported nil)
+    (run-hooks 'neoment-client-reset-hook)
+    (neoment-test-new-client)
+    (neoment-media-test-collect "https://example.org")
+    (should (= (length (neoment-media-test-preview-requests)) 2))
+    ;; Quitting forgets them too.
+    (setq neoment-media--url-previews-unsupported t)
+    (run-hooks 'neoment-http-shutdown-hook)
+    (should (zerop (hash-table-count neoment-media--url-previews)))
+    (should-not neoment-media--url-previews-unsupported)))
+
+(ert-deftest neoment-media-url-preview-late-answer-after-reset ()
+  (neoment-media-test-preview
+    (let ((got nil))
+      (neoment-media-url-preview "https://example.org" 1 (lambda (r) (push r got)))
+      (let ((callback (plist-get (neoment-media-test-preview-request) :callback)))
+        (neoment-media--forget-url-previews)
+        (funcall callback neoment-media-test-example)
+        (should-not got)
+        (should (zerop (hash-table-count neoment-media--url-previews)))
+        (should (zerop (hash-table-count neoment-media--url-preview-requests)))))))
+
+(ert-deftest neoment-media-url-preview-never-saved ()
+  (neoment-media-test-preview
+    (setq neoment-media-test--previews `(("https://example.org/secret" . ,neoment-media-test-example)))
+    (neoment-media-test-collect "https://example.org/secret")
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    (neoment-storage-save-session)
+    (dolist (file (directory-files-recursively user-emacs-directory ""))
+      (with-temp-buffer
+        (insert-file-contents file)
+        (should-not (string-search "example.org/secret" (buffer-string)))
+        (should-not (string-search "An example page" (buffer-string)))))))
+
+;;;;; Shared link candidates
+
+(ert-deftest neoment-media-choose-link-custom-prompt ()
+  (neoment-media-test
+    (let ((asked nil))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (prompt &rest _) (setq asked prompt) "https://b.example")))
+        (should (equal (neoment-media--choose-link
+                        '(("https://a.example" . "") ("https://b.example" . ""))
+                        "Preview link: ")
+                       "https://b.example"))
+        (should (equal asked "Preview link: ")))
+      (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () t)))
+        (should-not (neoment-media--choose-link
+                     '(("https://a.example" . "") ("https://b.example" . ""))
+                     "Preview link: " "Preview link cancelled: minibuffer is busy"))
+        (should (neoment-test-message-p "Preview link cancelled: minibuffer is busy"))))))
+
+;;;;; Options
+
+(ert-deftest neoment-url-preview-option-defaults ()
+  (dolist (pair '((neoment-url-previews . nil)
+                  (neoment-url-previews-in-encrypted-rooms . nil)
+                  (neoment-url-preview-max-per-message . 1)
+                  (neoment-url-preview-description-lines . 2)))
+    (should (custom-variable-p (car pair)))
+    (should (equal (eval (car (get (car pair) 'standard-value)) t) (cdr pair)))
+    (should (eq (custom-variable-p (car pair)) (custom-variable-p (car pair)))))
+  (should (member '(neoment-url-previews custom-variable)
+                  (get 'neoment 'custom-group)))
+  (should (facep 'neoment-url-preview)))
+
+;;;;; Preview link command
+
+(defvar neoment-media-test--gui nil
+  "Non-nil makes `neoment-media-test-preview-command' frames graphical.")
+
+(defmacro neoment-media-test-preview-command (&rest body)
+  "Run BODY with `posframe-show' recorded into `shown' and messages into `echoed'.
+The frame is graphical when `neoment-media-test--gui' is non-nil.
+`completing-read' records (PROMPT . CANDIDATES) into `asked' and picks
+the first candidate."
+  (declare (indent 0))
+  `(let ((shown nil) (echoed nil) (asked nil)
+         (had-posframe (featurep 'posframe)))
+     (unless had-posframe (provide 'posframe))
+     (unwind-protect
+         (cl-letf (((symbol-function 'display-graphic-p)
+                    (lambda (&rest _) neoment-media-test--gui))
+                   ((symbol-function 'posframe-show)
+                    (lambda (_buffer &rest args) (push args shown)))
+                   ((symbol-function 'posframe-hide) #'ignore)
+                   ((symbol-function 'completing-read)
+                    (lambda (prompt collection &rest _)
+                      (push (cons prompt (all-completions "" collection)) asked)
+                      (car (all-completions "" collection))))
+                   ((symbol-function 'message)
+                    (lambda (fmt &rest args)
+                      (when fmt (push (apply #'format fmt args) echoed)))))
+           ,@body)
+       (unless had-posframe (setq features (delq 'posframe features))))))
+
+(ert-deftest neoment-media-preview-link-on-link ()
+  (neoment-media-test-preview
+    (setq neoment-media-test--previews `(("https://example.org" . ,neoment-media-test-example)))
+    (neoment-media-test-preview-command
+      (neoment-media-test-on
+          (neoment-media-test-ts-message
+           "$m" "[docs](https://example.org) and https://b.example" :timestamp 1700000000000)
+          "docs"
+        (neoment-room-preview-link))
+      (should-not asked)
+      (should (equal (neoment-media-test-preview-requests) '("https://example.org")))
+      (should (equal (alist-get 'ts (plist-get (neoment-media-test-preview-request) :query))
+                     "1700000000000"))
+      ;; Terminal frame: the echo area.
+      (should (member "Example\nAn example page.\nExample Inc — https://example.org"
+                      echoed))
+      (should-not shown))))
+
+(ert-deftest neoment-media-preview-link-one-link-elsewhere ()
+  (neoment-media-test-preview
+    (setq neoment-media-test--previews `(("https://example.org" . ,neoment-media-test-example)))
+    (neoment-media-test-preview-command
+      (neoment-media-test-on
+          (neoment-media-test-ts-message
+           "$m" "see https://matrix.to/#/#dev:s and https://example.org today")
+          "today"
+        (beginning-of-line)
+        (neoment-room-preview-link))
+      (should-not asked)
+      (should (equal (neoment-media-test-preview-requests) '("https://example.org"))))))
+
+(ert-deftest neoment-media-preview-link-several-links ()
+  (neoment-media-test-preview
+    (neoment-media-test-preview-command
+      (neoment-media-test-on
+          (neoment-media-test-ts-message "$m" "[a](https://a.example) and https://b.example")
+          "and"
+        (neoment-room-preview-link))
+      (should (equal asked '(("Preview link: " "a — https://a.example" "https://b.example"))))
+      (should (equal (neoment-media-test-preview-requests) '("https://a.example")))
+      ;; Pending: the fetch is announced.
+      (should (neoment-test-message-p "Fetching preview...")))))
+
+(ert-deftest neoment-media-preview-link-no-link ()
+  (neoment-media-test-preview
+    (neoment-media-test-preview-command
+      (dolist (content '("plain" "only ftp://files.example/x" "hi [Alice](https://matrix.to/#/@alice:s)"))
+        (neoment-media-test-on (neoment-media-test-ts-message "$m" content) nil
+          (neoment-room-preview-link)))
+      (should (= 3 (cl-count "[Neoment] No link on this message" neoment-test--messages
+                             :test #'equal)))
+      (should-not (neoment-media-test-preview-requests)))))
+
+(ert-deftest neoment-media-preview-link-minibuffer-busy ()
+  (neoment-media-test-preview
+    (neoment-media-test-preview-command
+      (cl-letf (((symbol-function 'active-minibuffer-window) (lambda () t)))
+        (neoment-media-test-on
+            (neoment-media-test-ts-message "$m" "[a](https://a.example) and https://b.example")
+            "and"
+          (neoment-room-preview-link)))
+      (should-not asked)
+      (should-not (neoment-media-test-preview-requests)))))
+
+(ert-deftest neoment-media-preview-link-encrypted-room ()
+  (neoment-media-test-preview
+    (setf (neoment-room-encryption room) 'encrypted)
+    (setq neoment-media-test--previews `(("https://example.org" . ,neoment-media-test-example)))
+    (neoment-media-test-preview-command
+      (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") "see"
+        (neoment-room-preview-link))
+      (should (neoment-test-message-p "URL previews are disabled in encrypted rooms"))
+      (should-not (neoment-media-test-preview-requests))
+      ;; Allowed by the option.
+      (let ((neoment-url-previews-in-encrypted-rooms t))
+        (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") "see"
+          (neoment-room-preview-link)))
+      (should (equal (neoment-media-test-preview-requests) '("https://example.org"))))))
+
+(ert-deftest neoment-media-preview-link-unknown-encryption ()
+  (neoment-media-test-preview
+    (setq neoment-media-test--previews `(("https://example.org" . ,neoment-media-test-example)))
+    (neoment-media-test-preview-command
+      ;; Unknown, then 404: previewed.
+      (setf (neoment-room-encryption room) nil
+            neoment-media-test--encryption '(:error (:status 404 :errcode "M_NOT_FOUND")))
+      (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") "see"
+        (neoment-room-preview-link))
+      (should (= (length (neoment-media-test-encryption-requests)) 1))
+      (should (equal (neoment-media-test-preview-requests) '("https://example.org")))
+      (should (eq (neoment-room-encryption room) 'unencrypted))
+      ;; Unknown, then 500: refused and still unknown.
+      (setq neoment-test--requests nil)
+      (clrhash neoment-media--url-previews)
+      (setf (neoment-room-encryption room) nil
+            neoment-media-test--encryption '(:error (:status 500 :errcode "M_UNKNOWN")))
+      (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") "see"
+        (neoment-room-preview-link))
+      (should (= (length (neoment-media-test-encryption-requests)) 1))
+      (should-not (neoment-media-test-preview-requests))
+      (should-not (neoment-room-encryption room))
+      (should (neoment-test-message-p "URL previews are disabled in encrypted rooms")))))
+
+(ert-deftest neoment-media-preview-link-unsupported-and-errors ()
+  (neoment-media-test-preview
+    (neoment-media-test-preview-command
+      (setq neoment-media-test--previews
+            '(("https://a.example" . (:ok nil))
+              ("https://b.example" . (:error (:status 502 :errcode "M_UNKNOWN")))
+              ("https://c.example" . (:error (:status 404 :errcode "M_UNRECOGNIZED")))))
+      (dolist (url '("https://a.example" "https://b.example" "https://c.example"
+                     "https://d.example"))
+        (neoment-media-test-on (neoment-media-test-ts-message "$m" (concat "see " url)) "see"
+          (let ((start (point)))
+            (neoment-room-preview-link)
+            (should (= (point) start)))))
+      (should (neoment-test-message-p "No preview available for https://a.example"))
+      (should (neoment-test-message-p "Failed to preview https://b.example: M_UNKNOWN"))
+      (should (= 2 (cl-count "[Neoment] URL previews are not available on this homeserver"
+                             neoment-test--messages :test #'equal)))
+      (should (equal (neoment-media-test-preview-requests)
+                     '("https://a.example" "https://b.example" "https://c.example"))))))
+
+(ert-deftest neoment-media-preview-link-popup ()
+  (neoment-media-test-preview
+    (setq neoment-media-test--previews `(("https://example.org" . ,neoment-media-test-example)))
+    (let ((neoment-media-test--gui t))
+      (neoment-media-test-preview-command
+        (neoment-media-test-on
+            (neoment-media-test-ts-message "$m" "see https://example.org\nsecond line")
+            "see"
+          (neoment-room-preview-link)
+          (should (= (length shown) 1))
+          (let ((text (plist-get (car shown) :string)))
+            (should (equal (substring-no-properties text)
+                           "Example\nAn example page.\nExample Inc — https://example.org"))
+            (should (eq (get-text-property 0 'face text) 'bold)))
+          (should (equal (nth 2 neoment-media--popup) '(:url-preview "$m")))
+          ;; Moving within the message keeps it.
+          (forward-line 1)
+          (neoment-media--post-command)
+          (should neoment-media--popup)
+          ;; Leaving the message hides it.
+          (goto-char (point-min))
+          (neoment-media--post-command)
+          (should-not neoment-media--popup)
+          ;; So does leaving the buffer.
+          (search-forward "see")
+          (setq shown nil)
+          (neoment-room-preview-link)
+          (should shown)
+          (with-temp-buffer
+            (neoment-media--post-command))
+          (should-not neoment-media--popup))))))
+
+(ert-deftest neoment-media-preview-link-late-result ()
+  (neoment-media-test-preview
+    (let ((neoment-media-test--gui t))
+      (neoment-media-test-preview-command
+        (let ((messages (neoment-room-messages room)))
+          (puthash "$n" (neoment-media-test-ts-message "$n" "next" :timestamp 2000) messages))
+        (neoment-media-test-on
+            (neoment-media-test-ts-message "$m" "see https://example.org")
+            "see"
+          (neoment-room-preview-link)
+          (neoment-room-next-message)
+          (let ((after (point)))
+            (setq echoed nil)
+            (funcall (plist-get (neoment-media-test-preview-request) :callback)
+                     neoment-media-test-example)
+            (should (= (point) after))
+            (should-not shown)
+            (should-not echoed)
+            (should-not neoment-media--popup)))
+        ;; An error after leaving is dropped too.
+        (setq neoment-test--messages nil)
+        (clrhash neoment-media--url-previews)
+        (neoment-media-test-on
+            (neoment-media-test-ts-message "$m" "see https://example.org")
+            "see"
+          (neoment-room-preview-link)
+          (neoment-room-next-message)
+          (funcall (plist-get (car (last (neoment-media-test-preview-request-list))) :callback)
+                   '(:error (:status 502 :errcode "M_UNKNOWN")))
+          (should-not (seq-find (lambda (m) (string-search "Failed" m))
+                                neoment-test--messages)))))))
+
+(ert-deftest neoment-media-preview-link-key-and-menu ()
+  (should (eq (keymap-lookup neoment-room-mode-map "b") 'neoment-room-preview-link))
+  (should (commandp 'neoment-room-preview-link))
+  (let ((suffix (transient-get-suffix 'neoment-room-menu "b")))
+    (should suffix)
+    (should (eq (cadr (memq :command (flatten-tree suffix))) 'neoment-room-preview-link))
+    (should (member "Preview link" (flatten-tree suffix)))))
+
+;;;;; Automatic preview blocks
+
+(defun neoment-media-test-cache (url &rest preview)
+  "Cache PREVIEW (a plist) as the preview of URL."
+  (puthash url (list :ok preview) neoment-media--url-previews))
+
+(defun neoment-media-test-block-lines ()
+  "Return the text of the preview block lines of the current buffer."
+  (let ((lines nil))
+    (save-excursion
+      (goto-char (point-min))
+      (while (not (eobp))
+        (when (get-text-property (point) 'neoment-url-preview)
+          (push (buffer-substring-no-properties (point) (line-end-position)) lines))
+        (forward-line 1)))
+    (nreverse lines)))
+
+(ert-deftest neoment-media-url-preview-block ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t)
+    (neoment-media-test-cache "https://example.org" :title "Example"
+                              :description (concat "Line one of the description is long enough to be "
+                                                   "filled over several lines, and then it goes on "
+                                                   "for a while longer so that it needs a third line "
+                                                   "and even a fourth line to fit all of it in."))
+    (neoment-media-test-on
+        (neoment-media-test-ts-message "$m" "see https://example.org today"
+                                         :reactions '(("👍" ("$r" . "@b:s"))))
+        "today"
+      (let ((lines (neoment-media-test-block-lines)))
+        (should (= (length lines) 3))
+        (should (equal (nth 0 lines) "▎ Example"))
+        (should (string-prefix-p "▎ Line one" (nth 1 lines)))
+        (should (string-suffix-p "…" (nth 2 lines))))
+      (goto-char (point-min))
+      (search-forward "▎ ")
+      (should (memq 'bold (ensure-list (get-text-property (point) 'face))))
+      (should (get-text-property (point) 'neoment-decoration))
+      (should (equal (get-text-property (point) 'neoment-message) "$m"))
+      (should-not (get-text-property (point) 'neoment-link))
+      ;; The block comes before the reactions.
+      (should (< (point) (save-excursion (search-forward "👍"))))
+      ;; `r' from the block replies to its message.
+      (should (equal (neoment-message-id (neoment-room-message-at-point)) "$m"))
+      ;; Copying the message leaves the block out.
+      (let ((copied (filter-buffer-substring (point-min) (point-max))))
+        (should (string-search "today" copied))
+        (should-not (string-search "Example" copied))))))
+
+(ert-deftest neoment-media-url-preview-block-reply-from-block ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t)
+    (neoment-media-test-cache "https://example.org" :title "Example")
+    (let ((replied nil))
+      (cl-letf (((symbol-function 'neoment-compose-open)
+                 (lambda (_room-id &rest args)
+                   (setq replied (plist-get (plist-get args :relation) :message)))))
+        (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org")
+            "▎ "
+          (neoment-room-reply)))
+      (should replied)
+      (should (equal (neoment-message-id replied) "$m")))))
+
+(ert-deftest neoment-media-url-preview-block-not-shown ()
+  (neoment-media-test-preview
+    (neoment-media-test-cache "https://example.org" :title "Example" :description "Text")
+    (neoment-media-test-cache "https://empty.example")
+    ;; Option off.
+    (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") nil
+      (should-not (neoment-media-test-block-lines)))
+    (setq neoment-url-previews t)
+    ;; Empty preview.
+    (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://empty.example") nil
+      (should-not (neoment-media-test-block-lines)))
+    ;; Quoted link.
+    (neoment-media-test-on
+        (neoment-media-test-ts-message
+         "$m" "my answer"
+         :replying-to (neoment-media-test-ts-message "$o" "see https://example.org"))
+        nil
+      (should-not (neoment-media-test-block-lines)))
+    ;; Redacted message.
+    (neoment-media-test-on
+        (neoment-media-test-ts-message "$m" "see https://example.org" :was-redacted t) nil
+      (should-not (neoment-media-test-block-lines)))
+    ;; Encrypted or unknown room.
+    (dolist (encryption '(encrypted nil))
+      (setf (neoment-room-encryption room) encryption)
+      (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") nil
+        (should-not (neoment-media-test-block-lines))))
+    (let ((neoment-url-previews-in-encrypted-rooms t))
+      (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") nil
+        (should (neoment-media-test-block-lines))))))
+
+(ert-deftest neoment-media-url-preview-block-first-links-only ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t)
+    (neoment-media-test-cache "https://a.example" :title "A")
+    (neoment-media-test-cache "https://b.example" :title "B")
+    (neoment-media-test-on
+        (neoment-media-test-ts-message
+         "$m" "https://matrix.to/#/#dev:s https://a.example https://b.example")
+        nil
+      (should (equal (neoment-media-test-block-lines) '("▎ A"))))
+    (let ((neoment-url-preview-max-per-message 2)
+          (neoment-url-preview-description-lines 0))
+      (neoment-media-test-cache "https://a.example" :title "A" :description "Hidden")
+      (neoment-media-test-on
+          (neoment-media-test-ts-message "$m" "https://a.example https://b.example")
+          nil
+        (should (equal (neoment-media-test-block-lines) '("▎ A" "▎ B")))))))
+
+(ert-deftest neoment-media-url-preview-block-keeps-point ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t)
+    (neoment-media-test-on
+        (neoment-media-test-ts-message "$m" "see https://example.org"
+                                         :reactions '(("👍" ("$r" . "@b:s"))))
+        "👍"
+      (forward-char 1)
+      (let ((column (current-column))
+            (start (window-start)))
+        (neoment-media-test-cache "https://example.org" :title "Example"
+                                  :description "An example page.")
+        (neoment-room-render-buffer)
+        (should (neoment-media-test-block-lines))
+        (should (equal (buffer-substring-no-properties (line-beginning-position)
+                                                       (line-end-position))
+                       (save-excursion
+                         (goto-char (point-min))
+                         (search-forward "👍")
+                         (buffer-substring-no-properties (line-beginning-position)
+                                                         (line-end-position)))))
+        (should (= (current-column) column))
+        (should (= (window-start) start))))))
+
+(ert-deftest neoment-media-url-preview-block-keeps-window-start ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t)
+    (let ((messages (neoment-room-messages room)))
+      (dotimes (i 40)
+        (puthash (format "$f%02d" i)
+                 (neoment-media-test-ts-message (format "$f%02d" i) (format "filler %02d" i)
+                                                  :timestamp (+ 10 i))
+                 messages)))
+    (neoment-media-test-on
+        (neoment-media-test-ts-message "$m" "see https://example.org" :timestamp 5)
+        nil
+      ;; The link message is at the top; start the window below it.
+      (goto-char (point-min))
+      (search-forward "filler 10")
+      (set-window-start (selected-window) (line-beginning-position))
+      (search-forward "filler 15")
+      (let ((start-text (save-excursion
+                          (goto-char (window-start))
+                          (buffer-substring-no-properties (point) (line-end-position))))
+            (point-text (buffer-substring-no-properties (line-beginning-position)
+                                                        (line-end-position))))
+        (neoment-media-test-cache "https://example.org" :title "Example")
+        (neoment-room-render-buffer)
+        (should (neoment-media-test-block-lines))
+        (should (equal (save-excursion
+                         (goto-char (window-start))
+                         (buffer-substring-no-properties (point) (line-end-position)))
+                       start-text))
+        (should (equal (buffer-substring-no-properties (line-beginning-position)
+                                                       (line-end-position))
+                       point-text))))))
+
+;;;;; Automatic requests
+
+(ert-deftest neoment-media-auto-previews-option-off ()
+  (neoment-media-test-preview
+    (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") nil
+      (should-not neoment-media--url-preview-timer)
+      (neoment-media--request-url-previews (current-buffer)))
+    (should-not (neoment-media-test-preview-requests))))
+
+(ert-deftest neoment-media-auto-previews-visible-message ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t
+          neoment-media-test--previews `(("https://a.example" . ,neoment-media-test-example)))
+    (let ((refreshed nil))
+      (cl-letf (((symbol-function 'neoment-room-refresh)
+                 (lambda (room-id) (push room-id refreshed))))
+        (neoment-media-test-on
+            (neoment-media-test-ts-message "$m" "https://a.example and https://b.example"
+                                             :timestamp 1700000000000)
+            nil
+          (should (timerp neoment-media--url-preview-timer))
+          (neoment-media--request-url-previews (current-buffer))))
+      (should (equal (neoment-media-test-preview-requests) '("https://a.example")))
+      (should (equal (alist-get 'ts (plist-get (neoment-media-test-preview-request) :query))
+                     "1700000000000"))
+      (should (equal refreshed '("!r:s"))))))
+
+(ert-deftest neoment-media-auto-previews-far-messages ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t)
+    (let ((messages (neoment-room-messages room)))
+      (puthash "$old" (neoment-media-test-ts-message "$old" "see https://old.example"
+                                                       :timestamp 1)
+               messages)
+      (dotimes (i 120)
+        (puthash (format "$f%03d" i)
+                 (neoment-media-test-ts-message (format "$f%03d" i) (format "filler %03d" i)
+                                                  :timestamp (+ 10 i))
+                 messages)))
+    (neoment-media-test-on
+        (neoment-media-test-ts-message "$m" "see https://new.example" :timestamp 1000)
+        nil
+      (goto-char (point-max))
+      (recenter -1)
+      (redisplay)
+      (neoment-media--request-url-previews (current-buffer))
+      (should (equal (neoment-media-test-preview-requests) '("https://new.example")))
+      ;; Scrolling to the top reaches the old message.
+      (goto-char (point-min))
+      (set-window-start (selected-window) (point-min))
+      (neoment-media--request-url-previews (current-buffer))
+      (should (equal (neoment-media-test-preview-requests)
+                     '("https://new.example" "https://old.example"))))))
+
+(ert-deftest neoment-media-auto-previews-in-flight-limit ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t
+          neoment-url-preview-max-per-message 10)
+    (neoment-media-test-on
+        (neoment-media-test-ts-message
+         "$m" (mapconcat (lambda (i) (format "https://%d.example" i)) (number-sequence 1 6) " "))
+        nil
+      (neoment-media--request-url-previews (current-buffer))
+      (should (= (length (neoment-media-test-preview-requests)) 4))
+      ;; One answer frees a slot for the next scan.
+      (funcall (plist-get (neoment-media-test-preview-request) :callback) '(:ok nil))
+      (neoment-media--request-url-previews (current-buffer))
+      (should (= (length (neoment-media-test-preview-requests)) 5)))))
+
+(ert-deftest neoment-media-auto-previews-encrypted-room ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t)
+    (setf (neoment-room-encryption room) 'encrypted)
+    (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") nil
+      (neoment-media--request-url-previews (current-buffer)))
+    (should-not (neoment-media-test-preview-requests))))
+
+(ert-deftest neoment-media-auto-previews-transient-failure-not-retried ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t
+          neoment-media-test--previews
+          '(("https://example.org" . (:error (:status 429 :errcode "M_LIMIT_EXCEEDED")))))
+    (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") nil
+      (neoment-media--request-url-previews (current-buffer))
+      (neoment-room-render-buffer)
+      (neoment-media--request-url-previews (current-buffer)))
+    (should (equal (neoment-media-test-preview-requests) '("https://example.org")))))
+
+(ert-deftest neoment-media-auto-previews-rerender-uses-cache ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t
+          neoment-media-test--previews `(("https://example.org" . ,neoment-media-test-example)))
+    (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") nil
+      (neoment-media--request-url-previews (current-buffer))
+      (neoment-room-render-buffer)
+      (should (equal (neoment-media-test-block-lines) '("▎ Example" "▎ An example page.")))
+      (neoment-room-render-buffer)
+      (neoment-media--request-url-previews (current-buffer))
+      (should (equal (neoment-media-test-block-lines) '("▎ Example" "▎ An example page.")))
+      (should (equal (neoment-media-test-preview-requests) '("https://example.org")))
+      ;; An edit removing the link removes the block.
+      (setf (neoment-message-content (neoment-room-get-message room "$m")) "no link now")
+      (neoment-room-render-buffer)
+      (should-not (neoment-media-test-block-lines)))))
+
+(ert-deftest neoment-media-auto-previews-option-toggled ()
+  (neoment-media-test-preview
+    (neoment-media-test-cache "https://example.org" :title "Example")
+    (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") nil
+      (let ((buffer (current-buffer)))
+        (should-not (neoment-media-test-block-lines))
+        (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
+          (customize-set-variable 'neoment-url-previews t)
+          (unwind-protect
+              (progn
+                (neoment-ui-flush)
+                (with-current-buffer buffer
+                  (should (equal (neoment-media-test-block-lines) '("▎ Example"))))
+                (customize-set-variable 'neoment-url-previews nil)
+                (neoment-ui-flush)
+                (with-current-buffer buffer
+                  (should-not (neoment-media-test-block-lines))))
+            (set-default 'neoment-url-previews nil)))))))
+
 (provide 'neoment-media-test)
 ;;; neoment-media-test.el ends here

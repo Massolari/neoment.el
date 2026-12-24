@@ -28,6 +28,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'mailcap)
+(require 'url-parse)
 (require 'neoment-config)
 (require 'neoment-client)
 (require 'neoment-http)
@@ -430,8 +431,10 @@ Run from `text-scale-mode-hook'; cached files are drawn at once."
 (defun neoment-media-add-images ()
   "Add the inline images of the current room buffer (GUI frames only).
 Custom reactions get their image too when `neoment-reaction-images'
-is non-nil."
+is non-nil.  Automatic link previews are scheduled in every frame, see
+`neoment-media-add-url-previews'."
   (cl-incf neoment-media--render-tick)
+  (neoment-media-add-url-previews)
   (neoment-media--remove-images)
   (let ((window (neoment-media--image-window (current-buffer))))
     (when (and window (display-graphic-p (window-frame window)) (display-images-p))
@@ -840,14 +843,20 @@ OPENER is called with the downloaded path and ATTACHMENT with :origin
 
 ;;;; Links of a message
 
-(defun neoment-media--with-message-link (function)
+(defun neoment-media--with-message-link (function &optional filter prompt
+                                                  busy-message no-link-message)
   "Call FUNCTION with a link of the message at point.
-The link is chosen with `neoment-media--choose-link'.  Without links,
-say so."
+The link is chosen with `neoment-media--choose-link', with PROMPT and
+BUSY-MESSAGE.  FILTER, when non-nil, is a function of a URL that keeps
+only the links it accepts.  Without links, show NO-LINK-MESSAGE, by
+default \"No link or attachment on this message\"."
   (let ((links (neoment-media--message-links)))
+    (when filter
+      (setq links (seq-filter (lambda (link) (funcall filter (car link))) links)))
     (if (null links)
-        (neoment-notify--message "No link or attachment on this message")
-      (let ((url (neoment-media--choose-link links)))
+        (neoment-notify--message
+         (or no-link-message "No link or attachment on this message"))
+      (let ((url (neoment-media--choose-link links prompt busy-message)))
         (when url (funcall function url))))))
 
 (defun neoment-media--message-block ()
@@ -893,12 +902,7 @@ quote are left out.  A URL seen before is dropped."
         (while (< pos end)
           (let ((next (next-single-property-change pos 'neoment-link nil end))
                 (url (get-text-property pos 'neoment-link)))
-            (when (and url
-                       (not (get-text-property pos 'neoment-spoiler))
-                       (not (get-text-property pos 'neoment-emoticon))
-                       (not (get-text-property pos 'neoment-reply-quote))
-                       (not (neoment-events-mxc-p url))
-                       (not (string-match-p neoment-room--mention-url-regexp url))
+            (when (and (neoment-room--candidate-link-p pos)
                        (not (assoc url links)))
               (push (cons (substring-no-properties url)
                           (neoment-media--link-text pos next))
@@ -906,16 +910,19 @@ quote are left out.  A URL seen before is dropped."
             (setq pos next)))))
     (nreverse links)))
 
-(defun neoment-media--choose-link (links)
+(defun neoment-media--choose-link (links &optional prompt busy-message)
   "Return the URL of one of LINKS, a list of (URL . TEXT), or nil.
 One link is returned without asking.  With several, the user chooses
-with `completing-read', in the order of LINKS.  When the minibuffer is
-already in use, nothing is asked and nil is returned."
+with `completing-read' and PROMPT (default \"Open link: \"), in the
+order of LINKS.  When the minibuffer is already in use, nothing is
+asked, BUSY-MESSAGE (default \"Open link cancelled: minibuffer is
+busy\") is shown and nil is returned."
   (cond
    ((null links) nil)
    ((null (cdr links)) (car (car links)))
    ((active-minibuffer-window)
-    (neoment-notify--message "Open link cancelled: minibuffer is busy")
+    (neoment-notify--message
+     (or busy-message "Open link cancelled: minibuffer is busy"))
     nil)
    (t
     (let* ((candidates
@@ -932,7 +939,7 @@ already in use, nothing is asked and nil is returned."
                   '(metadata (display-sort-function . identity)
                              (cycle-sort-function . identity))
                 (complete-with-action action candidates string pred))))
-           (choice (completing-read "Open link: " collection nil t)))
+           (choice (completing-read (or prompt "Open link: ") collection nil t)))
       (cdr (assoc choice candidates))))))
 
 (defun neoment-room-open-attachment ()
@@ -1285,7 +1292,8 @@ Return nil on success, or the error message."
 
 (defvar neoment-media--popup nil
   "The popup or link URL shown, as (BUFFER POS OBJECT), or nil.
-OBJECT is the reaction, emoticon or link property value at POS.")
+OBJECT is the reaction, emoticon or link property value at POS, or
+\(:url-preview KEY) for the URL preview of the message KEY.")
 
 (defvar neoment-media--last-echo nil
   "Text Neoment last showed in the echo area for a popup or link, or nil.")
@@ -1440,14 +1448,17 @@ show nothing.  Echo-area text goes through `neoment-media--echo'."
 (defun neoment-media--post-command ()
   "Hide the popup when point left it, and show the one at point at once.
 Nothing changes while point stays on the reaction, emoticon or link
-the popup was shown for, in the same buffer.  Plain text costs only a
+the popup was shown for, in the same buffer, or for a URL preview on
+the message it was shown for.  Plain text costs only a
 few property lookups.  Nothing is shown while more input is pending or
 a keyboard macro runs, and an error while showing is reported instead
 of removing this function from the hook."
   (let ((object (neoment-media--popup-object (point))))
-    (unless (and object
-                 (eq (car neoment-media--popup) (current-buffer))
-                 (eq (nth 2 neoment-media--popup) object))
+    (unless (or (and object
+                     (eq (car neoment-media--popup) (current-buffer))
+                     (eq (nth 2 neoment-media--popup) object))
+                ;; A URL preview stays while point is on its message.
+                (neoment-media--url-preview-popup-p))
       (when neoment-media--popup
         (neoment-media--hide-popup))
       (when (and object
@@ -1456,6 +1467,477 @@ of removing this function from the hook."
         (condition-case-unless-debug err
             (neoment-media--show-popup (current-buffer) (point))
           (error (message "neoment: popup failed: %s" (error-message-string err))))))))
+
+;;;; URL previews
+
+(defvar neoment-media--url-previews (make-hash-table :test 'equal)
+  "Preview results of this session, keyed by URL.
+A value is (:ok PLIST) or (:error ERR :permanent BOOL).  In memory
+only: never written to disk.")
+
+(defvar neoment-media--url-preview-requests (make-hash-table :test 'equal)
+  "Callbacks waiting for each URL preview being requested.")
+
+(defvar neoment-media--url-previews-unsupported nil
+  "Non-nil when the homeserver answered that it has no URL previews.")
+
+(defvar neoment-media--encryption-requests (make-hash-table :test 'equal)
+  "Callbacks waiting for the encryption of each room id being fetched.")
+
+(defvar neoment-media--url-preview-generation 0
+  "Counter bumped when the URL preview state is forgotten.
+An answer to a request sent before is dropped.")
+
+(defun neoment-media--forget-url-previews ()
+  "Forget the URL previews, the requests in flight and the unsupported flag.
+Run on client reset and when Neoment quits, so nothing learned with one
+account reaches another, and answers to older requests are dropped."
+  (clrhash neoment-media--url-previews)
+  (clrhash neoment-media--url-preview-requests)
+  (clrhash neoment-media--encryption-requests)
+  (setq neoment-media--url-previews-unsupported nil)
+  (cl-incf neoment-media--url-preview-generation))
+
+(add-hook 'neoment-client-reset-hook #'neoment-media--forget-url-previews)
+(add-hook 'neoment-http-shutdown-hook #'neoment-media--forget-url-previews)
+
+(defun neoment-media--call-all (callbacks value)
+  "Call each of CALLBACKS, oldest first, with VALUE.
+An error in one callback is reported and does not stop the others."
+  (dolist (callback (reverse callbacks))
+    (with-demoted-errors "neoment: URL preview callback failed: %S"
+      (funcall callback value))))
+
+(defun neoment-media--with-room-encryption (room callback)
+  "Call CALLBACK with the encryption of ROOM, fetching it when unknown.
+CALLBACK gets `encrypted', `unencrypted' or nil (still unknown, after a
+failed fetch).  The `m.room.encryption' state is fetched once for
+concurrent callers: found means encrypted, `404 M_NOT_FOUND' means
+unencrypted, unless the room became encrypted in the meantime."
+  (if (neoment-room-encryption room)
+      (funcall callback (neoment-room-encryption room))
+    (let ((id (neoment-room-id room)))
+      (if (gethash id neoment-media--encryption-requests)
+          (push callback (gethash id neoment-media--encryption-requests))
+        (puthash id (list callback) neoment-media--encryption-requests)
+        (let ((generation neoment-media--url-preview-generation))
+          (neoment-api-request
+           'get (neoment-api-room-path id "state" "m.room.encryption" "")
+           :callback
+           (lambda (result)
+             (when (= generation neoment-media--url-preview-generation)
+               (let ((err (plist-get result :error))
+                     (callbacks (gethash id neoment-media--encryption-requests)))
+                 (remhash id neoment-media--encryption-requests)
+                 (cond
+                  ((not err) (neoment-room-set-encryption room 'encrypted))
+                  ((and (eql (plist-get err :status) 404)
+                        (equal (plist-get err :errcode) "M_NOT_FOUND"))
+                   (neoment-room-set-encryption room 'unencrypted)))
+                 (neoment-media--call-all callbacks
+                                          (neoment-room-encryption room)))))))))))
+
+(defun neoment-media--url-previews-allowed (room callback)
+  "Call CALLBACK with non-nil when the links of ROOM may be previewed.
+See `neoment-room-url-previews-allowed-p'; an unknown encryption is
+fetched first and counts as encrypted when the fetch fails."
+  (if neoment-url-previews-in-encrypted-rooms
+      (funcall callback t)
+    (neoment-media--with-room-encryption
+     room (lambda (_) (funcall callback (neoment-room-url-previews-allowed-p room))))))
+
+(defun neoment-media-url-previewable-p (url)
+  "Return non-nil when URL may be sent to the homeserver for a preview.
+Only `http' and `https' URLs with a host are, and never `matrix.to'
+links, which name users, rooms and events."
+  (and (stringp url)
+       (let* ((parsed (ignore-errors (url-generic-parse-url url)))
+              (type (and parsed (url-type parsed)))
+              (host (and parsed (url-host parsed))))
+         (and (stringp type) (member (downcase type) '("http" "https"))
+              (string-match-p "\\`https?://" (downcase url))
+              (stringp host) (not (string-empty-p host))
+              (not (equal (downcase host) "matrix.to"))))))
+
+(defconst neoment-media--html-entities
+  '(("amp" . "&") ("lt" . "<") ("gt" . ">") ("quot" . "\"") ("apos" . "'")
+    ("nbsp" . "\u00a0"))
+  "Named HTML entities decoded in URL previews.")
+
+(defconst neoment-media--html-entity-regexp
+  "&\\(#[0-9]+\\|#[xX][0-9a-fA-F]+\\|[a-zA-Z]+\\);"
+  "Regexp of an HTML entity.")
+
+(defun neoment-media--decode-entity (entity)
+  "Return the text of the HTML ENTITY, such as \"&amp;\", or ENTITY itself."
+  (let ((name (substring entity 1 -1)))
+    (if (string-prefix-p "#" name)
+        (let ((code (if (memq (aref name 1) '(?x ?X))
+                        (string-to-number (substring name 2) 16)
+                      (string-to-number (substring name 1)))))
+          (if (and (< 0 code #x110000) (not (<= #xd800 code #xdfff)))
+              (string code)
+            entity))
+      (or (cdr (assoc name neoment-media--html-entities)) entity))))
+
+(defun neoment-media--clean-preview-text (text)
+  "Return TEXT with HTML entities decoded and whitespace collapsed, or nil.
+Nil when nothing is left."
+  (when (stringp text)
+    (let* ((decoded (replace-regexp-in-string
+                     neoment-media--html-entity-regexp
+                     #'neoment-media--decode-entity text t t))
+           (clean (string-trim
+                   (replace-regexp-in-string "[ \t\n\r\f\v\u00a0]+" " " decoded))))
+      (and (not (string-empty-p clean)) clean))))
+
+(defun neoment-media--parse-url-preview (data)
+  "Return the preview plist (:title :description :site :image) of DATA.
+DATA is the parsed answer of the preview endpoint; every field is
+optional."
+  (cl-flet ((field (key)
+              (and (consp data) (consp (car data))
+                   (neoment-media--clean-preview-text (alist-get key data)))))
+    (list :title (field 'og:title)
+          :description (field 'og:description)
+          :site (field 'og:site_name)
+          :image (let ((image (and (consp data) (consp (car data))
+                                   (alist-get 'og:image data))))
+                   (and (stringp image) (not (string-empty-p image)) image)))))
+
+(defun neoment-media--url-preview-unsupported-p (err)
+  "Return non-nil when ERR says the homeserver has no URL previews.
+That is errcode `M_UNRECOGNIZED', or 404 or 405 without errcode."
+  (or (equal (plist-get err :errcode) "M_UNRECOGNIZED")
+      (and (memql (plist-get err :status) '(404 405))
+           (null (plist-get err :errcode)))))
+
+(defun neoment-media-url-preview (url ts callback &optional force)
+  "Get the homeserver's preview of URL, linked in a message sent at TS.
+CALLBACK gets (:ok PLIST), with PLIST as `neoment-media--parse-url-preview'
+returns, (:error ERR) or (:unsupported).  URLs that
+`neoment-media-url-previewable-p' refuses are never sent.  Results are
+cached for the session and concurrent requests for URL are merged.  A
+cached transient failure is returned again unless FORCE is non-nil."
+  (let ((cached (gethash url neoment-media--url-previews)))
+    (cond
+     ((not (neoment-media-url-previewable-p url))
+      (funcall callback (list :error (list :error "This link cannot be previewed"))))
+     (neoment-media--url-previews-unsupported
+      (funcall callback (list :unsupported)))
+     ((and cached (or (eq (car cached) :ok)
+                      (plist-get cached :permanent)
+                      (not force)))
+      (funcall callback (if (eq (car cached) :ok)
+                            cached
+                          (list :error (plist-get cached :error)))))
+     ((gethash url neoment-media--url-preview-requests)
+      (push callback (gethash url neoment-media--url-preview-requests)))
+     (t
+      (puthash url (list callback) neoment-media--url-preview-requests)
+      (let ((generation neoment-media--url-preview-generation))
+        (neoment-api-request
+         'get "/_matrix/client/v1/media/preview_url"
+         :query `((url . ,url)
+                  ,@(and (integerp ts) `((ts . ,(number-to-string ts)))))
+         :callback
+         (lambda (result)
+           (when (= generation neoment-media--url-preview-generation)
+             (let* ((callbacks (gethash url neoment-media--url-preview-requests))
+                    (err (plist-get result :error))
+                    (final
+                     (cond
+                      ((not err)
+                       (list :ok (neoment-media--parse-url-preview
+                                  (plist-get result :ok))))
+                      ((neoment-media--url-preview-unsupported-p err)
+                       (setq neoment-media--url-previews-unsupported t)
+                       (list :unsupported))
+                      (t (list :error err)))))
+               (remhash url neoment-media--url-preview-requests)
+               (pcase (car final)
+                 (:ok (puthash url final neoment-media--url-previews))
+                 (:error (puthash url (list :error err :permanent
+                                            (neoment-media--permanent-failure-p err))
+                                  neoment-media--url-previews)))
+               (neoment-media--call-all callbacks final))))))))))
+
+(defun neoment-media--cached-url-preview (url)
+  "Return the cached preview plist of URL, or nil.  No request is sent."
+  (let ((cached (gethash url neoment-media--url-previews)))
+    (and (eq (car cached) :ok) (cadr cached))))
+
+(setq neoment-room-url-preview-lookup-function #'neoment-media--cached-url-preview)
+
+(defun neoment-media--url-preview-empty-p (preview)
+  "Return non-nil when PREVIEW has nothing to show."
+  (not (or (plist-get preview :title) (plist-get preview :description)
+           (plist-get preview :site))))
+
+(defun neoment-media-url-preview-text (url preview)
+  "Return the text showing PREVIEW of URL.
+The bold title, the description, then the site name and URL."
+  (let ((title (plist-get preview :title))
+        (description (plist-get preview :description))
+        (site (plist-get preview :site)))
+    (mapconcat #'identity
+               (delq nil (list (and title (propertize title 'face 'bold))
+                               description
+                               (if site (concat site " — " url) url)))
+               "\n")))
+
+;;;;; Preview link command
+
+(defun neoment-media--key-at-point ()
+  "Return the message key of the current line, or nil."
+  (get-text-property (line-beginning-position) 'neoment-message))
+
+(defun neoment-media--preview-current-p (buffer key)
+  "Return non-nil when BUFFER is selected with point on message KEY."
+  (and (buffer-live-p buffer)
+       (eq (window-buffer (selected-window)) buffer)
+       (with-current-buffer buffer
+         (save-excursion
+           (goto-char (window-point (selected-window)))
+           (equal (neoment-media--key-at-point) key)))))
+
+(defun neoment-media--url-preview-popup-p ()
+  "Return non-nil when the popup shows a URL preview of the message at point."
+  (let ((object (nth 2 neoment-media--popup)))
+    (and (eq (car neoment-media--popup) (current-buffer))
+         (eq (car-safe object) :url-preview)
+         (equal (cadr object) (neoment-media--key-at-point)))))
+
+(defun neoment-media--show-url-preview (buffer key url preview)
+  "Show PREVIEW of URL for message KEY of BUFFER, if still wanted.
+Nothing is shown unless BUFFER is in the selected window with point on
+KEY.  A GUI frame with posframe shows a popup near point; otherwise
+the echo area shows it, unless the minibuffer is active.  An empty
+PREVIEW says so."
+  (when (neoment-media--preview-current-p buffer key)
+    (with-current-buffer buffer
+      (if (neoment-media--url-preview-empty-p preview)
+          (unless (active-minibuffer-window)
+            (neoment-notify--message (format "No preview available for %s" url)))
+        (let ((text (neoment-media-url-preview-text url preview))
+              (pos (window-point (selected-window))))
+          (if (and (display-graphic-p) (require 'posframe nil t))
+              (progn
+                (neoment-media--hide-popup)
+                (setq neoment-media--popup (list buffer pos (list :url-preview key)))
+                (posframe-show neoment-media--posframe-buffer
+                               :string text :position pos
+                               :border-width 1 :internal-border-width 1
+                               :hidehandler #'neoment-media--popup-hidehandler))
+            (unless (active-minibuffer-window)
+              (message "%s" text))))))))
+
+(defun neoment-media--preview-url (buffer room key url ts)
+  "Preview URL of message KEY (sent at TS) of ROOM, shown in BUFFER.
+Previews are refused in rooms whose links may not be previewed, see
+`neoment-media--url-previews-allowed'."
+  (neoment-media--url-previews-allowed
+   room
+   (lambda (allowed)
+     (cond
+      ((not allowed)
+       (when (neoment-media--preview-current-p buffer key)
+         (neoment-notify--message "URL previews are disabled in encrypted rooms")))
+      (t
+       (let ((sent nil))
+         (neoment-media-url-preview
+          url ts
+          (lambda (result)
+            (pcase (car result)
+              (:ok (neoment-media--show-url-preview buffer key url (cadr result)))
+              (:unsupported
+               (when (neoment-media--preview-current-p buffer key)
+                 (neoment-notify--message
+                  "URL previews are not available on this homeserver")))
+              (:error
+               (when (neoment-media--preview-current-p buffer key)
+                 (neoment-notify--error
+                  (format "Failed to preview %s: %s" url
+                          (neoment-http-error-message (cadr result))))))))
+          t)
+         (setq sent (gethash url neoment-media--url-preview-requests))
+         (when sent
+           (neoment-notify--message "Fetching preview..."))))))))
+
+(defun neoment-room-preview-link ()
+  "Show the homeserver's preview of a link of the message at point.
+On a link, that link is previewed.  Elsewhere on a message, its only
+link is used, or the user chooses one of its links.  The title,
+description and site of the page are shown in a popup near point in
+GUI frames, or in the echo area.  Previews are not requested in
+encrypted rooms unless `neoment-url-previews-in-encrypted-rooms' is
+non-nil; see also `neoment-url-previews'."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (let* ((link (neoment-room--candidate-link-p (point)))
+         (link (and link (neoment-media-url-previewable-p link)
+                    (substring-no-properties link)))
+         (message (neoment-room-message-at-point))
+         (room (neoment-room--buffer-room)))
+    (cond
+     ((or (null message) (null room)))
+     (neoment-media--url-previews-unsupported
+      (neoment-notify--message "URL previews are not available on this homeserver"))
+     ((and (eq (neoment-room-encryption room) 'encrypted)
+           (not neoment-url-previews-in-encrypted-rooms))
+      (neoment-notify--message "URL previews are disabled in encrypted rooms"))
+     (t
+      (let ((buffer (current-buffer))
+            (key (neoment-media--key-at-point))
+            (ts (neoment-message-timestamp message)))
+        (if link
+            (neoment-media--preview-url buffer room key link ts)
+          (neoment-media--with-message-link
+           (lambda (url) (neoment-media--preview-url buffer room key url ts))
+           #'neoment-media-url-previewable-p
+           "Preview link: " "Preview link cancelled: minibuffer is busy"
+           "No link on this message")))))))
+
+;;;;; Automatic previews
+
+(defconst neoment-media--url-preview-delay 0.3
+  "Seconds of quiet before the links near the windows are previewed.")
+
+(defconst neoment-media--url-preview-max-in-flight 4
+  "Most automatic preview requests in flight per buffer.")
+
+(defvar-local neoment-media--url-preview-timer nil
+  "Timer of the next automatic preview scan of the buffer, or nil.")
+
+(defvar-local neoment-media--url-preview-in-flight nil
+  "Automatic preview requests of the buffer in flight, as (URL . GENERATION).")
+
+(defun neoment-media--schedule-url-previews (buffer)
+  "Scan BUFFER for links to preview once Emacs is quiet.
+A scan already scheduled is moved later, so scrolling causes one scan
+when it stops."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when (timerp neoment-media--url-preview-timer)
+        (cancel-timer neoment-media--url-preview-timer))
+      (setq neoment-media--url-preview-timer
+            (if (current-idle-time)
+                (run-with-timer neoment-media--url-preview-delay nil
+                                #'neoment-media--request-url-previews buffer)
+              (run-with-idle-timer neoment-media--url-preview-delay nil
+                                   #'neoment-media--request-url-previews buffer))))))
+
+(defun neoment-media--url-previews-scrolled (window _start)
+  "Schedule a preview scan of the buffer of WINDOW, which scrolled."
+  (when neoment-url-previews
+    (neoment-media--schedule-url-previews (window-buffer window))))
+
+(defun neoment-media-add-url-previews ()
+  "Set up the automatic previews of the current room buffer after a render.
+With `neoment-url-previews' on, the links of the messages near its
+windows are previewed soon; scrolling previews more."
+  (when (and (eq major-mode 'neoment-room-mode) neoment--room-id)
+    (add-hook 'window-scroll-functions #'neoment-media--url-previews-scrolled nil t)
+    (when neoment-url-previews
+      (neoment-media--schedule-url-previews (current-buffer)))))
+
+(defun neoment-media--near-window-region (window)
+  "Return (START . END) of the text in or within one window height of WINDOW."
+  (let ((height (max 1 (window-body-height window))))
+    (save-excursion
+      (cons (progn (goto-char (window-start window))
+                   (forward-line (- height))
+                   (point))
+            (progn (goto-char (or (window-end window t) (point-max)))
+                   (forward-line height)
+                   (point))))))
+
+(defun neoment-media--url-preview-wanted (room)
+  "Return (URL . TS) of the links to preview near the windows, in order.
+They are the first `neoment-url-preview-max-per-message' links of each
+message in or near a window showing the current buffer, as the preview
+blocks use them, that are not cached nor requested.  Messages of ROOM
+that are state, redacted or unsent are skipped."
+  (let ((wanted nil)
+        (seen (make-hash-table :test 'equal)))
+    (dolist (window (get-buffer-window-list (current-buffer) nil t))
+      (pcase-let ((`(,start . ,end) (neoment-media--near-window-region window)))
+        (let ((pos start))
+          (while (< pos end)
+            (let* ((key (get-text-property pos 'neoment-message))
+                   (next (or (next-single-property-change pos 'neoment-message nil end)
+                             end)))
+              (when (and key (not (gethash key seen)))
+                (puthash key t seen)
+                (let ((message (neoment-room-get-message room key)))
+                  (when (and message
+                             (not (neoment-message-is-state message))
+                             (not (neoment-message-was-redacted message))
+                             (not (neoment-echo-find key)))
+                    (let* ((block (save-excursion
+                                    (goto-char pos)
+                                    (neoment-media--message-block)))
+                           (urls (seq-take
+                                  (neoment-room--url-preview-candidates
+                                   (list (buffer-substring (car block) (cdr block)))
+                                   #'neoment-media-url-previewable-p)
+                                  (max 0 neoment-url-preview-max-per-message))))
+                      (dolist (url urls)
+                        (unless (or (gethash url neoment-media--url-previews)
+                                    (gethash url neoment-media--url-preview-requests)
+                                    (assoc url wanted))
+                          (push (cons url (neoment-message-timestamp message))
+                                wanted)))))))
+              (setq pos next))))))
+    (nreverse wanted)))
+
+(defun neoment-media--request-url-previews (buffer)
+  "Request the previews wanted near the windows of BUFFER.
+At most `neoment-media--url-preview-max-in-flight' requests of BUFFER
+are in flight; each answer with something to show re-renders the
+buffers of the room, and each answer starts another scan."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq neoment-media--url-preview-timer nil)
+      (let ((room (and neoment--room-id (neoment-has-room neoment--room-id))))
+        (when (and neoment-url-previews room
+                   (not neoment-media--url-previews-unsupported)
+                   (get-buffer-window buffer t))
+          (neoment-media--url-previews-allowed
+           room
+           (lambda (allowed)
+             (when (and allowed (buffer-live-p buffer))
+               (with-current-buffer buffer
+                 (neoment-media--send-url-previews buffer room))))))))))
+
+(defun neoment-media--send-url-previews (buffer room)
+  "Send the wanted preview requests of BUFFER, showing ROOM."
+  (setq neoment-media--url-preview-in-flight
+        (seq-filter (lambda (entry)
+                      (= (cdr entry) neoment-media--url-preview-generation))
+                    neoment-media--url-preview-in-flight))
+  (let ((room-id (neoment-room-id room)))
+    (dolist (entry (neoment-media--url-preview-wanted room))
+      (when (< (length neoment-media--url-preview-in-flight)
+               neoment-media--url-preview-max-in-flight)
+        (let ((url (car entry)))
+          (push (cons url neoment-media--url-preview-generation)
+                neoment-media--url-preview-in-flight)
+          (neoment-media-url-preview
+           url (cdr entry)
+           (lambda (result)
+             (when (buffer-live-p buffer)
+               (with-current-buffer buffer
+                 (setq neoment-media--url-preview-in-flight
+                       (seq-remove (lambda (e) (equal (car e) url))
+                                   neoment-media--url-preview-in-flight))))
+             (when (and (eq (car result) :ok)
+                        (let ((preview (cadr result)))
+                          (or (plist-get preview :title)
+                              (plist-get preview :description))))
+               (neoment-room-refresh room-id))
+             (unless (eq (car result) :unsupported)
+               (neoment-media--schedule-url-previews buffer)))))))))
 
 (defun neoment-media--setup-room-buffer ()
   "Enable hover popups in the current room buffer."

@@ -1827,6 +1827,7 @@ list of questions asked, newest first, and `opened' the rooms opened."
                    ("V" . neoment-room-show-event) ("W" . neoment-room-show-read-receipts)
                    ("TAB" . neoment-room-toggle-reply-quote)
                    ("x" . neoment-room-toggle-pin) ("v" . neoment-room-list-pinned)
+                   ("!" . neoment-room-report)
                    ("P" . neoment-room-load-previous)
                    ("L" . neoment-room-leave) ("o" . neoment-room-open-attachment)
                    ("s" . neoment-room-save-attachment) ("u" . neoment-room-upload)
@@ -1876,6 +1877,200 @@ list of questions asked, newest first, and `opened' the rooms opened."
 (ert-deftest neoment-room-menu-player-key ()
   (should (eq (neoment-actions-test-menu-command "M") 'neoment-player-menu)))
 
+;;;; Reports
+
+(defmacro neoment-actions-test-reporting (answers &rest body)
+  "Run BODY answering `y-or-n-p' with :yn and `read-string' with :string of ANSWERS.
+The questions asked are bound to `asked' and the reasons read to
+`read', newest first."
+  (declare (indent 1))
+  `(let ((asked nil) (read nil) (answers ,answers))
+     (cl-letf (((symbol-function 'y-or-n-p)
+                (lambda (q) (push q asked) (plist-get answers :yn)))
+               ((symbol-function 'read-string)
+                (lambda (p &rest _) (push p read) (or (plist-get answers :string) "")))
+               ((symbol-function 'completing-read)
+                (lambda (prompt &rest _) (push prompt read) (plist-get answers :choice))))
+       ,@body)))
+
+(ert-deftest neoment-actions-report-message ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) '(:ok nil)))
+    (neoment-actions-test-msg "$p" "@bob:s" "buy cheap pills" 0)
+    (neoment-actions-test-render)
+    (neoment-actions-test-goto "buy cheap pills")
+    (neoment-actions-test-reporting '(:yn t :string "spam")
+      (call-interactively (keymap-lookup neoment-room-mode-map "!"))
+      (should (equal asked '("Report the message \"buy cheap pills\" from Bob (@bob:s) to your homeserver admins? ")))
+      (should (equal read '("Reason for reporting this message (optional): "))))
+    (let ((req (car neoment-test--requests)))
+      (should (= (length neoment-test--requests) 1))
+      (should (eq (plist-get req :method) 'post))
+      (should (string-suffix-p "/rooms/%21r%3As/report/%24p" (plist-get req :url)))
+      (should (equal (plist-get req :json) '((reason . "spam")))))
+    (should (neoment-test-message-p "Reported the message to your homeserver admins"))))
+
+(ert-deftest neoment-actions-report-message-without-reason ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) '(:ok nil)))
+    (neoment-actions-test-msg "$p" "@bob:s" "buy cheap pills" 0)
+    (neoment-actions-test-render)
+    (neoment-actions-test-goto "buy cheap pills")
+    (neoment-actions-test-reporting '(:yn t :string "")
+      (neoment-room-report))
+    (should-not (plist-get (car neoment-test--requests) :json))))
+
+(ert-deftest neoment-actions-report-edited-message-sends-original-id ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) '(:ok nil)))
+    ;; An applied edit: the message holds the edit's id, and its
+    ;; `edit-data' the original's, as `neoment-events--apply-edit' sets.
+    (neoment-actions-test-msg "$orig" "@bob:s" "edited text" 0
+                              :edit-data '(:id "$orig" :timestamp 2))
+    (setf (neoment-message-id (neoment-room-get-message room "$orig")) "$edit")
+    (neoment-actions-test-render)
+    (neoment-actions-test-goto "edited text")
+    (neoment-actions-test-reporting '(:yn t :string "")
+      (neoment-room-report))
+    (should (string-suffix-p "/report/%24orig"
+                             (plist-get (car neoment-test--requests) :url)))))
+
+(ert-deftest neoment-actions-report-own-message-refused ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-goto "mine")
+    (neoment-actions-test-reporting '(:yn t)
+      (neoment-room-report)
+      (should-not asked)
+      (should-not read))
+    (should (neoment-test-message-p "You cannot report your own message"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-actions-report-no-message ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (goto-char (point-min))
+    (neoment-actions-test-reporting '(:yn t)
+      (neoment-room-report)
+      (should-not asked))
+    (should (neoment-test-message-p "No message under the cursor"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-actions-report-declined ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-goto "hello")
+    (neoment-actions-test-reporting '(:yn nil)
+      (neoment-room-report)
+      (should (equal asked '("Report the message \"hello\" from Alice (@alice:s) to your homeserver admins? ")))
+      (should-not read))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-actions-report-long-message-preview ()
+  (neoment-actions-test
+    (neoment-actions-test-msg "$l" "@bob:s" (concat (make-string 100 ?x) "\nsecond") 0)
+    (neoment-actions-test-render)
+    (neoment-actions-test-goto "xxxx")
+    (neoment-actions-test-reporting '(:yn nil)
+      (neoment-room-report)
+      (should (equal asked
+                     (list (format "Report the message \"%s…\" from Bob (@bob:s) to your homeserver admins? "
+                                   (make-string 39 ?x))))))))
+
+(ert-deftest neoment-actions-report-preview-helper ()
+  (should (equal (neoment-room--report-preview
+                  (neoment-message--create :id "$i" :sender "@bob:s" :content "  hi  \nmore"))
+                 "hi"))
+  ;; Leading blank lines are skipped.
+  (should (equal (neoment-room--report-preview
+                  (neoment-message--create :id "$i" :sender "@bob:s" :content "\n  \nhello\nmore"))
+                 "hello"))
+  ;; A formatted body that starts with a list, whose markdown starts
+  ;; with a newline.
+  (should (equal (neoment-room--report-preview
+                  (neoment-message--create :id "$i" :sender "@bob:s" :content "buy pills"
+                                           :formatted-content "<ul><li>buy pills</li></ul>"))
+                 "- buy pills"))
+  ;; An attachment without a caption shows its label.
+  (should (equal (neoment-room--report-preview
+                  (neoment-message--create :id "$i" :sender "@bob:s" :content ""
+                                           :attachment '(:type image :filename "cat.png")))
+                 "cat.png"))
+  ;; Neither a body nor an attachment.
+  (should-not (neoment-room--report-preview
+               (neoment-message--create :id "$i" :sender "@bob:s" :content "")))
+  ;; A redacted message has no preview.
+  (should-not (neoment-room--report-preview
+               (neoment-message--create :id "$i" :sender "@bob:s"
+                                        :content "Message deleted" :was-redacted t))))
+
+(ert-deftest neoment-actions-report-redacted-message ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) '(:ok nil)))
+    (neoment-actions-test-msg "$x" "@bob:s" "Message deleted" 0 :was-redacted t)
+    (neoment-actions-test-render)
+    (neoment-actions-test-goto "Message deleted")
+    (neoment-actions-test-reporting '(:yn t :string "")
+      (neoment-room-report)
+      (should (equal asked '("Report the message from Bob (@bob:s) to your homeserver admins? "))))
+    (should (string-suffix-p "/report/%24x" (plist-get (car neoment-test--requests) :url)))))
+
+(ert-deftest neoment-actions-report-in-thread-buffer ()
+  (neoment-actions-test
+    (neoment-actions-test-msg "$root" "@alice:s" "root" 0 :thread-replies-count 1)
+    (neoment-actions-test-msg "$t1" "@bob:s" "in thread" 1 :thread-root-id "$root")
+    (neoment-actions-test-render)
+    (neoment-actions-test-goto "root")
+    (let ((thread (progn (neoment-room-open-thread) (current-buffer))))
+      (unwind-protect
+          (progn
+            (neoment-actions-test-render)
+            (neoment-actions-test-goto "in thread")
+            (setq neoment-test--requests nil
+                  neoment-actions-test--http (lambda (_) '(:ok nil)))
+            (neoment-actions-test-reporting '(:yn t :string "")
+              (call-interactively (keymap-lookup neoment-room-mode-map "!"))
+              (should (equal asked '("Report the message \"in thread\" from Bob (@bob:s) to your homeserver admins? "))))
+            (should (string-suffix-p "/rooms/%21r%3As/report/%24t1"
+                                     (plist-get (car (last neoment-test--requests)) :url))))
+        (kill-buffer thread)))))
+
+(ert-deftest neoment-actions-report-sender-at-point ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) '(:ok nil)))
+    (neoment-actions-test-standard)
+    (neoment-actions-test-goto "hello")
+    (neoment-actions-test-reporting '(:yn t :string "abuse")
+      (neoment-room-report-user)
+      (should (equal asked '("Report Alice (@alice:s) to your homeserver admins? ")))
+      (should (equal read '("Reason for reporting Alice (@alice:s): "))))
+    (let ((req (car neoment-test--requests)))
+      (should (string-suffix-p "/users/%40alice%3As/report" (plist-get req :url)))
+      (should (equal (plist-get req :json) '((reason . "abuse")))))))
+
+(ert-deftest neoment-actions-report-user-prefix-reads-member ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (puthash "@bob:s" t (neoment-room-members room))
+    (neoment-actions-test-goto "hello")
+    (neoment-actions-test-reporting '(:yn nil :choice "@bob:s")
+      (let ((current-prefix-arg '(4)))
+        (call-interactively #'neoment-room-report-user))
+      (should (equal read '("Report member: ")))
+      (should (equal asked '("Report Bob (@bob:s) to your homeserver admins? "))))
+    ;; Off a message, a member is read too.
+    (goto-char (point-min))
+    (neoment-actions-test-reporting '(:yn nil :choice "@bob:s")
+      (call-interactively #'neoment-room-report-user)
+      (should (equal read '("Report member: "))))))
+
+(ert-deftest neoment-actions-report-room-from-menu ()
+  (neoment-actions-test
+    (neoment-actions-test-reporting '(:yn nil)
+      (call-interactively (neoment-actions-test-report-menu-command "r"))
+      (should (equal asked '("Report dev to your homeserver admins? "))))
+    (should-not neoment-test--requests)))
+
 ;;;; Moderation keys and menu
 
 (ert-deftest neoment-room-menu-moderation-keys ()
@@ -1893,11 +2088,31 @@ list of questions asked, newest first, and `opened' the rooms opened."
               'neoment-room-toggle-guest-access))
   (should (eq (neoment-actions-test-menu-command "S")
               'neoment-room-set-required-level))
-  (should (eq (neoment-actions-test-menu-command "!")
+  (should (eq (neoment-actions-test-menu-command "%")
               'neoment-room-toggle-read-only))
-  (dolist (key '("S" "!"))
+  (should (eq (neoment-actions-test-menu-command "!") 'neoment-room-report))
+  (should (eq (neoment-actions-test-menu-command "&") 'neoment-room-report-menu))
+  (dolist (key '("S" "%"))
     (should (memq 'neoment-room--may-set-required-level-p
-                  (flatten-tree (transient-get-suffix 'neoment-room-menu key))))))
+                  (flatten-tree (transient-get-suffix 'neoment-room-menu key)))))
+  ;; Reporting needs no power level.
+  (dolist (key '("!" "&"))
+    (should-not (memq :inapt-if-not
+                      (flatten-tree (transient-get-suffix 'neoment-room-menu key))))))
+
+(defun neoment-actions-test-report-menu-command (key)
+  "Return the command of the `neoment-room-report-menu' suffix on KEY."
+  (cadr (memq :command
+              (flatten-tree (transient-get-suffix 'neoment-room-report-menu key)))))
+
+(ert-deftest neoment-room-report-menu-keys ()
+  (should (eq (neoment-actions-test-report-menu-command "m") 'neoment-room-report))
+  (should (eq (neoment-actions-test-report-menu-command "r") 'neoment-room-report-room))
+  (should (eq (neoment-actions-test-report-menu-command "u") 'neoment-room-report-user))
+  (dolist (key '("m" "r" "u"))
+    (should-not (memq :inapt-if-not
+                      (flatten-tree (transient-get-suffix
+                                     'neoment-room-report-menu key))))))
 
 (defun neoment-actions-test-address-menu-command (key)
   "Return the command of the `neoment-room-address-menu' suffix on KEY."
@@ -2140,7 +2355,7 @@ Guest access (default Forbidden): ")))
                 '(:ok ((users . ((@me:s . 100)))))
               '(:ok ((event_id . "$e"))))))
     (cl-letf (((symbol-function 'neoment--defer) (lambda (fn &rest args) (apply fn args))))
-      (call-interactively (neoment-actions-test-menu-command "!")))
+      (call-interactively (neoment-actions-test-menu-command "%")))
     (let ((put (car (last neoment-test--requests))))
       (should (eq (plist-get put :method) 'put))
       (should (string-search "/rooms/%21r%3As/state/m.room.power_levels"
@@ -2927,7 +3142,8 @@ STATE is `sending', `sent' or `failed'.  Requests are not answered."
   (dolist (state '(sending sent failed))
     (neoment-actions-echo-test state
       (let ((buffers (buffer-list)))
-        (dolist (key '("r" "e" "t" "a" "A" "d" "w" "m" "x" "V" "W" "o" "O" "s" "R" "TAB"))
+        (dolist (key '("r" "e" "t" "a" "A" "d" "w" "m" "x" "V" "W" "o" "O" "s" "R" "TAB"
+                       "!"))
           (ert-info ((format "%s on a %s message" key state))
             (setq neoment-test--messages nil)
             (call-interactively (keymap-lookup neoment-room-mode-map key))

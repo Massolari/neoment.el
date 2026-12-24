@@ -503,6 +503,225 @@ collection), :number for `read-number'.  Prompts are recorded in
                                       "change the topic" nil "!r:s")
     (should (neoment-test-message-p "Not allowed to change the topic in Dev: no"))))
 
+;;;; Reports
+
+(ert-deftest neoment-moderation-api-report-event ()
+  (neoment-moderation-test
+    (neoment-api-report-event "!r:s" "$e:s" "spam" #'ignore)
+    (let ((req (neoment-moderation-test-last-request)))
+      (should (eq (plist-get req :method) 'post))
+      (should (equal (plist-get req :url)
+                     "https://hs.example/_matrix/client/v3/rooms/%21r%3As/report/%24e%3As"))
+      (should (equal (plist-get req :json) '((reason . "spam"))))
+      (should-not (assq 'score (plist-get req :json))))))
+
+(ert-deftest neoment-moderation-api-report-event-without-reason ()
+  ;; A nil body is sent as `{}' by `neoment-http-request'.
+  (neoment-moderation-test
+    (neoment-api-report-event "!r:s" "$e:s" "" #'ignore)
+    (should-not (plist-get (neoment-moderation-test-last-request) :json))
+    (neoment-api-report-event "!r:s" "$e:s" nil #'ignore)
+    (should-not (plist-get (neoment-moderation-test-last-request) :json))
+    (neoment-api-report-event "!r:s" "$e:s" "  \n " #'ignore)
+    (should-not (plist-get (neoment-moderation-test-last-request) :json))))
+
+(ert-deftest neoment-moderation-api-report-room ()
+  (neoment-moderation-test
+    (neoment-api-report-room "!r:s" "**spam** links" #'ignore)
+    (let ((req (neoment-moderation-test-last-request)))
+      (should (eq (plist-get req :method) 'post))
+      (should (equal (plist-get req :url)
+                     "https://hs.example/_matrix/client/v3/rooms/%21r%3As/report"))
+      (should (equal (plist-get req :json) '((reason . "**spam** links")))))))
+
+(ert-deftest neoment-moderation-api-report-user ()
+  (neoment-moderation-test
+    (neoment-api-report-user "@b:s" "harassment" #'ignore)
+    (let ((req (neoment-moderation-test-last-request)))
+      (should (eq (plist-get req :method) 'post))
+      (should (equal (plist-get req :url)
+                     "https://hs.example/_matrix/client/v3/users/%40b%3As/report"))
+      (should (equal (neoment-json-encode (plist-get req :json))
+                     "{\"reason\":\"harassment\"}")))))
+
+(ert-deftest neoment-moderation-read-report-reason-required ()
+  (neoment-moderation-test
+    (let ((answers '("  " "spam")))
+      (neoment-moderation-test-answering
+          (list :string (lambda (_prompt _initial) (pop answers)))
+        (should (equal (neoment-moderation--read-report-reason "Dev" t) "spam"))
+        (should (equal (neoment-moderation-test-prompted 'read-string)
+                       '("Reason for reporting Dev: "
+                         "A reason is required. Reason for reporting Dev: ")))))))
+
+(ert-deftest neoment-moderation-read-report-reason-optional ()
+  (neoment-moderation-test
+    (neoment-moderation-test-answering '(:string "")
+      (should (equal (neoment-moderation--read-report-reason
+                      "this message (optional)")
+                     ""))
+      (should (equal (neoment-moderation-test-prompted 'read-string)
+                     '("Reason for reporting this message (optional): "))))))
+
+(ert-deftest neoment-moderation-read-report-reason-quit ()
+  (neoment-moderation-test
+    (let ((answers (list "" (lambda () (signal 'quit nil)))))
+      (neoment-moderation-test-answering
+          (list :yn t
+                :string (lambda (_prompt _initial)
+                          (let ((a (pop answers)))
+                            (if (functionp a) (funcall a) a))))
+        (neoment-test-with-http #'neoment-moderation-test-ok
+          (should (eq (condition-case nil
+                          (progn (neoment-moderation-report-user "!r:s" "@b:s") 'done)
+                        (quit 'quit))
+                      'quit))
+          (should-not neoment-test--requests))))))
+
+(defun neoment-moderation-test-report-result (result kind what)
+  "Show RESULT of a report of KIND about WHAT; return the last message."
+  (neoment-moderation--report-result result kind what)
+  (car (last neoment-test--messages)))
+
+(ert-deftest neoment-moderation-report-result-texts ()
+  (neoment-moderation-test
+    (should (equal (neoment-moderation-test-report-result '(:ok nil) 'event "the message")
+                   "[Neoment] Reported the message to your homeserver admins"))
+    (should (equal (neoment-moderation-test-report-result '(:ok nil) 'user "Bob (@b:s)")
+                   "[Neoment] Reported Bob (@b:s) to your homeserver admins"))
+    ;; Unsupported room and user endpoints.
+    (should (equal (neoment-moderation-test-report-result
+                    '(:error (:status 404 :errcode "M_UNRECOGNIZED" :error "Unrecognized"))
+                    'room "Dev")
+                   "[Neoment] Your homeserver does not support reporting rooms"))
+    (should (eq (neoment-test-message-level
+                 "[Neoment] Your homeserver does not support reporting rooms")
+                'error))
+    (should (equal (neoment-moderation-test-report-result
+                    '(:error (:status 405)) 'user "@b:s")
+                   "[Neoment] Your homeserver does not support reporting users"))
+    (should (equal (neoment-moderation-test-report-result
+                    '(:error (:status 404)) 'room "Dev")
+                   "[Neoment] Your homeserver does not support reporting rooms"))
+    ;; `M_NOT_FOUND' on a user report is not "unsupported".
+    (should (equal (neoment-moderation-test-report-result
+                    '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Unknown user"))
+                    'user "@b:s")
+                   "[Neoment] Failed to report @b:s: Unknown user"))
+    ;; Event reports.
+    (should (equal (neoment-moderation-test-report-result
+                    '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Not found"))
+                    'event "the message")
+                   "[Neoment] The server could not find this message"))
+    (should (equal (neoment-moderation-test-report-result
+                    '(:error (:status 404)) 'event "the message")
+                   "[Neoment] Failed to report the message: HTTP 404"))
+    (should (equal (neoment-moderation-test-report-result
+                    '(:error (:status 400 :errcode "M_UNRECOGNIZED" :error "Bad"))
+                    'event "the message")
+                   "[Neoment] Failed to report the message: Bad"))
+    (should (equal (neoment-moderation-test-report-result
+                    '(:error (:status 429 :errcode "M_LIMIT_EXCEEDED"
+                                      :error "Too many requests"))
+                    'room "Dev")
+                   "[Neoment] Failed to report Dev: Too many requests"))
+    (should (eq (neoment-test-message-level
+                 "[Neoment] Failed to report Dev: Too many requests")
+                'error))))
+
+(ert-deftest neoment-moderation-report-room-confirmed ()
+  (neoment-moderation-test
+    (neoment-test-with-http (lambda (_) '(:ok nil))
+      (let ((answers '("  " "spam room")))
+        (neoment-moderation-test-answering
+            (list :yn t :string (lambda (_prompt _initial) (pop answers)))
+          (neoment-moderation-report-room "!r:s")
+          (should (equal (neoment-moderation-test-prompted 'y-or-n-p)
+                         '("Report Dev to your homeserver admins? ")))
+          (should (equal (neoment-moderation-test-prompted 'read-string)
+                         '("Reason for reporting Dev: "
+                           "A reason is required. Reason for reporting Dev: ")))))
+      (should (= (length neoment-test--requests) 1))
+      (should (equal (plist-get (car neoment-test--requests) :url)
+                     (neoment-moderation-test-url "report")))
+      (should (equal (plist-get (car neoment-test--requests) :json)
+                     '((reason . "spam room")))))
+    (should (neoment-test-message-p "Reported Dev to your homeserver admins"))))
+
+(ert-deftest neoment-moderation-report-room-declined ()
+  (neoment-moderation-test
+    (neoment-moderation-test-answering '(:yn nil)
+      (neoment-moderation-report-room "!r:s")
+      (should-not (neoment-moderation-test-prompted 'read-string)))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-report-user-confirmed ()
+  (neoment-moderation-test
+    (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
+    (neoment-test-with-http (lambda (_) '(:ok nil))
+      (neoment-moderation-test-answering '(:yn t :string "abuse")
+        (neoment-moderation-report-user "!r:s" "@b:s")
+        (should (equal (neoment-moderation-test-prompted 'y-or-n-p)
+                       '("Report Bob (@b:s) to your homeserver admins? ")))
+        (should (equal (neoment-moderation-test-prompted 'read-string)
+                       '("Reason for reporting Bob (@b:s): "))))
+      (should (equal (plist-get (car neoment-test--requests) :url)
+                     "https://hs.example/_matrix/client/v3/users/%40b%3As/report"))
+      (should (equal (plist-get (car neoment-test--requests) :json)
+                     '((reason . "abuse")))))
+    (should (neoment-test-message-p "Reported Bob (@b:s) to your homeserver admins"))))
+
+(ert-deftest neoment-moderation-report-user-declined ()
+  (neoment-moderation-test
+    (neoment-moderation-test-answering '(:yn nil)
+      (neoment-moderation-report-user "!r:s" "@b:s")
+      (should-not (neoment-moderation-test-prompted 'read-string)))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-report-user-self-refused ()
+  (neoment-moderation-test
+    (neoment-moderation-test-answering '(:yn t :string "x")
+      (neoment-moderation-report-user "!r:s" "@me:s")
+      (should-not neoment-moderation-test--prompts))
+    (should (neoment-test-message-p "You cannot report yourself"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-report-user-reads-member ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-moderation-test-answering
+        (list :choice (lambda (_prompt collection)
+                        (should (equal (neoment-moderation-test-candidates collection)
+                                       '("@b:s")))
+                        "@b:s")
+              :yn nil)
+      (neoment-moderation-report-user "!r:s")
+      (should (equal (neoment-moderation-test-prompted 'completing-read)
+                     '("Report member: ")))
+      (should (equal (neoment-moderation-test-prompted 'y-or-n-p)
+                     '("Report @b:s to your homeserver admins? "))))))
+
+(ert-deftest neoment-moderation-report-not-joined-refused ()
+  (neoment-moderation-test
+    (setf (neoment-invited-room-name (neoment-get-invited-room "!i:s")) "inv")
+    (neoment-moderation-test-answering '(:yn t :string "x")
+      (neoment-moderation-report-user "!i:s" "@b:s")
+      (neoment-moderation-report-room "!i:s")
+      (should-not neoment-moderation-test--prompts))
+    (should (neoment-test-message-p "Only available in joined rooms"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-report-needs-no-power-level ()
+  (neoment-moderation-test
+    (neoment-moderation-test-levels
+     room "{\"users\": {\"@me:s\": 0}, \"kick\": 50, \"ban\": 50, \"redact\": 50}")
+    (neoment-moderation-test-answering '(:yn nil)
+      (neoment-moderation-report-user "!r:s" "@b:s")
+      (neoment-moderation-report-room "!r:s")
+      (should (equal (neoment-moderation-test-prompted 'y-or-n-p)
+                     '("Report @b:s to your homeserver admins? "
+                       "Report Dev to your homeserver admins? "))))))
+
 (ert-deftest neoment-moderation-member-label-helper ()
   (neoment-moderation-test
     (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
@@ -2403,12 +2622,13 @@ reads stay in `neoment-moderation-test--history-reads' after BODY."
     (neoment-room-set-membership room "@x:s" "ban")
     (neoment-moderation-test-info-buffer
       (should (equal (neoment-moderation-test-actions-at "- @b:s")
-                     '("Open direct message" "Kick" "Ban" "Set power level" "Copy user id")))
+                     '("Open direct message" "Kick" "Ban" "Set power level" "Report"
+                       "Copy user id")))
       (should (equal (neoment-moderation-test-actions-at "- @c:s")
                      '("Open direct message" "Revoke invitation" "Ban" "Set power level"
-                       "Copy user id")))
+                       "Report" "Copy user id")))
       (should (equal (neoment-moderation-test-actions-at "- @x:s")
-                     '("Unban" "Copy user id")))
+                     '("Unban" "Report" "Copy user id")))
       (should (equal (neoment-moderation-test-actions-at "- @me:s")
                      '("Set power level" "Copy user id")))
       (neoment-moderation-test-goto "Room ID:")
@@ -2432,6 +2652,17 @@ reads stay in `neoment-moderation-test--history-reads' after BODY."
           (neoment-room-info-member-actions))
         (should (equal (car kill-ring) "@b:s"))
         (should (neoment-test-message-p "Copied @b:s"))))))
+
+(ert-deftest neoment-moderation-info-actions-report ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "- @b:s")
+      (neoment-moderation-test-answering '(:choice "Report" :yn nil)
+        (neoment-room-info-member-actions)
+        (should (equal (neoment-moderation-test-prompted 'y-or-n-p)
+                       '("Report @b:s to your homeserver admins? ")))))
+    (should-not (neoment-moderation-test-posts))))
 
 (ert-deftest neoment-moderation-info-invited-room-refused ()
   (neoment-moderation-test

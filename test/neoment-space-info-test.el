@@ -1527,7 +1527,7 @@ The room is the first child of PARENT, or the last when APPEND."
                                        "\n")
                          6)))
         (should (equal lines '("── Members (4) ──"
-                               "[RET] actions [k] kick [b] ban [u] unban [P] power level [I] invite"
+                               "[RET] actions [k] kick [b] ban [u] unban [P] power level [h] ignore [I] invite"
                                "  - @noname:s"
                                "  - Alice (@alice:s)"
                                "  - bob (@bob:s)"

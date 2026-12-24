@@ -110,7 +110,8 @@ differs from `users_default' (or 0).  Unknown power levels give none."
   "Return the line of MEMBER, (ID . NAME-OR-NIL), in ROOM.
 MEMBERSHIP is \"join\", \"invite\" or \"ban\".  The line carries
 the `neoment-member' (the user id) and `neoment-membership' text
-properties, and ends with the member's role label, if any."
+properties, and ends with the member's role label, if any, then
+` (ignored)' when the member is ignored."
   (let* ((id (car member))
          (label (and (neoment-room-p room) (neoment-room-info--role-label room id)))
          (line (concat (if (cdr member)
@@ -120,6 +121,9 @@ properties, and ends with the member's role label, if any."
                        (if label
                            (concat " " (propertize (format "[%s]" label)
                                                    'face 'neoment-room-info-role))
+                         "")
+                       (if (neoment-user-ignored-p id)
+                           (concat " " (propertize "(ignored)" 'face 'neoment-comment))
                          ""))))
     (add-text-properties 0 (length line)
                          (list 'neoment-member id 'neoment-membership membership)
@@ -127,7 +131,7 @@ properties, and ends with the member's role label, if any."
     line))
 
 (defconst neoment-room-info--members-hint
-  "[RET] actions [k] kick [b] ban [u] unban [P] power level [I] invite"
+  "[RET] actions [k] kick [b] ban [u] unban [P] power level [h] ignore [I] invite"
   "Hint line shown under the expanded members header.")
 
 (defconst neoment-room-info--addresses-hint
@@ -347,6 +351,7 @@ WIDTH is the window width.  EXPANDED shows the member list."
   "b" #'neoment-room-info-ban
   "u" #'neoment-room-info-unban
   "P" #'neoment-room-info-set-power-level
+  "h" #'neoment-room-info-toggle-ignore
   "I" #'neoment-room-info-invite
   "E" #'neoment-room-info-set-name
   "T" #'neoment-room-info-set-topic
@@ -586,6 +591,14 @@ When ROOM-ID is nil, schedule every open room information buffer."
                    (equal (buffer-local-value 'neoment--room-id buffer) room-id)))
       (neoment-ui-schedule buffer #'neoment-room-info--render-in-window))))
 
+(defun neoment-room-info--ignored-users-changed (_old _new)
+  "Re-render every open room information buffer.
+Run when the ignored users change, so the ignored markers follow."
+  (neoment-room-info-schedule-refresh))
+
+(add-hook 'neoment-client-ignored-users-changed-functions
+          #'neoment-room-info--ignored-users-changed)
+
 (defun neoment-room-info-open (room-id &optional beside)
   "Show information about ROOM-ID.
 With BESIDE, use a 50-column window to the right."
@@ -740,6 +753,16 @@ Off a member line, read the member with `completing-read'."
   (interactive)
   (neoment-moderation-set-power-level neoment--room-id
                                       (neoment-room-info--line-user)))
+
+(defun neoment-room-info-toggle-ignore ()
+  "Ignore the user on the current line, or unignore them when ignored.
+Ignoring asks for a confirmation; unignoring does not.  Off a member
+line, read a user to ignore with `completing-read'."
+  (interactive)
+  (let ((user (neoment-room-info--line-user)))
+    (if (and user (neoment-user-ignored-p user))
+        (neoment-moderation-unignore-user user)
+      (neoment-moderation-ignore-user neoment--room-id user))))
 
 (defun neoment-room-info-invite ()
   "Invite a user to the room, read with `completing-read'."
@@ -935,15 +958,20 @@ room id and USER-ID."
         (dm (cons "Open direct message"
                   (lambda (_room-id user) (neoment-room-info--open-direct-message user))))
         (ban (cons "Ban" #'neoment-moderation-ban))
+        (ignore (if (neoment-user-ignored-p user-id)
+                    (cons "Unignore"
+                          (lambda (_room-id user) (neoment-moderation-unignore-user user)))
+                  (cons "Ignore" #'neoment-moderation-ignore-user)))
         (report (cons "Report" #'neoment-moderation-report-user)))
     (cond
      ((equal user-id (neoment-user-id)) (list level copy))
      ((equal membership "ban")
-      (list (cons "Unban" #'neoment-moderation-unban) report copy))
+      (list (cons "Unban" #'neoment-moderation-unban) ignore report copy))
      ((equal membership "invite")
       (list dm (cons "Revoke invitation" #'neoment-moderation-kick) ban level
-            report copy))
-     (t (list dm (cons "Kick" #'neoment-moderation-kick) ban level report copy)))))
+            ignore report copy))
+     (t (list dm (cons "Kick" #'neoment-moderation-kick) ban level ignore report
+              copy)))))
 
 (defun neoment-room-info-member-actions ()
   "Choose an action for the member or address on the current line.

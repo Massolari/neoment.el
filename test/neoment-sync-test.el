@@ -1354,5 +1354,141 @@ prompt of the notice."
               (funcall callback (list :ok (neoment-test-echo-event one "$1")))
               (should-not (neoment-room-last-message other)))))))))
 
+;;;; Ignored users
+
+(defun neoment-sync-test-ignored-sync (content &optional since)
+  "Process a sync whose account data has `m.ignored_user_list' CONTENT.
+CONTENT is a JSON string, or nil for no such event.  SINCE, when
+non-nil, is set as the sync token first so the sync is incremental."
+  (when since
+    (setf (neoment-client-sync-token neoment--client) since))
+  (neoment-sync-process
+   (neoment-json-decode
+    (if content
+        (format "{\"account_data\":{\"events\":[{\"type\":\"m.ignored_user_list\",\"content\":%s}]}}"
+                content)
+      "{\"account_data\":{\"events\":[]}}"))))
+
+(ert-deftest neoment-sync-ignored-api-account-data ()
+  (neoment-sync-test (lambda (request)
+                       (if (eq (plist-get request :method) 'get)
+                           '(:error (:status 404 :errcode "M_NOT_FOUND" :error "no"))
+                         '(:ok nil)))
+    (let (results)
+      (neoment-api-set-account-data "m.ignored_user_list" '((ignored_users))
+                                    (lambda (r) (push r results)))
+      (neoment-api-get-account-data "m.ignored_user_list"
+                                    (lambda (r) (push r results)))
+      (should (equal results '((:ok nil) (:ok nil))))
+      (should (equal (mapcar (lambda (r) (plist-get r :method)) neoment-test--requests)
+                     '(put get)))
+      (should (equal (neoment-test-request-urls)
+                     (make-list 2 "https://hs.example/_matrix/client/v3/user/%40me%3As/account_data/m.ignored_user_list")))))
+  ;; Other errors are passed on.
+  (neoment-sync-test (lambda (_) '(:error (:status 500 :error "Boom")))
+    (let (result)
+      (neoment-api-get-account-data "m.ignored_user_list" (lambda (r) (setq result r)))
+      (should (equal result '(:error (:status 500 :error "Boom")))))))
+
+(ert-deftest neoment-sync-ignored-setter ()
+  (let ((neoment--client nil)
+        (neoment-client-ignored-users-changed-functions nil)
+        calls)
+    (neoment-test-new-client)
+    (should-not (neoment-ignored-users-known-p))
+    (should-not (neoment-ignored-users))
+    (add-hook 'neoment-client-ignored-users-changed-functions
+              (lambda (old new) (push (list old new) calls)))
+    ;; Unknown to empty is no visible change.
+    (neoment-client-set-ignored-users nil)
+    (should (neoment-ignored-users-known-p))
+    (should-not calls)
+    (neoment-client-set-ignored-users '("@c:s" "bob" 5 "@b:s" "@c:s"))
+    (should (equal (neoment-ignored-users) '("@b:s" "@c:s")))
+    (should (neoment-user-ignored-p "@b:s"))
+    (should-not (neoment-user-ignored-p "@a:s"))
+    (should (equal calls '((nil ("@b:s" "@c:s")))))
+    ;; The same set in another order changes nothing.
+    (neoment-client-set-ignored-users '("@c:s" "@b:s"))
+    (should (= (length calls) 1))
+    ;; A reset client has the list unknown.
+    (neoment-client-reset "https://hs.example")
+    (should-not (neoment-ignored-users-known-p))
+    (should-not (neoment-user-ignored-p "@b:s"))))
+
+(ert-deftest neoment-sync-ignored-setter-drops-invites ()
+  (let ((neoment--client nil)
+        (neoment-client-ignored-users-changed-functions nil))
+    (neoment-test-new-client)
+    (setf (neoment-invited-room-inviter (neoment-get-invited-room "!r:s")) "@b:s")
+    (neoment-get-invited-room "!old:s")
+    (neoment-client-set-ignored-users '("@b:s"))
+    (should-not (neoment-has-invited-room "!r:s"))
+    ;; An invite with no known inviter is kept.
+    (should (neoment-has-invited-room "!old:s"))))
+
+(ert-deftest neoment-sync-ignored-list-from-account-data ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-sync-test-ignored-sync "{\"ignored_users\":{\"@b:s\":{},\"@c:s\":{}}}")
+    (should (equal (neoment-ignored-users) '("@b:s" "@c:s")))
+    ;; A later event replaces the list.
+    (neoment-sync-test-ignored-sync "{\"ignored_users\":{\"@c:s\":{}}}" "s1")
+    (should (equal (neoment-ignored-users) '("@c:s")))
+    ;; A key that is not a user id is skipped.
+    (neoment-sync-test-ignored-sync "{\"ignored_users\":{\"@b:s\":{},\"bob\":{}}}" "s2")
+    (should (equal (neoment-ignored-users) '("@b:s")))
+    ;; Malformed content counts as empty.
+    (dolist (content '("{\"ignored_users\":[]}" "{}" "{\"ignored_users\":[\"@b:s\"]}"
+                       "{\"ignored_users\":\"@b:s\"}"))
+      (neoment-client-set-ignored-users '("@b:s"))
+      (neoment-sync-test-ignored-sync content "s3")
+      (should (neoment-ignored-users-known-p))
+      (should-not (neoment-ignored-users)))))
+
+(ert-deftest neoment-sync-ignored-initial-sync-without-list ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-sync-test-ignored-sync nil)
+    (should (neoment-ignored-users-known-p))
+    (should-not (neoment-ignored-users)))
+  ;; A known list from before is cleared by an initial sync without it.
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-client-set-ignored-users '("@b:s"))
+    (neoment-sync-test-ignored-sync nil)
+    (should-not (neoment-ignored-users))))
+
+(ert-deftest neoment-sync-ignored-incremental-sync-without-list ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-sync-test-ignored-sync nil "s1")
+    (should-not (neoment-ignored-users-known-p)))
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-client-set-ignored-users '("@b:s"))
+    (neoment-sync-test-ignored-sync nil "s1")
+    (should (equal (neoment-ignored-users) '("@b:s")))))
+
+(defun neoment-sync-test-invite (sender)
+  "Process a sync inviting @me:s to !i:s, the invite sent by SENDER."
+  (neoment-sync-process
+   (neoment-json-decode
+    (format "{\"rooms\":{\"invite\":{\"!i:s\":{\"invite_state\":{\"events\":[
+               {\"type\":\"m.room.name\",\"sender\":\"%s\",\"content\":{\"name\":\"Inv\"}},
+               {\"type\":\"m.room.member\",\"sender\":\"%s\",\"state_key\":\"%s\",
+                \"content\":{\"membership\":\"join\"}},
+               {\"type\":\"m.room.member\",\"sender\":\"%s\",\"state_key\":\"@me:s\",
+                \"content\":{\"membership\":\"invite\"}}]}}}}}"
+            sender sender sender sender))))
+
+(ert-deftest neoment-sync-ignored-invite-records-inviter ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (should (equal (neoment-sync-test-invite "@a:s") '("!i:s")))
+    (should (equal (neoment-invited-room-inviter (neoment-has-invited-room "!i:s"))
+                   "@a:s"))))
+
+(ert-deftest neoment-sync-ignored-invite-dropped ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-client-set-ignored-users '("@b:s"))
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    (neoment-sync-test-invite "@b:s")
+    (should-not (neoment-has-invited-room "!i:s"))))
+
 (provide 'neoment-sync-test)
 ;;; neoment-sync-test.el ends here

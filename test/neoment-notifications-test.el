@@ -328,6 +328,20 @@ Each event is (ID BODY TS) for a message from Alice, or (redact ID TS)."
       (neoment-notify-room-counts-changed room 0 0 1 0)
       (should (equal sent '(("dev" "New notification")))))))
 
+;; A message from an ignored user never notifies (#311).
+(ert-deftest neoment-notif-ignored-sender ()
+  (neoment-notif-decision-test
+    (neoment-notify-clear-candidates)
+    (setf (neoment-room-read-receipt room) '(:event-id "$x" :ts 1))
+    (neoment-client-set-ignored-users '("@alice:s"))
+    (neoment-notif-test-sync room '("$1" "spam" 10))
+    (neoment-notify-room-counts-changed room 0 0 1 0)
+    (should-not (equal sent '(("[dev] Alice" "spam"))))
+    (should-not (seq-find (lambda (n) (equal (nth 1 n) "spam")) sent))
+    ;; The candidate guard holds for any other caller too.
+    (neoment-notify-add-candidate room (neoment-notif-test-message "$2" "@alice:s" "x" 20))
+    (should-not (gethash "!r:s" neoment-notify--candidates))))
+
 ;; The notification sender is the name in the room (#35).
 (ert-deftest neoment-notif-sender-room-name ()
   (neoment-notif-decision-test

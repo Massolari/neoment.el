@@ -284,7 +284,13 @@ See `neoment-rooms-show-superseded-rooms'."
 (defun neoment-rooms--preview-lines (room level)
   "Return the preview lines of ROOM at indentation LEVEL, or nil."
   (let ((style neoment-rooms-display-last-message)
-        (message (and (neoment-room-p room) (neoment-room-last-message room))))
+        ;; A message from an ignored user is never previewed.
+        (message (and (neoment-room-p room)
+                      (neoment-room-last-message
+                       room (and (neoment-ignored-users)
+                                 (lambda (m)
+                                   (not (neoment-user-ignored-p
+                                         (neoment-message-sender m)))))))))
     (when (and message (not (eq style 'no)))
       (let* ((text (or (neoment-message-content message) ""))
              (attachment (neoment-message-attachment message))

@@ -210,7 +210,8 @@ start again."
     ("N" "Notification settings" neoment-notification-settings)
     ("P" "Profile" neoment-profile)
     ("r" "Reload configuration" neoment-reload-config)
-    ("c" "Clear cache" neoment-clear-cache)]])
+    ("c" "Clear cache" neoment-clear-cache)
+    ("i" "Unignore a user" neoment-unignore-user)]])
 
 ;;;###autoload
 (defun neoment ()

@@ -60,6 +60,9 @@ insertion order, oldest first."
   (presence (make-hash-table :test 'equal))      ; user -> plist
   desired-presence
   push-rules
+  ;; Ignored user ids, sorted, from `m.ignored_user_list'; the symbol
+  ;; `unknown' until a list is known, see `neoment-client-set-ignored-users'.
+  (ignored-users 'unknown)
   (space-cache (make-hash-table :test 'equal))
   ;; Room id -> room struct of a room previewed without joining.  Never
   ;; saved and never one of the joined rooms, see `neoment-preview-room-get'.
@@ -147,7 +150,8 @@ insertion order, oldest first."
 (cl-defstruct (neoment-invited-room (:constructor neoment-invited-room--create)
                                     (:copier nil))
   "A room the user was invited to."
-  id name alias (topic "") members avatar-url)
+  id name alias (topic "") members avatar-url
+  inviter)                              ; user id who sent the invite, or nil
 
 (cl-defstruct (neoment-message (:constructor neoment-message--create)
                                (:copier copy-neoment-message))
@@ -315,6 +319,62 @@ Return nil so `run-hook-wrapped' goes on with the next function."
   (and neoment--client
        (hash-table-values (neoment-client-invited-rooms neoment--client))))
 
+;;;; Ignored users
+
+(defvar neoment-client-ignored-users-changed-functions nil
+  "Functions called with the old and new ignored users lists.
+Run by `neoment-client-set-ignored-users' when the set changed.")
+
+(defun neoment-ignored-users ()
+  "Return the sorted list of ignored user ids, nil when none or unknown."
+  (and neoment--client
+       (let ((ids (neoment-client-ignored-users neoment--client)))
+         (and (listp ids) ids))))
+
+(defun neoment-ignored-users-known-p ()
+  "Return non-nil when the ignored users list of the session is known."
+  (and neoment--client
+       (listp (neoment-client-ignored-users neoment--client))))
+
+(defun neoment-user-ignored-p (user-id)
+  "Return non-nil when USER-ID is ignored."
+  (and user-id (member user-id (neoment-ignored-users)) t))
+
+(defun neoment-client--ignorable-id-p (id)
+  "Return non-nil when ID is a string that looks like a Matrix user id."
+  (and (stringp id) (string-match-p "\\`@[^:]+:.+\\'" id)))
+
+(defun neoment-ignored-users-from-content (content)
+  "Return the user ids of the parsed `m.ignored_user_list' CONTENT.
+They are the keys of its `ignored_users' object; a missing or non-object
+`ignored_users' gives nil."
+  (let ((users (and (listp content) (alist-get 'ignored_users content))))
+    (and (proper-list-p users)
+         (seq-every-p (lambda (pair) (and (consp pair) (symbolp (car pair)))) users)
+         (mapcar (lambda (pair) (symbol-name (car pair))) users))))
+
+(defun neoment-client-normalize-ignored-users (ids)
+  "Return the strings of IDS that look like user ids, sorted, no duplicates."
+  (sort (delete-dups (seq-filter #'neoment-client--ignorable-id-p
+                                 (and (proper-list-p ids) (copy-sequence ids))))
+        #'string<))
+
+(defun neoment-client-set-ignored-users (ids)
+  "Set the ignored users of the session to IDS and mark the list known.
+Only strings that look like user ids are kept, without duplicates and
+sorted.  When the set changed, invited rooms whose inviter is now
+ignored are dropped and `neoment-client-ignored-users-changed-functions'
+run with the old and new lists.  Going from unknown to an empty list is
+no change."
+  (let* ((new (neoment-client-normalize-ignored-users ids))
+         (old (neoment-ignored-users)))
+    (setf (neoment-client-ignored-users neoment--client) new)
+    (unless (equal old new)
+      (dolist (invited (neoment-invited-rooms))
+        (when (member (neoment-invited-room-inviter invited) new)
+          (neoment-remove-room (neoment-invited-room-id invited))))
+      (run-hook-with-args 'neoment-client-ignored-users-changed-functions old new))))
+
 ;;;; Knocked rooms
 
 (defun neoment-room-knocked-p (room-id)
@@ -359,11 +419,13 @@ Messages sort by timestamp, then by larger age first."
   "Return the messages of ROOM in timeline order."
   (sort (hash-table-values (neoment-room-messages room)) #'neoment-message<))
 
-(defun neoment-room-last-message (room)
-  "Return the newest non-state message of ROOM, or nil."
+(defun neoment-room-last-message (room &optional predicate)
+  "Return the newest non-state message of ROOM, or nil.
+With PREDICATE, only messages for which it returns non-nil count."
   (let (best)
     (maphash (lambda (_ m)
                (when (and (not (neoment-message-is-state m))
+                          (or (null predicate) (funcall predicate m))
                           (or (null best) (neoment-message< best m)))
                  (setq best m)))
              (neoment-room-messages room))

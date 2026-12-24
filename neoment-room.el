@@ -774,6 +774,20 @@ characters, or the image icon when it has none."
   "Non-nil while rendering a timeline that cannot be written to.
 Reaction bubbles then carry no `neoment-room-reaction-map'.")
 
+(defun neoment-room--shown-reactions (message)
+  "Return the reactions of MESSAGE without those of ignored users.
+A reaction left with no sender is dropped."
+  (let ((reactions (neoment-message-reactions message)))
+    (if (not (neoment-ignored-users))
+        reactions
+      (delq nil
+            (mapcar (lambda (pair)
+                      (let ((entries (seq-remove
+                                      (lambda (entry) (neoment-user-ignored-p (cdr entry)))
+                                      (cdr pair))))
+                        (and entries (cons (car pair) entries))))
+                    reactions)))))
+
 (defun neoment-room--reaction-line (message)
   "Return the reaction bubbles of MESSAGE, or nil.
 The label of an mxc key carries the property `neoment-reaction-image',
@@ -782,8 +796,9 @@ whose value is the key, so an image can be drawn over it.  While
 The whole line is measured once, so in a graphic frame the caps of
 every bubble span the line's full height."
   (let ((user (neoment-user-id))
-        (shortcodes (neoment-message-reaction-shortcodes message)))
-    (when (neoment-message-reactions message)
+        (shortcodes (neoment-message-reaction-shortcodes message))
+        (reactions (neoment-room--shown-reactions message)))
+    (when reactions
       (let* ((items
               (mapcar
                (lambda (pair)
@@ -797,7 +812,7 @@ every bubble span the line's full height."
                                  (if (> (length entries) 1)
                                      (format " %d" (length entries))
                                    "")))))
-               (neoment-message-reactions message)))
+               reactions))
              (window (neoment-faces-measure-window))
              (metrics (neoment-faces-row-metrics
                        (mapconcat #'caddr items "") window)))
@@ -851,14 +866,18 @@ With THREAD-ROOT-ID, only those after the root of that thread."
 (defun neoment-room--visible-messages (room thread-root-id)
   "Return the messages of ROOM shown in the buffer.
 With THREAD-ROOT-ID, the root and the replies of that thread."
-  (let ((messages (neoment-room-sorted-messages room)))
-    (if thread-root-id
-        (let ((root (neoment-room-get-message room thread-root-id)))
-          (append (and root (list root))
-                  (seq-filter (lambda (m) (equal (neoment-message-thread-root-id m)
-                                                 thread-root-id))
-                              messages)))
-      (seq-remove #'neoment-message-thread-root-id messages))))
+  (let* ((messages (neoment-room-sorted-messages room))
+         (shown (if thread-root-id
+                    (let ((root (neoment-room-get-message room thread-root-id)))
+                      (append (and root (list root))
+                              (seq-filter (lambda (m) (equal (neoment-message-thread-root-id m)
+                                                             thread-root-id))
+                                          messages)))
+                  (seq-remove #'neoment-message-thread-root-id messages))))
+    (if (neoment-ignored-users)
+        (seq-remove (lambda (m) (neoment-user-ignored-p (neoment-message-sender m)))
+                    shown)
+      shown)))
 
 (defun neoment-room--more-after-p (messages)
   "Return non-nil when MESSAGES has a visible non-state, non-redacted message."
@@ -944,7 +963,7 @@ else on the last message at or before its event's timestamp, when
 known.  An edit event is placed by its own timestamp, not on the
 message it edits.  The event timestamp recorded with the receipt is
 used first; the others are looked up once per call, only when needed.
-The current user's receipt is left out."
+The receipts of the current user and of ignored users are left out."
   (let ((placement (make-hash-table :test 'eq))
         (users (neoment-room-thread-receipts room thread-key))
         (me (neoment-user-id)))
@@ -959,7 +978,7 @@ The current user's receipt is left out."
           (puthash (neoment-message-effective-id m) m by-id))
         (maphash
          (lambda (user receipt)
-           (unless (equal user me)
+           (unless (or (equal user me) (neoment-user-ignored-p user))
              (let* ((id (plist-get receipt :event-id))
                     (target
                      (or (gethash id by-id)
@@ -1140,8 +1159,14 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
     (let ((replied (neoment-room-replied-message room message))
           (bar (neoment-icon 'vertical_bar_thick)))
       (when replied
-        (if (neoment-message-placeholder replied)
-            (push (concat bar " …") quote-lines)
+        (cond
+         ((neoment-message-placeholder replied)
+          (push (concat bar " …") quote-lines))
+         ;; The quote of an ignored user's message hides its sender
+         ;; and text.
+         ((neoment-user-ignored-p (neoment-message-sender replied))
+          (push (concat bar " Message from an ignored user") quote-lines))
+         (t
           (push (concat bar " " (neoment-display-name (neoment-message-sender replied)
                                                        (neoment-room-id room))
                         ":")
@@ -1158,7 +1183,7 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
                                    (neoment-room--truncate-quote lines))
                               lines))
               (push (concat bar " " prefix line) quote-lines)
-              (setq prefix nil))))))
+              (setq prefix nil)))))))
     ;; Attachment bubble and caption, or the body
     (if attachment
         ;; With no quote above it, the bubble shares its glyph row
@@ -1511,6 +1536,7 @@ DELETE is passed on to `buffer-substring--filter'."
   "K" #'neoment-room-kick
   "B" #'neoment-room-ban
   "+" #'neoment-room-set-power-level
+  "h" #'neoment-room-ignore-user
   "]" #'neoment-room-goto-replacement
   "[" #'neoment-room-goto-predecessor
   "M" #'neoment-room-menu)
@@ -1588,6 +1614,8 @@ DELETE is passed on to `buffer-substring--filter'."
     ("+" "Set power level" neoment-room-set-power-level
      :inapt-if-not neoment-room--may-set-level-p)
     ("X" "Unban" neoment-room-unban :inapt-if-not neoment-room--may-unban-p)
+    ("h" "Ignore user" neoment-room-ignore-user)
+    ("Y" "Unignore a user" neoment-unignore-user)
     ("&" "Report" neoment-room-report-menu)]
    ["Room settings"
     ("E" "Set name" neoment-room-set-name :inapt-if-not neoment-room--may-set-name-p)
@@ -1988,6 +2016,15 @@ inline images are placed through `neoment-room-image-function'."
     (when (eq (buffer-local-value 'major-mode buffer) 'neoment-room-mode)
       (neoment-ui-schedule buffer #'neoment-room-render-buffer)))
   (neoment-rooms-schedule-refresh))
+
+(defun neoment-room--ignored-users-changed (_old _new)
+  "Re-render every room and thread buffer and the room list.
+Run when the ignored users change, so an ignored user's content
+disappears and an unignored user's content held locally comes back."
+  (neoment-room-refresh-all))
+
+(add-hook 'neoment-client-ignored-users-changed-functions
+          #'neoment-room--ignored-users-changed)
 
 ;;;; Read marking
 
@@ -2751,6 +2788,16 @@ the member with `completing-read'."
                                   (neoment-room--moderation-target)))
 
 ;;;; Moderation
+
+(defun neoment-room-ignore-user ()
+  "Ignore the sender of the message under the cursor, in every room.
+With a prefix argument, or without a message under the cursor, read
+the user with `completing-read'.  Ask for a confirmation first.  No
+power level is needed."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (neoment-moderation-ignore-user neoment--room-id
+                                  (neoment-room--moderation-target)))
 
 (defun neoment-room--moderation-target ()
   "Return the user a moderation command acts on, or nil to read one.
@@ -3685,6 +3732,7 @@ is killed."
          ((null replied)
           (neoment-notify--error "This message is not replying to another message"))
          ((or (neoment-message-placeholder replied)
+              (neoment-user-ignored-p (neoment-message-sender replied))
               (not (neoment-room--truncate-quote
                     (neoment-room--quote-text-lines replied))))
           (neoment-notify--message "The reply quote is already shown in full"))

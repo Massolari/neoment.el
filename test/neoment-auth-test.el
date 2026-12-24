@@ -353,6 +353,58 @@ STUBS is a plist with :method-choice and :password."
     (should started)
     (should opened)))
 
+(defun neoment-auth-test-restore-with-cache (cache answer)
+  "Restore a session whose cache is CACHE, answering requests with ANSWER.
+ANSWER is a result or `pending'.  Return the captured requests."
+  (neoment-auth-test-write-session 1 nil)
+  (neoment-storage-write-json (neoment-storage-cache-file) cache)
+  (neoment-test-with-http (lambda (_) answer)
+    (neoment-login)
+    neoment-test--requests))
+
+(ert-deftest neoment-auth-restore-fetches-ignored-users-once ()
+  ;; An old cache with a token and no list: one GET, applied.
+  (neoment-auth-test-env
+    (let ((requests (neoment-auth-test-restore-with-cache
+                     '((sync_token . "s1"))
+                     '(:ok ((ignored_users . ((@b:s)))))))
+          (url "https://hs/_matrix/client/v3/user/%40me%3As/account_data/m.ignored_user_list"))
+      (should (equal (mapcar (lambda (r) (list (plist-get r :method) (plist-get r :url)))
+                             requests)
+                     `((get ,url))))
+      (should (equal (neoment-ignored-users) '("@b:s")))))
+  ;; M_NOT_FOUND gives a known empty list and no error.
+  (neoment-auth-test-env
+    (neoment-auth-test-restore-with-cache
+     '((sync_token . "s1"))
+     '(:error (:status 404 :errcode "M_NOT_FOUND" :error "no")))
+    (should (neoment-ignored-users-known-p))
+    (should-not (neoment-ignored-users))
+    (should-not (seq-find (lambda (m) (string-search "rror" m)) neoment-test--messages)))
+  ;; Another error leaves the list unknown.
+  (neoment-auth-test-env
+    (neoment-auth-test-restore-with-cache
+     '((sync_token . "s1")) '(:error (:status 500 :error "Boom")))
+    (should-not (neoment-ignored-users-known-p)))
+  ;; The list was in the cache: no request.
+  (neoment-auth-test-env
+    (should-not (neoment-auth-test-restore-with-cache
+                 '((sync_token . "s1") (ignored_users . ["@c:s"])) '(:ok nil)))
+    (should (equal (neoment-ignored-users) '("@c:s"))))
+  ;; No sync token: the first sync is initial, so no request.
+  (neoment-auth-test-env
+    (should-not (neoment-auth-test-restore-with-cache '((rooms)) '(:ok nil)))))
+
+(ert-deftest neoment-auth-restore-ignored-users-sync-wins ()
+  (neoment-auth-test-env
+    (let ((request (car (neoment-auth-test-restore-with-cache
+                         '((sync_token . "s1")) 'pending))))
+      ;; Sync delivers the list before the GET answers.
+      (neoment-client-set-ignored-users '("@c:s"))
+      (funcall (plist-get request :callback)
+               '(:ok ((ignored_users . ((@b:s)))))))
+    (should (equal (neoment-ignored-users) '("@c:s")))))
+
 (ert-deftest neoment-auth-save-session-respects-option ()
   (neoment-auth-test-env
     (neoment-test-new-client)

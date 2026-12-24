@@ -5561,5 +5561,97 @@ counts the pages requested and `questions' collects the questions."
               (should-not (eobp))))
         (kill-buffer buffer)))))
 
+;;;; Ignored users
+
+(ert-deftest neoment-room-ignored-messages-hidden ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "from alice" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$b" "@bob:s" "from bob" (neoment-room-test-ts 9 1 0))
+    (neoment-room-test-msg room "$n" "@bob:s" "Bob changed the room name to New"
+                           (neoment-room-test-ts 9 2 0) :is-state t)
+    (neoment-client-set-ignored-users '("@bob:s"))
+    (let ((text (neoment-room-test-plain "!r:s")))
+      (should (string-search "from alice" text))
+      (should-not (string-search "from bob" text))
+      (should-not (string-search "room name" text)))
+    ;; Unignoring shows the held messages again, without a fetch.
+    (neoment-client-set-ignored-users nil)
+    (let ((text (neoment-room-test-plain "!r:s")))
+      (should (string-search "from bob" text))
+      (should (string-search "room name" text)))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-room-ignored-thread-reply-hidden ()
+  (neoment-room-test
+    (neoment-room-test-thread-messages room)
+    (neoment-room-test-msg room "$r3" "@carol:s" "carol reply" (neoment-room-test-ts 9 3 0)
+                           :thread-root-id "$root")
+    (neoment-client-set-ignored-users '("@bob:s"))
+    (let ((text (neoment-room-test-plain "!r:s" "$root")))
+      (should (string-search "root" text))
+      (should (string-search "carol reply" text))
+      (should-not (string-search "first reply" text)))
+    (neoment-client-set-ignored-users nil)
+    (should (string-search "first reply" (neoment-room-test-plain "!r:s" "$root")))))
+
+(ert-deftest neoment-room-ignored-state-still-applies ()
+  (neoment-room-test
+    (neoment-client-set-ignored-users '("@bob:s"))
+    (neoment-events-handle room (neoment-test-event "m.room.name" :id "$n" :sender "@bob:s"
+                                                    :state-key "" :content '((name . "New"))))
+    (should (equal (neoment-room-display-name "!r:s") "New"))
+    (should-not (string-search "New" (neoment-room-test-plain "!r:s")))))
+
+(ert-deftest neoment-room-ignored-reactions-hidden ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "hi" (neoment-room-test-ts 9 0 0)
+                           :reactions '(("👍" ("$r1" . "@alice:s") ("$r2" . "@bob:s"))
+                                        ("🎉" ("$r3" . "@bob:s"))))
+    (neoment-client-set-ignored-users '("@bob:s"))
+    (let ((lines (neoment-room-test-displayed "!r:s")))
+      (should (member (neoment-room-test-bubble "👍") lines))
+      (should-not (seq-find (lambda (l) (string-search "🎉" l)) lines)))))
+
+(ert-deftest neoment-room-ignored-receipts-hidden ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "hi" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-receipt room "@bob:s" "$a" 1)
+    (neoment-room-test-receipt room "@carol:s" "$a" 2)
+    (let ((neoment-show-read-receipts t))
+      (neoment-client-set-ignored-users '("@bob:s"))
+      (should (equal (neoment-room-test-receipt-lines "!r:s") '("Read by Carol")))
+      (should-not (neoment-room-test-reader-of "!r:s" "@bob:s"))
+      (should (equal (neoment-room-test-reader-of "!r:s" "@carol:s") "hi")))))
+
+(ert-deftest neoment-room-ignored-reply-quote ()
+  (neoment-room-test
+    (let ((bob (neoment-room-test-msg room "$b" "@bob:s" "secret text"
+                                      (neoment-room-test-ts 9 0 0))))
+      (neoment-room-test-msg room "$a" "@alice:s" "answer" (neoment-room-test-ts 9 1 0)
+                             :replying-to (copy-neoment-message bob)))
+    (neoment-client-set-ignored-users '("@bob:s"))
+    (let ((lines (neoment-room-test-displayed "!r:s")))
+      (should (seq-find (lambda (l) (string-search "answer" l)) lines))
+      (should (seq-find (lambda (l) (string-suffix-p "┃ Message from an ignored user" l))
+                        lines))
+      (should-not (seq-find (lambda (l) (string-search "secret" l)) lines))
+      (should-not (seq-find (lambda (l) (string-search "Bob:" l)) lines)))))
+
+(ert-deftest neoment-room-ignored-change-schedules-render ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "hi" (neoment-room-test-ts 9 0 0))
+    (let ((buffer (neoment-room-test-buffer))
+          scheduled)
+      (unwind-protect
+          (cl-letf (((symbol-function 'neoment-ui-schedule)
+                     (lambda (b f) (push (cons b f) scheduled))))
+            (neoment-client-set-ignored-users '("@bob:s"))
+            (should (member (cons buffer #'neoment-room-render-buffer) scheduled))
+            ;; The same set again schedules nothing.
+            (setq scheduled nil)
+            (neoment-client-set-ignored-users '("@bob:s"))
+            (should-not scheduled))
+        (kill-buffer buffer)))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

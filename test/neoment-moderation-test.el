@@ -2396,7 +2396,7 @@ reads stay in `neoment-moderation-test--history-reads' after BODY."
       (should (equal (last lines 4)
                      '("── Invited (1) ──" "  - @c:s" "── Banned (1) ──" "  - @b:s")))
       (should (equal (nth 1 (member "── Members (1) ──" lines))
-                     "[RET] actions [k] kick [b] ban [u] unban [P] power level [I] invite")))
+                     "[RET] actions [k] kick [b] ban [u] unban [P] power level [h] ignore [I] invite")))
     (should (equal (get-text-property
                     0 'neoment-membership (neoment-moderation-test-info-line "@b:s"))
                    "ban"))
@@ -2622,13 +2622,13 @@ reads stay in `neoment-moderation-test--history-reads' after BODY."
     (neoment-room-set-membership room "@x:s" "ban")
     (neoment-moderation-test-info-buffer
       (should (equal (neoment-moderation-test-actions-at "- @b:s")
-                     '("Open direct message" "Kick" "Ban" "Set power level" "Report"
-                       "Copy user id")))
+                     '("Open direct message" "Kick" "Ban" "Set power level" "Ignore"
+                       "Report" "Copy user id")))
       (should (equal (neoment-moderation-test-actions-at "- @c:s")
                      '("Open direct message" "Revoke invitation" "Ban" "Set power level"
-                       "Report" "Copy user id")))
+                       "Ignore" "Report" "Copy user id")))
       (should (equal (neoment-moderation-test-actions-at "- @x:s")
-                     '("Unban" "Report" "Copy user id")))
+                     '("Unban" "Ignore" "Report" "Copy user id")))
       (should (equal (neoment-moderation-test-actions-at "- @me:s")
                      '("Set power level" "Copy user id")))
       (neoment-moderation-test-goto "Room ID:")
@@ -5511,6 +5511,252 @@ A nil JSON leaves them unknown."
           (should-not (neoment-moderation-test-upgrade-requests "/capabilities"))
           ;; A known version is not fetched again.
           (should-not (neoment-moderation-test-upgrade-requests "m.room.create")))))))
+
+;;;; Ignored users
+
+(defconst neoment-moderation-test-ignore-url
+  "https://hs.example/_matrix/client/v3/user/%40me%3As/account_data/m.ignored_user_list"
+  "URL of the ignored users list of @me:s.")
+
+(defmacro neoment-moderation-test-ignore (ignored &rest body)
+  "Run BODY in `neoment-moderation-test' with the users IGNORED ignored.
+No ignore change is in flight at the start."
+  (declare (indent 1))
+  `(neoment-moderation-test
+     (let ((neoment-moderation--ignore-in-flight nil))
+       (neoment-client-set-ignored-users ,ignored)
+       ,@body)))
+
+(defun neoment-moderation-test-ignore-body (request)
+  "Return the JSON body of REQUEST as a string."
+  (neoment-json-encode (plist-get request :json)))
+
+(ert-deftest neoment-moderation-ignore-put-adds-to-full-list ()
+  (neoment-moderation-test-ignore '("@c:s")
+    (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
+    (neoment-test-with-http (lambda (_) '(:ok nil))
+      (neoment-moderation-test-answering '(:yes t)
+        (neoment-moderation-ignore-user "!r:s" "@b:s")
+        (should (equal (neoment-moderation-test-prompted 'yes-or-no-p)
+                       '("Ignore Bob (@b:s)? Their messages and invites will be hidden in every room. "))))
+      (let ((req (car neoment-test--requests)))
+        (should (= (length neoment-test--requests) 1))
+        (should (eq (plist-get req :method) 'put))
+        (should (equal (plist-get req :url) neoment-moderation-test-ignore-url))
+        (should (equal (neoment-moderation-test-ignore-body req)
+                       "{\"ignored_users\":{\"@c:s\":{},\"@b:s\":{}}}"))))
+    (should (equal (neoment-ignored-users) '("@b:s" "@c:s")))
+    (should (neoment-test-message-p "Ignored Bob (@b:s)"))))
+
+(ert-deftest neoment-moderation-unignore-put-removes-from-full-list ()
+  (neoment-moderation-test-ignore '("@b:s" "@c:s")
+    (neoment-test-with-http (lambda (_) '(:ok nil))
+      (neoment-moderation-test-answering
+          (list :choice (lambda (prompt collection)
+                          (should (equal prompt "Unignore user: "))
+                          (should (equal (neoment-moderation-test-candidates collection)
+                                         '("@b:s" "@c:s")))
+                          "@b:s"))
+        (call-interactively #'neoment-unignore-user)
+        (should-not (neoment-moderation-test-prompted 'yes-or-no-p)))
+      (should (equal (neoment-moderation-test-ignore-body (car neoment-test--requests))
+                     "{\"ignored_users\":{\"@c:s\":{}}}")))
+    (should (equal (neoment-ignored-users) '("@c:s")))
+    (should (neoment-test-message-p "Unignored @b:s"))
+    ;; The last one leaves an empty object.
+    (neoment-test-with-http (lambda (_) '(:ok nil))
+      (neoment-moderation-unignore-user "@c:s")
+      (should (equal (neoment-moderation-test-ignore-body (car neoment-test--requests))
+                     "{\"ignored_users\":{}}")))
+    (should (neoment-ignored-users-known-p))
+    (should-not (neoment-ignored-users))))
+
+(ert-deftest neoment-moderation-ignore-error-keeps-list ()
+  (neoment-moderation-test-ignore nil
+    (neoment-test-with-http (lambda (_) '(:error (:status 500 :error "Boom")))
+      (neoment-moderation-test-answering '(:yes t)
+        (neoment-moderation-ignore-user "!r:s" "@b:s")))
+    (should-not (neoment-user-ignored-p "@b:s"))
+    (should (neoment-test-message-p "Failed to ignore @b:s: Boom"))
+    (should-not neoment-moderation--ignore-in-flight)
+    (neoment-client-set-ignored-users '("@b:s"))
+    (neoment-test-with-http (lambda (_) '(:error (:status 500 :error "Boom")))
+      (neoment-moderation-unignore-user "@b:s"))
+    (should (neoment-user-ignored-p "@b:s"))
+    (should (neoment-test-message-p "Failed to unignore @b:s: Boom"))))
+
+(ert-deftest neoment-moderation-ignore-in-flight-refused ()
+  (neoment-moderation-test-ignore nil
+    (neoment-moderation-test-answering '(:yes t)
+      (neoment-moderation-ignore-user "!r:s" "@b:s")
+      (should (= (length neoment-test--requests) 1))
+      (neoment-moderation-ignore-user "!r:s" "@c:s")
+      (neoment-moderation-unignore-user "@b:s")
+      (should (= (length neoment-test--requests) 1))
+      (should (neoment-test-message-p "An ignore change is still being sent"))
+      ;; The answer clears the flag.
+      (funcall (plist-get (car neoment-test--requests) :callback) '(:ok nil))
+      (should-not neoment-moderation--ignore-in-flight)
+      (neoment-moderation-ignore-user "!r:s" "@c:s")
+      (should (= (length neoment-test--requests) 2)))
+    ;; A client reset clears it too.
+    (setq neoment-moderation--ignore-in-flight t)
+    (neoment-client-reset "https://hs.example")
+    (should-not neoment-moderation--ignore-in-flight)))
+
+(ert-deftest neoment-moderation-ignore-unknown-list-fetched-first ()
+  (neoment-moderation-test
+    (let ((neoment-moderation--ignore-in-flight nil))
+      (neoment-test-with-http (lambda (request)
+                                (if (eq (plist-get request :method) 'get)
+                                    '(:ok ((ignored_users . ((@c:s)))))
+                                  '(:ok nil)))
+        (neoment-moderation-test-answering '(:yes t)
+          (neoment-moderation-ignore-user "!r:s" "@b:s"))
+        (should (equal (mapcar (lambda (r) (plist-get r :method)) neoment-test--requests)
+                       '(get put)))
+        (should (equal (neoment-moderation-test-ignore-body (cadr neoment-test--requests))
+                       "{\"ignored_users\":{\"@c:s\":{},\"@b:s\":{}}}")))
+      (should (equal (neoment-ignored-users) '("@b:s" "@c:s"))))))
+
+(ert-deftest neoment-moderation-ignore-self-refused ()
+  (neoment-moderation-test-ignore nil
+    (neoment-moderation-test-answering '(:yes t)
+      (neoment-moderation-ignore-user "!r:s" "@me:s")
+      (should-not neoment-moderation-test--prompts))
+    (should (neoment-test-message-p "You cannot ignore yourself"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-ignore-already-ignored-refused ()
+  (neoment-moderation-test-ignore '("@b:s")
+    (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
+    (neoment-moderation-test-answering '(:yes t)
+      (neoment-moderation-ignore-user "!r:s" "@b:s")
+      (should-not neoment-moderation-test--prompts))
+    (should (neoment-test-message-p "Bob (@b:s) is already ignored"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-ignore-declined ()
+  (neoment-moderation-test-ignore nil
+    (neoment-moderation-test-answering '(:yes nil)
+      (neoment-moderation-ignore-user "!r:s" "@b:s"))
+    (should-not neoment-test--requests)
+    (should-not (neoment-user-ignored-p "@b:s"))))
+
+(ert-deftest neoment-moderation-ignore-reads-user ()
+  (neoment-moderation-test-ignore '("@c:s")
+    (dolist (id '("@b:s" "@c:s" "@d:s"))
+      (puthash id t (neoment-room-members room)))
+    (neoment-moderation-test-answering
+        (list :choice (lambda (prompt collection)
+                        (should (equal prompt "Ignore user: "))
+                        ;; Not the user, not the ignored.
+                        (should (equal (neoment-moderation-test-candidates collection)
+                                       '("@b:s" "@d:s")))
+                        "  @z:other ")
+              :yes t)
+      (neoment-moderation-ignore-user "!r:s")
+      (should (equal (neoment-moderation-test-prompted 'yes-or-no-p)
+                     '("Ignore @z:other? Their messages and invites will be hidden in every room. "))))
+    (should (equal (neoment-moderation-test-ignore-body (car neoment-test--requests))
+                   "{\"ignored_users\":{\"@c:s\":{},\"@z:other\":{}}}"))))
+
+(ert-deftest neoment-moderation-ignore-invalid-id ()
+  (neoment-moderation-test-ignore nil
+    (neoment-moderation-test-answering '(:choice "bob" :yes t)
+      (neoment-moderation-ignore-user "!r:s")
+      (should-not (neoment-moderation-test-prompted 'yes-or-no-p)))
+    (should (neoment-test-message-p "Not a user id: bob"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-unignore-nobody-ignored ()
+  (neoment-moderation-test-ignore nil
+    (neoment-moderation-test-answering '(:choice "@b:s")
+      (call-interactively #'neoment-unignore-user)
+      (should-not neoment-moderation-test--prompts))
+    (should (neoment-test-message-p "You are not ignoring anyone"))
+    (should-not neoment-test--requests)))
+
+;;;; Ignored users in room info
+
+(ert-deftest neoment-moderation-info-ignored-marker ()
+  (neoment-moderation-test-ignore '("@b:s")
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-test-set-member-name "!r:s" "@b:s" "Bob")
+    (let ((line (neoment-moderation-test-info-line "@b:s")))
+      (should (equal (substring-no-properties line) "  - Bob (@b:s) (ignored)"))
+      (should (eq (get-text-property (string-search "(ignored)" line) 'face line)
+                  'neoment-comment)))
+    (should (member "  - @me:s" (neoment-moderation-test-info-lines)))))
+
+(ert-deftest neoment-moderation-info-ignored-member-actions ()
+  (neoment-moderation-test-ignore '("@b:s" "@c:s" "@x:s")
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-room-set-membership room "@c:s" "invite")
+    (neoment-room-set-membership room "@x:s" "ban")
+    (neoment-moderation-test-info-buffer
+      (should (equal (neoment-moderation-test-actions-at "- @b:s")
+                     '("Open direct message" "Kick" "Ban" "Set power level" "Unignore"
+                       "Report" "Copy user id")))
+      (should (equal (neoment-moderation-test-actions-at "- @c:s")
+                     '("Open direct message" "Revoke invitation" "Ban" "Set power level"
+                       "Unignore" "Report" "Copy user id")))
+      (should (equal (neoment-moderation-test-actions-at "- @x:s")
+                     '("Unban" "Unignore" "Report" "Copy user id")))
+      ;; Picking Unignore unignores without a prompt.
+      (neoment-moderation-test-goto "- @b:s")
+      (neoment-moderation-test-answering '(:choice "Unignore")
+        (neoment-room-info-member-actions)
+        (should-not (neoment-moderation-test-prompted 'yes-or-no-p)))
+      (should (equal (mapcar #'neoment-moderation-test-ignore-body
+                             (neoment-test-requests-to "account_data"))
+                     '("{\"ignored_users\":{\"@c:s\":{},\"@x:s\":{}}}"))))))
+
+(ert-deftest neoment-moderation-info-ignore-key ()
+  (should (eq (keymap-lookup neoment-room-info-mode-map "h")
+              'neoment-room-info-toggle-ignore))
+  ;; On the line of a member who is not ignored: confirmation.
+  (neoment-moderation-test-ignore nil
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "- @b:s")
+      (neoment-moderation-test-answering '(:yes nil)
+        (call-interactively (keymap-lookup neoment-room-info-mode-map "h"))
+        (should (equal (neoment-moderation-test-prompted 'yes-or-no-p)
+                       '("Ignore @b:s? Their messages and invites will be hidden in every room. "))))
+      (should-not (neoment-test-requests-to "account_data"))))
+  ;; On the line of an ignored member: unignored without a prompt.
+  (neoment-moderation-test-ignore '("@b:s")
+    (puthash "@b:s" t (neoment-room-members room))
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "- @b:s")
+      (neoment-test-with-http (lambda (_) '(:ok nil))
+        (neoment-moderation-test-answering '()
+          (neoment-room-info-toggle-ignore)
+          (should-not neoment-moderation-test--prompts)))
+      (should-not (neoment-ignored-users))
+      ;; The buffer is scheduled for a re-render, after which the
+      ;; marker is gone.
+      (should (gethash (current-buffer) neoment-ui--dirty))
+      (neoment-room-info-render-buffer)
+      (should-not (string-search "(ignored)" (buffer-string)))))
+  ;; On the own line: refused.
+  (neoment-moderation-test-ignore nil
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "- @me:s")
+      (neoment-moderation-test-answering '(:yes t)
+        (neoment-room-info-toggle-ignore)
+        (should-not neoment-moderation-test--prompts))
+      (should (neoment-test-message-p "You cannot ignore yourself"))
+      (should-not (neoment-test-requests-to "account_data"))))
+  ;; Off a member line: a user is read.
+  (neoment-moderation-test-ignore nil
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "Room ID:")
+      (neoment-moderation-test-answering '(:choice "")
+        (neoment-room-info-toggle-ignore)
+        (should (equal (neoment-moderation-test-prompted 'completing-read)
+                       '("Ignore user: ")))))))
 
 (provide 'neoment-moderation-test)
 ;;; neoment-moderation-test.el ends here

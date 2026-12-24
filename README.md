@@ -63,7 +63,8 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-quit` | Stop sync, timers and processes, kill all Neoment buffers and keep the session |
 | `neoment-reload-config` | Validate the options again |
 | `neoment-clear-cache` | Delete the room cache |
-| `neoment-unignore-user` | Stop ignoring one of the users you ignore, chosen with completion; works from any buffer; also "Unignore a user" (`i`) in `neoment-menu` and `M Y` in room buffers |
+| `neoment-ignore-user` | Ignore a user typed as `@user:server`, after a `yes-or-no-p` confirmation; works from any buffer, no room needed; also `ignore` in `neoment-command` and "Ignore a user" (`I`) in `neoment-menu` |
+| `neoment-unignore-user` | Stop ignoring one of the users you ignore, chosen with completion (the list is fetched first when not known yet); works from any buffer; also `unignore` in `neoment-command`, "Unignore a user" (`i`) in `neoment-menu` and `M Y` in room buffers |
 | `neoment-toggle-rooms-list` | Show or hide the room list |
 | `neoment-notification-settings` | Global notification settings |
 | `neoment-profile` | Show and change your display name and avatar |
@@ -153,9 +154,13 @@ the server stops sending you the user's new messages and invites. Neoment hides 
 messages (also those already loaded), their state lines (the room state still changes), their
 reactions and read receipts, and never previews, notifies about or marks a room unread for their
 messages; a reply to one of their messages stays shown, with `Message from an ignored user` as its
-quote. An invite they sent is dropped. Unignoring shows their loaded messages again; older ones come
-back with `P`. `h` ignores (refusing your own id and users already ignored), `neoment-unignore-user`
-unignores, and in the room information buffer `h` on a member line ignores or unignores that
+quote, and `R` on it stops with `The replied message is from an ignored user` instead of loading
+history. A pinned message of theirs is listed as `Message from an ignored user` and is not opened.
+They are left out of the typing line and their new thread replies do not raise a thread's reply
+count (a count sent by the server may still include them). An invite they sent is dropped.
+Unignoring shows their loaded messages again; older ones come back with `P`. `h` ignores (refusing
+your own id and users already ignored), `neoment-ignore-user` ignores a typed user from any buffer,
+`neoment-unignore-user` unignores, and in the room information buffer `h` on a member line ignores or unignores that
 member. A second change is refused (`An ignore change is still being sent`) until the first one is
 answered.
 

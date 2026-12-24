@@ -43,6 +43,8 @@ The ignored list is saved as `ignored_users` (a JSON array of ids) in `cache.jso
 The issue suggests returning every joined room id from `neoment-sync--process-account-data`. Instead, `neoment-room.el` adds `neoment-room-refresh-all` (room buffers, thread buffers and the room list) to the hook, and `neoment-room-info.el` adds a function that re-renders open room info buffers. The command write path uses the same setter, so a change from a command and one from sync refresh the same way, and the sync function does not need to know about buffers. Sync's echo of a change made here finds the set unchanged and does nothing.
 
 ### Hiding: filter at the few render choke points
+Beyond the timeline, the typing line leaves out ignored users, and navigation never chases a hidden message: `R` on a reply to an ignored user, and going to a pinned message of an ignored user, stop with a message before any history load, since the target would never be shown. The pinned messages list labels such entries `Message from an ignored user`, as reply quotes do, so their content does not leak there either. A live thread reply from an ignored user does not bump the root's local reply count.
+
 - `neoment-room--visible-messages` removes messages whose sender is ignored. This covers room and thread buffers, the unread marker anchor, `n`/`p` navigation (it works on the rendered text), and the who-read list.
 - `neoment-room--receipt-placement` skips ignored users' receipts (covers `Read by` lines and the who-read list).
 - `neoment-room--reaction-line` drops ignored senders from each reaction's entries and drops a reaction left empty, before counting.
@@ -61,7 +63,8 @@ In `neoment-events-handle`, a new message from an ignored sender does not call `
 The write path sits next to `neoment-moderation-report-user`, which shares the shape (no power level, self check, member prompt, confirmation):
 - `neoment-moderation-ignore-user (room-id &optional user-id)`: with no user, reads one with `completing-read` over the room's joined members minus the user and the already ignored (when `room-id` is a joined room; otherwise no candidates), with no required match; validates with `neoment-moderation--user-id-p`; refuses self and already-ignored; asks `yes-or-no-p`; then writes.
 - `neoment-moderation-unignore-user (&optional user-id)`: with no user, reads one of `neoment-ignored-users` (required match), annotated with known display names; writes without confirmation.
-- `neoment-unignore-user`: the autoloaded global command; it calls the above, so it works from any buffer.
+- `neoment-unignore-user`: the autoloaded global command; it calls the above, so it works from any buffer. When the list is unknown it first fetches it through `neoment-moderation--with-ignored-known`, the same fetch the write path uses, and asks from the command loop (`neoment-moderation--prompt-later`) once it is known; a failed fetch shows `Failed to load the ignored users: <error>`.
+- `neoment-ignore-user`: the autoloaded global counterpart, calling `neoment-moderation-ignore-user` with no room, so only a typed id is read; the validation, refusals, confirmation and write are the room command's. Both global commands are `neoment-command` subcommands (`ignore`, `unignore`).
 - Both writes go through one function that builds `((ignored_users . (("@b:s") ("@c:s"))))` (string keys, nil values, which `neoment-json-encode` emits as empty objects; an empty set gives `{}`) from `neoment-ignored-users` read at that moment, PUTs it with the new `neoment-api-set-account-data`, and on success calls the setter with the new list and shows `Ignored <member>` / `Unignored <member>`; on error shows `Failed to ignore <member>: <error>` through `neoment-notify--error` (as `neoment-moderation--report-error` formats errors). A module variable marks a write in flight; while set, a new change is refused with `An ignore change is still being sent`. It is cleared in the callback and on `neoment-client-reset-hook`.
 - Alternative rejected: optimistic update with rollback. Rendering would flash content away and back on failure, and a sync arriving mid-request would make the rollback target ambiguous. Waiting for the server is simpler; the request is small.
 - Alternative rejected: queueing concurrent changes. Refusing is enough for a keyboard user and avoids building a PUT from a list that is about to change.
@@ -69,7 +72,7 @@ The write path sits next to `neoment-moderation-report-user`, which shares the s
 ### Keys
 - Room buffer: `h` (free in `neoment-room-mode-map` and in `neoment-room-menu`) runs `neoment-room-ignore-user`, which uses `neoment-room--moderation-target` exactly like `neoment-room-report-user`. In the menu's Moderation column: `("h" "Ignore user" neoment-room-ignore-user)` and `("Y" "Unignore a user" neoment-unignore-user)`, with no `:inapt-if-not` check. `Y` is not bound in the mode map; it is free in the menu, while the obvious `H` is taken there by history visibility.
 - Room info: `h` (free) toggles ignore on the member at point (`neoment-room-info--line-member`), or reads a user off a member line. `RET` actions gain `Ignore` or `Unignore` (not on the own line), placed before `Report`. The members hint gains `[h] ignore`.
-- `neoment-menu` Settings column: `("i" "Unignore a user" neoment-unignore-user)`.
+- `neoment-menu` Settings column: `("I" "Ignore a user" neoment-ignore-user)` and `("i" "Unignore a user" neoment-unignore-user)`; `I` is free there.
 
 ### HTTP helpers
 `neoment-api-set-account-data (type content callback)` and `neoment-api-get-account-data (type callback)` next to `neoment-api-set-room-account-data`. The GET passes `(:ok nil)` for a 404 `M_NOT_FOUND`, so callers see "no data" rather than an error.
@@ -80,6 +83,7 @@ The write path sits next to `neoment-moderation-report-user`, which shares the s
 - [Old cache: one-time GET fails (offline)] → The list stays unknown and behaves as empty; nothing is written for it, so the fetch is retried on the next start. The server still filters new events in the meantime.
 - [Messages held locally from an ignored user stay in `cache.json` as a room's last message] → They are never shown (preview filter) and are replaced as new messages arrive. Acceptable; deleting them would make unignore lossy.
 - [Hidden thread root makes a thread unreachable from the main timeline] → Rare; documented above.
+- [Thread reply counts may include ignored users] → Only the local increment for live replies skips ignored senders; the count the server sends in `unsigned.m.relations.m.thread.count` may still include their replies, and it replaces the local count when the root is fetched again. Acceptable: recounting would need the whole thread.
 - [A sync change arrives while our PUT is in flight] → The PUT body was built from the list at command time and may drop the other device's change. Same window as every Matrix client; the in-flight guard keeps our own changes from racing each other.
 
 ## Migration Plan

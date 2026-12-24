@@ -1757,6 +1757,22 @@ Its timeline holds message $a at 10, the reaction to it and message $c at 110."
     ;; The thread fallback does not fetch the replied event.
     (should-not (seq-find (lambda (u) (string-search "/event/" u)) (neoment-test-request-urls)))))
 
+(ert-deftest neoment-events-thread-ignored-reply-not-counted ()
+  (neoment-events-test
+    (neoment-events-handle-multiple room (list (neoment-events-test-thread-root "$r" 1 1)))
+    (neoment-client-set-ignored-users '("@bob:s"))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text
+                 "reply" :id "$t1" :ts 2 :sender "@bob:s"
+                 :extra '((m.relates_to . ((rel_type . "m.thread") (event_id . "$r")))))))
+    (should (= (neoment-message-thread-replies-count (neoment-room-get-message room "$r")) 1))
+    ;; Another user's reply still counts.
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text
+                 "reply" :id "$t2" :ts 3 :sender "@alice:s"
+                 :extra '((m.relates_to . ((rel_type . "m.thread") (event_id . "$r")))))))
+    (should (= (neoment-message-thread-replies-count (neoment-room-get-message room "$r")) 2))))
+
 (defun neoment-events-test-thread-root (id count ts)
   "Return a thread root event ID whose server count is COUNT, at TS."
   (neoment-events-test-text "root" :id id :ts ts

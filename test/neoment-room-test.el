@@ -5653,5 +5653,31 @@ counts the pages requested and `questions' collects the questions."
             (should-not scheduled))
         (kill-buffer buffer)))))
 
+(ert-deftest neoment-room-ignored-typing-hidden ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$a" "@alice:s" "hi" (neoment-room-test-ts 9 0 0))
+    (setf (neoment-room-typing room) '("@alice:s" "@bob:s" "@me:s"))
+    (neoment-client-set-ignored-users '("@bob:s"))
+    (should (equal (car (last (neoment-room-test-displayed "!r:s"))) "Typing: Alice"))
+    ;; Only ignored users typing: no line.
+    (setf (neoment-room-typing room) '("@bob:s"))
+    (should-not (seq-find (lambda (l) (string-prefix-p "Typing:" l))
+                          (neoment-room-test-displayed "!r:s")))))
+
+(ert-deftest neoment-room-goto-pinned-ignored-sender ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$b" "@bob:s" "later" (neoment-room-test-ts 9 5 0))
+    (neoment-client-set-ignored-users '("@alice:s"))
+    (let ((old (neoment-message--create :id "$old" :sender "@alice:s" :content "old"
+                                        :timestamp (neoment-room-test-ts 8 0 0))))
+      (neoment-room-test-pin-history
+          (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$old" (neoment-room-test-ts 8 0 0))))
+        (let ((from (point)))
+          (neoment-room--goto-pinned "!r:s" "$old" old)
+          (should-not questions)
+          (should (= served 0))
+          (should (= (point) from))
+          (should (neoment-test-message-p "The pinned message is from an ignored user")))))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

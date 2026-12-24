@@ -30,7 +30,15 @@
 - [x] 4.4 Room info: mark ignored members with ` (ignored)` in the comment face in `neoment-room-info--member-line`; add `Ignore`/`Unignore` before `Report` in `neoment-room-info--member-actions` (never on the own line); add `neoment-room-info-toggle-ignore` on `h` (toggle on a member line, read a user off one); add `[h] ignore` to `neoment-room-info--members-hint`. Verify in `test/neoment-space-info-test.el` (or wherever the room info member tests live): action lists per membership and ignore state, marker text, hint text, `h` on the own line refused.
 - [x] 4.5 Document the feature in `README.md`: the room key `h`, the menu entries `h`/`Y` in the room menu's Moderation group and `i` in `neoment-menu`, `neoment-unignore-user` in the commands table, and `h`/`Ignore`/`Unignore`/`(ignored)` in the room info section and its key table. Verify by reading the updated sections against the specs.
 
-## 5. Integration checks
+## 5. Review fixes
 
-- [x] 5.1 Run `make compile lint test` and verify all pass with no byte-compile warnings.
-- [x] 5.2 Run `openspec validate ignore-users --strict` and verify the change is valid.
+- [x] 5.1 Stop `R` (`neoment-room-goto-replied`) with `The replied message is from an ignored user` when the replied message's sender is ignored, without searching or loading history; refuse going to a pinned message of an ignored sender in `neoment-room--goto-pinned` (`The pinned message is from an ignored user`); label such entries `TIME  Message from an ignored user` in `neoment-room--pinned-label`. Verify in `test/neoment-actions-test.el` (no question, no request; list label without sender or text) and `test/neoment-room-test.el` (no history page served).
+- [x] 5.2 Skip the local `thread-replies-count` increment in `neoment-events-handle` for a reply from an ignored sender; record in design.md Risks that the server count may still include them. Verify in `test/neoment-events-test.el`.
+- [x] 5.3 Leave ignored users out of the typing line. Verify in `test/neoment-room-test.el`, including no line when only ignored users type.
+- [x] 5.4 Have `neoment-moderation-unignore-user` fetch an unknown list first through the fetch the write path uses (`neoment-moderation--with-ignored-known`), then ask; report a failed fetch as `Failed to load the ignored users: <error>`. Verify in `test/neoment-moderation-test.el`: GET then PUT, 404 means nobody ignored, fetch error asks nothing.
+- [x] 5.5 Add the autoloaded global `neoment-ignore-user` (typed id, no room; same validation, refusals, confirmation and write; `Not logged in` without a session), the `ignore`/`unignore` entries of `neoment-subcommands`, `("I" "Ignore a user" neoment-ignore-user)` in `neoment-menu`, and the README commands table and menu entry. Verify in `test/neoment-moderation-test.el` and `test/neoment-actions-test.el` (menu key and subcommands).
+
+## 6. Integration checks
+
+- [x] 6.1 Run `make compile lint test` and verify all pass with no byte-compile warnings.
+- [x] 6.2 Run `openspec validate ignore-users --strict` and verify the change is valid.

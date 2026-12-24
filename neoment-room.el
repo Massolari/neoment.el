@@ -1378,7 +1378,10 @@ line and the read-only notice, and give the reaction bubbles no keymap."
             lines))
     ;; Typing
     (let ((typing (and (not read-only)
-                       (remove (neoment-user-id) (neoment-room-typing room)))))
+                       (seq-remove (lambda (id)
+                                     (or (equal id (neoment-user-id))
+                                         (neoment-user-ignored-p id)))
+                                   (neoment-room-typing room)))))
       (when typing
         (push (cons (propertize (concat "Typing: "
                                         (mapconcat (lambda (id)
@@ -3340,6 +3343,10 @@ returns non-nil when it reached the message."
         (cond
          ((null replied)
           (neoment-notify--error "This message is not replying to another message"))
+         ;; An ignored user's message is hidden, so it is never found:
+         ;; do not load history looking for it.
+         ((neoment-user-ignored-p (neoment-message-sender replied))
+          (neoment-notify--error "The replied message is from an ignored user"))
          ((neoment-room--goto-message (neoment-message-id replied)))
          ((y-or-n-p (concat "The replied message is older than the loaded messages." " Load more messages? "))
           (neoment-room--load-and-find (current-buffer) (neoment-message-id replied))))))))
@@ -3520,12 +3527,15 @@ the thread opens.  WHAT names the message in messages, and defaults to
 MESSAGE is a message or `:unavailable'.  A thread reply is shown in its
 thread buffer.  Any other message is shown in the room buffer; when it
 is older than the loaded messages, history is loaded until it is
-reached, after one question.  WHAT names the message in every question
-and message, and defaults to \"pinned message\"."
+reached, after one question.  A message from an ignored user is hidden,
+so it is refused without loading anything.  WHAT names the message in
+every question and message, and defaults to \"pinned message\"."
   (let ((what (or what "pinned message")))
     (cond
      ((not (neoment-message-p message))
       (neoment-notify--error (format "The %s is not available" what)))
+     ((neoment-user-ignored-p (neoment-message-sender message))
+      (neoment-notify--error (format "The %s is from an ignored user" what)))
      ((neoment-message-thread-root-id message)
       (neoment-room--goto-pinned-reply room-id id message what))
      (t
@@ -3559,13 +3569,20 @@ Anywhere else, compose a message."
 (defun neoment-room--pinned-label (room-id id message)
   "Return the completion label of the pinned MESSAGE with id ID in ROOM-ID.
 It is \"TIME  SENDER: FIRST-LINE\", the first line cut to 80 columns,
-or \"[Unavailable message] ID\" when MESSAGE is `:unavailable'."
-  (if (not (neoment-message-p message))
-      (format "[Unavailable message] %s" id)
+or \"[Unavailable message] ID\" when MESSAGE is `:unavailable'.  The
+message of an ignored user shows neither its sender nor its text:
+\"TIME  Message from an ignored user\"."
+  (cond
+   ((not (neoment-message-p message))
+    (format "[Unavailable message] %s" id))
+   ((neoment-user-ignored-p (neoment-message-sender message))
+    (format "%s  Message from an ignored user"
+            (neoment-room--pinned-time (neoment-message-timestamp message))))
+   (t
     (format "%s  %s: %s"
             (neoment-room--pinned-time (neoment-message-timestamp message))
             (neoment-display-name (neoment-message-sender message) room-id)
-            (neoment-room--first-line message 80))))
+            (neoment-room--first-line message 80)))))
 
 (defun neoment-room--pinned-choices (room-id entries)
   "Return the completion choices of the pinned ENTRIES of ROOM-ID.

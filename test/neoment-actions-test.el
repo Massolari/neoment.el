@@ -2124,7 +2124,45 @@ prompts read to `read', newest first.  No ignore change is in flight."
                       (flatten-tree (transient-get-suffix 'neoment-room-menu key)))))
   (require 'neoment)
   (should (eq (cadr (memq :command (flatten-tree (transient-get-suffix 'neoment-menu "i"))))
-              'neoment-unignore-user)))
+              'neoment-unignore-user))
+  (should (eq (cadr (memq :command (flatten-tree (transient-get-suffix 'neoment-menu "I"))))
+              'neoment-ignore-user))
+  (should (eq (cdr (assoc "ignore" neoment-subcommands)) 'neoment-ignore-user))
+  (should (eq (cdr (assoc "unignore" neoment-subcommands)) 'neoment-unignore-user)))
+
+(ert-deftest neoment-actions-goto-replied-ignored-sender ()
+  ;; The replied message of an ignored user is hidden: no history is
+  ;; loaded and no question is asked.
+  (neoment-actions-test
+    (neoment-actions-test-msg "$b" "@bob:s" "reply" 5
+                              :replying-to (neoment-message--create :id "$old" :sender "@alice:s"
+                                                                    :content "old"))
+    (neoment-actions-test-render)
+    (neoment-client-set-ignored-users '("@alice:s"))
+    (let ((questions nil))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (q) (push q questions) t)))
+        (neoment-actions-test-goto "reply")
+        (neoment-room-goto-replied))
+      (should-not questions))
+    (should (neoment-test-message-p "The replied message is from an ignored user"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-actions-list-pinned-ignored-sender-label ()
+  (neoment-actions-test
+    (neoment-actions-test-msg "$a" "@alice:s" "secret text" 0)
+    (neoment-actions-test-msg "$b" "@bob:s" "visible" 0)
+    (neoment-actions-test-render)
+    (neoment-client-set-ignored-users '("@alice:s"))
+    (setq neoment-actions-test--http
+          (neoment-actions-test-pin-route
+           `((,neoment-actions-test-pin-state . (:ok ((pinned "$a" "$b")))))))
+    (neoment-actions-test-pinned-list
+      (neoment-room-list-pinned)
+      (should (equal candidates '("2026-11-23 09:00  Bob: visible"
+                                  "2026-11-23 09:00  Message from an ignored user")))
+      (should-not (seq-find (lambda (c) (or (string-search "secret" c)
+                                            (string-search "Alice" c)))
+                            candidates)))))
 
 (ert-deftest neoment-actions-report-room-from-menu ()
   (neoment-actions-test

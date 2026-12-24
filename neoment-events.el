@@ -1109,7 +1109,9 @@ earlier count."
         (unless (or is-history
                     (neoment-user-ignored-p (neoment-message-sender message)))
           (neoment-notify-add-candidate room message))
+        ;; An ignored user's reply is hidden, so it is not counted.
         (when-let* ((root-id (neoment-message-thread-root-id message))
+                    ((not (neoment-user-ignored-p (neoment-message-sender message))))
                     ((not (and neoment-events--batch-ids
                                (gethash root-id neoment-events--batch-ids))))
                     (root (neoment-room-get-message room root-id)))

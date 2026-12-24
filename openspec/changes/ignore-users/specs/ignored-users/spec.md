@@ -84,6 +84,32 @@ A reply whose quoted message was sent by an ignored user SHALL stay shown, but i
 - **WHEN** `@a:s` replied to a message of ignored `@b:s`
 - **THEN** the reply is shown and its quote reads `Message from an ignored user`
 
+### Requirement: Going to an ignored user's message
+Going to the replied message (`R`) SHALL, when the replied message's sender is ignored, show `The replied message is from an ignored user` and neither search nor load history. Going to a pinned message whose sender is ignored, from the pinned messages list or a pin notice, SHALL show `The pinned message is from an ignored user` and load nothing. In the pinned messages list such an entry SHALL read `TIME  Message from an ignored user`, without its sender or text.
+
+#### Scenario: Replied message from an ignored user
+- **WHEN** point is on a reply to a message of ignored `@b:s` and the user presses `R`
+- **THEN** `The replied message is from an ignored user` is shown, no question is asked and no history is loaded
+
+#### Scenario: Pinned message from an ignored user
+- **WHEN** a pinned message was sent by ignored `@b:s` and the user chooses it
+- **THEN** `The pinned message is from an ignored user` is shown and no history is loaded
+
+#### Scenario: Pinned list entry hides the content
+- **WHEN** a pinned message `secret` was sent by ignored `@b:s` and the user lists the pinned messages
+- **THEN** its entry reads `TIME  Message from an ignored user` and shows neither `@b:s`'s name nor `secret`
+
+### Requirement: Thread counts and typing leave out ignored users
+A live thread reply from an ignored user SHALL NOT increase the thread's local reply count. The typing line SHALL leave out ignored users, and is not shown when only ignored users are typing.
+
+#### Scenario: Ignored thread reply not counted
+- **WHEN** a thread root shows 1 reply and ignored `@b:s` replies in the thread
+- **THEN** the root still shows 1 reply
+
+#### Scenario: Ignored user typing
+- **WHEN** `@a:s` and ignored `@b:s` are typing
+- **THEN** the typing line reads `Typing: ` followed by `@a:s`'s name only
+
 ### Requirement: No notifications from ignored users
 A message from an ignored user SHALL NOT produce a desktop notification and SHALL NOT mark its room as having unread activity.
 
@@ -138,8 +164,19 @@ Ignoring the user's own id SHALL show `You cannot ignore yourself` and send noth
 - **WHEN** point is on the user's own message and the user presses `h`
 - **THEN** `You cannot ignore yourself` is shown and nothing is sent
 
+### Requirement: Ignore a user from any buffer
+`neoment-ignore-user` SHALL work from any buffer, with no room needed: it reads a typed user id with `completing-read` (`Ignore user: `, no candidates) and then behaves as the room command: the same id validation, the same refusals of the user's own id and of users already ignored, the same `yes-or-no-p` confirmation and the same write. Without a session it SHALL show `Not logged in`. It is in `neoment-menu` (`I`) and is the `ignore` subcommand of `neoment-command`.
+
+#### Scenario: Ignore a typed user from anywhere
+- **WHEN** the user runs `neoment-ignore-user` outside any room buffer, types `@z:other` and confirms
+- **THEN** `@z:other` is ignored
+
+#### Scenario: Self refused from anywhere
+- **WHEN** the user runs `neoment-ignore-user` and types their own id
+- **THEN** `You cannot ignore yourself` is shown and nothing is sent
+
 ### Requirement: Unignore a user
-`neoment-unignore-user` SHALL work from any buffer: it reads one of the ignored users with `completing-read` (`Unignore user: `, requiring a match) and unignores them without confirmation. With nobody ignored it SHALL show `You are not ignoring anyone`. It is in the room menu and in `neoment-menu`.
+`neoment-unignore-user` SHALL work from any buffer: it reads one of the ignored users with `completing-read` (`Unignore user: `, requiring a match) and unignores them without confirmation. With nobody ignored it SHALL show `You are not ignoring anyone`. It is in the room menu, in `neoment-menu` and is the `unignore` subcommand of `neoment-command`.
 
 #### Scenario: Unignore from the menu
 - **WHEN** `@b:s` and `@c:s` are ignored and the user runs `neoment-unignore-user` and picks `@b:s`
@@ -148,6 +185,17 @@ Ignoring the user's own id SHALL show `You cannot ignore yourself` and send noth
 #### Scenario: Nobody ignored
 - **WHEN** nobody is ignored and the user runs `neoment-unignore-user`
 - **THEN** `You are not ignoring anyone` is shown
+
+### Requirement: Unignore fetches an unknown list first
+When the ignored users list is not known yet, `neoment-unignore-user` SHALL fetch it first and ask only once it is known. A failed fetch SHALL show `Failed to load the ignored users: <error>` and ask nothing.
+
+#### Scenario: Unknown list fetched before asking
+- **WHEN** the ignored users list is not known, the server's list holds `@b:s` and `@c:s`, and the user runs `neoment-unignore-user`
+- **THEN** the list is fetched first and the prompt offers `@b:s` and `@c:s`
+
+#### Scenario: Fetch error
+- **WHEN** the ignored users list is not known and fetching it fails with `Boom`
+- **THEN** `Failed to load the ignored users: Boom` is shown and nothing is asked
 
 ### Requirement: Ignore list writes
 Each ignore or unignore SHALL send `PUT /_matrix/client/v3/user/{userId}/account_data/m.ignored_user_list` with the whole `ignored_users` object built from the ignored set as it stands when the command runs, with the user added or removed, each value `{}`. While such a request is in flight, another change SHALL show `An ignore change is still being sent` and send nothing.

@@ -5677,6 +5677,100 @@ No ignore change is in flight at the start."
     (should (neoment-test-message-p "You are not ignoring anyone"))
     (should-not neoment-test--requests)))
 
+(ert-deftest neoment-moderation-unignore-unknown-list-fetched-first ()
+  (neoment-moderation-test
+    (let ((neoment-moderation--ignore-in-flight nil))
+      (should-not (neoment-ignored-users-known-p))
+      (neoment-test-with-http (lambda (request)
+                                (if (eq (plist-get request :method) 'get)
+                                    '(:ok ((ignored_users . ((@b:s) (@c:s)))))
+                                  '(:ok nil)))
+        (neoment-moderation-test-answering
+            (list :choice (lambda (prompt collection)
+                            (should (equal prompt "Unignore user: "))
+                            (should (equal (neoment-moderation-test-candidates collection)
+                                           '("@b:s" "@c:s")))
+                            "@b:s"))
+          (call-interactively #'neoment-unignore-user))
+        (should (equal (mapcar (lambda (r) (plist-get r :method)) neoment-test--requests)
+                       '(get put)))
+        (should (equal (plist-get (car neoment-test--requests) :url)
+                       neoment-moderation-test-ignore-url))
+        (should (equal (neoment-moderation-test-ignore-body (cadr neoment-test--requests))
+                       "{\"ignored_users\":{\"@c:s\":{}}}")))
+      (should (equal (neoment-ignored-users) '("@c:s"))))))
+
+(ert-deftest neoment-moderation-unignore-unknown-list-missing ()
+  (neoment-moderation-test
+    (let ((neoment-moderation--ignore-in-flight nil))
+      ;; No list on the server (404 M_NOT_FOUND) means nobody ignored.
+      (neoment-test-with-http (lambda (_) '(:error (:status 404 :errcode "M_NOT_FOUND")))
+        (neoment-moderation-test-answering '(:choice "@b:s")
+          (call-interactively #'neoment-unignore-user)
+          (should-not neoment-moderation-test--prompts)))
+      (should (neoment-ignored-users-known-p))
+      (should (neoment-test-message-p "You are not ignoring anyone"))
+      (should-not (neoment-moderation-test-posts)))))
+
+(ert-deftest neoment-moderation-unignore-unknown-list-nobody ()
+  (neoment-moderation-test
+    (let ((neoment-moderation--ignore-in-flight nil))
+      (neoment-test-with-http (lambda (_) '(:ok ((ignored_users . nil))))
+        (neoment-moderation-test-answering '(:choice "@b:s")
+          (call-interactively #'neoment-unignore-user)
+          (should-not neoment-moderation-test--prompts)))
+      (should (neoment-ignored-users-known-p))
+      (should (neoment-test-message-p "You are not ignoring anyone")))))
+
+(ert-deftest neoment-moderation-unignore-fetch-error ()
+  (neoment-moderation-test
+    (let ((neoment-moderation--ignore-in-flight nil))
+      (neoment-test-with-http (lambda (_) '(:error (:status 500 :error "Boom")))
+        (neoment-moderation-test-answering '(:choice "@b:s")
+          (call-interactively #'neoment-unignore-user)
+          (should-not neoment-moderation-test--prompts)))
+      (should (neoment-test-message-p "Failed to load the ignored users: Boom"))
+      (should-not (neoment-ignored-users-known-p))
+      (should-not neoment-moderation--ignore-in-flight))))
+
+(ert-deftest neoment-moderation-global-ignore-user ()
+  (neoment-moderation-test-ignore '("@c:s")
+    (neoment-test-with-http (lambda (_) '(:ok nil))
+      (with-temp-buffer
+        (neoment-moderation-test-answering
+            (list :choice (lambda (prompt collection)
+                            (should (equal prompt "Ignore user: "))
+                            ;; No room: nothing is offered.
+                            (should-not (neoment-moderation-test-candidates collection))
+                            " @z:other ")
+                  :yes t)
+          (call-interactively #'neoment-ignore-user)
+          (should (equal (neoment-moderation-test-prompted 'yes-or-no-p)
+                         '("Ignore @z:other? Their messages and invites will be hidden in every room. ")))))
+      (should (equal (neoment-moderation-test-ignore-body (car neoment-test--requests))
+                     "{\"ignored_users\":{\"@c:s\":{},\"@z:other\":{}}}")))
+    (should (neoment-user-ignored-p "@z:other"))
+    (should (neoment-test-message-p "Ignored @z:other"))))
+
+(ert-deftest neoment-moderation-global-ignore-refusals ()
+  (neoment-moderation-test-ignore '("@c:s")
+    (dolist (case '(("@me:s" . "You cannot ignore yourself")
+                    ("@c:s" . "@c:s is already ignored")
+                    ("bob" . "Not a user id: bob")))
+      (neoment-moderation-test-answering (list :choice (car case) :yes t)
+        (call-interactively #'neoment-ignore-user)
+        (should-not (neoment-moderation-test-prompted 'yes-or-no-p)))
+      (should (neoment-test-message-p (cdr case))))
+    ;; Declined: nothing is sent.
+    (neoment-moderation-test-answering '(:choice "@d:s" :yes nil)
+      (call-interactively #'neoment-ignore-user))
+    (should-not neoment-test--requests))
+  ;; Logged out.
+  (let ((neoment--client nil))
+    (neoment-test-with-messages
+      (call-interactively #'neoment-ignore-user)
+      (should (neoment-test-message-p "Not logged in")))))
+
 ;;;; Ignored users in room info
 
 (ert-deftest neoment-moderation-info-ignored-marker ()

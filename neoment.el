@@ -172,7 +172,9 @@ start again."
     ("create_space" . neoment-create-space)
     ("profile" . neoment-profile)
     ("devices" . neoment-devices)
-    ("create_room" . neoment-create-room))
+    ("create_room" . neoment-create-room)
+    ("ignore" . neoment-ignore-user)
+    ("unignore" . neoment-unignore-user))
   "Subcommands offered by `neoment-command'.")
 
 ;;;###autoload
@@ -211,6 +213,7 @@ start again."
     ("P" "Profile" neoment-profile)
     ("r" "Reload configuration" neoment-reload-config)
     ("c" "Clear cache" neoment-clear-cache)
+    ("I" "Ignore a user" neoment-ignore-user)
     ("i" "Unignore a user" neoment-unignore-user)]])
 
 ;;;###autoload

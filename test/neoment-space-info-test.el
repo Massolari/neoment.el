@@ -1063,6 +1063,44 @@ CAPABILITIES the capabilities request; other requests stay unanswered."
     (should (neoment-test-message-p "Created dev in Neovim Brasil"))
     (should (= (neoment-space-test-hierarchy-count) 2))))
 
+(ert-deftest neoment-space-create-room-invite-by-name ()
+  ;; The invitee found by name in the user directory is invited, and the
+  ;; room is still added to the space.
+  (neoment-space-test-buffer
+      (let ((create (neoment-space-test-create-handler '(:ok ((room_id . "!new:s"))))))
+        (lambda (args)
+          (if (string-search "/user_directory/search" (plist-get args :url))
+              '(:ok ((limited . :false)
+                     (results ((user_id . "@bob:s") (display_name . "Bob")))))
+            (funcall create args))))
+    (let ((strings (list "dev" ""))
+          (invites (list '("bob") '("@bob:s")))
+          (picks (list "@bob:s")))
+      (neoment-space-test-capture-open
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (pop strings)))
+                  ((symbol-function 'read-multiple-choice)
+                   (lambda (_prompt choices &rest _) (assq ?i choices)))
+                  ((symbol-function 'completing-read-multiple)
+                   (lambda (&rest _) (pop invites)))
+                  ((symbol-function 'completing-read)
+                   (lambda (&rest _) (pop picks)))
+                  ((symbol-function 'neoment--defer)
+                   (lambda (fn &rest args) (apply fn args))))
+          (neoment-space-create-room))
+        (should (equal opened '("!new:s"))))
+      (should-not invites)
+      (should-not picks))
+    (should (neoment-test-requests-to "/user_directory/search"))
+    (let ((create (car (neoment-space-test-create-requests))))
+      (should create)
+      (should (equal (alist-get 'invite (plist-get create :json)) ["@bob:s"])))
+    (let ((request (car (neoment-space-test-child-requests))))
+      (should request)
+      (should (eq (plist-get request :method) 'put))
+      (should (string-suffix-p "/rooms/%21sp%3As/state/m.space.child/%21new%3As"
+                               (plist-get request :url))))
+    (should (neoment-test-message-p "Created dev in Neovim Brasil"))))
+
 (ert-deftest neoment-space-create-room-child-refused ()
   (neoment-space-test-buffer
       (neoment-space-test-create-handler '(:ok ((room_id . "!new:s")))

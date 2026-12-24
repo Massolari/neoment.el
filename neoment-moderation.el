@@ -253,18 +253,20 @@ TEXT is trimmed and one leading @ dropped, so that a partial id such as
 
 (defun neoment-moderation--directory-candidates (response &optional exclude)
   "Return the users of the user directory RESPONSE as ((ID . NAME) ...).
-The users keep the order of the server, which ranks them.  A result
-whose `user_id' is not a user id is dropped, as are the user, repeated
-ids and the ids for which the predicate EXCLUDE, when non-nil, returns
-non-nil.  NAME is the `display_name' when it is a non-empty string,
-else nil."
+The users keep the order of the server, which ranks them.  When
+`results' is not a JSON array, no user is returned.  A result that is
+not a JSON object, or whose `user_id' is not a user id, is dropped, as
+are the user, repeated ids and the ids for which the predicate EXCLUDE,
+when non-nil, returns non-nil.  NAME is the `display_name' when it is
+a non-empty string, else nil."
   (let ((results (and (consp response) (alist-get 'results response)))
         (user (neoment-user-id))
         (seen (make-hash-table :test 'equal))
         candidates)
-    (when (listp results)
+    (when (and (proper-list-p results)
+               (not (neoment-json--alist-p results)))
       (dolist (result results)
-        (when (consp result)
+        (when (neoment-json--alist-p result)
           (let ((id (alist-get 'user_id result))
                 (name (alist-get 'display_name result)))
             (when (and (neoment-moderation--user-id-p id)

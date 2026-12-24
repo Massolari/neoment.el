@@ -36,7 +36,7 @@ Invite SHALL read a user id with `completing-read` (`Invite user: `), offering t
 ## ADDED Requirements
 
 ### Requirement: Invite by name
-An invite answer that is not a user id (`@localpart:server`) SHALL be searched in the user directory (see "Find a user in the user directory") with results labelled `Invite user`, excluding the room's joined members. The user picked from the results SHALL then be invited as if typed at the invite prompt, with the same checks. `Not a user id: <text>` SHALL no longer be shown for the first answer.
+An invite answer that is not a user id (`@localpart:server`) SHALL be searched in the user directory (see "Find a user in the user directory") with results labelled `Invite user`, excluding the room's joined members. The user picked from the results SHALL then be invited as if typed at the invite prompt, with the same checks. `Not a user id: <text>` SHALL no longer be shown for the first answer, unless the answer leaves no search term.
 
 #### Scenario: Name searched in the directory
 - **WHEN** the user types `carol` at the invite prompt, the directory answers `@carol:s`, and the user picks `@carol:s`
@@ -49,6 +49,10 @@ An invite answer that is not a user id (`@localpart:server`) SHALL be searched i
 #### Scenario: Full id is not searched
 - **WHEN** the user types `@x:s` at the invite prompt
 - **THEN** no user directory search is sent and `POST /rooms/<r>/invite` is sent for `@x:s`
+
+#### Scenario: Lone @ is not searched
+- **WHEN** the user types `@` at the invite prompt
+- **THEN** `Not a user id: @` is shown and no request is sent
 
 #### Scenario: Joined members are not offered from the directory
 - **WHEN** the user searches `bob` while inviting to `Dev`, and the directory answers `@bob:s`, a joined member of `Dev`, and `@bobby:s`

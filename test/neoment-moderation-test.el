@@ -1088,6 +1088,22 @@ LIMITED non-nil answers `limited' true.  Other requests succeed."
                             neoment-test--messages))
       (should-not neoment-moderation-test--fetched))))
 
+;; Spec scenario "Typed id at the results prompt".
+(ert-deftest neoment-moderation-invite-typed-id-at-results-prompt ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-directory '(("@carol:s" . "Carol")))
+      (neoment-moderation-test-answering
+          `(:choice ,(neoment-moderation-test-answers-in-turn "carol" "@other:t"))
+        (neoment-moderation-invite "!r:s"))
+      (should (equal (neoment-moderation-test-searches) '("carol")))
+      (let ((invites (neoment-test-requests-to "/invite")))
+        (should (= (length invites) 1))
+        (should (equal (plist-get (car invites) :url)
+                       (neoment-moderation-test-url "invite")))
+        (should (eq (plist-get (car invites) :method) 'post))
+        (should (equal (plist-get (car invites) :json)
+                       '((user_id . "@other:t"))))))))
+
 (ert-deftest neoment-moderation-invite-partial-id-searched ()
   (neoment-moderation-test
     (neoment-test-with-http (neoment-moderation-test-directory nil)
@@ -1194,6 +1210,23 @@ LIMITED non-nil answers `limited' true.  Other requests succeed."
                      '(("@z:s" . "Zed") ("@a:s") ("@b:s"))))
       (should-not (neoment-moderation--directory-candidates '((results . "nope"))))
       (should-not (neoment-moderation--directory-candidates nil)))))
+
+(ert-deftest neoment-moderation-directory-candidates-results-object ()
+  ;; A `results' that is a JSON object, not an array, yields no user.
+  (neoment-moderation-test
+    (should-not (neoment-moderation--directory-candidates
+                 (neoment-json-decode
+                  (concat "{\"results\": {\"user_id\": \"@a:s\","
+                          " \"display_name\": \"A\"}}"))))))
+
+(ert-deftest neoment-moderation-directory-candidates-skips-non-objects ()
+  ;; A result that is not a JSON object is skipped, not an error.
+  (neoment-moderation-test
+    (should (equal (neoment-moderation--directory-candidates
+                    (neoment-json-decode
+                     (concat "{\"results\": [\"@s:s\","
+                             " {\"user_id\": \"@a:s\", \"display_name\": \"A\"}]}")))
+                   '(("@a:s" . "A"))))))
 
 (ert-deftest neoment-moderation-search-term ()
   (should (equal (neoment-moderation--search-term "carol") "carol"))

@@ -32,6 +32,10 @@ An invite entry that is not a user id (`@localpart:server`) SHALL be searched in
 - **WHEN** the user answers `bob, @carol:t`, picks `@bob:s` from the results for `bob`, and confirms the invite prompt filled in with `@bob:s, @carol:t, `
 - **THEN** the request has `invite` `["@bob:s", "@carol:t"]`
 
+#### Scenario: Lone @ asked again
+- **WHEN** the user answers `@`
+- **THEN** no request is sent and the invite prompt is asked again with the prefix `Not a user id: @. `
+
 #### Scenario: Nothing sent before every entry is an id
 - **WHEN** the user answers `bob` and the directory search is still pending
 - **THEN** no `createRoom` request has been sent

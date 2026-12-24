@@ -879,6 +879,27 @@ CALLBACK receives (:ok SUMMARY), SUMMARY being the parsed object, or
    :query (neoment-api--via via)
    :callback callback))
 
+(defun neoment-api-timestamp-to-event (room-id ts dir callback)
+  "Request the event of ROOM-ID closest to the millisecond timestamp TS.
+DIR is \"f\" for the first event at or after TS, \"b\" for the last
+one at or before it.  CALLBACK receives (:ok (EVENT-ID . EVENT-TS)) or
+\(:error ERR), ERR passed unchanged."
+  (neoment-api-request
+   'get (concat "/_matrix/client/v1/rooms/" (neoment-api-encode room-id)
+                "/timestamp_to_event")
+   :query `((ts . ,(number-to-string ts)) (dir . ,dir))
+   :callback (lambda (result)
+               (if (plist-get result :error)
+                   (funcall callback result)
+                 (let* ((data (plist-get result :ok))
+                        (event-id (alist-get 'event_id data)))
+                   (if (stringp event-id)
+                       (funcall callback
+                                (list :ok (cons event-id
+                                                (alist-get 'origin_server_ts data))))
+                     (funcall callback
+                              (list :error (list :error "No event in the answer")))))))))
+
 (defun neoment-api-resolve-alias (alias callback)
   "Resolve the room ALIAS to its room id.
 CALLBACK receives (:ok (ROOM-ID . SERVERS)), SERVERS being the list of

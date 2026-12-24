@@ -1519,6 +1519,7 @@ DELETE is passed on to `buffer-substring--filter'."
   "k" #'neoment-room-discard-unsent
   "!" #'neoment-room-report
   "P" #'neoment-room-load-previous
+  "j" #'neoment-room-jump-to-date
   "L" #'neoment-room-leave
   "o" #'neoment-room-open-attachment
   "s" #'neoment-room-save-attachment
@@ -1589,6 +1590,7 @@ DELETE is passed on to `buffer-substring--filter'."
     ("n" "Next message" neoment-room-next-message)
     ("p" "Previous message" neoment-room-previous-message)
     ("P" "Load previous messages" neoment-room-load-previous)
+    ("j" "Jump to date" neoment-room-jump-to-date)
     ("v" "Pinned messages" neoment-room-list-pinned)
     ("/" "Search messages" neoment-search)]
    ["Attachments"
@@ -2164,12 +2166,12 @@ change."
 CALLBACK, if non-nil, is called with (:ok nil) or (:error ERR)."
   (neoment-room--fetch-history (neoment-get-room room-id) callback))
 
-(defun neoment-room--fetch-history (room callback &optional first-query)
+(defun neoment-room--fetch-history (room callback &optional first-query limit)
   "Load the previous page of the history of the room struct ROOM.
 ROOM need not be a joined room.  CALLBACK, if non-nil, is called with
 \(:ok nil) or (:error ERR).  FIRST-QUERY, an alist of query parameters,
 replaces the `from' parameter, for the first page of a room with no
-token yet.
+token yet.  LIMIT is the number of events asked for, 20 by default.
 A page that arrives after ROOM stopped being tracked (its history
 generation changed) is ignored: nothing in ROOM changes, and CALLBACK
 gets (:ok nil).  Errors are passed to CALLBACK unchanged."
@@ -2195,7 +2197,7 @@ gets (:ok nil).  Errors are passed to CALLBACK unchanged."
         (with-current-buffer buffer (setq neoment-room--first-load t)))
       (neoment-api-request
        'get (neoment-api-room-path (neoment-room-id room) "messages")
-       :query `((limit . "20") (dir . "b")
+       :query `((limit . ,(number-to-string (or limit 20))) (dir . "b")
                 ,@(or first-query
                       `((from . ,(or (neoment-room-prev-batch room)
                                      (neoment-client-sync-token client))))))
@@ -2217,7 +2219,7 @@ gets (:ok nil).  Errors are passed to CALLBACK unchanged."
                    (seq-difference (neoment-room-gaps room) covered #'eq))
              (let ((chunk (alist-get 'chunk data)))
                (if (and (null chunk) (alist-get 'end data))
-                   (neoment-room--fetch-history room callback)
+                   (neoment-room--fetch-history room callback nil limit)
                  (neoment-events-handle-history-page room data)
                  (neoment-gap-note-history room chunk)
                  (neoment-gap-fill)
@@ -3256,6 +3258,27 @@ When the selected window does not show the buffer, the point of every
 window showing it moves too.
 WHAT names the message in the message shown when it is found, and
 defaults to \"replied message\"."
+  (let ((pos (neoment-room--shown-message-position id)))
+    (when pos
+      (neoment-room--move-to pos)
+      (neoment-notify--message (format "Found %s" (or what "replied message")))
+      t)))
+
+(defun neoment-room--move-to (pos &optional mark)
+  "Set the mark at point and move point to POS, a message position.
+When MARK, a position, is non-nil, the mark is set there
+instead of at point.  Point skips the margin anchor.  When the selected
+window does not show the buffer, the point of every window showing it
+moves too."
+  (push-mark mark)
+  (goto-char pos)
+  (neoment-room--skip-anchor)
+  (unless (eq (window-buffer) (current-buffer))
+    (dolist (window (get-buffer-window-list nil nil t))
+      (set-window-point window (point)))))
+
+(defun neoment-room--shown-message-position (id)
+  "Return where the shown message ID (or original id ID) starts, or nil."
   (let ((pos (text-property-any (point-min) (point-max) 'neoment-message id)))
     (unless pos
       ;; The property holds the message's effective id, which
@@ -3268,15 +3291,7 @@ defaults to \"replied message\"."
                        (setq pos (text-property-any (point-min) (point-max)
                                                     'neoment-message key)))))
                  (neoment-room-messages room))))
-    (when pos
-      (push-mark)
-      (goto-char pos)
-      (neoment-room--skip-anchor)
-      (unless (eq (window-buffer) (current-buffer))
-        (dolist (window (get-buffer-window-list nil nil t))
-          (set-window-point window (point))))
-      (neoment-notify--message (format "Found %s" (or what "replied message")))
-      t)))
+    pos))
 
 (defun neoment-room--oldest-timestamp (room)
   "Return the timestamp of the oldest message ROOM stores, or nil."
@@ -3350,6 +3365,190 @@ returns non-nil when it reached the message."
          ((neoment-room--goto-message (neoment-message-id replied)))
          ((y-or-n-p (concat "The replied message is older than the loaded messages." " Load more messages? "))
           (neoment-room--load-and-find (current-buffer) (neoment-message-id replied))))))))
+
+;;;; Jump to date
+
+(declare-function org-read-date "org")
+(defvar org-read-date-prefer-future)
+
+(defun neoment-room--jump-date (string)
+  "Return (DATE . MS) for the date in STRING, any time in it ignored.
+DATE is the day as YYYY-MM-DD and MS the milliseconds of midnight
+starting it in `neoment-room-time-zone'."
+  (let* ((parsed (parse-time-string string))
+         (day (nth 3 parsed))
+         (month (nth 4 parsed))
+         (year (nth 5 parsed)))
+    (unless (and day month year)
+      (user-error "Not a date: %s" string))
+    (cons (format "%04d-%02d-%02d" year month day)
+          (* 1000 (truncate (float-time
+                             (encode-time (list 0 0 0 day month year nil -1
+                                                neoment-room-time-zone))))))))
+
+(defun neoment-room--future-date-p (ms)
+  "Return non-nil when MS, a midnight, is after today's midnight.
+Days are those of `neoment-room-time-zone'."
+  (let* ((now (decode-time (current-time) neoment-room-time-zone))
+         (today (encode-time (list 0 0 0 (nth 3 now) (nth 4 now) (nth 5 now)
+                                   nil -1 neoment-room-time-zone))))
+    (> ms (* 1000 (truncate (float-time today))))))
+
+(defun neoment-room--load-until-event (buffer event-id ts callback &optional loading)
+  "Load older history in the room BUFFER until EVENT-ID can be reached.
+TS is the timestamp of EVENT-ID.  Pages of 100 events are loaded,
+without asking, until the event is in `neoment-room-events', the oldest
+loaded message is older than TS or history ends; BUFFER is then
+re-rendered and CALLBACK called with no arguments in it.  A failed
+page shows the error and stops.  When BUFFER is killed, nothing more
+happens.  LOADING is non-nil once `Loading more messages...' was shown.
+
+This is the only code that knows how an event that is not loaded is
+reached: when event context loading (#321) lands, its body is replaced
+by a call to `neoment-room-goto-event'."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (let* ((room (neoment-room--buffer-room))
+             (oldest (and room (neoment-room--oldest-timestamp room))))
+        (if (or (null room)
+                (gethash event-id (neoment-room-events room))
+                (and oldest ts (< oldest ts))
+                (eq (neoment-room-prev-batch room) 'end))
+            (progn (neoment-room--render-current)
+                   (funcall callback))
+          (unless loading
+            (neoment-notify--message "Loading more messages..."))
+          (neoment-room--fetch-history
+           room
+           (lambda (result)
+             (when (buffer-live-p buffer)
+               (if-let* ((err (plist-get result :error)))
+                   (neoment-notify--error
+                    (concat "Error loading more messages: "
+                            (neoment-http-error-message err)))
+                 (neoment-room--load-until-event buffer event-id ts callback t))))
+           nil 100))))))
+
+(defun neoment-room--goto-nearest-message (event-id ts &optional mark)
+  "Move point to the shown message EVENT-ID, or the one nearest to TS.
+When EVENT-ID is not shown, or is a state notice, that is the first
+shown message whose time is at or after TS, else the last shown
+message; state notices are never chosen, as with
+`neoment-room-next-message'.  The mark is set where point was, or at
+MARK when non-nil.  Return the message point moved to, or nil when it
+did not move."
+  (let* ((room (neoment-room--buffer-room))
+         (message-at (lambda (pos)
+                       (when-let* ((key (get-text-property pos 'neoment-message)))
+                         (and room (neoment-room-get-message room key)))))
+         (pos (neoment-room--shown-message-position event-id))
+         (found (and pos (funcall message-at pos))))
+    (when (or (null found) (neoment-message-is-state found))
+      (let ((run (point-min))
+            (last nil))
+        (setq pos nil found nil)
+        (while (and (not pos) run (< run (point-max)))
+          (let* ((message (funcall message-at run))
+                 (time (and message (neoment-message-timestamp message))))
+            (when (and (numberp time)
+                       (not (neoment-message-is-state message))
+                       ;; The first run of each message only.
+                       (not (and (> run (point-min))
+                                 (equal (get-text-property (1- run) 'neoment-message)
+                                        (get-text-property run 'neoment-message)))))
+              (if (and ts (>= time ts))
+                  (setq pos run found message)
+                (setq last (cons run message)))))
+          (setq run (next-single-property-change run 'neoment-message)))
+        (unless pos
+          (setq pos (car last) found (cdr last)))))
+    (when pos
+      (neoment-room--move-to pos mark)
+      found)))
+
+(defun neoment-room--jump-to-date-place (date event-id event-ts fallback origin)
+  "Move point to EVENT-ID at EVENT-TS, found for DATE, and say so.
+FALLBACK is non-nil when the event is the latest one before DATE.
+ORIGIN, an anchor from `neoment-room--position-anchor', is where the
+mark is set.  The time named is that of the message point lands on,
+which is not EVENT-ID when that is not shown."
+  (let* ((landed (neoment-room--goto-nearest-message
+                  event-id event-ts (neoment-room--anchor-position origin)))
+         (landed-ts (and landed (neoment-message-timestamp landed)))
+         (ts (if (numberp landed-ts) landed-ts event-ts)))
+    (neoment-notify--message
+     (cond
+      ((not landed) (format "No messages found near %s" date))
+      (fallback
+       (format "No messages after %s; showing the latest before it" date))
+      ((equal (format-time-string "%Y-%m-%d" (/ ts 1000) neoment-room-time-zone) date)
+       (format "Jumped to %s" date))
+      (t (format "Jumped to %s (first message on %s)" date
+                 (format-time-string "%Y-%m-%d %H:%M" (/ ts 1000)
+                                     neoment-room-time-zone)))))))
+
+(defun neoment-room--jump-to-date-lookup (buffer date ts dir origin &optional fallback)
+  "Ask for the event of the room BUFFER nearest to TS, midnight of DATE.
+DIR is \"f\" or \"b\", as for `neoment-api-timestamp-to-event'.  When
+no event is found after TS, ask once more before it, FALLBACK then
+being non-nil.  The found event is loaded and point moved to it, the
+mark being set at ORIGIN, the `neoment-room--position-anchor' of point
+when the jump started, which stays on the same text when the buffer is
+re-rendered."
+  (let ((room-id (buffer-local-value 'neoment--room-id buffer)))
+    (neoment-api-timestamp-to-event
+     room-id ts dir
+     (lambda (result)
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (let* ((err (plist-get result :error))
+                  (errcode (plist-get err :errcode)))
+             (cond
+              ((and err (equal errcode "M_NOT_FOUND") (equal dir "f"))
+               (neoment-room--jump-to-date-lookup buffer date ts "b" origin t))
+              ((and err (equal errcode "M_NOT_FOUND"))
+               (neoment-notify--message (format "No messages found near %s" date)))
+              ((and err (or (equal errcode "M_UNRECOGNIZED")
+                            (memql (plist-get err :status) '(404 405))))
+               (neoment-notify--error "This server does not support jumping to a date"))
+              (err
+               (neoment-notify--error
+                (concat "Error jumping to date: " (neoment-http-error-message err))))
+              (t
+               (let ((event-id (car (plist-get result :ok)))
+                     (event-ts (or (cdr (plist-get result :ok)) ts)))
+                 (neoment-room--load-until-event
+                  buffer event-id event-ts
+                  (lambda ()
+                    (neoment-room--jump-to-date-place
+                     date event-id event-ts fallback origin)))))))))))))
+
+(defun neoment-room-jump-to-date ()
+  "Move point to the first message of a date read in the minibuffer.
+The date can be typed, relative (such as -2w or -mon) or picked in
+the calendar; a date without a year is in this year.  Older history is
+loaded when needed.  The mark is set where point was when the jump
+started, even when point moved while loading, so
+\\[universal-argument] \\[set-mark-command] goes back.  In a thread
+buffer, the jump happens in the room buffer."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (require 'org)
+  (let* ((jump (neoment-room--jump-date
+                ;; Without a year, a date is this year's, not next year's.
+                (let ((org-read-date-prefer-future nil))
+                  (org-read-date nil nil nil "Jump to date: "))))
+         (date (car jump))
+         (ts (cdr jump)))
+    (if (neoment-room--future-date-p ts)
+        (neoment-notify--error "That date is in the future")
+      (neoment-notify--message (format "Looking up %s..." date))
+      (neoment-room--show-room-buffer
+       neoment--room-id
+       (lambda (buffer)
+         (neoment-room--jump-to-date-lookup
+          buffer date ts "f" (neoment-room--position-anchor (point))))
+       "message of that date"))))
 
 ;;;; Pinned messages
 

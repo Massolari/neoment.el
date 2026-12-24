@@ -1573,6 +1573,32 @@ in the request URL gives the result."
         (should (equal (plist-get req :query) '((via "s" "matrix.org")))))
       (should (equal (alist-get 'join_rule (plist-get result :ok)) "knock")))))
 
+(ert-deftest neoment-actions-timestamp-to-event-request ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http
+          (lambda (_) '(:ok ((event_id . "$e") (origin_server_ts . 1793664001000)))))
+    (let (result)
+      (neoment-api-timestamp-to-event "!r:s" 1793664000000 "f" (lambda (r) (setq result r)))
+      (let ((req (car (last neoment-test--requests))))
+        (should (memq (plist-get req :method) '(nil get)))
+        (should (string-suffix-p "/_matrix/client/v1/rooms/%21r%3As/timestamp_to_event"
+                                 (plist-get req :url)))
+        (should (equal (plist-get req :query) '((ts . "1793664000000") (dir . "f")))))
+      (should (equal result '(:ok ("$e" . 1793664001000)))))
+    ;; Errors are passed unchanged.
+    (setq neoment-actions-test--http
+          (lambda (_) '(:error (:status 404 :errcode "M_NOT_FOUND" :error "none"))))
+    (let (result)
+      (neoment-api-timestamp-to-event "!r:s" 5 "b" (lambda (r) (setq result r)))
+      (should (equal (plist-get (car (last neoment-test--requests)) :query)
+                     '((ts . "5") (dir . "b"))))
+      (should (equal result '(:error (:status 404 :errcode "M_NOT_FOUND" :error "none")))))
+    ;; An answer without an event id is an error.
+    (setq neoment-actions-test--http (lambda (_) '(:ok ((origin_server_ts . 5)))))
+    (let (result)
+      (neoment-api-timestamp-to-event "!r:s" 5 "f" (lambda (r) (setq result r)))
+      (should (equal result '(:error (:error "No event in the answer")))))))
+
 (ert-deftest neoment-actions-knock-command ()
   ;; Logged out: nothing is sent.
   (let ((neoment--client nil))

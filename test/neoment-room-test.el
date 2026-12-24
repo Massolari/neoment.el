@@ -5679,5 +5679,351 @@ counts the pages requested and `questions' collects the questions."
           (should (= (point) from))
           (should (neoment-test-message-p "The pinned message is from an ignored user")))))))
 
+;;;; Jump to date
+
+(ert-deftest neoment-room-fetch-history-limit ()
+  (neoment-room-test
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    (neoment-room--fetch-history room nil)
+    (should (equal (alist-get 'limit (plist-get (car (last neoment-test--requests)) :query))
+                   "20"))
+    (neoment-room--fetch-history room nil nil 100)
+    (should (equal (alist-get 'limit (plist-get (car (last neoment-test--requests)) :query))
+                   "100"))))
+
+(ert-deftest neoment-room-jump-date-helpers ()
+  (let ((neoment-room-time-zone "UTC0"))
+    (should (equal (neoment-room--jump-date "2026-11-03") '("2026-11-03" . 1793664000000)))
+    ;; A time in the input is ignored.
+    (should (equal (neoment-room--jump-date "2026-11-03 15:30")
+                   '("2026-11-03" . 1793664000000)))
+    (let ((now (encode-time (list 0 30 18 24 12 2026 nil nil 0))))
+      (cl-letf (((symbol-function 'current-time) (lambda () now)))
+        (should (neoment-room--future-date-p (cdr (neoment-room--jump-date "2026-12-25"))))
+        (should-not (neoment-room--future-date-p (cdr (neoment-room--jump-date "2026-12-24"))))
+        (should-not (neoment-room--future-date-p (cdr (neoment-room--jump-date "2026-11-03"))))))))
+
+(defmacro neoment-room-test-jump (lookups pages &rest body)
+  "Run BODY in the selected room buffer `buffer' of !r:s.
+`timestamp_to_event' requests are answered by LOOKUPS and history
+requests by PAGES, in order; a `pending' answer is kept unanswered.
+`questions' collects the `y-or-n-p' questions."
+  (declare (indent 2))
+  `(let ((lookups ,lookups)
+         (pages ,pages)
+         (questions nil))
+     (neoment-test-with-http
+         (lambda (args)
+           (let ((url (plist-get args :url)))
+             (cond
+              ((string-search "/timestamp_to_event" url)
+               (or (pop lookups) (error "No more lookups")))
+              ((string-search "/messages" url)
+               (or (pop pages) (error "No more pages")))
+              (t 'pending))))
+       (cl-letf (((symbol-function 'y-or-n-p) (lambda (q) (push q questions) t)))
+         (save-window-excursion
+           (let ((buffer (neoment-room-test-buffer)))
+             (unwind-protect
+                 (progn (switch-to-buffer buffer)
+                        (with-current-buffer buffer ,@body))
+               (when (buffer-live-p buffer) (kill-buffer buffer)))))))))
+
+(defun neoment-room-test-jump-lookups ()
+  "Return the `timestamp_to_event' requests sent, oldest first."
+  (neoment-test-requests-to "/timestamp_to_event"))
+
+(defun neoment-room-test-jump-new (room)
+  "Handle a message $new at 12:00 on 23 November in ROOM."
+  (neoment-room-test-handle-msg room "$new" "new" (neoment-room-test-ts 12 0 0)))
+
+(ert-deftest neoment-room-load-until-event-pages ()
+  ;; Three pages of 100 until the event is loaded, with no question.
+  (neoment-room-test
+    (neoment-room-test-jump-new room)
+    (setf (neoment-room-prev-batch room) "t0")
+    (neoment-room-test-jump nil
+        (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 11 0 0)))
+              (neoment-room-test-page "t2" (neoment-room-test-page-msg "$p2" (neoment-room-test-ts 10 0 0)))
+              (neoment-room-test-page "t3" (neoment-room-test-page-msg "$e" (neoment-room-test-ts 9 0 0))))
+      (let ((called 0))
+        (neoment-room--load-until-event buffer "$e" (neoment-room-test-ts 9 0 0)
+                                        (lambda () (cl-incf called)
+                                          (should (eq (current-buffer) buffer))))
+        (should (= called 1))
+        (should (= (length (neoment-test-requests-to "/messages")) 3))
+        (dolist (r (neoment-test-requests-to "/messages"))
+          (should (equal (alist-get 'limit (plist-get r :query)) "100")))
+        (should-not questions)
+        (should (equal neoment-test--messages '("[Neoment] Loading more messages..."))))))
+  ;; Already loaded: at once.
+  (neoment-room-test
+    (neoment-room-test-jump-new room)
+    (neoment-room-test-jump nil nil
+      (let ((called 0))
+        (neoment-room--load-until-event buffer "$new" (neoment-room-test-ts 12 0 0)
+                                        (lambda () (cl-incf called)))
+        (should (= called 1))
+        (should-not (neoment-test-requests-to "/messages")))))
+  ;; Start of history, and an oldest message older than the event.
+  (dolist (setup (list (lambda (room) (setf (neoment-room-prev-batch room) 'end))
+                       (lambda (room)
+                         (setf (neoment-room-prev-batch room) "t0")
+                         (neoment-room-test-handle-msg room "$old" "old"
+                                                       (neoment-room-test-ts 8 0 0)))))
+    (neoment-room-test
+      (neoment-room-test-jump-new room)
+      (funcall setup room)
+      (neoment-room-test-jump nil nil
+        (let ((called 0))
+          (neoment-room--load-until-event buffer "$e" (neoment-room-test-ts 9 0 0)
+                                          (lambda () (cl-incf called)))
+          (should (= called 1))
+          (should-not (neoment-test-requests-to "/messages"))))))
+  ;; A failed page stops with the error.
+  (neoment-room-test
+    (neoment-room-test-jump-new room)
+    (setf (neoment-room-prev-batch room) "t0")
+    (neoment-room-test-jump nil
+        (list '(:error (:status 429 :errcode "M_LIMIT_EXCEEDED" :error "Too many requests")))
+      (let ((called 0))
+        (neoment-room--load-until-event buffer "$e" (neoment-room-test-ts 9 0 0)
+                                        (lambda () (cl-incf called)))
+        (should (= called 0))
+        (should (= (length (neoment-test-requests-to "/messages")) 1))
+        (should (neoment-test-message-p "Error loading more messages: Too many requests")))))
+  ;; Nothing happens once the buffer is killed.
+  (neoment-room-test
+    (neoment-room-test-jump-new room)
+    (setf (neoment-room-prev-batch room) "t0")
+    (neoment-room-test-jump nil (list 'pending)
+      (let ((called 0))
+        (neoment-room--load-until-event buffer "$e" (neoment-room-test-ts 9 0 0)
+                                        (lambda () (cl-incf called)))
+        (kill-buffer buffer)
+        (neoment-room-test-answer-messages
+         0 "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 11 0 0)))
+        (should (= called 0))
+        (should (= (length (neoment-test-requests-to "/messages")) 1))))))
+
+(defun neoment-room-test-jump-around (room)
+  "Handle messages $a at 09:58 and $b at 10:03 in ROOM, and a reaction $r at 10:00."
+  (neoment-room-test-handle-msg room "$a" "before" (neoment-room-test-ts 9 58 0))
+  (neoment-room-test-handle-msg room "$b" "after" (neoment-room-test-ts 10 3 0))
+  (neoment-events-handle
+   room (neoment-test-event "m.reaction" :id "$r" :ts (neoment-room-test-ts 10 0 0)
+                            :sender "@bob:s"
+                            :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                        (event_id . "$a")
+                                                        (key . "+")))))))
+
+(defun neoment-room-test-after-anchor-p ()
+  "Return non-nil when point is on the first content character of a header."
+  (and (= (point) (1+ (line-beginning-position)))
+       (get-text-property (line-beginning-position) 'neoment-header)
+       (get-text-property (line-beginning-position) 'neoment-decoration)
+       (not (get-text-property (point) 'neoment-decoration))))
+
+(ert-deftest neoment-room-goto-nearest-message ()
+  (neoment-room-test
+    (neoment-room-test-jump-around room)
+    (neoment-room-test-jump nil nil
+      (should (gethash "$r" (neoment-room-events room)))
+      ;; A reaction lands on the next shown message.
+      (goto-char (point-max))
+      (let ((from (point))
+            (marks 0))
+        (advice-add 'push-mark :before (lambda (&rest _) (cl-incf marks))
+                    '((name . neoment-room-test-marks)))
+        (unwind-protect
+            (should (neoment-room--goto-nearest-message "$r" (neoment-room-test-ts 10 0 0)))
+          (advice-remove 'push-mark 'neoment-room-test-marks))
+        (should (equal (get-text-property (point) 'neoment-message) "$b"))
+        (should (neoment-room-test-after-anchor-p))
+        (should (= marks 1))
+        (should (= (mark t) from)))
+      ;; A shown event is reached directly.
+      (should (neoment-room--goto-nearest-message "$a" (neoment-room-test-ts 9 58 0)))
+      (should (equal (get-text-property (point) 'neoment-message) "$a"))
+      (should (neoment-room-test-after-anchor-p))
+      ;; A thread reply newer than every message lands on the last one.
+      (neoment-events-handle
+       room (neoment-test-event "m.room.message" :id "$t" :ts (neoment-room-test-ts 11 0 0)
+                                :content '((msgtype . "m.text") (body . "in thread")
+                                           (m.relates_to . ((rel_type . "m.thread")
+                                                            (event_id . "$a"))))))
+      (neoment-room-render-buffer)
+      (should-not (string-search "in thread" (buffer-string)))
+      (should (neoment-room--goto-nearest-message "$t" (neoment-room-test-ts 11 0 0)))
+      (should (equal (get-text-property (point) 'neoment-message) "$b"))
+      (should (neoment-room-test-after-anchor-p))))
+  ;; No shown message: point stays.
+  (neoment-room-test
+    (neoment-room-test-jump nil nil
+      (let ((from (point)))
+        (should-not (neoment-room--goto-nearest-message "$x" 5))
+        (should (= (point) from))))))
+
+(defmacro neoment-room-test-jump-command (date &rest body)
+  "Run BODY with `org-read-date' answering DATE and today 24 December 2026."
+  (declare (indent 1))
+  ;; `org' is loaded first, so that the command's `require' does not
+  ;; redefine the stub.
+  `(let ((now (progn (require 'org)
+                     (encode-time (list 0 0 12 24 12 2026 nil nil 0)))))
+     (cl-letf (((symbol-function 'org-read-date) (lambda (&rest _) ,date))
+               ((symbol-function 'current-time) (lambda () now)))
+       ,@body)))
+
+(defconst neoment-room-test-not-found
+  '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Unable to find event")))
+
+(ert-deftest neoment-room-jump-to-date-loaded-event ()
+  (neoment-room-test
+    (neoment-room-test-jump-around room)
+    (neoment-room-test-jump
+        (list `(:ok ((event_id . "$a") (origin_server_ts . ,(neoment-room-test-ts 9 58 0)))))
+        nil
+      (goto-char (point-max))
+      (let ((from (point)))
+        (neoment-room-test-jump-command "2026-11-23 15:30"
+          (neoment-room-jump-to-date))
+        (let ((req (car (neoment-room-test-jump-lookups))))
+          (should (string-suffix-p "/_matrix/client/v1/rooms/%21r%3As/timestamp_to_event"
+                                   (plist-get req :url)))
+          (should (equal (plist-get req :query)
+                         `((ts . ,(number-to-string (neoment-room-test-ts 0 0 0)))
+                           (dir . "f")))))
+        (should (= (length (neoment-room-test-jump-lookups)) 1))
+        (should-not (neoment-test-requests-to "/messages"))
+        (should (equal (get-text-property (point) 'neoment-message) "$a"))
+        (should (neoment-room-test-after-anchor-p))
+        (should (= (mark t) from))
+        (should (equal neoment-test--messages
+                       '("[Neoment] Looking up 2026-11-23..."
+                         "[Neoment] Jumped to 2026-11-23")))))))
+
+(ert-deftest neoment-room-jump-to-date-request-ts ()
+  (neoment-room-test
+    (neoment-room-test-jump (list 'pending) nil
+      (neoment-room-test-jump-command "2026-11-03"
+        (neoment-room-jump-to-date))
+      (should (equal (plist-get (car (neoment-room-test-jump-lookups)) :query)
+                     '((ts . "1793664000000") (dir . "f")))))))
+
+(ert-deftest neoment-room-jump-to-date-future ()
+  (neoment-room-test
+    (neoment-room-test-jump nil nil
+      (let ((from (point)))
+        (neoment-room-test-jump-command "2026-12-25"
+          (neoment-room-jump-to-date))
+        (should-not neoment-test--requests)
+        (should (= (point) from))
+        (should (neoment-test-message-p "That date is in the future"))))))
+
+(ert-deftest neoment-room-jump-to-date-other-day ()
+  (neoment-room-test
+    (neoment-room-test-handle-msg room "$mon" "monday" (neoment-room-test-ts 8 15 0 9))
+    (neoment-room-test-jump-new room)
+    (neoment-room-test-jump
+        (list `(:ok ((event_id . "$mon")
+                     (origin_server_ts . ,(neoment-room-test-ts 8 15 0 9)))))
+        nil
+      (neoment-room-test-jump-command "2026-11-07"
+        (neoment-room-jump-to-date))
+      (should (equal (get-text-property (point) 'neoment-message) "$mon"))
+      (should (neoment-test-message-p
+               "Jumped to 2026-11-07 (first message on 2026-11-09 08:15)")))))
+
+(ert-deftest neoment-room-jump-to-date-fallback ()
+  ;; No message after: one dir=b request, then the latest before.
+  (neoment-room-test
+    (neoment-room-test-jump-around room)
+    (neoment-room-test-jump
+        (list neoment-room-test-not-found
+              `(:ok ((event_id . "$b") (origin_server_ts . ,(neoment-room-test-ts 10 3 0)))))
+        nil
+      (goto-char (point-min))
+      (neoment-room-test-jump-command "2026-12-01"
+        (neoment-room-jump-to-date))
+      (should (equal (mapcar (lambda (r) (alist-get 'dir (plist-get r :query)))
+                             (neoment-room-test-jump-lookups))
+                     '("f" "b")))
+      (should (equal (get-text-property (point) 'neoment-message) "$b"))
+      (should (equal (car (last neoment-test--messages))
+                     "[Neoment] No messages after 2026-12-01; showing the latest before it"))))
+  ;; Nothing in either direction.
+  (neoment-room-test
+    (neoment-room-test-jump-around room)
+    (neoment-room-test-jump
+        (list neoment-room-test-not-found neoment-room-test-not-found)
+        nil
+      (let ((from (point)))
+        (neoment-room-test-jump-command "2026-12-01"
+          (neoment-room-jump-to-date))
+        (should (= (length (neoment-room-test-jump-lookups)) 2))
+        (should (= (point) from))
+        (should (neoment-test-message-p "No messages found near 2026-12-01"))))))
+
+(ert-deftest neoment-room-jump-to-date-errors ()
+  (pcase-dolist (`(,answer . ,text)
+                 '(((:error (:status 404 :errcode "M_UNRECOGNIZED" :error "Unrecognized"))
+                    . "This server does not support jumping to a date")
+                   ((:error (:status 405))
+                    . "This server does not support jumping to a date")
+                   ((:error (:status 403 :errcode "M_FORBIDDEN" :error "Not allowed"))
+                    . "Error jumping to date: Not allowed")))
+    (neoment-room-test
+      (neoment-room-test-jump-around room)
+      (neoment-room-test-jump (list answer) nil
+        (let ((from (point)))
+          (neoment-room-test-jump-command "2026-11-23"
+            (neoment-room-jump-to-date))
+          (should (= (length neoment-test--requests) 1))
+          (should (= (point) from))
+          (should (neoment-test-message-p text)))))))
+
+(ert-deftest neoment-room-jump-to-date-loads-history ()
+  (neoment-room-test
+    (neoment-room-test-jump-new room)
+    (setf (neoment-room-prev-batch room) "t0")
+    (neoment-room-test-jump
+        (list `(:ok ((event_id . "$e") (origin_server_ts . ,(neoment-room-test-ts 9 0 0)))))
+        (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 11 0 0)))
+              (neoment-room-test-page "t2" (neoment-room-test-page-msg "$p2" (neoment-room-test-ts 10 0 0)))
+              (neoment-room-test-page "t3" (neoment-room-test-page-msg "$e" (neoment-room-test-ts 9 0 0))))
+      (neoment-room-test-jump-command "2026-11-23"
+        (neoment-room-jump-to-date))
+      (should (= (length (neoment-test-requests-to "/messages")) 3))
+      (should-not questions)
+      (should (equal (get-text-property (point) 'neoment-message) "$e"))
+      (should (equal (car (last neoment-test--messages)) "[Neoment] Jumped to 2026-11-23")))))
+
+(ert-deftest neoment-room-jump-to-date-from-thread ()
+  (neoment-room-test
+    (neoment-room-test-jump-around room)
+    (neoment-room-test-jump
+        (list `(:ok ((event_id . "$a") (origin_server_ts . ,(neoment-room-test-ts 9 58 0)))))
+        nil
+      (delete-other-windows)
+      (goto-char (point-max))
+      (let ((thread (neoment-room-open-thread-buffer "!r:s" "$a")))
+        (unwind-protect
+            (progn
+              (should (eq (window-buffer) thread))
+              (with-current-buffer thread
+                (neoment-room-test-jump-command "2026-11-23"
+                  (neoment-room-jump-to-date)))
+              (should (eq (window-buffer) buffer))
+              (with-current-buffer buffer
+                (should (equal (get-text-property (point) 'neoment-message) "$a")))
+              (should (neoment-test-message-p "Jumped to 2026-11-23")))
+          (kill-buffer thread))))))
+
+(ert-deftest neoment-room-jump-to-date-keys ()
+  (should (eq (keymap-lookup neoment-room-mode-map "j") 'neoment-room-jump-to-date))
+  (should (memq 'neoment-room-jump-to-date
+                (flatten-tree (transient-get-suffix 'neoment-room-menu "j")))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

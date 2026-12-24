@@ -84,7 +84,7 @@ The URL preview cache, the requests in flight and the unsupported-server flag SH
 - **THEN** the cache of the new client is unchanged and no popup or block shows it
 
 ### Requirement: No URL previews in encrypted rooms
-In a room known to be encrypted, or whose encryption is not yet known, no preview SHALL be requested unless `neoment-url-previews-in-encrypted-rooms` is non-nil. The preview command SHALL then say `URL previews are disabled in encrypted rooms`. When the encryption of the room is unknown, it SHALL be fetched first and the preview SHALL go on only if the room is not encrypted.
+In a room known to be encrypted, or whose encryption is not yet known, no preview SHALL be requested unless `neoment-url-previews-in-encrypted-rooms` is non-nil. In a room known to be encrypted the preview command SHALL then say `URL previews are disabled in encrypted rooms` (see Failed encryption checks for an unknown one). When the encryption of the room is unknown, it SHALL be fetched first and the preview SHALL go on only if the room is not encrypted.
 
 #### Scenario: Encrypted room
 - **WHEN** the room is encrypted, `neoment-url-previews-in-encrypted-rooms` is nil and the user runs the preview command on a link
@@ -103,6 +103,32 @@ In a room known to be encrypted, or whose encryption is not yet known, no previe
 - **GIVEN** the room's encryption is unknown
 - **WHEN** the encryption fetch fails with a 500
 - **THEN** no preview request is sent and the room's encryption stays unknown
+
+### Requirement: Failed encryption checks
+When the fetch of an unknown room encryption fails (a network error or an answer other than 200 or `404 M_NOT_FOUND`), the preview command SHALL say `Could not check whether the room is encrypted`. The failure SHALL be remembered per room until the client is reset: automatic previews SHALL NOT fetch that room's encryption again, while the preview command SHALL.
+
+#### Scenario: Command when the check fails
+- **GIVEN** the room's encryption is unknown
+- **WHEN** the user runs the preview command on a link and the encryption fetch fails with a 500 or a network error
+- **THEN** `Could not check whether the room is encrypted` is shown and no preview request is sent
+
+#### Scenario: Failed check not repeated by automatic previews
+- **GIVEN** `neoment-url-previews` is t, the room's encryption is unknown and its encryption fetch failed
+- **WHEN** the room buffer re-renders or scrolls
+- **THEN** no new encryption request is sent, and the preview command still sends one
+
+#### Scenario: Reset forgets the failure
+- **GIVEN** automatic previews stopped fetching a room's encryption after a failure
+- **WHEN** the client is reset
+- **THEN** the next automatic scan fetches it again
+
+### Requirement: Re-render when the encryption is learned
+When an encryption fetch changes the room's encryption, the room's buffers SHALL be re-rendered, so cached previews show at once.
+
+#### Scenario: Room learned to be unencrypted
+- **GIVEN** `neoment-url-previews` is t, a message's link has a cached preview and the room's encryption is unknown
+- **WHEN** the encryption fetch answers `404 M_NOT_FOUND`
+- **THEN** the room buffer re-renders and shows the preview block without waiting for another change
 
 ### Requirement: Preview link command
 `b` in room and thread buffers SHALL preview a link of the message at point. On a link it SHALL preview that link. Elsewhere on a message it SHALL take the message's previewable links: one is used without asking, several are offered with `completing-read` (prompt `Preview link: `, candidates and order as for opening a link). `neoment-room-menu` SHALL list `b` "Preview link" in its Message group.
@@ -130,6 +156,13 @@ In a room known to be encrypted, or whose encryption is not yet known, no previe
 #### Scenario: Menu entry
 - **WHEN** the user opens `neoment-room-menu`
 - **THEN** the Message group lists `b` "Preview link"
+
+### Requirement: Preview command on a refused link
+When the cursor is on a link that may not be previewed (see URLs sent for preview), the preview command SHALL say `This link cannot be previewed` and request nothing, without falling back to another link of the message.
+
+#### Scenario: On a matrix.to link
+- **WHEN** the cursor is on `https://matrix.to/#/#dev:s` of `see https://matrix.to/#/#dev:s and https://example.org` and the user presses `b`
+- **THEN** `This link cannot be previewed` is shown and nothing is requested or asked
 
 ### Requirement: Preview link display
 The preview SHALL be shown as the bold title, then the description, then the site name and URL, with whitespace runs collapsed and HTML entities decoded. In a GUI frame with posframe it SHALL appear in the popup near the cursor; otherwise in the echo area. An empty preview SHALL show `No preview available for URL`.
@@ -164,6 +197,25 @@ A preview result that arrives after the cursor left the message it was requested
 #### Scenario: Popup closes on the next motion
 - **WHEN** a preview popup is shown and the next command moves the cursor to another message
 - **THEN** the popup is hidden when that command ends
+
+### Requirement: Fetching message only while current
+`Fetching preview...` SHALL be shown only while the cursor is still on the message and the minibuffer is not active, also when it follows an encryption fetch.
+
+#### Scenario: Cursor left before the encryption answer
+- **GIVEN** the room's encryption is unknown and the user pressed `b` on a message
+- **WHEN** the cursor moves to another message, or the minibuffer becomes active, before the encryption fetch answers 404
+- **THEN** the preview is requested and `Fetching preview...` is not shown
+
+### Requirement: Preview popup replaced by other objects
+While a preview popup is shown, moving the cursor onto a reaction, emoticon or link of the same message, other than the link the preview was shown for, SHALL replace the preview popup with that object's popup or URL.
+
+#### Scenario: Another link or a reaction
+- **WHEN** a preview popup is shown and the cursor moves to another link or a reaction of the same message
+- **THEN** the URL of that link, or the popup of that reaction, replaces the preview popup
+
+#### Scenario: Plain text and the previewed link keep it
+- **WHEN** a preview popup is shown and the cursor moves to plain text of the message, or back onto the previewed link
+- **THEN** the preview popup stays
 
 ### Requirement: Automatic URL previews
 When `neoment-url-previews` is non-nil, the room buffer SHALL request previews for the messages that are in or near a window showing it, at most `neoment-url-preview-max-per-message` links per message, in message order. Messages far from every window SHALL NOT be requested. When `neoment-url-previews` is nil, rendering SHALL send no preview request.
@@ -221,6 +273,21 @@ A preview block appearing or a re-render with cached previews SHALL keep the cur
 #### Scenario: Edit removes the link
 - **WHEN** a message with a preview block is edited so it no longer has a link
 - **THEN** the block is gone after the re-render
+
+### Requirement: Positions around a preview block
+On a re-render, a cursor or window start on the line after a preview block (the reaction, thread or receipt line) SHALL stay after the block, and one on a block line SHALL stay on the same line and column of the block while the message still shows one.
+
+#### Scenario: Cursor at the start of the line after a block
+- **WHEN** the cursor is at column 0 of the reaction line under a preview block and the buffer re-renders
+- **THEN** the cursor stays at column 0 of the reaction line
+
+#### Scenario: Cursor on a block line
+- **WHEN** the cursor is at column 5 of a description line of a preview block and the buffer re-renders
+- **THEN** the cursor stays at column 5 of that description line
+
+#### Scenario: Window start after or on a block
+- **WHEN** a window starts on the reaction line under a preview block, or on a line of the block, and the buffer re-renders
+- **THEN** the window still starts on that line
 
 ### Requirement: URL preview options
 The `neoment` group SHALL define `neoment-url-previews` (boolean, default nil), `neoment-url-previews-in-encrypted-rooms` (boolean, default nil), `neoment-url-preview-max-per-message` (natural number, default 1) and `neoment-url-preview-description-lines` (natural number, default 2), and the face `neoment-url-preview`.

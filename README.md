@@ -139,7 +139,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `u` / `U` | `neoment-room-upload` / `neoment-room-upload-clipboard-image` |
 | `z` | `neoment-room-toggle-image-zoom` (on the header line or attachment line of a message with an inline image) |
 | `O` | `neoment-room-open-attachment-with` (open the link, attachment, emoticon or custom reaction at point, or a link chosen from a message without an attachment as with `o`, with a program you choose, like dired's `&`: same suggestions and history, output in `*Async Shell Command*`) |
-| `b` | `neoment-room-preview-link`: show the homeserver's preview of a link (its bold title, description, then site and URL), in a popup near point in GUI frames and in the echo area otherwise. On a link it previews that link; elsewhere on a message it takes the message's links as `o` does (one is used, several are offered with `Preview link: `). `matrix.to` links and non-HTTP links are never previewed. See [Link previews](#link-previews) |
+| `b` | `neoment-room-preview-link`: show the homeserver's preview of a link (its bold title, description, then site and URL), in a popup near point in GUI frames and in the echo area otherwise. On a link it previews that link; elsewhere on a message it takes the message's links as `o` does (one is used, several are offered with `Preview link: `). `matrix.to` links and non-HTTP links are never previewed: on one, `b` says `This link cannot be previewed`. See [Link previews](#link-previews) |
 | `i` | `neoment-room-show-info` |
 | `N` | `neoment-room-notification-settings` |
 | `]` | `neoment-room-goto-replacement` (go to the room that replaced this one after an upgrade) |
@@ -293,7 +293,8 @@ Privacy: the homeserver fetches the page and learns which links you previewed, s
 previews are off by default. In an encrypted room, or one whose encryption is not known yet
 (it is then fetched once), nothing is previewed unless
 `neoment-url-previews-in-encrypted-rooms` is `t`: `b` says `URL previews are disabled in
-encrypted rooms`. A homeserver with previews turned off makes `b` say `URL previews are not
+encrypted rooms`, or `Could not check whether the room is encrypted` when that check failed
+(automatic previews then leave the room alone until you log in again). A homeserver with previews turned off makes `b` say `URL previews are not
 available on this homeserver`.
 
 ### Audio player (`*neoment-player*`)

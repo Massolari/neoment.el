@@ -1293,7 +1293,8 @@ Return nil on success, or the error message."
 (defvar neoment-media--popup nil
   "The popup or link URL shown, as (BUFFER POS OBJECT), or nil.
 OBJECT is the reaction, emoticon or link property value at POS, or
-\(:url-preview KEY) for the URL preview of the message KEY.")
+\(:url-preview KEY AT) for the URL preview of the message KEY, AT being
+the reaction, emoticon or link value at point when it was shown.")
 
 (defvar neoment-media--last-echo nil
   "Text Neoment last showed in the echo area for a popup or link, or nil.")
@@ -1449,7 +1450,8 @@ show nothing.  Echo-area text goes through `neoment-media--echo'."
   "Hide the popup when point left it, and show the one at point at once.
 Nothing changes while point stays on the reaction, emoticon or link
 the popup was shown for, in the same buffer, or for a URL preview on
-the message it was shown for.  Plain text costs only a
+the message it was shown for, see `neoment-media--url-preview-popup-p'.
+Plain text costs only a
 few property lookups.  Nothing is shown while more input is pending or
 a keyboard macro runs, and an error while showing is reported instead
 of removing this function from the hook."
@@ -1484,17 +1486,24 @@ only: never written to disk.")
 (defvar neoment-media--encryption-requests (make-hash-table :test 'equal)
   "Callbacks waiting for the encryption of each room id being fetched.")
 
+(defvar neoment-media--encryption-failures (make-hash-table :test 'equal)
+  "Room ids whose encryption fetch failed, until the client is reset.
+Automatic previews do not fetch the encryption of these rooms again;
+the preview command still does.")
+
 (defvar neoment-media--url-preview-generation 0
   "Counter bumped when the URL preview state is forgotten.
 An answer to a request sent before is dropped.")
 
 (defun neoment-media--forget-url-previews ()
-  "Forget the URL previews, the requests in flight and the unsupported flag.
+  "Forget the URL previews, the requests in flight and what was learned.
+That is the unsupported flag and the failed encryption fetches too.
 Run on client reset and when Neoment quits, so nothing learned with one
 account reaches another, and answers to older requests are dropped."
   (clrhash neoment-media--url-previews)
   (clrhash neoment-media--url-preview-requests)
   (clrhash neoment-media--encryption-requests)
+  (clrhash neoment-media--encryption-failures)
   (setq neoment-media--url-previews-unsupported nil)
   (cl-incf neoment-media--url-preview-generation))
 
@@ -1513,7 +1522,10 @@ An error in one callback is reported and does not stop the others."
 CALLBACK gets `encrypted', `unencrypted' or nil (still unknown, after a
 failed fetch).  The `m.room.encryption' state is fetched once for
 concurrent callers: found means encrypted, `404 M_NOT_FOUND' means
-unencrypted, unless the room became encrypted in the meantime."
+unencrypted, unless the room became encrypted in the meantime.  A
+change re-renders the buffers of ROOM, so cached previews show at
+once.  A failed fetch is remembered in
+`neoment-media--encryption-failures', a later success forgets it."
   (if (neoment-room-encryption room)
       (funcall callback (neoment-room-encryption room))
     (let ((id (neoment-room-id room)))
@@ -1529,11 +1541,15 @@ unencrypted, unless the room became encrypted in the meantime."
                (let ((err (plist-get result :error))
                      (callbacks (gethash id neoment-media--encryption-requests)))
                  (remhash id neoment-media--encryption-requests)
-                 (cond
-                  ((not err) (neoment-room-set-encryption room 'encrypted))
-                  ((and (eql (plist-get err :status) 404)
-                        (equal (plist-get err :errcode) "M_NOT_FOUND"))
-                   (neoment-room-set-encryption room 'unencrypted)))
+                 (when (cond
+                        ((not err) (neoment-room-set-encryption room 'encrypted))
+                        ((and (eql (plist-get err :status) 404)
+                              (equal (plist-get err :errcode) "M_NOT_FOUND"))
+                         (neoment-room-set-encryption room 'unencrypted)))
+                   (neoment-room-refresh id))
+                 (if (neoment-room-encryption room)
+                     (remhash id neoment-media--encryption-failures)
+                   (puthash id t neoment-media--encryption-failures))
                  (neoment-media--call-all callbacks
                                           (neoment-room-encryption room)))))))))))
 
@@ -1702,11 +1718,15 @@ The bold title, the description, then the site name and URL."
            (equal (neoment-media--key-at-point) key)))))
 
 (defun neoment-media--url-preview-popup-p ()
-  "Return non-nil when the popup shows a URL preview of the message at point."
+  "Return non-nil when the popup shows a URL preview of the message at point.
+Point must be off any reaction, emoticon or link, or on the one point
+was on when the preview was shown; another one gets its own popup."
   (let ((object (nth 2 neoment-media--popup)))
     (and (eq (car neoment-media--popup) (current-buffer))
          (eq (car-safe object) :url-preview)
-         (equal (cadr object) (neoment-media--key-at-point)))))
+         (equal (cadr object) (neoment-media--key-at-point))
+         (let ((at (neoment-media--popup-object (point))))
+           (or (null at) (eq at (nth 2 object)))))))
 
 (defun neoment-media--show-url-preview (buffer key url preview)
   "Show PREVIEW of URL for message KEY of BUFFER, if still wanted.
@@ -1724,7 +1744,9 @@ PREVIEW says so."
           (if (and (display-graphic-p) (require 'posframe nil t))
               (progn
                 (neoment-media--hide-popup)
-                (setq neoment-media--popup (list buffer pos (list :url-preview key)))
+                (setq neoment-media--popup
+                      (list buffer pos (list :url-preview key
+                                             (neoment-media--popup-object pos))))
                 (posframe-show neoment-media--posframe-buffer
                                :string text :position pos
                                :border-width 1 :internal-border-width 1
@@ -1735,14 +1757,20 @@ PREVIEW says so."
 (defun neoment-media--preview-url (buffer room key url ts)
   "Preview URL of message KEY (sent at TS) of ROOM, shown in BUFFER.
 Previews are refused in rooms whose links may not be previewed, see
-`neoment-media--url-previews-allowed'."
+`neoment-media--url-previews-allowed'; when the encryption of ROOM
+could not be fetched, that is said instead.  Messages are shown only
+while point is still on KEY, see `neoment-media--preview-current-p',
+and `Fetching preview...' not while the minibuffer is active."
   (neoment-media--url-previews-allowed
    room
    (lambda (allowed)
      (cond
       ((not allowed)
        (when (neoment-media--preview-current-p buffer key)
-         (neoment-notify--message "URL previews are disabled in encrypted rooms")))
+         (neoment-notify--message
+          (if (neoment-room-encryption room)
+              "URL previews are disabled in encrypted rooms"
+            "Could not check whether the room is encrypted"))))
       (t
        (let ((sent nil))
          (neoment-media-url-preview
@@ -1761,12 +1789,15 @@ Previews are refused in rooms whose links may not be previewed, see
                           (neoment-http-error-message (cadr result))))))))
           t)
          (setq sent (gethash url neoment-media--url-preview-requests))
-         (when sent
+         (when (and sent
+                    (neoment-media--preview-current-p buffer key)
+                    (not (active-minibuffer-window)))
            (neoment-notify--message "Fetching preview..."))))))))
 
 (defun neoment-room-preview-link ()
   "Show the homeserver's preview of a link of the message at point.
-On a link, that link is previewed.  Elsewhere on a message, its only
+On a link, that link is previewed; a link that may not be previewed,
+such as a `matrix.to' link, is refused.  Elsewhere on a message, its only
 link is used, or the user chooses one of its links.  The title,
 description and site of the page are shown in a popup near point in
 GUI frames, or in the echo area.  Previews are not requested in
@@ -1774,13 +1805,18 @@ encrypted rooms unless `neoment-url-previews-in-encrypted-rooms' is
 non-nil; see also `neoment-url-previews'."
   (interactive)
   (neoment-room--ensure-room-buffer)
-  (let* ((link (neoment-room--candidate-link-p (point)))
+  (let* ((raw (and (not (get-text-property (point) 'neoment-emoticon))
+                   (not (get-text-property (point) 'neoment-spoiler))
+                   (get-text-property (point) 'neoment-link)))
+         (link (neoment-room--candidate-link-p (point)))
          (link (and link (neoment-media-url-previewable-p link)
                     (substring-no-properties link)))
          (message (neoment-room-message-at-point))
          (room (neoment-room--buffer-room)))
     (cond
      ((or (null message) (null room)))
+     ((and raw (not link))
+      (neoment-notify--message "This link cannot be previewed"))
      (neoment-media--url-previews-unsupported
       (neoment-notify--message "URL previews are not available on this homeserver"))
      ((and (eq (neoment-room-encryption room) 'encrypted)
@@ -1895,14 +1931,22 @@ that are state, redacted or unsent are skipped."
   "Request the previews wanted near the windows of BUFFER.
 At most `neoment-media--url-preview-max-in-flight' requests of BUFFER
 are in flight; each answer with something to show re-renders the
-buffers of the room, and each answer starts another scan."
+buffers of the room, and each answer starts another scan.  Nothing is
+done in a room of unknown encryption whose encryption fetch failed, see
+`neoment-media--encryption-failures'."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (setq neoment-media--url-preview-timer nil)
       (let ((room (and neoment--room-id (neoment-has-room neoment--room-id))))
         (when (and neoment-url-previews room
                    (not neoment-media--url-previews-unsupported)
-                   (get-buffer-window buffer t))
+                   (get-buffer-window buffer t)
+                   ;; A failed encryption fetch is not sent again on
+                   ;; every render or scroll.
+                   (or neoment-url-previews-in-encrypted-rooms
+                       (neoment-room-encryption room)
+                       (not (gethash (neoment-room-id room)
+                                     neoment-media--encryption-failures))))
           (neoment-media--url-previews-allowed
            room
            (lambda (allowed)

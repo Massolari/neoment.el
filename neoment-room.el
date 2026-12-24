@@ -1957,13 +1957,22 @@ LINE 0 is `point-min'; a LINE past the last line is `point-max'."
                   (zerop (forward-line 1)))))
     (point)))
 
+(defun neoment-room--url-preview-block-start (pos)
+  "Return the start of the link preview block holding POS.
+POS must be on link preview text."
+  (if (and (> pos (point-min)) (get-text-property (1- pos) 'neoment-url-preview))
+      (or (previous-single-property-change pos 'neoment-url-preview) (point-min))
+    pos))
+
 (defun neoment-room--position-anchor (pos)
-  "Return (KEY OFFSET IMAGE-P LINE . COLUMN) locating POS by its message.
+  "Return (KEY OFFSET FLAG LINE . COLUMN) locating POS by its message.
 LINE leaves out uncounted lines, see `neoment-room--text-line-number',
 and COLUMN counts the characters of the line before POS.
 OFFSET counts the characters of the message before POS, leaving out
-inline image and link preview text.  IMAGE-P is non-nil when POS is on
-an image line.
+inline image and link preview text.  FLAG is t when POS is on an image
+line, (url-preview . BLOCK-OFFSET) when POS is on a link preview block,
+BLOCK-OFFSET counting the characters of the block before POS, and nil
+otherwise.
 
 For a POS off any message, return (nil GAP ABOVE DISTANCE LINE . COLUMN).
 GAP is the gap whose line POS is on.  ABOVE is the key of the nearest
@@ -1984,9 +1993,14 @@ DISTANCE counts from the lowest of those."
             (setq start (or (previous-single-property-change start 'neoment-message)
                             (point-min))))
           `(,key ,(neoment-room--text-length start pos)
-                 ,(save-excursion
-                    (goto-char pos)
-                    (and (get-text-property (line-beginning-position) 'neoment-image) t))
+                 ,(cond
+                   ((get-text-property pos 'neoment-url-preview)
+                    (cons 'url-preview
+                          (- pos (neoment-room--url-preview-block-start pos))))
+                   ((save-excursion
+                      (goto-char pos)
+                      (get-text-property (line-beginning-position) 'neoment-image))
+                    t))
                  . ,line))
       (let* ((bol (- pos (cdr line)))
              (gap (get-text-property bol 'neoment-gap))
@@ -2067,32 +2081,50 @@ the line of GAP is gone, the message above counts.  LINE is the
 
 (defun neoment-room--anchor-position (anchor)
   "Return the buffer position of ANCHOR, see `neoment-room--position-anchor'.
-An anchor on an image line resolves to that image when it is shown.  An
-anchor on a local echo that is gone resolves to the message replacing it.
-An anchor on a message that is not shown anymore resolves to its line."
+An anchor on an image line resolves to that image when it is shown, and
+one on a link preview block to the same place in the block when the
+message still shows one.  Otherwise the counted offset is used; when it
+runs out at a link preview block, the position after the block is used,
+since the block's text was not counted.  An anchor on a local echo that
+is gone resolves to the message replacing it.  An anchor on a message
+that is not shown anymore resolves to its line."
   (pcase anchor
     (`(nil ,gap ,above ,distance . ,line)
      (neoment-room--line-anchor-position gap above distance line))
-    (`(,key ,offset ,image-p . ,line)
-     (let ((pos (neoment-room--anchor-message-position key)))
+    (`(,key ,offset ,flag . ,line)
+     (let* ((pos (neoment-room--anchor-message-position key))
+            (end (and pos (or (next-single-property-change pos 'neoment-message)
+                              (point-max))))
+            (block (and pos (eq (car-safe flag) 'url-preview)
+                        (text-property-not-all pos end 'neoment-url-preview nil))))
        (cond
         ((null pos) (neoment-room--line-anchor-position nil nil nil line))
-        ((and image-p (neoment-room--image-position key)))
+        ((and (eq flag t) (neoment-room--image-position key)))
+        (block
+         (let ((block-end (or (next-single-property-change block 'neoment-url-preview nil end)
+                              end)))
+           (min (+ block (cdr flag)) (1- block-end))))
         (t
-         (let ((end (or (next-single-property-change pos 'neoment-message) (point-max)))
-               (target pos)
+         (let ((target pos)
                (remaining offset))
            (while (and (> remaining 0) (< target end))
              (unless (neoment-room--uncounted-text-p target)
                (setq remaining (1- remaining)))
              (setq target (1+ target)))
+           ;; Block text sits after the newline of the body, so an offset
+           ;; running out there means the text after the block, unless
+           ;; the anchor was on a block that is gone.
+           (unless (eq (car-safe flag) 'url-preview)
+             (while (and (< target end)
+                         (get-text-property target 'neoment-url-preview))
+               (setq target (1+ target))))
            (min target (max pos (1- end))))))))))
 
 (defun neoment-room--start-position (anchor)
   "Return the window start position of ANCHOR.
-An anchor on an image line starts at a line start, whether the image is
-still shown or not.  So does one at the end of the buffer, which would
-leave the window blank."
+An anchor on an image line or a link preview block starts at a line
+start, whether the image or block is still shown or not.  So does one
+at the end of the buffer, which would leave the window blank."
   (let ((pos (neoment-room--anchor-position anchor)))
     (if (or (= pos (point-max))
             (get-text-property pos 'neoment-image)

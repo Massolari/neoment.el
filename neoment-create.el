@@ -31,6 +31,7 @@
 (require 'subr-x)
 (require 'neoment-client)
 (require 'neoment-http)
+(require 'neoment-moderation)
 (require 'neoment-notify)
 (require 'neoment-rooms)
 
@@ -66,54 +67,90 @@ See `neoment-read-alias-localpart'."
   (neoment-read-alias-localpart "Address"))
 
 (defun neoment-create--invite-candidates ()
-  "Return the user ids of the members of the joined rooms, without the user."
-  (let ((me (neoment-user-id))
-        (ids nil))
-    (dolist (room (neoment-rooms))
-      (dolist (id (neoment-room-members-list room))
-        (unless (equal id me)
-          (push id ids))))
-    (sort (delete-dups ids) #'string<)))
+  "Return the user ids offered by the invite question, sorted.
+They are the users invite offers (see
+`neoment-moderation--invite-candidates'): the joined members of the
+direct chats and small joined rooms, without the user."
+  (sort (mapcar #'car (neoment-moderation--invite-candidates nil)) #'string<))
 
-(defun neoment-create--read-invite ()
-  "Ask for the users to invite and return their ids.
-Entries are trimmed; duplicates and the user's own id are dropped.  An
-entry that is not a user id is reported and the question asked again."
-  (let ((candidates (neoment-create--invite-candidates))
-        (me (neoment-user-id))
-        (result 'ask))
-    (while (eq result 'ask)
-      (let* ((entries (delete-dups
-                       (seq-remove
-                        (lambda (entry) (or (string-empty-p entry) (equal entry me)))
-                        (mapcar #'string-trim
-                                (completing-read-multiple
-                                 "Invite (comma-separated user ids, empty to skip): "
-                                 candidates)))))
-             (invalid (seq-find (lambda (entry)
-                                  (not (string-match-p neoment-create--user-id-regexp entry)))
-                                entries)))
-        (if invalid
-            (neoment-notify--error (concat "Not a user id: " invalid))
-          (setq result entries))))
-    result))
+(defconst neoment-create--invite-prompt
+  "Invite (comma-separated user ids, empty to skip): "
+  "Prompt of the invite question.")
 
-(defun neoment-create--read-answers (space-p)
-  "Ask the questions of a new room and return the answers.
+(defun neoment-create--invite-entries (answer)
+  "Return the invite entries of ANSWER, a list of strings.
+Entries are trimmed; empty ones, duplicates and the user's own id are
+dropped."
+  (let ((me (neoment-user-id)))
+    (delete-dups
+     (seq-remove (lambda (entry) (or (string-empty-p entry) (equal entry me)))
+                 (mapcar #'string-trim answer)))))
+
+(defun neoment-create--invite-initial (entries)
+  "Return ENTRIES as the initial input of the invite question."
+  (concat (string-join entries ", ") ", "))
+
+(defun neoment-create--read-invite (callback &optional initial prefix)
+  "Ask for the users to invite, then call CALLBACK with their ids.
+INITIAL is the initial input and PREFIX, when non-nil, starts the
+prompt.  Entries are trimmed; duplicates and the user's own id are
+dropped.  When every entry is a user id, CALLBACK is called at once.
+Otherwise the first entry that is not one is searched in the user
+directory (see `neoment-moderation-search-user'): the user picked
+replaces it, and the question is asked again with the entries filled
+in.  When nobody is found or the search fails, the question is asked
+again with the entries unchanged and the message as PREFIX; a blank
+answer to the results asks it again with the entries unchanged.  An
+entry with nothing to search, such as a lone @, is reported the same
+way without a request."
+  (let* ((entries (neoment-create--invite-entries
+                   (completing-read-multiple
+                    (concat prefix neoment-create--invite-prompt)
+                    (neoment-create--invite-candidates)
+                    nil nil initial)))
+         (invalid (seq-find (lambda (entry)
+                              (not (string-match-p neoment-create--user-id-regexp entry)))
+                            entries)))
+    (if (null invalid)
+        (funcall callback entries)
+      (let ((again (neoment-create--invite-initial entries))
+            (term (neoment-moderation--search-term invalid)))
+        (if (null term)
+            (neoment-create--read-invite
+             callback again (format "Not a user id: %s. " invalid))
+          (neoment-moderation-search-user
+           term "Invite"
+           (lambda (id) (member id entries))
+           (lambda (id)
+             (neoment-create--read-invite
+              callback
+              (neoment-create--invite-initial
+               (mapcar (lambda (entry) (if (equal entry invalid) id entry))
+                       entries))))
+           (lambda (message)
+             (neoment-create--read-invite callback again (concat message ". ")))
+           (lambda ()
+             (neoment-create--read-invite callback again))))))))
+
+(defun neoment-create--read-answers (space-p callback)
+  "Ask the questions of a new room, then call CALLBACK with the answers.
 The answers are a plist with :name, :topic, :join (`invite', `public'
 or `space'), :alias and :publish (public rooms only) and :invite (a
 list of user ids).  The `space' choice is offered only when SPACE-P is
-non-nil."
+non-nil.  When no invitee needs a user directory search, CALLBACK is
+called before this function returns."
   (let* ((name (neoment-create--read-name))
          (topic (string-trim (read-string "Topic (empty to skip): ")))
          (join (neoment-create--read-join name space-p))
          (alias (and (eq join 'public) (neoment-create--read-alias)))
          (publish (and (eq join 'public)
                        (y-or-n-p (format "Publish %s in the room directory of %s? "
-                                         name (neoment-api-server-name)))))
-         (invite (neoment-create--read-invite)))
-    (list :name name :topic topic :join join :alias alias
-          :publish publish :invite invite)))
+                                         name (neoment-api-server-name))))))
+    (neoment-create--read-invite
+     (lambda (invite)
+       (funcall callback
+                (list :name name :topic topic :join join :alias alias
+                      :publish publish :invite invite))))))
 
 ;;;; Request body
 
@@ -202,21 +239,23 @@ SPACE-ID, when non-nil, is the space the room is created in: the
 `space members' choice is offered and the room names the space as its
 parent.  ON-CREATED, when non-nil, is called with the new room id and
 name instead of showing the result and opening the room."
-  (let ((answers (neoment-create--read-answers (and space-id t))))
-    (if (not (eq (plist-get answers :join) 'space))
-        (neoment-create--send answers space-id nil on-created)
-      (neoment-api-capabilities
-       (lambda (result)
-         (if-let* ((err (plist-get result :error)))
-             (neoment-notify--error
-              (concat "Failed to create room: " (neoment-http-error-message err)))
-           (let ((version (neoment-create--restricted-version (plist-get result :ok))))
-             (if (null version)
-                 (neoment-notify--error
-                  "The server does not support rooms restricted to space members")
-               (neoment-create--send answers space-id
-                                     (and (stringp version) version)
-                                     on-created)))))))))
+  (neoment-create--read-answers
+   (and space-id t)
+   (lambda (answers)
+     (if (not (eq (plist-get answers :join) 'space))
+         (neoment-create--send answers space-id nil on-created)
+       (neoment-api-capabilities
+        (lambda (result)
+          (if-let* ((err (plist-get result :error)))
+              (neoment-notify--error
+               (concat "Failed to create room: " (neoment-http-error-message err)))
+            (let ((version (neoment-create--restricted-version (plist-get result :ok))))
+              (if (null version)
+                  (neoment-notify--error
+                   "The server does not support rooms restricted to space members")
+                (neoment-create--send answers space-id
+                                      (and (stringp version) version)
+                                      on-created))))))))))
 
 ;;;###autoload
 (defun neoment-create-room ()

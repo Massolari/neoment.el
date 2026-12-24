@@ -224,15 +224,115 @@ room that names it, else the first room it was found in."
      (mapcar (lambda (id) (cons id (gethash id sources))) (nreverse ids)))))
 
 (defun neoment-moderation--read-user (room-id)
-  "Read a user id to invite to ROOM-ID with `completing-read'.
+  "Read a user id or name to invite to ROOM-ID with `completing-read'.
 The users of `neoment-moderation--invite-candidates' are offered, and
-any typed id is accepted.  Return the trimmed answer, or nil when empty."
+any text is accepted: an answer that is not a user id is searched in
+the user directory by `neoment-moderation-invite'.  Return the trimmed
+answer, or nil when empty."
   (neoment-moderation--read-from "Invite user: "
                                  (neoment-moderation--invite-candidates room-id)))
 
 (defun neoment-moderation--user-id-p (string)
   "Return non-nil when STRING looks like a Matrix user id."
   (and (stringp string) (string-match-p "\\`@[^:]+:.+\\'" string)))
+
+;;;; User directory
+
+(defconst neoment-moderation--directory-limit 20
+  "Largest number of users asked from the user directory per search.")
+
+(defun neoment-moderation--search-term (text)
+  "Return the user directory search term of TEXT, or nil.
+TEXT is trimmed and one leading @ dropped, so that a partial id such as
+@carol searches carol.  Return nil when nothing is left."
+  (when (stringp text)
+    (let ((term (string-trim text)))
+      (when (string-prefix-p "@" term)
+        (setq term (string-trim (substring term 1))))
+      (and (not (string-empty-p term)) term))))
+
+(defun neoment-moderation--directory-candidates (response &optional exclude)
+  "Return the users of the user directory RESPONSE as ((ID . NAME) ...).
+The users keep the order of the server, which ranks them.  A result
+whose `user_id' is not a user id is dropped, as are the user, repeated
+ids and the ids for which the predicate EXCLUDE, when non-nil, returns
+non-nil.  NAME is the `display_name' when it is a non-empty string,
+else nil."
+  (let ((results (and (consp response) (alist-get 'results response)))
+        (user (neoment-user-id))
+        (seen (make-hash-table :test 'equal))
+        candidates)
+    (when (listp results)
+      (dolist (result results)
+        (when (consp result)
+          (let ((id (alist-get 'user_id result))
+                (name (alist-get 'display_name result)))
+            (when (and (neoment-moderation--user-id-p id)
+                       (not (equal id user))
+                       (not (gethash id seen))
+                       (not (and exclude (funcall exclude id))))
+              (puthash id t seen)
+              (push (cons id (and (stringp name) (not (string-empty-p name)) name))
+                    candidates))))))
+    (nreverse candidates)))
+
+(defun neoment-moderation--remember-names (candidates)
+  "Record the names of CANDIDATES, a list of (ID . NAME), when unknown.
+See `neoment-remember-display-name'.  When any name was recorded, the
+open buffers are told so that they show it."
+  (let ((stored nil))
+    (dolist (candidate candidates)
+      (when (neoment-remember-display-name (car candidate) (cdr candidate))
+        (setq stored t)))
+    (when stored
+      (neoment-client-mark-room-changed nil))))
+
+(defun neoment-moderation-search-user (term label exclude on-pick
+                                            &optional on-miss on-blank)
+  "Search the user directory for TERM and read one of the users found.
+The users are filtered by `neoment-moderation--directory-candidates'
+with the predicate EXCLUDE, and read from the command loop with the
+prompt \"LABEL: \", or \"LABEL (more matches, refine the search): \"
+when the server found more.  Any typed text is accepted; the trimmed
+non-blank answer is passed to ON-PICK.  A blank answer calls ON-BLANK
+with no argument when it is non-nil, else does nothing; quitting calls
+neither.  Names of the users found are recorded when unknown, and no
+profile is fetched.
+When nobody is found, or the request fails, the message is shown; with
+ON-MISS non-nil, ON-MISS is called with it from the command loop
+instead."
+  (neoment-notify--message (format "Searching users for \"%s\"..." term))
+  (neoment-api-search-users
+   :term term :limit neoment-moderation--directory-limit
+   :callback
+   (lambda (result)
+     (let* ((err (plist-get result :error))
+            (response (plist-get result :ok))
+            (candidates (and (not err)
+                             (neoment-moderation--directory-candidates
+                              response exclude)))
+            (miss (cond
+                   (err (format "Failed to search users: %s"
+                                (neoment-http-error-message err)))
+                   ((null candidates)
+                    (format "No users found for \"%s\"" term)))))
+       (cond
+        ((and miss on-miss)
+         (neoment-moderation--prompt-later (lambda () (funcall on-miss miss))))
+        (err (neoment-notify--error miss))
+        (miss (neoment-notify--message miss))
+        (t
+         (neoment-moderation--remember-names candidates)
+         (let ((prompt (format (if (eq (alist-get 'limited response) t)
+                                   "%s (more matches, refine the search): "
+                                 "%s: ")
+                               label)))
+           (neoment-moderation--prompt-later
+            (lambda ()
+              (let ((answer (neoment-moderation--read-from prompt candidates)))
+                (cond
+                 (answer (funcall on-pick answer))
+                 (on-blank (funcall on-blank)))))))))))))
 
 ;;;; Prompts from callbacks
 
@@ -306,13 +406,25 @@ INCLUDE-SELF offers the user too."
 
 (defun neoment-moderation-invite (room-id &optional user-id)
   "Invite USER-ID to the joined room ROOM-ID.
-With USER-ID nil, read it with `completing-read'."
+With USER-ID nil, read it with `completing-read'.  A read answer that
+is not a user id, such as a name or a partial id, is searched in the
+user directory (see `neoment-moderation-search-user'), leaving out the
+joined members of ROOM-ID, and the user picked is invited with the
+same checks.  A USER-ID given is never searched."
   (when-let* ((room (neoment-moderation--ensure-joined room-id)))
     (when (neoment-moderation--allowed-p (neoment-room-can-invite-p room))
-      (let ((user (or user-id (neoment-moderation--read-user room-id)))
-            (room-name (neoment-moderation--room-name room-id)))
+      (let* ((user (or user-id (neoment-moderation--read-user room-id)))
+             (room-name (neoment-moderation--room-name room-id))
+             (term (and user (not user-id)
+                        (not (neoment-moderation--user-id-p user))
+                        (neoment-moderation--search-term user))))
         (cond
          ((null user) nil)
+         (term
+          (neoment-moderation-search-user
+           term "Invite user"
+           (lambda (id) (neoment-room-is-member-p room-id id))
+           (lambda (id) (neoment-moderation-invite room-id id))))
          ((not (neoment-moderation--user-id-p user))
           (neoment-notify--error (format "Not a user id: %s" user)))
          ((neoment-room-is-member-p room-id user)

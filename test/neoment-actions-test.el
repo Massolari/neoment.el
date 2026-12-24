@@ -1488,6 +1488,112 @@ the last one."
                  "#emacs:matrix.org not opened: minibuffer is busy; open it from the room list")))
       (should-not opened))))
 
+;;;; Direct message by name
+
+(defmacro neoment-actions-test-dm (answers &rest body)
+  "Run BODY answering `completing-read' with ANSWERS, in turn.
+Prompts are recorded in `prompts', oldest first; deferred functions run
+at once and opened rooms are pushed to `opened'."
+  (declare (indent 1))
+  `(let ((answers ,answers)
+         (prompts nil)
+         (opened nil))
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (prompt collection &rest _)
+                  (setq prompts (append prompts
+                                        (list (list prompt (all-completions "" collection)))))
+                  (if answers (pop answers) (ert-fail (list "Unexpected prompt" prompt)))))
+               ((symbol-function 'neoment--defer)
+                (lambda (fn &rest args) (apply fn args)))
+               ((symbol-function 'neoment-rooms-open-room)
+                (lambda (id &optional _) (push id opened))))
+       ,@body)))
+
+(defun neoment-actions-test-directory (results &optional create)
+  "Return a handler answering user directory searches with RESULTS.
+RESULTS is a list of user ids.  `createRoom' is answered with CREATE."
+  (lambda (args)
+    (let ((url (plist-get args :url)))
+      (cond
+       ((string-search "/user_directory/search" url)
+        (list :ok `((limited . :false)
+                    (results . ,(mapcar (lambda (id) `((user_id . ,id))) results)))))
+       ((string-search "/createRoom" url) create)
+       (t 'pending)))))
+
+(ert-deftest neoment-actions-direct-message-opens-existing ()
+  (neoment-actions-test
+    (let ((dm (neoment-get-room "!dm:s")))
+      (puthash "@me:s" t (neoment-room-members dm))
+      (puthash "@bob:s" t (neoment-room-members dm)))
+    (setq neoment-actions-test--http (neoment-actions-test-directory '("@bob:s")))
+    (neoment-actions-test-dm '("bob" "@bob:s")
+      (call-interactively #'neoment-direct-message)
+      (should (equal (mapcar #'car prompts)
+                     '("Direct message (user id or name): " "Direct message: ")))
+      ;; The members of small rooms are offered at the first prompt.
+      (should (member "@bob:s" (cadr (car prompts))))
+      (should (equal (cadr (nth 1 prompts)) '("@bob:s")))
+      (should (equal opened '("!dm:s"))))
+    (should (equal (mapcar (lambda (r) (alist-get 'search_term (plist-get r :json)))
+                           neoment-test--requests)
+                   '("bob")))
+    (should (neoment-test-message-p "Opening existing DM with @bob:s"))
+    (should-not (neoment-test-requests-to "/createRoom"))))
+
+(ert-deftest neoment-actions-direct-message-creates ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http
+          (neoment-actions-test-directory '("@carol:s") '(:ok ((room_id . "!new:s")))))
+    (neoment-actions-test-dm '("carol" "@carol:s")
+      (call-interactively #'neoment-direct-message))
+    (let ((create (car (neoment-test-requests-to "/createRoom"))))
+      (should (equal (neoment-json-encode (plist-get create :json))
+                     "{\"invite\":[\"@carol:s\"],\"is_direct\":true,\"preset\":\"trusted_private_chat\"}")))
+    (should (neoment-test-message-p "Created DM with @carol:s"))))
+
+(ert-deftest neoment-actions-direct-message-id-not-searched ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http
+          (neoment-actions-test-directory '("@bob:s") '(:ok ((room_id . "!new:s")))))
+    (neoment-actions-test-dm '(" @bob:s ")
+      (call-interactively #'neoment-direct-message))
+    (should-not (neoment-test-requests-to "/user_directory/search"))
+    (should (neoment-test-requests-to "/createRoom"))))
+
+(ert-deftest neoment-actions-direct-message-blank-and-invalid-pick ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http
+          (neoment-actions-test-directory '("@bob:s") '(:ok ((room_id . "!new:s")))))
+    (neoment-actions-test-dm '("   " "bob" "dave")
+      (call-interactively #'neoment-direct-message)
+      (should-not neoment-test--requests)
+      (call-interactively #'neoment-direct-message))
+    (should (neoment-test-message-p "Not a user id: dave"))
+    (should-not (neoment-test-requests-to "/createRoom"))))
+
+(ert-deftest neoment-actions-direct-message-logged-out ()
+  (let ((neoment--client nil))
+    (neoment-test-with-messages
+      (neoment-test-with-http (lambda (_) 'pending)
+        (neoment-actions-test-dm nil
+          (call-interactively #'neoment-direct-message))
+        (should (neoment-test-message-p "Not logged in"))
+        (should-not neoment-test--requests)))))
+
+(ert-deftest neoment-actions-direct-message-entry-points ()
+  (require 'neoment)
+  (should (eq (cadr (memq :command (flatten-tree (transient-get-suffix 'neoment-menu "m"))))
+              'neoment-direct-message))
+  (should (member "Direct message" (flatten-tree (transient-get-suffix 'neoment-menu "m"))))
+  (should (eq (cdr (assoc "direct_message" neoment-subcommands)) 'neoment-direct-message))
+  (let ((called nil))
+    (cl-letf (((symbol-function 'neoment-direct-message)
+               (lambda () (interactive) (setq called t)))
+              ((symbol-function 'neoment--init) #'ignore))
+      (neoment-command "direct_message"))
+    (should called)))
+
 ;;;; Knocking
 
 (defun neoment-actions-test-route (routes)

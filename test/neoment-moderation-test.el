@@ -1032,12 +1032,267 @@ whose name a newer live event may have changed."
                      '((user_id . "@c:s")))))
     (should (neoment-test-message-p "Invited @c:s to Dev"))))
 
+(defun neoment-moderation-test-directory (results &optional limited)
+  "Return a handler answering user directory searches with RESULTS.
+RESULTS is a list of (ID . NAME) or an error plist (:error ...);
+LIMITED non-nil answers `limited' true.  Other requests succeed."
+  (lambda (args)
+    (if (string-search "/user_directory/search" (plist-get args :url))
+        (if (eq (car-safe results) :error)
+            results
+          (list :ok `((limited . ,(if limited t :false))
+                      (results . ,(mapcar (lambda (r)
+                                            `((user_id . ,(car r))
+                                              (display_name . ,(cdr r))))
+                                          results)))))
+      '(:ok ((event_id . "$e"))))))
+
+(defun neoment-moderation-test-answers-in-turn (&rest answers)
+  "Return a `completing-read' answer function giving ANSWERS in turn."
+  (lambda (&rest _) (pop answers)))
+
+(defun neoment-moderation-test-searches ()
+  "Return the search terms of the captured user directory searches."
+  (mapcar (lambda (r) (alist-get 'search_term (plist-get r :json)))
+          (neoment-test-requests-to "/user_directory/search")))
+
 (ert-deftest neoment-moderation-invite-invalid-id ()
   (neoment-moderation-test
-    (neoment-moderation-test-answering '(:choice "carol")
+    (neoment-test-with-http (neoment-moderation-test-directory '(("@carol:s" . "Carol")))
+      (neoment-moderation-test-answering
+          `(:choice ,(neoment-moderation-test-answers-in-turn "carol" "dave"))
+        (neoment-moderation-invite "!r:s"))
+      (should (neoment-test-message-p "Not a user id: dave"))
+      (should-not (neoment-test-requests-to "/invite")))))
+
+(ert-deftest neoment-moderation-invite-by-name ()
+  (neoment-moderation-test
+    (neoment-moderation-test-recording-fetch
+      (neoment-test-with-http (neoment-moderation-test-directory '(("@carol:s" . "Carol")))
+        (neoment-moderation-test-answering
+            `(:choice ,(neoment-moderation-test-answers-in-turn "carol" "@carol:s"))
+          (neoment-moderation-invite "!r:s")
+          (should (equal (neoment-moderation-test-prompted 'completing-read)
+                         '("Invite user: " "Invite user: ")))
+          (let ((collection (nth 2 (car neoment-moderation-test--prompts))))
+            (should (equal (neoment-moderation-test-annotate-all collection)
+                           '(("@carol:s" . "  Carol"))))))
+        (should (equal (neoment-moderation-test-searches) '("carol")))
+        (should (equal (mapcar (lambda (r) (plist-get r :url)) neoment-test--requests)
+                       (list "https://hs.example/_matrix/client/v3/user_directory/search"
+                             (neoment-moderation-test-url "invite"))))
+        (should (equal (plist-get (car (last neoment-test--requests)) :json)
+                       '((user_id . "@carol:s")))))
+      (should (neoment-test-message-p "Searching users for \"carol\"..."))
+      (should-not (seq-some (lambda (m) (string-search "Not a user id" m))
+                            neoment-test--messages))
+      (should-not neoment-moderation-test--fetched))))
+
+(ert-deftest neoment-moderation-invite-partial-id-searched ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-directory nil)
+      (neoment-moderation-test-answering '(:choice " @carol ")
+        (neoment-moderation-invite "!r:s"))
+      (should (equal (neoment-moderation-test-searches) '("carol")))
+      (should (neoment-test-message-p "No users found for \"carol\""))
+      (should-not (neoment-test-requests-to "/invite")))))
+
+(ert-deftest neoment-moderation-invite-full-id-not-searched ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-directory nil)
+      (neoment-moderation-test-answering '(:choice "@x:s")
+        (neoment-moderation-invite "!r:s"))
+      (should-not (neoment-moderation-test-searches))
+      (should (neoment-test-requests-to "/invite")))))
+
+(ert-deftest neoment-moderation-invite-search-excludes-members ()
+  (neoment-moderation-test
+    (puthash "@bob:s" t (neoment-room-members room))
+    (neoment-test-with-http (neoment-moderation-test-directory
+                             '(("@bob:s" . "Bob") ("@bobby:s" . "Bobby")))
+      (neoment-moderation-test-answering
+          `(:choice ,(neoment-moderation-test-answers-in-turn "bob" ""))
+        (neoment-moderation-invite "!r:s")
+        (should (equal (neoment-moderation-test-candidates
+                        (nth 2 (car neoment-moderation-test--prompts)))
+                       '("@bobby:s"))))
+      ;; The blank answer at the results prompt sends nothing.
+      (should-not (neoment-test-requests-to "/invite")))))
+
+(ert-deftest neoment-moderation-invite-blank-answer ()
+  (neoment-moderation-test
+    (neoment-moderation-test-answering '(:choice "   ")
       (neoment-moderation-invite "!r:s"))
+    (should-not neoment-test--requests)
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-moderation-invite-lone-at ()
+  (neoment-moderation-test
+    (neoment-moderation-test-answering '(:choice "@")
+      (neoment-moderation-invite "!r:s"))
+    (should (neoment-test-message-p "Not a user id: @"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-moderation-invite-passed-name-not-searched ()
+  (neoment-moderation-test
+    (neoment-moderation-invite "!r:s" "carol")
     (should (neoment-test-message-p "Not a user id: carol"))
     (should-not neoment-test--requests)))
+
+;;;; User directory
+
+(ert-deftest neoment-moderation-api-search-users ()
+  (neoment-moderation-test
+    (let (got)
+      (neoment-test-with-http (lambda (_) '(:ok ((results))))
+        (neoment-api-search-users :term "carol" :callback (lambda (r) (push r got)))
+        (let ((req (car neoment-test--requests)))
+          (should (eq (plist-get req :method) 'post))
+          (should (equal (plist-get req :url)
+                         "https://hs.example/_matrix/client/v3/user_directory/search"))
+          (should (equal (neoment-json-encode (plist-get req :json))
+                         "{\"search_term\":\"carol\",\"limit\":20}"))))
+      (neoment-test-with-http (lambda (_) '(:error (:status 500)))
+        (neoment-api-search-users :term "carol" :callback (lambda (r) (push r got))))
+      (should (equal got '((:error (:status 500)) (:ok ((results)))))))))
+
+(ert-deftest neoment-moderation-remember-display-name ()
+  (neoment-moderation-test
+    (let ((names (neoment-client-display-names neoment--client)))
+      (should (neoment-remember-display-name "@z:s" "Zed"))
+      (should (equal (gethash "@z:s" names) '("Zed" . 0)))
+      ;; A known name, even fetched at timestamp 0, is kept.
+      (puthash "@k:s" '("Zack" . 0) names)
+      (should-not (neoment-remember-display-name "@k:s" "Zed"))
+      (should (equal (gethash "@k:s" names) '("Zack" . 0)))
+      ;; So is a cached "no name".
+      (puthash "@n:s" '(nil . 0) names)
+      (should-not (neoment-remember-display-name "@n:s" "Zed"))
+      (should (equal (gethash "@n:s" names) '(nil . 0)))
+      (should-not (neoment-remember-display-name "@e:s" ""))
+      (should-not (neoment-remember-display-name "@e:s" 42))
+      (should-not (gethash "@e:s" names)))
+    (let ((neoment--client nil))
+      (should-not (neoment-remember-display-name "@z:s" "Zed")))))
+
+(ert-deftest neoment-moderation-directory-candidates ()
+  (neoment-moderation-test
+    (let ((response (neoment-json-decode
+                     (concat "{\"limited\": false, \"results\": ["
+                             "{\"user_id\": \"@z:s\", \"display_name\": \"Zed\"},"
+                             "{\"user_id\": \"@me:s\", \"display_name\": \"Me\"},"
+                             "{\"user_id\": 42},"
+                             "{\"user_id\": \"carol\"},"
+                             "{\"user_id\": \"@a:s\", \"display_name\": \"\"},"
+                             "{\"user_id\": \"@z:s\", \"display_name\": \"Zed2\"},"
+                             "{\"user_id\": \"@b:s\", \"display_name\": 7},"
+                             "{\"user_id\": \"@x:s\", \"display_name\": \"X\"}]}"))))
+      (should (equal (neoment-moderation--directory-candidates response)
+                     '(("@z:s" . "Zed") ("@a:s") ("@b:s") ("@x:s" . "X"))))
+      (should (equal (neoment-moderation--directory-candidates
+                      response (lambda (id) (equal id "@x:s")))
+                     '(("@z:s" . "Zed") ("@a:s") ("@b:s"))))
+      (should-not (neoment-moderation--directory-candidates '((results . "nope"))))
+      (should-not (neoment-moderation--directory-candidates nil)))))
+
+(ert-deftest neoment-moderation-search-term ()
+  (should (equal (neoment-moderation--search-term "carol") "carol"))
+  (should (equal (neoment-moderation--search-term " @carol ") "carol"))
+  (should-not (neoment-moderation--search-term "@"))
+  (should-not (neoment-moderation--search-term ""))
+  (should-not (neoment-moderation--search-term nil)))
+
+(defvar neoment-moderation-test--picked nil
+  "What the callbacks of `neoment-moderation-search-user' received.")
+
+(defun neoment-moderation-test-search (term &rest args)
+  "Run `neoment-moderation-search-user' for TERM recording its callbacks.
+ARGS are :exclude, :miss (non-nil passes ON-MISS) and :blank (non-nil
+passes ON-BLANK).  The callbacks push (pick ID), (miss MESSAGE) and
+\(blank) to `neoment-moderation-test--picked'."
+  (neoment-moderation-search-user
+   term "Invite user" (plist-get args :exclude)
+   (lambda (id) (push (list 'pick id) neoment-moderation-test--picked))
+   (and (plist-get args :miss)
+        (lambda (msg) (push (list 'miss msg) neoment-moderation-test--picked)))
+   (and (plist-get args :blank)
+        (lambda () (push (list 'blank) neoment-moderation-test--picked)))))
+
+(ert-deftest neoment-moderation-search-user-prompt ()
+  (neoment-moderation-test
+    (neoment-moderation-test-recording-fetch
+      (let ((neoment-moderation-test--picked nil)
+            (changed nil))
+        (add-hook 'neoment-client-room-changed-functions (lambda (id) (push (list id) changed)))
+        (puthash "@k:s" '("Zack" . 0) (neoment-client-display-names neoment--client))
+        (neoment-test-with-http (neoment-moderation-test-directory
+                                 '(("@z:s" . "Zed") ("@k:s" . "Kay") ("@a:s" . "")))
+          (neoment-moderation-test-answering '(:choice "@z:s")
+            (neoment-moderation-test-search "z")
+            (should (equal (neoment-moderation-test-prompted 'completing-read)
+                           '("Invite user: ")))
+            (let ((collection (nth 2 (car neoment-moderation-test--prompts))))
+              (should (equal (neoment-moderation-test-candidates collection)
+                             '("@z:s" "@k:s" "@a:s")))
+              (should (equal (neoment-moderation-test-annotate-all collection)
+                             '(("@z:s" . "  Zed") ("@k:s" . "  Kay") ("@a:s" . "")))))))
+        (should (neoment-test-message-p "Searching users for \"z\"..."))
+        (should (equal neoment-moderation-test--picked '((pick "@z:s"))))
+        ;; The unknown name is remembered, the known one kept.
+        (should (equal (neoment-known-display-name "@z:s") "Zed"))
+        (should (equal (neoment-known-display-name "@k:s") "Zack"))
+        (should-not (gethash "@a:s" (neoment-client-display-names neoment--client)))
+        (should (equal changed '((nil)))))
+      (should-not neoment-moderation-test--fetched))))
+
+(ert-deftest neoment-moderation-search-user-limited ()
+  (neoment-moderation-test
+    (neoment-test-with-http (neoment-moderation-test-directory '(("@z:s" . "Zed")) t)
+      (neoment-moderation-test-answering '(:choice "@z:s")
+        (neoment-moderation-test-search "z")
+        (should (equal (neoment-moderation-test-prompted 'completing-read)
+                       '("Invite user (more matches, refine the search): ")))))))
+
+(ert-deftest neoment-moderation-search-user-misses ()
+  (dolist (case `((nil "No users found for \"zzz\"")
+                  ((("@me:s" . "Me") ("@x:s" . "X")) "No users found for \"zzz\"")
+                  ((:error (:status 500)) "Failed to search users: HTTP 500")
+                  ((:error (:status 429 :errcode "M_LIMIT_EXCEEDED"
+                                    :error "Too many requests"))
+                   "Failed to search users: Too many requests")))
+    (neoment-moderation-test
+      (let ((neoment-moderation-test--picked nil))
+        (neoment-test-with-http (neoment-moderation-test-directory (car case))
+          (neoment-moderation-test-answering '(:choice "@x:s")
+            (neoment-moderation-test-search "zzz" :exclude (lambda (id) (equal id "@x:s")))
+            (should-not (neoment-moderation-test-prompted 'completing-read))
+            (should (neoment-test-message-p (cadr case)))
+            (setq neoment-test--messages nil)
+            ;; With ON-MISS, the message goes to it instead.
+            (neoment-moderation-test-search "zzz" :miss t
+                                            :exclude (lambda (id) (equal id "@x:s")))
+            (should-not (neoment-moderation-test-prompted 'completing-read))
+            (should-not (neoment-test-message-p (cadr case))))
+          (should (= (length neoment-test--requests) 2)))
+        (should (equal neoment-moderation-test--picked `((miss ,(cadr case)))))))))
+
+(ert-deftest neoment-moderation-search-user-blank-and-quit ()
+  (neoment-moderation-test
+    (let ((neoment-moderation-test--picked nil))
+      (neoment-test-with-http (neoment-moderation-test-directory '(("@z:s" . "Zed")))
+        (neoment-moderation-test-answering '(:choice "  ")
+          ;; Without ON-BLANK, a blank answer does nothing.
+          (neoment-moderation-test-search "z")
+          (should-not neoment-moderation-test--picked)
+          (neoment-moderation-test-search "z" :blank t)
+          (should (equal neoment-moderation-test--picked '((blank)))))
+        (setq neoment-moderation-test--picked nil
+              neoment-test--messages nil)
+        (neoment-moderation-test-answering
+            `(:choice ,(lambda (&rest _) (signal 'quit nil)))
+          (neoment-moderation-test-search "z" :blank t :miss t)))
+      (should-not neoment-moderation-test--picked)
+      (should (equal neoment-test--messages '("[Neoment] Searching users for \"z\"..."))))))
 
 (ert-deftest neoment-moderation-invite-already-member ()
   (neoment-moderation-test

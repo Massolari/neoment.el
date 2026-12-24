@@ -625,6 +625,19 @@ kept per room, see `neoment-room-set-member-name'."
   (neoment--set-name-if-newer (neoment-client-display-names neoment--client)
                               user-id name timestamp))
 
+(defun neoment-remember-display-name (user-id name)
+  "Record NAME as the global profile name of USER-ID when none is known.
+NAME comes from a source less reliable than the profile, such as the
+user directory, so it never replaces an entry already stored, not even
+a cached \"no name\".  NAME is stored only when it is a non-empty
+string.  Return non-nil when it was stored."
+  (when (and neoment--client (stringp user-id)
+             (stringp name) (not (string-empty-p name)))
+    (let ((table (neoment-client-display-names neoment--client)))
+      (unless (gethash user-id table)
+        (puthash user-id (cons name 0) table)
+        t))))
+
 (defun neoment-forget-display-name (user-id)
   "Forget the global profile display name of USER-ID.
 The next lookup that needs it fetches it again."

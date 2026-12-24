@@ -974,6 +974,33 @@ result, (:ok ...) or (:error ERR)."
    :json content
    :callback callback))
 
+(defun neoment-api--account-data-path (type)
+  "Return the path of the global account data TYPE of the user."
+  (format "/_matrix/client/v3/user/%s/account_data/%s"
+          (neoment-api-encode (neoment-user-id)) (neoment-api-encode type)))
+
+(defun neoment-api-set-account-data (type content callback)
+  "Set the global account data TYPE of the user to CONTENT.
+CONTENT is an alist encoded as the JSON body.  CALLBACK receives the
+result, (:ok ...) or (:error ERR)."
+  (neoment-api-request
+   'put (neoment-api--account-data-path type)
+   :json content
+   :callback callback))
+
+(defun neoment-api-get-account-data (type callback)
+  "Fetch the global account data TYPE of the user.
+CALLBACK receives (:ok CONTENT), (:ok nil) when the server has no such
+data (404 M_NOT_FOUND), or (:error ERR)."
+  (neoment-api-request
+   'get (neoment-api--account-data-path type)
+   :callback (lambda (result)
+               (let ((err (plist-get result :error)))
+                 (funcall callback
+                          (if (and err (equal (plist-get err :errcode) "M_NOT_FOUND"))
+                              (list :ok nil)
+                            result))))))
+
 (defun neoment-api-create-room (options callback)
   "Create a room with OPTIONS, the alist sent as the `createRoom' body.
 CALLBACK receives (:ok ROOM-ID) or (:error ERR).  An answer without a

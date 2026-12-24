@@ -204,13 +204,18 @@ do not become joined or invited rooms."
       (let ((room-id (neoment-sync--room-key (car pair))))
         (neoment-events--guard room-id nil
           (neoment-client-clear-knocked room-id)
-          (let ((room (neoment-get-invited-room room-id))
-                (changed nil))
+          (let* ((held (neoment-has-invited-room room-id))
+                 (room (neoment-get-invited-room room-id))
+                 (changed nil))
             (dolist (event (neoment-json-get (cdr pair) 'invite_state 'events))
               (when (neoment-events--guard room event
                       (neoment-events-handle-invited room event))
                 (setq changed t)))
-            (when changed (push room-id updated))))))
+            ;; An invite from an ignored user is dropped.
+            (if (neoment-user-ignored-p (neoment-invited-room-inviter room))
+                (progn (neoment-remove-room room-id)
+                       (when held (push room-id updated)))
+              (when changed (push room-id updated)))))))
     updated))
 
 (defun neoment-sync--process-joined (joined)
@@ -365,7 +370,10 @@ INITIAL is non-nil for the first sync.  Return the removed room ids."
                    (push room-id updated))))))
           ("m.push_rules"
            (setf (neoment-client-push-rules neoment--client)
-                 (alist-get 'content event))))))
+                 (alist-get 'content event)))
+          ("m.ignored_user_list"
+           (neoment-client-set-ignored-users
+            (neoment-ignored-users-from-content (alist-get 'content event)))))))
     updated))
 
 (defun neoment-sync--process-presence (events)
@@ -415,6 +423,14 @@ in one warning.  Return the ids of the rooms that changed."
                         (neoment-sync--process-left (alist-get 'leave rooms) initial)
                         (neoment-sync--process-account-data
                          (neoment-json-get data 'account_data 'events))))
+          ;; An initial sync carries all global account data, so no
+          ;; ignored list in it means nobody is ignored.
+          (when (and initial
+                     (not (seq-some (lambda (event)
+                                      (equal (alist-get 'type event)
+                                             "m.ignored_user_list"))
+                                    (neoment-json-get data 'account_data 'events))))
+            (neoment-client-set-ignored-users nil))
           (neoment-sync--process-presence (neoment-json-get data 'presence 'events))
           (neoment-notify-clear-candidates))
       (when skipped

@@ -481,6 +481,162 @@ own account is refused.  No power level is needed."
                (lambda (result)
                  (neoment-moderation--report-result result 'user label))))))))))
 
+;;;; Ignored users
+
+(defvar neoment-moderation--ignore-in-flight nil
+  "Non-nil while an ignored users list change is being sent.")
+
+(defun neoment-moderation--clear-ignore-in-flight ()
+  "Forget the ignored users list change in flight."
+  (setq neoment-moderation--ignore-in-flight nil))
+
+(add-hook 'neoment-client-reset-hook #'neoment-moderation--clear-ignore-in-flight)
+
+(defun neoment-moderation--ignore-busy-p ()
+  "Return non-nil, after saying so, when an ignore change is in flight."
+  (when neoment-moderation--ignore-in-flight
+    (neoment-notify--error "An ignore change is still being sent")
+    t))
+
+(defun neoment-moderation--with-ignored-known (callback on-error)
+  "Call CALLBACK with no argument once the ignored users list is known.
+A known list calls CALLBACK at once.  An unknown list is fetched from
+the server first and recorded; on failure ON-ERROR is called with the
+error instead.  Nothing is called when the session changed meanwhile."
+  (if (neoment-ignored-users-known-p)
+      (funcall callback)
+    (let ((client neoment--client))
+      (neoment-api-get-account-data
+       "m.ignored_user_list"
+       (lambda (result)
+         (when (eq client neoment--client)
+           (if-let* ((err (plist-get result :error)))
+               (funcall on-error err)
+             (unless (neoment-ignored-users-known-p)
+               (neoment-client-set-ignored-users
+                (neoment-ignored-users-from-content (plist-get result :ok))))
+             (funcall callback))))))))
+
+(defun neoment-moderation--write-ignored (user-id add label)
+  "Send the ignored users list with USER-ID added (ADD) or removed.
+The whole `ignored_users' object is built from the ignored list as it
+is now; an unknown list is fetched first.  The list changes only when
+the server accepts it; LABEL names USER-ID in the messages.  Nothing
+is sent while another change is in flight."
+  (unless (neoment-moderation--ignore-busy-p)
+    (let ((client neoment--client)
+          (verb (if add "ignore" "unignore")))
+      (cl-labels ((fail (err)
+                    (setq neoment-moderation--ignore-in-flight nil)
+                    (neoment-notify--error
+                     (format "Failed to %s %s: %s" verb label
+                             (neoment-http-error-message err))))
+                  (put ()
+                    (let* ((current (neoment-ignored-users))
+                           (ids (if add
+                                    (append (remove user-id current) (list user-id))
+                                  (remove user-id current))))
+                      (neoment-api-set-account-data
+                       "m.ignored_user_list"
+                       `((ignored_users . ,(mapcar #'list ids)))
+                       (lambda (result)
+                         (when (eq client neoment--client)
+                           (if-let* ((err (plist-get result :error)))
+                               (fail err)
+                             (setq neoment-moderation--ignore-in-flight nil)
+                             (neoment-client-set-ignored-users ids)
+                             (neoment-notify--message
+                              (format "%s %s" (if add "Ignored" "Unignored") label)))))))))
+        (setq neoment-moderation--ignore-in-flight t)
+        ;; Writing from an unknown list would drop the server's list,
+        ;; so it is fetched first.
+        (neoment-moderation--with-ignored-known #'put #'fail)))))
+
+(defun neoment-moderation--ignore-candidates (room-id)
+  "Return the users offered to ignore in ROOM-ID as ((ID . NAME) ...).
+They are the joined members of ROOM-ID, when it is a joined room,
+except the user and the users already ignored."
+  (seq-remove (lambda (candidate) (neoment-user-ignored-p (car candidate)))
+              (neoment-moderation--member-candidates room-id)))
+
+(defun neoment-moderation--ignore-question (label)
+  "Return the confirmation asked before ignoring the user named LABEL."
+  (concat (format "Ignore %s?" label)
+          " Their messages and invites will be hidden in every room. "))
+
+(defun neoment-moderation-ignore-user (room-id &optional user-id)
+  "Ignore USER-ID, after a confirmation, in every room.
+With USER-ID nil, read it with `completing-read', offering the joined
+members of ROOM-ID (when it is a joined room) and accepting any typed
+id.  ROOM-ID may be nil, when only a typed id is read.  The user's own
+id and users already ignored are refused.  No power level is needed."
+  (unless (neoment-moderation--ignore-busy-p)
+    (when-let* ((user (or user-id
+                          (neoment-moderation--read-from
+                           "Ignore user: "
+                           (neoment-moderation--ignore-candidates room-id)))))
+      (cond
+       ((not (neoment-moderation--user-id-p user))
+        (neoment-notify--error (format "Not a user id: %s" user)))
+       ((equal user (neoment-user-id))
+        (neoment-notify--error "You cannot ignore yourself"))
+       (t
+        (let ((label (neoment-moderation--member-label room-id user)))
+          (cond
+           ((neoment-user-ignored-p user)
+            (neoment-notify--error (format "%s is already ignored" label)))
+           ((yes-or-no-p (neoment-moderation--ignore-question label))
+            (neoment-moderation--write-ignored user t label)))))))))
+
+;;;###autoload
+(defun neoment-ignore-user ()
+  "Ignore a user, typed as @user:server, after a confirmation.
+Works from any buffer: no room is needed.  See
+`neoment-moderation-ignore-user'."
+  (interactive)
+  (if (not (neoment-logged-in-p))
+      (neoment-notify--error "Not logged in")
+    (neoment-moderation-ignore-user nil)))
+
+(defun neoment-moderation-unignore-user (&optional user-id)
+  "Stop ignoring USER-ID.
+With USER-ID nil, read one of the ignored users with `completing-read'.
+When the ignored users list is not known yet, it is fetched first, and
+the question waits for it."
+  (cond
+   ((neoment-moderation--ignore-busy-p) nil)
+   ((not (neoment-logged-in-p))
+    (neoment-notify--error "Not logged in"))
+   ((not (neoment-ignored-users-known-p))
+    (neoment-moderation--with-ignored-known
+     (lambda ()
+       (neoment-moderation--prompt-later
+        (lambda () (neoment-moderation-unignore-user user-id))))
+     (lambda (err)
+       (neoment-notify--error
+        (format "Failed to load the ignored users: %s"
+                (neoment-http-error-message err))))))
+   ((and (null user-id) (null (neoment-ignored-users)))
+    (neoment-notify--message "You are not ignoring anyone"))
+   (t
+    (when-let* ((user (or user-id
+                          (neoment-moderation--read-from
+                           "Unignore user: "
+                           (neoment-moderation--named
+                            (neoment-moderation--in-room nil (neoment-ignored-users)))
+                           t))))
+      (let ((label (neoment-member-label user nil)))
+        (if (neoment-user-ignored-p user)
+            (neoment-moderation--write-ignored user nil label)
+          (neoment-notify--error (format "%s is not ignored" label))))))))
+
+;;;###autoload
+(defun neoment-unignore-user ()
+  "Stop ignoring one of the ignored users, read with `completing-read'.
+Works from any buffer."
+  (interactive)
+  (neoment-moderation-unignore-user))
+
 ;;;; Power levels
 
 (defun neoment-moderation--level-choices (default)

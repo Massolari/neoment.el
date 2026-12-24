@@ -603,7 +603,8 @@ aliases is then treated as no explicit name."
     (alias . ,(or (neoment-invited-room-alias room) :null))
     (topic . ,(or (neoment-invited-room-topic room) ""))
     (members . ,(neoment-invited-room-members room))
-    (avatar_url . ,(or (neoment-invited-room-avatar-url room) :null))))
+    (avatar_url . ,(or (neoment-invited-room-avatar-url room) :null))
+    (inviter . ,(or (neoment-invited-room-inviter room) :null))))
 
 (defun neoment-storage--invited-room-from-json (data)
   "Return the invited room described by the parsed JSON DATA."
@@ -618,7 +619,10 @@ aliases is then treated as no explicit name."
                       (let ((id (symbol-name (car p))))
                         (cons id (if (stringp (cdr p)) (cdr p) id))))
                     (alist-get 'members data))
-   :avatar-url (alist-get 'avatar_url data)))
+   :avatar-url (alist-get 'avatar_url data)
+   ;; Caches written before invites kept their inviter have none.
+   :inviter (let ((inviter (alist-get 'inviter data)))
+              (and (stringp inviter) inviter))))
 
 (defun neoment-storage-cache-json (&optional client)
   "Return the JSON form of the room cache of CLIENT."
@@ -635,7 +639,12 @@ aliases is then treated as no explicit name."
     `((sync_token . ,(or (neoment-client-sync-token client) :null))
       (rooms . ,(nreverse rooms))
       (invited_rooms . ,(nreverse invited))
-      (knocked_rooms . ,(nreverse knocked)))))
+      (knocked_rooms . ,(nreverse knocked))
+      ;; A vector, so an empty list is saved as [] and not as {}.  An
+      ;; unknown list is not saved, so it stays unknown on the next start.
+      ,@(let ((ignored (neoment-client-ignored-users client)))
+          (and (listp ignored)
+               `((ignored_users . ,(vconcat ignored))))))))
 
 (defun neoment-storage-load-cache-json (data &optional client)
   "Load the parsed room cache DATA into CLIENT."
@@ -653,7 +662,16 @@ aliases is then treated as no explicit name."
     (dolist (pair (alist-get 'knocked_rooms data))
       (let ((id (symbol-name (car pair))))
         (puthash id (if (stringp (cdr pair)) (cdr pair) id)
-                 (neoment-client-knocked-rooms client))))))
+                 (neoment-client-knocked-rooms client))))
+    ;; Caches written before ignoring existed have no `ignored_users':
+    ;; the list stays unknown.
+    (when-let* ((entry (assq 'ignored_users data)))
+      (let ((ignored (neoment-client-normalize-ignored-users (cdr entry))))
+        (setf (neoment-client-ignored-users client) ignored)
+        (let ((invited (neoment-client-invited-rooms client)))
+          (dolist (id (hash-table-keys invited))
+            (when (member (neoment-invited-room-inviter (gethash id invited)) ignored)
+              (remhash id invited))))))))
 
 ;;;; Session
 

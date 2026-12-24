@@ -1106,9 +1106,12 @@ earlier count."
                                                 'm.thread 'count))
                     ((and (integerp count) (> count 0))))
           (puthash (alist-get 'event_id event) t neoment-events--batch-ids))
-        (unless is-history
+        (unless (or is-history
+                    (neoment-user-ignored-p (neoment-message-sender message)))
           (neoment-notify-add-candidate room message))
+        ;; An ignored user's reply is hidden, so it is not counted.
         (when-let* ((root-id (neoment-message-thread-root-id message))
+                    ((not (neoment-user-ignored-p (neoment-message-sender message))))
                     ((not (and neoment-events--batch-ids
                                (gethash root-id neoment-events--batch-ids))))
                     (root (neoment-room-get-message room root-id)))
@@ -1123,6 +1126,7 @@ earlier count."
                 (age (neoment-events--get event 'unsigned 'age)))
             (neoment-room-set-last-activity room event-ts id age)
             (unless (or (equal (neoment-message-sender message) (neoment-user-id))
+                        (neoment-user-ignored-p (neoment-message-sender message))
                         ;; In a limited timeline, main-timeline messages
                         ;; before this reply may be missing, so count it.
                         (and (neoment-message-thread-root-id message)
@@ -1855,7 +1859,12 @@ call's `neoment-events--batch-ids'."
       ("m.room.member"
        ;; A non-string `state_key' is ignored and a non-string
        ;; `displayname' counts as absent, so members map string ids to
-       ;; string names.
+       ;; string names.  The sender of the user's own invite is the
+       ;; inviter.
+       (when (and (equal (alist-get 'membership content) "invite")
+                  (equal (alist-get 'state_key event) (neoment-user-id))
+                  (stringp (alist-get 'sender event)))
+         (setf (neoment-invited-room-inviter room) (alist-get 'sender event)))
        (when (equal (alist-get 'membership content) "join")
          (let ((id (alist-get 'state_key event)))
            (when (stringp id)

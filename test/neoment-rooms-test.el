@@ -398,6 +398,19 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
       (should (get-text-property pos 'neoment-preview text))
       (should-not (get-text-property pos 'neoment-room text)))))
 
+;; The preview skips messages from ignored users (#311).
+(ert-deftest neoment-rooms-preview-skips-ignored ()
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1 :message "from alice")))
+      (puthash "$b" (neoment-message--create :id "$b" :sender "@bob:s"
+                                             :content "from bob" :timestamp 2)
+               (neoment-room-messages room))
+      (should (string-search "from bob" (car (neoment-rooms--preview-lines room 0))))
+      (neoment-client-set-ignored-users '("@bob:s"))
+      (should (string-search "from alice" (car (neoment-rooms--preview-lines room 0))))
+      ;; Other callers still get the newest message.
+      (should (equal (neoment-message-id (neoment-room-last-message room)) "$b")))))
+
 ;; An attachment with no text and no file name is previewed by its kind (#274).
 (ert-deftest neoment-rooms-preview-attachment-label ()
   (neoment-rooms-test

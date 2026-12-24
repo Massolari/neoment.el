@@ -1840,6 +1840,7 @@ list of questions asked, newest first, and `opened' the rooms opened."
                    ("/" . neoment-search)
                    ("I" . neoment-room-invite) ("K" . neoment-room-kick)
                    ("B" . neoment-room-ban) ("+" . neoment-room-set-power-level)
+                   ("h" . neoment-room-ignore-user)
                    ("M" . neoment-room-menu)))
     (should (eq (keymap-lookup neoment-room-mode-map key) command))))
 
@@ -2063,6 +2064,105 @@ The questions asked are bound to `asked' and the reasons read to
     (neoment-actions-test-reporting '(:yn nil :choice "@bob:s")
       (call-interactively #'neoment-room-report-user)
       (should (equal read '("Report member: "))))))
+
+(defmacro neoment-actions-test-ignoring (answers &rest body)
+  "Run BODY answering `yes-or-no-p' with :yes and `completing-read' with :choice.
+ANSWERS is a plist.  The questions asked are bound to `asked' and the
+prompts read to `read', newest first.  No ignore change is in flight."
+  (declare (indent 1))
+  `(let ((asked nil) (read nil) (answers ,answers)
+         (neoment-moderation--ignore-in-flight nil))
+     (cl-letf (((symbol-function 'yes-or-no-p)
+                (lambda (q) (push q asked) (plist-get answers :yes)))
+               ((symbol-function 'completing-read)
+                (lambda (prompt &rest _) (push prompt read) (plist-get answers :choice))))
+       ,@body)))
+
+(ert-deftest neoment-actions-ignore-sender-at-point ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) '(:ok nil)))
+    (neoment-client-set-ignored-users nil)
+    (neoment-actions-test-standard)
+    (neoment-actions-test-goto "hello")
+    (neoment-actions-test-ignoring '(:yes t)
+      (call-interactively (keymap-lookup neoment-room-mode-map "h"))
+      (should (equal asked '("Ignore Alice (@alice:s)? Their messages and invites will be hidden in every room. ")))
+      (should-not read))
+    (let ((req (car neoment-test--requests)))
+      (should (eq (plist-get req :method) 'put))
+      (should (string-suffix-p "/user/%40me%3As/account_data/m.ignored_user_list"
+                               (plist-get req :url))))
+    (should (neoment-user-ignored-p "@alice:s"))))
+
+(ert-deftest neoment-actions-ignore-own-message-refused ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-goto "mine")
+    (neoment-actions-test-ignoring '(:yes t)
+      (call-interactively #'neoment-room-ignore-user)
+      (should-not asked))
+    (should (neoment-test-message-p "You cannot ignore yourself"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-actions-ignore-prefix-reads-user ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (neoment-actions-test-goto "hello")
+    (neoment-actions-test-ignoring '(:yes nil :choice "@bob:s")
+      (let ((current-prefix-arg '(4)))
+        (call-interactively #'neoment-room-ignore-user))
+      (should (equal read '("Ignore user: ")))
+      (should (equal asked '("Ignore Bob (@bob:s)? Their messages and invites will be hidden in every room. "))))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-actions-ignore-menu-keys ()
+  (should (eq (neoment-actions-test-menu-command "h") 'neoment-room-ignore-user))
+  (should (eq (neoment-actions-test-menu-command "Y") 'neoment-unignore-user))
+  (should-not (keymap-lookup neoment-room-mode-map "Y"))
+  (dolist (key '("h" "Y"))
+    (should-not (memq :inapt-if-not
+                      (flatten-tree (transient-get-suffix 'neoment-room-menu key)))))
+  (require 'neoment)
+  (should (eq (cadr (memq :command (flatten-tree (transient-get-suffix 'neoment-menu "i"))))
+              'neoment-unignore-user))
+  (should (eq (cadr (memq :command (flatten-tree (transient-get-suffix 'neoment-menu "I"))))
+              'neoment-ignore-user))
+  (should (eq (cdr (assoc "ignore" neoment-subcommands)) 'neoment-ignore-user))
+  (should (eq (cdr (assoc "unignore" neoment-subcommands)) 'neoment-unignore-user)))
+
+(ert-deftest neoment-actions-goto-replied-ignored-sender ()
+  ;; The replied message of an ignored user is hidden: no history is
+  ;; loaded and no question is asked.
+  (neoment-actions-test
+    (neoment-actions-test-msg "$b" "@bob:s" "reply" 5
+                              :replying-to (neoment-message--create :id "$old" :sender "@alice:s"
+                                                                    :content "old"))
+    (neoment-actions-test-render)
+    (neoment-client-set-ignored-users '("@alice:s"))
+    (let ((questions nil))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (q) (push q questions) t)))
+        (neoment-actions-test-goto "reply")
+        (neoment-room-goto-replied))
+      (should-not questions))
+    (should (neoment-test-message-p "The replied message is from an ignored user"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-actions-list-pinned-ignored-sender-label ()
+  (neoment-actions-test
+    (neoment-actions-test-msg "$a" "@alice:s" "secret text" 0)
+    (neoment-actions-test-msg "$b" "@bob:s" "visible" 0)
+    (neoment-actions-test-render)
+    (neoment-client-set-ignored-users '("@alice:s"))
+    (setq neoment-actions-test--http
+          (neoment-actions-test-pin-route
+           `((,neoment-actions-test-pin-state . (:ok ((pinned "$a" "$b")))))))
+    (neoment-actions-test-pinned-list
+      (neoment-room-list-pinned)
+      (should (equal candidates '("2026-11-23 09:00  Bob: visible"
+                                  "2026-11-23 09:00  Message from an ignored user")))
+      (should-not (seq-find (lambda (c) (or (string-search "secret" c)
+                                            (string-search "Alice" c)))
+                            candidates)))))
 
 (ert-deftest neoment-actions-report-room-from-menu ()
   (neoment-actions-test

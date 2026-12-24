@@ -370,6 +370,24 @@ CURRENT-P returns nil when the login attempt was superseded."
 
 ;;;; Entry point
 
+(defun neoment-auth--fetch-ignored-users ()
+  "Fetch `m.ignored_user_list' once for a cache that had no ignored list.
+Only when the restored session has a sync token and the ignored list is
+still unknown: an incremental sync does not resend an unchanged list.
+The answer applies only while the list is still unknown, so a list that
+sync delivered first wins.  A failure leaves the list unknown."
+  (when (and (neoment-client-sync-token neoment--client)
+             (not (neoment-ignored-users-known-p)))
+    (let ((client neoment--client))
+      (neoment-api-get-account-data
+       "m.ignored_user_list"
+       (lambda (result)
+         (when (and (eq client neoment--client)
+                    (not (plist-get result :error))
+                    (not (neoment-ignored-users-known-p)))
+           (neoment-client-set-ignored-users
+            (neoment-ignored-users-from-content (plist-get result :ok)))))))))
+
 (defun neoment-login ()
   "Log in to a Matrix homeserver.
 A saved session is restored when possible."
@@ -377,7 +395,8 @@ A saved session is restored when possible."
   (cl-incf neoment--login-generation)
   (let ((generation neoment--login-generation))
     (if (neoment-storage-restore-session)
-        (progn (neoment-sync-start)
+        (progn (neoment-auth--fetch-ignored-users)
+               (neoment-sync-start)
                (neoment-rooms-open))
       (let* ((input (read-string "Matrix ID or server: "))
              (parsed (neoment-auth-parse-server-name input)))

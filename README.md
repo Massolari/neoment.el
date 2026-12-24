@@ -63,6 +63,8 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-quit` | Stop sync, timers and processes, kill all Neoment buffers and keep the session |
 | `neoment-reload-config` | Validate the options again |
 | `neoment-clear-cache` | Delete the room cache |
+| `neoment-ignore-user` | Ignore a user typed as `@user:server`, after a `yes-or-no-p` confirmation; works from any buffer, no room needed; also `ignore` in `neoment-command` and "Ignore a user" (`I`) in `neoment-menu` |
+| `neoment-unignore-user` | Stop ignoring one of the users you ignore, chosen with completion (the list is fetched first when not known yet); works from any buffer; also `unignore` in `neoment-command`, "Unignore a user" (`i`) in `neoment-menu` and `M Y` in room buffers |
 | `neoment-toggle-rooms-list` | Show or hide the room list |
 | `neoment-notification-settings` | Global notification settings |
 | `neoment-profile` | Show and change your display name and avatar |
@@ -131,6 +133,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `I` | `neoment-room-invite` (read a user id with completion over the users you know) |
 | `K` / `B` | `neoment-room-kick` / `neoment-room-ban` the sender of the message at point, after a confirmation and an optional reason; with `C-u`, or off a message, read the member with completion |
 | `+` | `neoment-room-set-power-level` of the sender of the message at point (`C-u`, or off a message, reads the member, you included): *Admin (100)*, *Moderator (50)*, *Default* or *Custom...* |
+| `h` | `neoment-room-ignore-user`: ignore the sender of the message at point in every room, after a `yes-or-no-p` confirmation; with `C-u`, or off a message, read the user with completion over the room's members (any `@user:server` can be typed). See [Ignoring users](#ignoring-users) |
 | `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content; elsewhere on a message without an attachment, open its only link or ask which of its links to open) / `neoment-room-save-attachment` |
 | `u` / `U` | `neoment-room-upload` / `neoment-room-upload-clipboard-image` |
 | `z` | `neoment-room-toggle-image-zoom` (on the header line or attachment line of a message with an inline image) |
@@ -141,7 +144,25 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `[` | `neoment-room-goto-predecessor` (go to the room this one continues after an upgrade) |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages), `y` and `k` (send again or discard, greyed out unless point is on a message that was not sent), `!` (report the message, as the room key) and its *Navigate* group `v` (pinned messages) and `/` (search messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+`, `X` (`neoment-room-unban`, choosing among the banned users) and `&` (`neoment-room-report-menu`, reporting to your homeserver admins: `m` `neoment-room-report` the message at point, `r` `neoment-room-report-room` the room, `u` `neoment-room-report-user` the sender of the message at point, or with `C-u` or off a message a member read with completion; a room or user report needs a reason, and an old homeserver may not support them; never greyed out, since any member may report), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `%` (`neoment-room-toggle-read-only`, whether only moderators can send messages; it was `!` before `!` reported messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages), `y` and `k` (send again or discard, greyed out unless point is on a message that was not sent), `!` (report the message, as the room key) and its *Navigate* group `v` (pinned messages) and `/` (search messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+`, `X` (`neoment-room-unban`, choosing among the banned users), `h` (`neoment-room-ignore-user`, as the room key), `Y` (`neoment-unignore-user`, choosing among the users you ignore) and `&` (`neoment-room-report-menu`, reporting to your homeserver admins: `m` `neoment-room-report` the message at point, `r` `neoment-room-report-room` the room, `u` `neoment-room-report-user` the sender of the message at point, or with `C-u` or off a message a member read with completion; a room or user report needs a reason, and an old homeserver may not support them; never greyed out, since any member may report), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `S` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking), `%` (`neoment-room-toggle-read-only`, whether only moderators can send messages; it was `!` before `!` reported messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
+
+#### Ignoring users
+
+Ignoring a user hides what they send in every room and needs no power level. The list is the
+`m.ignored_user_list` account data of your account, so it is shared with your other clients, and
+the server stops sending you the user's new messages and invites. Neoment hides the ignored user's
+messages (also those already loaded), their state lines (the room state still changes), their
+reactions and read receipts, and never previews, notifies about or marks a room unread for their
+messages; a reply to one of their messages stays shown, with `Message from an ignored user` as its
+quote, and `R` on it stops with `The replied message is from an ignored user` instead of loading
+history. A pinned message of theirs is listed as `Message from an ignored user` and is not opened.
+They are left out of the typing line and their new thread replies do not raise a thread's reply
+count (a count sent by the server may still include them). An invite they sent is dropped.
+Unignoring shows their loaded messages again; older ones come back with `P`. `h` ignores (refusing
+your own id and users already ignored), `neoment-ignore-user` ignores a typed user from any buffer,
+`neoment-unignore-user` unignores, and in the room information buffer `h` on a member line ignores or unignores that
+member. A second change is refused (`An ignore change is still being sent`) until the first one is
+answered.
 
 Moderation commands check your power level first and say which level they need, so `d`
 (`neoment-room-redact`) on someone else's message tells you when you may not redact it before
@@ -412,9 +433,11 @@ In the room information buffer the expanded member list shows each member's role
 `Admin`, `Mod` or `Level N`) and is followed by the `Invited` and `Banned` users. On a member
 line, `k` kicks that member (or revokes the invitation, on an invited line), `b` bans them, `u`
 unbans them (on a banned line), `P` sets their power level, and `RET` offers the actions that apply
-to them with completion, including opening a direct message, reporting them to your homeserver
-admins (not on your own line) and copying the user id. Off a member
-line, `k`, `b` and `P` ask for the member and `u` for a banned user. `I` invites a user, `E` renames
+to them with completion, including opening a direct message, `Ignore` or `Unignore` (see
+[Ignoring users](#ignoring-users)), reporting them to your homeserver admins (neither on your own
+line) and copying the user id. `h` ignores the member on the line, after a confirmation, or
+unignores them when they are ignored; ignored members are marked `(ignored)`. Off a member
+line, `k`, `b` and `P` ask for the member, `u` for a banned user and `h` for a user to ignore. `I` invites a user, `E` renames
 the room and `T` changes its topic. `O` sets the room avatar from an image file, `C` from the
 clipboard image, and `D` removes it. `J` changes who can join the room (shown on the `Access:`
 line): public, invite only, ask to join, or members of chosen spaces, as the room version allows;
@@ -466,6 +489,7 @@ The published addresses are fetched again before every change, so a stale value 
 | `l` | | `neoment-room-info-toggle-low-priority` |
 | `k` / `b` / `u` | | `neoment-room-info-kick` / `neoment-room-info-ban` / `neoment-room-info-unban` |
 | `P` | | `neoment-room-info-set-power-level` |
+| `h` | | `neoment-room-info-toggle-ignore` (ignore the member on the line, or unignore them when ignored; off a member line, read a user to ignore) |
 | `I` | | `neoment-room-info-invite` |
 | `E` / `T` | | `neoment-room-info-set-name` / `neoment-room-info-set-topic` |
 | `J` | | `neoment-room-info-set-join-rule` |
@@ -803,7 +827,7 @@ icons you set yourself are never replaced. To use plain icons everywhere:
 
 Like the original, Neoment does not support end-to-end encryption (encrypted rooms are not
 readable), voice and video calls, or server-wide moderation (policy lists, server
-ACLs, reporting). Upgrading a room does not add other creators (`additional_creators` of room
+ACLs). Upgrading a room does not add other creators (`additional_creators` of room
 version 12) nor invite the old room's members; they follow the tombstone to the new room.
 
 ## Development

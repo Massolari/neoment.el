@@ -115,7 +115,8 @@ skipped, even in untracked rooms that only store their last message.")
   (unless (or (neoment-message-is-state message)
               (neoment-message-was-redacted message)
               (equal (neoment-message-sender message)
-                     (neoment-client-user-id neoment--client)))
+                     (neoment-client-user-id neoment--client))
+              (neoment-user-ignored-p (neoment-message-sender message)))
     (let* ((ts (or (neoment-message-timestamp message) 0))
            (older (gethash (neoment-room-id room) neoment-notify--candidates))
            (newer nil))
@@ -146,7 +147,8 @@ It matches a message's own id and the id of an edit applied to it."
 
 (defun neoment-notify--fallback-message (room)
   "Return the newest stored message of ROOM worth notifying, or nil.
-It must be newer than the read receipt and the last notification."
+It must be newer than the read receipt and the last notification, and
+not sent by the user or an ignored user."
   (let* ((receipt-ts (or (plist-get (neoment-room-read-receipt room) :ts) 0))
          (last (gethash (neoment-room-id room) neoment-notify--last-notified 0))
          (limit (max receipt-ts last))
@@ -155,6 +157,7 @@ It must be newer than the read receipt and the last notification."
                 (and (not (neoment-message-is-state msg))
                      (not (neoment-message-was-redacted msg))
                      (not (equal (neoment-message-sender msg) user))
+                     (not (neoment-user-ignored-p (neoment-message-sender msg)))
                      (> (or (neoment-message-timestamp msg) 0) limit)))
               (reverse (neoment-room-sorted-messages room)))))
 

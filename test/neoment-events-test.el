@@ -104,6 +104,17 @@
            '(:timestamp 100 :event-id "$act" :age 0))
      ,@body))
 
+(ert-deftest neoment-events-ignored-message-not-unread ()
+  (neoment-events-test
+    (neoment-client-set-ignored-users '("@bob:s"))
+    (neoment-events-handle room (neoment-events-test-text "spam" :id "$b" :sender "@bob:s"
+                                                          :ts 100))
+    (should-not (neoment-room-unread-activity room))
+    (should-not (neoment-room-unread-p room))
+    (neoment-events-handle room (neoment-events-test-text "hi" :id "$a" :sender "@alice:s"
+                                                          :ts 200))
+    (should (equal (plist-get (neoment-room-unread-activity room) :event-id) "$a"))))
+
 (ert-deftest neoment-client-unread-zero-counts ()
   (neoment-events-test-unread
     (setf (neoment-room-unread-notifications room) 0
@@ -1745,6 +1756,22 @@ Its timeline holds message $a at 10, the reaction to it and message $c at 110."
     (should (= (neoment-message-thread-replies-count (neoment-room-get-message room "$r")) 3))
     ;; The thread fallback does not fetch the replied event.
     (should-not (seq-find (lambda (u) (string-search "/event/" u)) (neoment-test-request-urls)))))
+
+(ert-deftest neoment-events-thread-ignored-reply-not-counted ()
+  (neoment-events-test
+    (neoment-events-handle-multiple room (list (neoment-events-test-thread-root "$r" 1 1)))
+    (neoment-client-set-ignored-users '("@bob:s"))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text
+                 "reply" :id "$t1" :ts 2 :sender "@bob:s"
+                 :extra '((m.relates_to . ((rel_type . "m.thread") (event_id . "$r")))))))
+    (should (= (neoment-message-thread-replies-count (neoment-room-get-message room "$r")) 1))
+    ;; Another user's reply still counts.
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text
+                 "reply" :id "$t2" :ts 3 :sender "@alice:s"
+                 :extra '((m.relates_to . ((rel_type . "m.thread") (event_id . "$r")))))))
+    (should (= (neoment-message-thread-replies-count (neoment-room-get-message room "$r")) 2))))
 
 (defun neoment-events-test-thread-root (id count ts)
   "Return a thread root event ID whose server count is COUNT, at TS."
@@ -4887,14 +4914,61 @@ The room also saw the older message `$old' while it was tracked."
     (neoment-test-new-client)
     (puthash "!i:s" (neoment-invited-room--create
                      :id "!i:s" :name "invite" :alias "#i:s" :topic "t"
-                     :members '(("@a:s" . "A")) :avatar-url "mxc://s/a")
+                     :members '(("@a:s" . "A")) :avatar-url "mxc://s/a"
+                     :inviter "@a:s")
              (neoment-client-invited-rooms neoment--client))
     (let* ((data (neoment-json-decode
                   (neoment-json-encode (neoment-storage-cache-json))))
            (saved (cdr (assq '!i:s (alist-get 'invited_rooms data)))))
       (should (equal (neoment-events-test-sorted-keys saved)
-                     (sort (list "id" "name" "alias" "topic" "members" "avatar_url")
-                           #'string<))))))
+                     (sort (list "id" "name" "alias" "topic" "members" "avatar_url"
+                                 "inviter")
+                           #'string<)))
+      (should (equal (alist-get 'inviter saved) "@a:s")))))
+
+(ert-deftest neoment-storage-cache-ignored-users-survive-restart ()
+  (let ((neoment--client nil)
+        (neoment-client-ignored-users-changed-functions nil))
+    (neoment-test-new-client)
+    (setf (neoment-invited-room-inviter (neoment-get-invited-room "!i:s")) "@a:s")
+    (neoment-client-set-ignored-users '("@b:s"))
+    (let ((data (neoment-events-test-cache-round-trip)))
+      (should (equal (alist-get 'ignored_users data) '("@b:s")))
+      (should (equal (neoment-ignored-users) '("@b:s")))
+      (should (equal (neoment-invited-room-inviter (neoment-has-invited-room "!i:s"))
+                     "@a:s")))
+    ;; An empty list survives as known and empty.
+    (neoment-client-set-ignored-users nil)
+    (let ((data (neoment-json-decode (neoment-json-encode (neoment-storage-cache-json)))))
+      (should (assq 'ignored_users data))
+      (neoment-test-new-client)
+      (neoment-storage-load-cache-json data)
+      (should (neoment-ignored-users-known-p))
+      (should-not (neoment-ignored-users)))
+    ;; An unknown list is not saved.
+    (neoment-test-new-client)
+    (should-not (assq 'ignored_users (neoment-storage-cache-json)))))
+
+(ert-deftest neoment-storage-cache-ignored-inviter-dropped-on-load ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-storage-load-cache-json
+     '((sync_token . "s1")
+       (invited_rooms . ((!i:s . ((id . "!i:s") (name . "i") (inviter . "@b:s")))
+                         (!j:s . ((id . "!j:s") (name . "j") (inviter . "@a:s")))))
+       (ignored_users . ("@b:s"))))
+    (should-not (neoment-has-invited-room "!i:s"))
+    (should (neoment-has-invited-room "!j:s"))))
+
+(ert-deftest neoment-storage-cache-without-ignored-users ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (neoment-storage-load-cache-json
+     '((sync_token . "s1")
+       (invited_rooms . ((!i:s . ((id . "!i:s") (name . "invite")))))))
+    (should-not (neoment-ignored-users-known-p))
+    (should (neoment-has-invited-room "!i:s"))
+    (should-not (neoment-invited-room-inviter (neoment-has-invited-room "!i:s")))))
 
 (ert-deftest neoment-storage-cache-knocked-rooms-survive-restart ()
   (let ((neoment--client nil))

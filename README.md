@@ -785,7 +785,8 @@ and UI state are deleted locally and you are logged out; no logout request is se
 **Email addresses.** `neoment-account-emails` lists the email addresses (and phone numbers,
 which cannot be changed here) of your account in a `*neoment: emails*` buffer next to the room
 list, reloaded each time it opens. Every key acts on the line at point. Adding an address sends
-a validation link to it; click it, then answer yes to `Finished validating the email? ` and the
+a validation link to it; click it, then answer yes to
+`Click the link sent to <address>, then confirm here.  Finished validating the email? ` and the
 server asks you to prove who you are. When adding fails (for example because the link was not
 clicked yet), you can try again with the same validation; trying again asks for your password
 again, because the server checks it first. When the server does not allow changing email

@@ -166,7 +166,8 @@ the strings returned, newest first, and `passwd-prompts' the prompts."
       (let ((requests (neoment-test-requests-to "/account/password")))
         (should (= (length requests) 1))
         (should (eq (plist-get (car requests) :method) 'post))
-        ;; The body was encoded before the string was cleared.
+        ;; The request carries the new password string itself, so
+        ;; checking it shows the string was cleared after the reply.
         (let ((json (plist-get (car requests) :json)))
           (should (eq (alist-get 'logout_devices json) t))
           ;; Both entries are cleared: the repeat once compared, the
@@ -290,6 +291,64 @@ the strings returned, newest first, and `passwd-prompts' the prompts."
       (should (neoment-test-message-p "Operation canceled"))
       (should (= (length (neoment-test-requests-to "/account/password")) 1))
       (should (cl-every #'neoment-account-test-cleared-p passwd-given)))))
+
+(ert-deftest neoment-account-change-password-reset-in-flight ()
+  ;; The reply is dropped after a reset, so the reset clears the string.
+  (neoment-account-test (neoment-account-test-password-handler 'pending)
+    (neoment-account-test-answers '("new-secret" "new-secret")
+      (let ((hook (copy-sequence neoment-client-reset-hook)))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+          (neoment-account-change-password))
+        (let* ((request (car (neoment-test-requests-to "/account/password")))
+               (password (alist-get 'new_password (plist-get request :json))))
+          (should (equal password "new-secret"))
+          (should-not (equal neoment-client-reset-hook hook))
+          (neoment-client-reset "https://hs.example")
+          (should (neoment-account-test-cleared-p password))
+          ;; The function clearing it removed itself from the hook.
+          (should (equal neoment-client-reset-hook hook))
+          (should-not (neoment-test-message-p "Password changed")))))))
+
+(ert-deftest neoment-account-change-password-reset-at-password-stage ()
+  ;; The server asks for the current password; the client is reset
+  ;; before the deferred password stage runs, so no reply ever comes.
+  (neoment-account-test
+      (neoment-account-test-password-handler (list :seq (neoment-account-test-401)))
+    (neoment-account-test-answers '("new-secret" "new-secret" "current")
+      (let ((deferred nil))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                  ((symbol-function 'neoment--defer)
+                   (lambda (f &rest args) (push (cons f args) deferred))))
+          (neoment-account-change-password)
+          ;; The capabilities reply deferred the password entry.
+          (apply (pop deferred))
+          (let* ((request (car (neoment-test-requests-to "/account/password")))
+                 (password (alist-get 'new_password (plist-get request :json))))
+            ;; The 401 deferred the password stage.
+            (should deferred)
+            (should (equal password "new-secret"))
+            (neoment-client-reset "https://hs.example")
+            (should (neoment-account-test-cleared-p password))
+            (apply (pop deferred))
+            (should-not (member "Password for @me:s: " passwd-prompts))
+            (should (= (length (neoment-test-requests-to "/account/password")) 1))
+            (should-not (neoment-test-message-p "Password changed"))))))))
+
+(ert-deftest neoment-account-change-password-session-expired ()
+  (neoment-account-test
+      (neoment-account-test-password-handler
+       '(:error (:status 401 :errcode "M_UNKNOWN_TOKEN" :error "Unknown token")))
+    (let ((neoment-http-unknown-token-function
+           (lambda (_client _err _token _retry give-up)
+             (neoment-auth-session-expired)
+             (funcall give-up))))
+      (neoment-account-test-answers '("new-secret" "new-secret")
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+          (neoment-account-change-password))
+        (should (cl-every #'neoment-account-test-cleared-p passwd-given))
+        (should-not (neoment-logged-in-p))
+        (should (equal (car (last neoment-test--messages))
+                       "[Neoment] Session expired, please log in again"))))))
 
 (ert-deftest neoment-account-change-password-client-reset ()
   ;; A reset before the capabilities reply asks nothing.
@@ -482,6 +541,23 @@ holds the prompts, oldest first."
     ;; The error is the last message shown.
     (should (equal (car (last neoment-test--messages))
                    "[Neoment] Could not deactivate the account: HTTP 500"))))
+
+(ert-deftest neoment-account-deactivate-session-expired ()
+  (neoment-account-test-deactivate
+      (lambda (_) '(:error (:status 401 :errcode "M_UNKNOWN_TOKEN" :error "Unknown token")))
+      '(:sure t :typed "@me:s" :erase nil)
+    (let ((neoment-http-unknown-token-function
+           (lambda (_client _err _token _retry give-up)
+             (neoment-auth-session-expired)
+             (funcall give-up))))
+      (setq neoment-sync--running t)
+      (neoment-account-deactivate)
+      (should-not (neoment-logged-in-p))
+      (should (= sync-started 0))
+      (should-not (seq-some (lambda (m) (string-search "Could not deactivate" m))
+                            neoment-test--messages))
+      (should (equal (car (last neoment-test--messages))
+                     "[Neoment] Session expired, please log in again")))))
 
 (ert-deftest neoment-account-deactivate-failure-sync-was-stopped ()
   (neoment-account-test-deactivate (lambda (_) '(:error (:status 500)))
@@ -700,9 +776,8 @@ prompts."
       '(:address "new@example.org")
     (execute-kbd-macro "a")
     (should (equal read '("Email address to add: ")))
-    (should (equal asked '("Finished validating the email? ")))
-    (should (neoment-test-message-p
-             "Click the link sent to new@example.org, then confirm here"))
+    ;; The instruction is in the prompt, so it stays visible.
+    (should (equal asked '("Click the link sent to new@example.org, then confirm here.  Finished validating the email? ")))
     (let* ((token (car (neoment-test-requests-to "/requestToken")))
            (add (car (neoment-test-requests-to "/3pid/add")))
            (secret (alist-get 'client_secret (plist-get token :json))))
@@ -771,7 +846,9 @@ prompts."
       '(:address "new@example.org" :yes (t t))
     (neoment-account-emails-add)
     (should (neoment-test-message-p "Could not add new@example.org: Not validated"))
-    (should (equal asked '("Finished validating the email? " "Try again? ")))
+    ;; The failure is in the prompt, so it stays visible.
+    (should (equal asked '("Click the link sent to new@example.org, then confirm here.  Finished validating the email? "
+                           "Could not add new@example.org: Not validated.  Try again? ")))
     (let ((adds (neoment-test-requests-to "/3pid/add")))
       (should (= (length adds) 2))
       (should (equal (plist-get (car adds) :json) (plist-get (cadr adds) :json))))
@@ -796,7 +873,7 @@ prompts."
     (neoment-account-test-answers '("")
       (neoment-account-emails-add))
     (should (neoment-test-message-p "Operation canceled"))
-    (should (equal asked '("Finished validating the email? ")))))
+    (should (equal asked '("Click the link sent to new@example.org, then confirm here.  Finished validating the email? ")))))
 
 (ert-deftest neoment-account-emails-add-disabled ()
   (neoment-account-test-add
@@ -876,6 +953,23 @@ prompts."
     (should (neoment-test-message-p "Could not remove old@example.org: HTTP 500"))
     (should (= (length (neoment-account-test-list-requests)) 1))))
 
+(ert-deftest neoment-account-emails-remove-session-expired ()
+  (neoment-account-test-remove
+      (list (cons "/capabilities" (neoment-account-test-caps))
+            (cons "/3pid/delete"
+                  '(:error (:status 401 :errcode "M_UNKNOWN_TOKEN" :error "Unknown token"))))
+      t
+    (let ((neoment-http-unknown-token-function
+           (lambda (_client _err _token _retry give-up)
+             (neoment-auth-session-expired)
+             (funcall give-up))))
+      (neoment-account-test-goto "old@example.org")
+      (neoment-account-emails-remove)
+      (should-not (seq-some (lambda (m) (string-search "Could not remove" m))
+                            neoment-test--messages))
+      (should (equal (car (last neoment-test--messages))
+                     "[Neoment] Session expired, please log in again")))))
+
 (ert-deftest neoment-account-emails-remove-phone ()
   (neoment-account-test-remove nil t
     (neoment-account-test-goto "15551234567")
@@ -936,6 +1030,17 @@ prompts."
               ((symbol-function 'neoment--init) #'ignore))
       (neoment-command "account_emails"))
     (should called)))
+
+(ert-deftest neoment-account-menu-page-hidden ()
+  ;; The `o' suffix is only offered on an OAuth session.
+  (let ((predicate (cadr (memq :if (flatten-tree
+                                    (transient-get-suffix 'neoment-account-menu "o"))))))
+    (neoment-account-test (lambda (_) (error "No request expected"))
+      (should-not (funcall predicate))
+      (setf (neoment-client-refresh neoment--client) '(:kind "password"))
+      (should-not (funcall predicate))
+      (setf (neoment-client-refresh neoment--client) '(:kind "oauth"))
+      (should (funcall predicate)))))
 
 (ert-deftest neoment-account-menu-runs-command ()
   (let ((called nil))

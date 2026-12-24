@@ -51,10 +51,14 @@ After the password entry the user SHALL be asked `Log out your other sessions? `
 - **THEN** `Could not change the password: Password too short` is shown
 
 ### Requirement: New password confidentiality
-The new password MUST NOT be logged, shown, put in the kill ring or minibuffer history, or kept in a variable that outlives the request. The repeated entry SHALL be cleared as soon as it was compared, and the new password string SHALL be cleared once the reply to the request arrives, or at once when nothing is sent.
+The new password MUST NOT be logged, shown, put in the kill ring or minibuffer history, or kept in a variable that outlives the request. The repeated entry SHALL be cleared as soon as it was compared, and the new password string SHALL be cleared once the reply to the request arrives, when the client is reset before that (the reply is then never handled), or at once when nothing is sent.
 
 #### Scenario: Cleared after the reply
 - **WHEN** the password change request got its reply
+- **THEN** the string that held the new password no longer contains it
+
+#### Scenario: Cleared on client reset
+- **WHEN** the client is reset while the password change request is in flight, or while the current password is still to be asked
 - **THEN** the string that held the new password no longer contains it
 
 #### Scenario: Cleared on mismatch
@@ -82,6 +86,13 @@ After the confirmations the user SHALL be asked `Erase your messages for future 
 #### Scenario: Server error after authentication
 - **WHEN** the deactivation request fails with HTTP 500 after the password stage
 - **THEN** `Could not deactivate the account: HTTP 500` is shown and the user is still logged in
+
+### Requirement: Failures after the session ended
+When the client changed while a password change, deactivation or email removal was in flight (for example because the request was rejected with `M_UNKNOWN_TOKEN` and the session expired), its failure SHALL NOT be shown, so the message of that change stays visible, and deactivation SHALL NOT restart sync.
+
+#### Scenario: Session expired during deactivation
+- **WHEN** the deactivation request fails with `M_UNKNOWN_TOKEN` and the session expires
+- **THEN** `Session expired, please log in again` stays the last message shown, `Could not deactivate the account` is not shown and sync is not restarted
 
 ### Requirement: Local cleanup after deactivation
 When the server accepts the deactivation, the client SHALL stop sync, delete the saved session, cache and UI state, reset the client and show `Account deactivated`, without sending `/logout`. Sync SHALL be paused while the deactivation request is in flight, so a rejected token on the sync request cannot end the session first, and SHALL resume when deactivation fails or is cancelled and sync was running before.
@@ -120,25 +131,25 @@ Each third-party ID SHALL have one line showing its kind (`Email` for `email`, `
 - **THEN** `Not an email address: nobody` is shown and no token request is sent
 
 ### Requirement: Add an email address
-After reading the address, `a` SHALL send `POST /_matrix/client/v3/account/3pid/email/requestToken` with a new random `client_secret`, the address and `send_attempt` 1, show `Click the link sent to <address>, then confirm here` and ask `Finished validating the email? `. On yes it SHALL send `POST /_matrix/client/v3/account/3pid/add` with the same `client_secret` and the returned `sid` through User-Interactive Auth, show `Email <address> added` and reload.
+After reading the address, `a` SHALL send `POST /_matrix/client/v3/account/3pid/email/requestToken` with a new random `client_secret`, the address and `send_attempt` 1, then ask `Click the link sent to <address>, then confirm here.  Finished validating the email? `. On yes it SHALL send `POST /_matrix/client/v3/account/3pid/add` with the same `client_secret` and the returned `sid` through User-Interactive Auth, show `Email <address> added` and reload.
 
 #### Scenario: Email added
 - **WHEN** the user presses `a`, enters `new@example.org`, the token request returns `sid` `S1` and the user answers yes
-- **THEN** `/3pid/add` is sent with `sid` `S1` and the `client_secret` of the token request, `Email new@example.org added` is shown and the list reloads
+- **THEN** the question asked is `Click the link sent to new@example.org, then confirm here.  Finished validating the email? `, `/3pid/add` is sent with `sid` `S1` and the `client_secret` of the token request, `Email new@example.org added` is shown and the list reloads
 
 #### Scenario: Token request refused
 - **WHEN** the token request fails with errcode `M_THREEPID_IN_USE` and error `Email in use`
 - **THEN** `Could not send the validation email: Email in use` is shown and `/3pid/add` is not sent
 
 #### Scenario: Not confirmed
-- **WHEN** the user answers no to `Finished validating the email? `
+- **WHEN** the user answers no to `Click the link sent to <address>, then confirm here.  Finished validating the email? `
 - **THEN** `Operation canceled` is shown and `/3pid/add` is not sent
 
 ### Requirement: Retry adding an email address
-When `/3pid/add` fails (for example with `M_THREEPID_AUTH_FAILED` because the link was not clicked yet), the client SHALL show `Could not add <address>: <error>` and ask `Try again? `. On yes it SHALL send `/3pid/add` again with the same `client_secret` and `sid`; on no it SHALL stop. Cancelling authentication SHALL show `Operation canceled` without asking.
+When `/3pid/add` fails (for example with `M_THREEPID_AUTH_FAILED` because the link was not clicked yet), the client SHALL ask `Could not add <address>: <error>.  Try again? `, so the failure stays visible while the question is asked. On yes it SHALL send `/3pid/add` again with the same `client_secret` and `sid`; on no it SHALL stop. Cancelling authentication SHALL show `Operation canceled` without asking.
 
 #### Scenario: Link not clicked yet
-- **WHEN** `/3pid/add` fails with `M_THREEPID_AUTH_FAILED` and the user answers yes to `Try again? `
+- **WHEN** `/3pid/add` for `new@example.org` fails with `M_THREEPID_AUTH_FAILED` and error `Not validated`, and the user answers yes to `Could not add new@example.org: Not validated.  Try again? `
 - **THEN** a second `/3pid/add` request is sent with the same `client_secret` and `sid`
 
 ### Requirement: Remove an email address

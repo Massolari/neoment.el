@@ -504,11 +504,13 @@ A saved session is restored when possible."
   "End the session of CLIENT on this machine, without asking the server.
 Sync stops, the saved session, cache and UI state are deleted, and a
 new client is started for the homeserver of CLIENT, which defaults to
-the current client."
-  (let ((client (or client neoment--client)))
-    (neoment-sync-stop t)
-    (neoment-storage-clear-session)
-    (neoment-client-reset (neoment-client-homeserver client))))
+the current client.  Nothing happens when CLIENT is not the current
+client, since its session already ended."
+  (when (or (null client) (eq client neoment--client))
+    (let ((client neoment--client))
+      (neoment-sync-stop t)
+      (neoment-storage-clear-session)
+      (neoment-client-reset (neoment-client-homeserver client)))))
 
 (defun neoment-auth-session-expired ()
   "End the session after the server rejected it, once."

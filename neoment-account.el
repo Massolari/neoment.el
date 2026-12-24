@@ -121,24 +121,33 @@ too when nil is returned."
               nil)))))))
 
 (defun neoment-account--change-password ()
-  "Ask for the new password and send the change through UIA."
+  "Ask for the new password and send the change through UIA.
+The new password is cleared when the change ends, or when the client
+is reset first, since the change then never ends."
   (when-let* ((password (neoment-account--read-new-password)))
     (let ((logout (neoment-account--ask "Log out your other sessions? ")))
       (if (eq logout 'quit)
           (progn (clear-string password) (neoment-account--cancel))
-        (neoment-uia-request
-         'post "/_matrix/client/v3/account/password"
-         `((new_password . ,password)
-           (logout_devices . ,(if logout t :false)))
-         (lambda (result)
-           (clear-string password)
-           (let ((err (plist-get result :error)))
-             (cond
-              ((plist-get err :canceled) (neoment-account--cancel))
-              (err (neoment-notify--error
-                    (concat "Could not change the password: "
-                            (neoment-http-error-message err))))
-              (t (neoment-notify--message "Password changed"))))))))))
+        (let ((client neoment--client)
+              (forget nil))
+          (setq forget (lambda ()
+                         (remove-hook 'neoment-client-reset-hook forget)
+                         (clear-string password)))
+          (add-hook 'neoment-client-reset-hook forget)
+          (neoment-uia-request
+           'post "/_matrix/client/v3/account/password"
+           `((new_password . ,password)
+             (logout_devices . ,(if logout t :false)))
+           (lambda (result)
+             (funcall forget)
+             (when (eq client neoment--client)
+               (let ((err (plist-get result :error)))
+                 (cond
+                  ((plist-get err :canceled) (neoment-account--cancel))
+                  (err (neoment-notify--error
+                        (concat "Could not change the password: "
+                                (neoment-http-error-message err))))
+                  (t (neoment-notify--message "Password changed"))))))))))))
 
 ;;;###autoload
 (defun neoment-account-change-password ()
@@ -163,7 +172,8 @@ account management page of the server opens instead."
 (defun neoment-account--deactivate (erase)
   "Deactivate the account through UIA, erasing the messages when ERASE.
 Sync is paused while the request is in flight and resumed when it
-fails, if it was running before."
+fails, if it was running before.  A failure is not shown when the
+client changed meanwhile."
   (let ((client neoment--client)
         (was-running neoment-sync--running))
     (neoment-sync-stop t)
@@ -176,13 +186,16 @@ fails, if it was running before."
              (progn
                (neoment-auth-end-local-session client)
                (neoment-notify--message "Account deactivated"))
-           (when (and was-running (eq client neoment--client))
-             (neoment-sync-start t))
-           (if (plist-get err :canceled)
-               (neoment-account--cancel)
-             (neoment-notify--error
-              (concat "Could not deactivate the account: "
-                      (neoment-http-error-message err))))))))))
+           ;; When the client changed, the session ended meanwhile
+           ;; (it expired, for instance) and its message stays shown.
+           (when (eq client neoment--client)
+             (when was-running
+               (neoment-sync-start t))
+             (if (plist-get err :canceled)
+                 (neoment-account--cancel)
+               (neoment-notify--error
+                (concat "Could not deactivate the account: "
+                        (neoment-http-error-message err)))))))))))
 
 ;;;###autoload
 (defun neoment-account-deactivate ()
@@ -387,13 +400,17 @@ client."
        (cond
         ((plist-get err :canceled) (neoment-account--cancel))
         (err
-         (neoment-notify--error
-          (format "Could not add %s: %s" address (neoment-http-error-message err)))
-         (neoment--defer
-          (lambda ()
-            (when (and (eq client neoment--client)
-                       (neoment-account--confirm "Try again? "))
-              (neoment-account--add-email buffer client secret sid address)))))
+         (let ((failure (format "Could not add %s: %s"
+                                address (neoment-http-error-message err))))
+           ;; The prompt hides the echo area, so it repeats the failure;
+           ;; the message stays in *Messages*.
+           (neoment-notify--error failure)
+           (neoment--defer
+            (lambda ()
+              (when (and (eq client neoment--client)
+                         (neoment-account--confirm
+                          (concat failure ".  Try again? ")))
+                (neoment-account--add-email buffer client secret sid address))))))
         (t
          (neoment-notify--message (format "Email %s added" address))
          (neoment-account--emails-reload buffer)))))))
@@ -417,12 +434,13 @@ BUFFER is the email addresses buffer."
              (neoment-notify--error
               "Could not send the validation email: No session id in the answer"))
             (t
-             (neoment-notify--message
-              (format "Click the link sent to %s, then confirm here" address))
              (neoment--defer
               (lambda ()
                 (when (eq client neoment--client)
-                  (if (neoment-account--confirm "Finished validating the email? ")
+                  (if (neoment-account--confirm
+                       (format (concat "Click the link sent to %s, then confirm"
+                                       " here.  Finished validating the email? ")
+                               address))
                       (neoment-account--add-email buffer client secret sid address)
                     (neoment-account--cancel)))))))))))))
 
@@ -455,14 +473,17 @@ address is added after the current password is asked."
        (lambda () (neoment-account--read-email buffer)))))))
 
 (defun neoment-account--remove-email (buffer medium address)
-  "Remove ADDRESS of MEDIUM from the account and reload BUFFER."
-  (let ((shown (neoment-account--clean address)))
+  "Remove ADDRESS of MEDIUM from the account and reload BUFFER.
+A failure is not shown when the client changed meanwhile."
+  (let ((shown (neoment-account--clean address))
+        (client neoment--client))
     (neoment-api-delete-3pid
      medium address
      (lambda (result)
        (if-let* ((err (plist-get result :error)))
-           (neoment-notify--error
-            (format "Could not remove %s: %s" shown (neoment-http-error-message err)))
+           (when (eq client neoment--client)
+             (neoment-notify--error
+              (format "Could not remove %s: %s" shown (neoment-http-error-message err))))
          (neoment-notify--message (format "Email %s removed" shown))
          (neoment-account--emails-reload buffer))))))
 

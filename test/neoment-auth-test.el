@@ -484,10 +484,22 @@ ANSWER is a result or `pending'.  Return the captured requests."
 (ert-deftest neoment-auth-end-local-session-of-client ()
   (neoment-auth-test-env
     (let ((client (neoment-test-new-client)))
-      (setq neoment--client
-            (neoment-client--create :homeserver "https://other.example"))
+      (neoment-storage-save-session)
+      ;; The current client: its session ends.
       (neoment-auth-end-local-session client)
-      (should (equal (neoment-client-homeserver neoment--client) "https://hs.example")))))
+      (should-not (eq client neoment--client))
+      (should-not (file-exists-p (neoment-storage-session-file)))
+      (should (equal (neoment-client-homeserver neoment--client) "https://hs.example"))))
+  (neoment-auth-test-env
+    (let ((old (neoment-test-new-client)))
+      (neoment-test-new-client "@new:s")
+      (neoment-storage-save-session)
+      (let ((current neoment--client))
+        ;; A client that is no longer current: nothing happens.
+        (neoment-auth-end-local-session old)
+        (should (eq current neoment--client))
+        (should (neoment-logged-in-p))
+        (should (file-exists-p (neoment-storage-session-file)))))))
 
 (ert-deftest neoment-auth-account-page-url-candidates ()
   (let ((info '(:uri "https://auth.example/account"

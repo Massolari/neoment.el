@@ -285,11 +285,6 @@ device ids of another account."
   "Return non-nil when DEVICE is this session."
   (equal (neoment-devices--id device) (neoment-devices--current-id)))
 
-(defun neoment-devices--oauth-p ()
-  "Return non-nil when this session logged in with OAuth."
-  (and neoment--client
-       (equal (plist-get (neoment-client-refresh neoment--client) :kind) "oauth")))
-
 (defun neoment-devices--confirm (prompt)
   "Ask PROMPT; \\[keyboard-quit] counts as no."
   (condition-case nil (y-or-n-p prompt) (quit nil)))
@@ -299,24 +294,6 @@ device ids of another account."
   (neoment-notify--message "Operation canceled"))
 
 ;;;; Account page
-
-(defun neoment-devices--browse (url what)
-  "Open URL in the browser and tell the user to WHAT there.
-WHAT is a phrase such as \"log out the session\".  Over SSH, or when
-the browser cannot be opened, the URL is shown instead."
-  (if (neoment-auth-remote-session-p)
-      (neoment-notify--message
-       (format "Open this URL in your browser to %s:\n%s" what url))
-    (condition-case err
-        (progn (browse-url url)
-               (neoment-notify--message
-                (format "%s on the page that opened, then press g to refresh"
-                        (concat (upcase (substring what 0 1)) (substring what 1)))))
-      (error
-       (neoment-notify--message
-        (format "Could not open the browser (%s). Open this URL to %s:\n%s"
-                (error-message-string err) what url)
-        'warn)))))
 
 (defconst neoment-devices--delete-actions
   '(("org.matrix.device_delete" . t) ("org.matrix.session_end" . t))
@@ -334,40 +311,12 @@ Matrix spec come before the unstable MSC4191 ones.")
   "Account page actions that show one session, preferred first.
 The list actions are the fallback.")
 
-(defun neoment-devices--account-page-url (info candidates device-id)
-  "Return the account page URL of INFO for the first supported action.
-CANDIDATES is a list of (ACTION . WITH-DEVICE-ID); the first ACTION
-of CANDIDATES that the :actions of INFO lists is added, with DEVICE-ID
-when WITH-DEVICE-ID is non-nil.  When none is listed the bare :uri is
-returned."
-  (let ((uri (plist-get info :uri))
-        (candidate (seq-find (lambda (c) (member (car c) (plist-get info :actions)))
-                             candidates)))
-    (if candidate
-        (neoment-auth-account-management-url
-         uri (car candidate) (and (cdr candidate) device-id))
-      uri)))
+(defconst neoment-devices--no-account-page
+  "The server did not say where to manage sessions"
+  "Message shown when the server names no account management page.")
 
-(defun neoment-devices--open-account-page (candidates device-id what)
-  "Open the account management page for DEVICE-ID.
-CANDIDATES and DEVICE-ID are passed to
-`neoment-devices--account-page-url'.  WHAT is passed to
-`neoment-devices--browse'."
-  (let ((client neoment--client))
-    (neoment-auth-get-account-management
-     (neoment-client-homeserver client)
-     (lambda (info)
-       (when (eq client neoment--client)
-         (cond
-          ((plist-get info :error)
-           (neoment-notify--error
-            (concat "Could not reach the server: " (plist-get info :error))))
-          ((null info)
-           (neoment-notify--error "The server did not say where to manage sessions"))
-          (t
-           (neoment-devices--browse
-            (neoment-devices--account-page-url info candidates device-id)
-            what))))))))
+(defconst neoment-devices--account-page-hint ", then press g to refresh"
+  "Text shown after the account page opened.")
 
 ;;;; Commands
 
@@ -415,7 +364,7 @@ CANDIDATES and DEVICE-ID are passed to
         (if (string-empty-p name)
             (neoment-devices--cancel)
           (let ((buffer (current-buffer))
-                (oauth (neoment-devices--oauth-p))
+                (oauth (neoment-auth-oauth-session-p))
                 (client neoment--client))
             (neoment-api-rename-device
              id name
@@ -430,8 +379,10 @@ CANDIDATES and DEVICE-ID are passed to
                         (lambda ()
                           (when (and (eq client neoment--client)
                                      (neoment-devices--confirm "Open the account page? "))
-                            (neoment-devices--open-account-page
-                             neoment-devices--view-actions id "rename the session"))))))
+                            (neoment-auth-open-account-page
+                             neoment-devices--view-actions id "rename the session"
+                             :no-page neoment-devices--no-account-page
+                             :hint neoment-devices--account-page-hint))))))
                  (neoment-notify--message "Session renamed")
                  (neoment-devices--reload buffer))))))))))
 
@@ -473,10 +424,12 @@ The current session is logged out with `neoment-logout' instead."
                     (neoment-devices--label device)
                     (neoment-devices--clean (neoment-devices--id device)))))
       (neoment-devices--cancel))
-     ((neoment-devices--oauth-p)
-      (neoment-devices--open-account-page
+     ((neoment-auth-oauth-session-p)
+      (neoment-auth-open-account-page
        neoment-devices--delete-actions (neoment-devices--id device)
-       "log out the session"))
+       "log out the session"
+       :no-page neoment-devices--no-account-page
+       :hint neoment-devices--account-page-hint))
      (t
       (neoment-devices--delete (list (neoment-devices--id device))
                                "Session logged out"
@@ -499,9 +452,11 @@ The current session is logged out with `neoment-logout' instead."
      ((null ids) (neoment-notify--error "No sessions marked"))
      ((not (neoment-devices--confirm (format "Log out %s? " count)))
       (neoment-devices--cancel))
-     ((neoment-devices--oauth-p)
-      (neoment-devices--open-account-page
-       neoment-devices--list-actions nil "log out the sessions"))
+     ((neoment-auth-oauth-session-p)
+      (neoment-auth-open-account-page
+       neoment-devices--list-actions nil "log out the sessions"
+       :no-page neoment-devices--no-account-page
+       :hint neoment-devices--account-page-hint))
      (t
       (neoment-devices--delete ids (concat count " logged out")
                                "Could not log out the sessions: ")))))

@@ -465,5 +465,124 @@ ANSWER is a result or `pending'.  Return the captured requests."
     (should (neoment-test-message-p "Neoment cache removed (2KB)"))
     (should-not (file-exists-p (neoment-storage-cache-file)))))
 
+;;;; Local session end and account page
+
+(ert-deftest neoment-auth-end-local-session ()
+  (neoment-auth-test-env
+    (neoment-test-new-client)
+    (neoment-storage-save-session)
+    (should (file-exists-p (neoment-storage-session-file)))
+    (let ((old neoment--client))
+      (neoment-test-with-http (lambda (_) (error "No request expected"))
+        (neoment-auth-end-local-session)
+        (should-not neoment-test--requests))
+      (should-not (file-exists-p (neoment-storage-session-file)))
+      (should-not (eq old neoment--client))
+      (should-not (neoment-logged-in-p))
+      (should (equal (neoment-client-homeserver neoment--client) "https://hs.example")))))
+
+(ert-deftest neoment-auth-end-local-session-of-client ()
+  (neoment-auth-test-env
+    (let ((client (neoment-test-new-client)))
+      (setq neoment--client
+            (neoment-client--create :homeserver "https://other.example"))
+      (neoment-auth-end-local-session client)
+      (should (equal (neoment-client-homeserver neoment--client) "https://hs.example")))))
+
+(ert-deftest neoment-auth-account-page-url-candidates ()
+  (let ((info '(:uri "https://auth.example/account"
+                     :actions ("org.matrix.b" "org.matrix.a"))))
+    ;; The first candidate the server lists wins, in candidate order.
+    (should (equal (neoment-auth-account-page-url
+                    info '(("org.matrix.none") ("org.matrix.a") ("org.matrix.b")))
+                   "https://auth.example/account?action=org.matrix.a"))
+    ;; The device id is added only when the candidate asks for it.
+    (should (equal (neoment-auth-account-page-url info '(("org.matrix.a" . t)) "D1")
+                   "https://auth.example/account?action=org.matrix.a&device_id=D1"))
+    (should (equal (neoment-auth-account-page-url info '(("org.matrix.a")) "D1")
+                   "https://auth.example/account?action=org.matrix.a"))
+    ;; No listed candidate: the bare URI.
+    (should (equal (neoment-auth-account-page-url info '(("org.matrix.none")))
+                   "https://auth.example/account"))
+    (should (equal (neoment-auth-account-page-url
+                    '(:uri "https://auth.example/account" :actions nil)
+                    '(("org.matrix.a")))
+                   "https://auth.example/account"))))
+
+(defmacro neoment-auth-test-account-page (metadata &rest body)
+  "Run BODY with an OAuth client whose auth metadata answers METADATA.
+`browsed' holds the URLs given to `browse-url'."
+  (declare (indent 1))
+  `(neoment-auth-test-env
+     (let ((process-environment (copy-sequence process-environment))
+           (browsed nil))
+       (setenv "SSH_CONNECTION" nil)
+       (setenv "SSH_TTY" nil)
+       (neoment-test-new-client)
+       (setf (neoment-client-refresh neoment--client) '(:kind "oauth"))
+       (cl-letf (((symbol-function 'browse-url)
+                  (lambda (url &rest _) (push url browsed))))
+         (neoment-test-with-http (lambda (_) ,metadata)
+           ,@body)))))
+
+(ert-deftest neoment-auth-oauth-session-p ()
+  (let ((neoment--client nil))
+    (should-not (neoment-auth-oauth-session-p))
+    (neoment-test-new-client)
+    (should-not (neoment-auth-oauth-session-p))
+    (setf (neoment-client-refresh neoment--client) '(:kind "oauth"))
+    (should (neoment-auth-oauth-session-p))))
+
+(ert-deftest neoment-auth-open-account-page-default-no-page ()
+  (neoment-auth-test-account-page '(:ok ((issuer . "https://auth.example/")))
+    (neoment-auth-open-account-page '(("org.matrix.profile")) nil "do it")
+    (should-not browsed)
+    (should (neoment-test-message-p
+             "The server did not say where to manage your account"))))
+
+(ert-deftest neoment-auth-open-account-page-custom-no-page ()
+  (neoment-auth-test-account-page '(:ok ((issuer . "https://auth.example/")))
+    (neoment-auth-open-account-page '(("org.matrix.profile")) nil "do it"
+                                    :no-page "No page here")
+    (should-not browsed)
+    (should (neoment-test-message-p "No page here"))
+    (should-not (neoment-test-message-p
+                 "The server did not say where to manage your account"))))
+
+(ert-deftest neoment-auth-open-account-page-hint ()
+  (neoment-auth-test-account-page
+      '(:ok ((account_management_uri . "https://auth.example/account")
+             (account_management_actions_supported . ("org.matrix.profile"))))
+    (neoment-auth-open-account-page '(("org.matrix.profile")) nil "manage it")
+    (should (equal browsed '("https://auth.example/account?action=org.matrix.profile")))
+    (should (neoment-test-message-p "Manage it on the page that opened"))
+    (neoment-auth-open-account-page '(("org.matrix.profile")) nil "manage it"
+                                    :hint ", then press g")
+    (should (neoment-test-message-p "Manage it on the page that opened, then press g"))))
+
+(ert-deftest neoment-auth-open-account-page-remote ()
+  (neoment-auth-test-account-page
+      '(:ok ((account_management_uri . "https://auth.example/account")))
+    (setenv "SSH_CONNECTION" "1.2.3.4 22 5.6.7.8 22")
+    (neoment-auth-open-account-page '(("org.matrix.profile")) nil "manage it")
+    (should-not browsed)
+    (should (neoment-test-message-p
+             "Open this URL in your browser to manage it:\nhttps://auth.example/account"))))
+
+(ert-deftest neoment-auth-open-account-page-unreachable ()
+  (neoment-auth-test-account-page '(:error (:error "Could not connect" :network t))
+    (neoment-auth-open-account-page '(("org.matrix.profile")) nil "manage it")
+    (should-not browsed)
+    (should (neoment-test-message-p "Could not reach the server: Could not connect"))))
+
+(ert-deftest neoment-auth-open-account-page-client-changed ()
+  (neoment-auth-test-account-page 'pending
+    (neoment-auth-open-account-page '(("org.matrix.profile")) nil "manage it")
+    (let ((callback (plist-get (car neoment-test--requests) :callback)))
+      (neoment-test-new-client)
+      (funcall callback '(:ok ((account_management_uri . "https://auth.example/account")))))
+    (should-not browsed)
+    (should-not neoment-test--messages)))
+
 (provide 'neoment-auth-test)
 ;;; neoment-auth-test.el ends here

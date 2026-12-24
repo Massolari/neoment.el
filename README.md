@@ -56,6 +56,11 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-search` | Search messages with the homeserver, in the room of the current room or thread buffer, or in all joined rooms (anywhere else, or with `C-u`); also `/` in room buffers, `search` in `neoment-command` and "Search messages" (`g`) in `neoment-menu` |
 | `neoment-logout` | Log out and delete the saved session |
 | `neoment-devices` | List the account's sessions; rename them and log out the others; also `devices` in `neoment-command` and "Sessions" (`D`) in `neoment-menu` |
+| `neoment-account-menu` | Transient menu of the account commands below; also "Account" (`A`) in `neoment-menu` |
+| `neoment-account-change-password` | Change your password: the new one twice, then whether to log out your other sessions, then your current password; also `change_password` in `neoment-command` and `p` in `neoment-account-menu` |
+| `neoment-account-emails` | List the email addresses of your account; add and remove them; also `account_emails` in `neoment-command` and `e` in `neoment-account-menu` |
+| `neoment-account-deactivate` | Deactivate your account for good, after two confirmations; also `deactivate_account` in `neoment-command` and `X` in `neoment-account-menu` |
+| `neoment-account-open-page` | Open your server's account management page (accounts that log in with OAuth only); also `account_page` in `neoment-command` and `o` in `neoment-account-menu` (shown only for those accounts) |
 | `neoment-pick-room` | Pick a room and open it |
 | `neoment-pick-open-room` | Pick one of the rooms open in buffers |
 | `neoment-sync-start` | Start the sync loop |
@@ -755,6 +760,55 @@ in again.
 | `q` | `quit-window` |
 | `?` | `describe-mode` |
 
+### Account (`neoment-account-emails-mode-map`)
+
+"Account" (`A`) in the Session column of `neoment-menu`, next to "Sessions", opens
+`neoment-account-menu`: `p` changes the password, `e` lists the email addresses, `o` opens the
+account management page (shown only for an account that logged in with OAuth) and `X`
+deactivates the account. Each command is also in `neoment-command`.
+
+**Changing the password.** `neoment-account-change-password` first checks that the server
+allows it. It reads the new password twice with hidden input (`New password: `, then `Repeat
+the new password: `); when they differ, nothing is sent and you run the command again. It then
+asks whether to log out your other sessions, and the server asks you to prove who you are as
+when logging out sessions (your current password, or Single Sign-On). Your current session
+stays logged in. The new password is never stored, logged or added to a history; it is cleared
+once the server answered.
+
+**Deactivating the account.** `neoment-account-deactivate` cannot be undone: the account
+cannot be reactivated and its user ID cannot be registered again. It asks a `yes-or-no-p`
+question, then asks you to type your full user ID, then whether to erase your messages for
+future users too, and the server asks you to prove who you are. Sync pauses while the request
+is in flight (and resumes if it fails). Once the server accepted it, the saved session, cache
+and UI state are deleted locally and you are logged out; no logout request is sent.
+
+**Email addresses.** `neoment-account-emails` lists the email addresses (and phone numbers,
+which cannot be changed here) of your account in a `*neoment: emails*` buffer next to the room
+list, reloaded each time it opens. Every key acts on the line at point. Adding an address sends
+a validation link to it; click it, then answer yes to `Finished validating the email? ` and the
+server asks you to prove who you are. When adding fails (for example because the link was not
+clicked yet), you can try again with the same validation; trying again asks for your password
+again, because the server checks it first. When the server does not allow changing email
+addresses, `a` and `d` say so and send nothing. After logging out or switching accounts the
+buffer reads `Not logged in`.
+
+| Key | Command |
+| --- | --- |
+| `a` | `neoment-account-emails-add`: add an email address |
+| `d` | `neoment-account-emails-remove`: remove the email address on the line, after confirmation |
+| `o` | `neoment-account-emails-open-page`: open the account page (OAuth accounts only) |
+| `g` | `neoment-account-emails-refresh` |
+| `n` / `p` | `next-line` / `previous-line` |
+| `q` | `quit-window` |
+| `?` | `describe-mode` |
+
+**Accounts that log in with OAuth.** Their servers manage the account on their own web page,
+so `neoment-account-change-password`, `neoment-account-deactivate` (without the
+confirmations) and `a`, `d` and `o` of the emails buffer open the server's account management
+page instead, on the matching section when the server supports it; the emails buffer reads
+`Email addresses are managed on the account page; press o to open it`. Over SSH, or when no
+browser opens, the page's URL is shown instead.
+
 ### Evil
 
 No evil bindings are shipped. Configure the states yourself, for example:
@@ -764,8 +818,8 @@ No evil bindings are shipped. Configure the states yourself, for example:
   (dolist (mode '(neoment-rooms-mode neoment-room-mode neoment-space-mode
                   neoment-room-info-mode neoment-room-directory-mode
                   neoment-preview-mode neoment-profile-mode
-                  neoment-devices-mode neoment-search-mode
-                  neoment-left-rooms-mode))
+                  neoment-devices-mode neoment-account-emails-mode
+                  neoment-search-mode neoment-left-rooms-mode))
     (evil-set-initial-state mode 'emacs)))
 ```
 

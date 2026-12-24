@@ -1191,5 +1191,30 @@ CALLBACK receives the result."
    :json `((display_name . ,name))
    :callback callback))
 
+(defun neoment-api-account-3pids (callback)
+  "Fetch the third-party IDs (email addresses, phone numbers) of the account.
+CALLBACK receives the result, whose `threepids' lists them."
+  (neoment-api-request 'get "/_matrix/client/v3/account/3pid" :callback callback))
+
+(defun neoment-api-request-email-token (client-secret email send-attempt callback)
+  "Ask the server to send a validation link to EMAIL.
+CLIENT-SECRET identifies the validation session and SEND-ATTEMPT is
+its attempt number.  CALLBACK receives the result, whose `sid' names
+the validation session."
+  (neoment-api-request
+   'post "/_matrix/client/v3/account/3pid/email/requestToken"
+   :json `((client_secret . ,client-secret)
+           (email . ,email)
+           (send_attempt . ,send-attempt))
+   :callback callback))
+
+(defun neoment-api-delete-3pid (medium address callback)
+  "Remove the third-party ID ADDRESS of MEDIUM from the account.
+CALLBACK receives the result."
+  (neoment-api-request
+   'post "/_matrix/client/v3/account/3pid/delete"
+   :json `((medium . ,medium) (address . ,address))
+   :callback callback))
+
 (provide 'neoment-http)
 ;;; neoment-http.el ends here

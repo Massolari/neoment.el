@@ -198,6 +198,21 @@
                  (neoment-quit)))
               (should-not (buffer-live-p sessions)))))))))
 
+(ert-deftest neoment-quit-kills-emails-buffer ()
+  (neoment-test-with-temp-dir
+    (neoment-test-with-messages
+      (let ((neoment--client nil))
+        (neoment-test-new-client)
+        (neoment-test-with-http (lambda (_) 'pending)
+          (save-window-excursion
+            (let ((emails (neoment-account-emails)))
+              (should (buffer-live-p emails))
+              (should (equal (buffer-name emails) "*neoment: emails*"))
+              (neoment-quit-test--capturing
+               (cl-letf (((symbol-function 'neoment-sync-stop) #'ignore))
+                 (neoment-quit)))
+              (should-not (buffer-live-p emails)))))))))
+
 (ert-deftest neoment-quit-stops-player ()
   (let* ((process (neoment-quit-test--sleep-process "neoment-mpv"))
          (directory (make-temp-file "neoment-player-test" t))

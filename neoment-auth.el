@@ -196,6 +196,74 @@ ACTION and DEVICE-ID are left out when nil.  They are appended with
                 (string-join params "&")
                 fragment)))))
 
+;;;; Account page
+
+(defun neoment-auth-oauth-session-p ()
+  "Return non-nil when the current session logged in with OAuth."
+  (and neoment--client
+       (equal (plist-get (neoment-client-refresh neoment--client) :kind) "oauth")))
+
+(defun neoment-auth-account-page-url (info candidates &optional device-id)
+  "Return the account page URL of INFO for the first supported action.
+INFO is as given by `neoment-auth-get-account-management'.
+CANDIDATES is a list of (ACTION . WITH-DEVICE-ID); the first ACTION of
+CANDIDATES that the :actions of INFO lists is added, with DEVICE-ID
+when WITH-DEVICE-ID is non-nil.  When none is listed the bare :uri is
+returned."
+  (let ((uri (plist-get info :uri))
+        (candidate (seq-find (lambda (c) (member (car c) (plist-get info :actions)))
+                             candidates)))
+    (if candidate
+        (neoment-auth-account-management-url
+         uri (car candidate) (and (cdr candidate) device-id))
+      uri)))
+
+(defun neoment-auth-browse-account-page (url what &optional hint)
+  "Open URL in the browser and tell the user to WHAT there.
+WHAT is a phrase such as \"log out the session\".  Once the browser
+opened, \"<What> on the page that opened\" is shown, followed by HINT
+when non-nil.  Over SSH, or when the browser cannot be opened, the URL
+is shown instead."
+  (if (neoment-auth-remote-session-p)
+      (neoment-notify--message
+       (format "Open this URL in your browser to %s:\n%s" what url))
+    (condition-case err
+        (progn (browse-url url)
+               (neoment-notify--message
+                (format "%s on the page that opened%s"
+                        (concat (upcase (substring what 0 1)) (substring what 1))
+                        (or hint ""))))
+      (error
+       (neoment-notify--message
+        (format "Could not open the browser (%s). Open this URL to %s:\n%s"
+                (error-message-string err) what url)
+        'warn)))))
+
+(cl-defun neoment-auth-open-account-page (candidates device-id what
+                                                     &key no-page hint)
+  "Open the account management page of the current session's server.
+CANDIDATES and DEVICE-ID are passed to `neoment-auth-account-page-url',
+WHAT and HINT to `neoment-auth-browse-account-page'.  NO-PAGE is the
+message shown when the server names no account page; it defaults to
+\"The server did not say where to manage your account\".  Nothing is
+done when the client changed before the server answered."
+  (let ((client neoment--client))
+    (neoment-auth-get-account-management
+     (neoment-client-homeserver client)
+     (lambda (info)
+       (when (eq client neoment--client)
+         (cond
+          ((plist-get info :error)
+           (neoment-notify--error
+            (concat "Could not reach the server: " (plist-get info :error))))
+          ((null info)
+           (neoment-notify--error
+            (or no-page "The server did not say where to manage your account")))
+          (t
+           (neoment-auth-browse-account-page
+            (neoment-auth-account-page-url info candidates device-id)
+            what hint))))))))
+
 (defun neoment-auth-get-login-flows (homeserver callback)
   "Find the login methods HOMESERVER offers.
 CALLBACK is called with (:ok METHODS) or (:error MESSAGE) and the OAuth
@@ -432,12 +500,22 @@ A saved session is restored when possible."
 
 ;;;; Session expiry and logout
 
+(defun neoment-auth-end-local-session (&optional client)
+  "End the session of CLIENT on this machine, without asking the server.
+Sync stops, the saved session, cache and UI state are deleted, and a
+new client is started for the homeserver of CLIENT, which defaults to
+the current client.  Nothing happens when CLIENT is not the current
+client, since its session already ended."
+  (when (or (null client) (eq client neoment--client))
+    (let ((client neoment--client))
+      (neoment-sync-stop t)
+      (neoment-storage-clear-session)
+      (neoment-client-reset (neoment-client-homeserver client)))))
+
 (defun neoment-auth-session-expired ()
   "End the session after the server rejected it, once."
   (when (neoment-logged-in-p)
-    (neoment-sync-stop t)
-    (neoment-storage-clear-session)
-    (neoment-client-reset (neoment-client-homeserver neoment--client))
+    (neoment-auth-end-local-session)
     (neoment-notify--error "Session expired, please log in again")))
 
 (defun neoment-auth--logout-request (callback)
@@ -477,9 +555,7 @@ A saved session is restored when possible."
                (neoment-notify--error
                 (concat "Logout failed: "
                         (neoment-http-error-message (plist-get result :error))))
-             (neoment-sync-stop t)
-             (neoment-storage-clear-session)
-             (neoment-client-reset (neoment-client-homeserver client))
+             (neoment-auth-end-local-session client)
              (neoment-notify--message "Logout successful")))))))))
 
 (provide 'neoment-auth)

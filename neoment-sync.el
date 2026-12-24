@@ -555,12 +555,14 @@ The delay doubles with each error, up to `neoment-sync--max-retry-delay'."
             (neoment-sync--schedule neoment-sync--retry-delay)))))))
 
 ;;;###autoload
-(defun neoment-sync-start ()
-  "Start the sync loop."
+(defun neoment-sync-start (&optional silent)
+  "Start the sync loop.
+With SILENT, do not show a message."
   (interactive)
   (setq neoment-sync--running t
         neoment-sync--error-count 0)
-  (neoment-notify--message "Synchronization started")
+  (unless silent
+    (neoment-notify--message "Synchronization started"))
   (neoment-sync--run))
 
 ;;;###autoload

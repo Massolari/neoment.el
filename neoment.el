@@ -63,6 +63,7 @@
 (require 'neoment-sso)
 (require 'neoment-uia)
 (require 'neoment-devices)
+(require 'neoment-account)
 
 ;;;; Wiring
 
@@ -111,7 +112,7 @@ command that changed it."
     neoment-compose-mode neoment-notification-settings-mode
     neoment-room-directory-mode neoment-room-directory-details-mode
     neoment-preview-mode neoment-profile-mode neoment-devices-mode
-    neoment-search-mode neoment-left-rooms-mode)
+    neoment-account-emails-mode neoment-search-mode neoment-left-rooms-mode)
   "Major modes of the buffers `neoment-quit' kills.")
 
 (defun neoment--neoment-buffer-p (buffer)
@@ -172,6 +173,10 @@ start again."
     ("create_space" . neoment-create-space)
     ("profile" . neoment-profile)
     ("devices" . neoment-devices)
+    ("change_password" . neoment-account-change-password)
+    ("account_emails" . neoment-account-emails)
+    ("deactivate_account" . neoment-account-deactivate)
+    ("account_page" . neoment-account-open-page)
     ("create_room" . neoment-create-room)
     ("ignore" . neoment-ignore-user)
     ("unignore" . neoment-unignore-user))
@@ -193,6 +198,7 @@ start again."
     ("n" "Log in / toggle room list" neoment)
     ("L" "Log out" neoment-logout)
     ("D" "Sessions" neoment-devices)
+    ("A" "Account" neoment-account-menu)
     ("s" "Start sync" neoment-sync-start)
     ("S" "Stop sync" neoment-sync-stop)
     ("Q" "Quit Neoment" neoment-quit)]

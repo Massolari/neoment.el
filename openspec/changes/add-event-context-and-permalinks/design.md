@@ -55,7 +55,7 @@ There is one new `neoment-room` slot, `detached` (nil or a segment). It is in me
 
 There is a dynamic `neoment-events--segment`. It is bound to the room's segment while a window page is applied (context, `P` or `>` in a window), and to `live` for sync timelines, gap pages and live `dir=b` pages. One function, `neoment-room--note-page (room ids source)`, takes the timeline event ids of the page and runs after the page is applied:
 
-- **Source is the window.** Before the page is applied, the function computes which ids are live: known in `neoment-room-events`, not in the window's `ids`, and not a `thread-only` message. This has to happen before applying, because applying a known thread-only message clears its flag. After applying, all ids are added to `ids`. If any id was live, or a forward page had no `end`, the window joins live.
+- **Source is the window.** Before the page is applied, the function computes which ids are live: known in `neoment-room-events`, not in the window's `ids`, and not held only for a thread: a `thread-only` message, or a reaction, edit or redaction of one (`neoment-room--thread-only-p`, see D7). This has to happen before applying, because applying a known thread-only message clears its flag. After applying, all ids are added to `ids`. If any id was live, or a forward page had no `end`, the window joins live.
 - **Source is `live`.** If any id is in the window's `ids`, the window joins live.
 
 Joining live means setting `detached` to nil. Nothing is forgotten, because the window's messages are now part of the live run. The buffer re-renders through the normal anchor machinery (`neoment-room--position-anchor`), so point stays on the same message.
@@ -78,7 +78,7 @@ The header line appends ` [older messages; KEY for the latest]` using `neoment-r
 
 ### D4. Loading the window: `neoment-room--fetch-context`
 
-`neoment-api-room-context (room-id event-id limit callback)` lives in `neoment-http.el`. The callback checks four things: the room's history generation is unchanged, the room is tracked, the room buffer is live, and no newer jump started (a per-room jump counter). Only then does it apply the page:
+`neoment-api-room-context (room-id event-id limit callback)` lives in `neoment-http.el`. The callback checks four things: the room's history generation is unchanged, the room is tracked, the room buffer is live, and no newer jump started (a per-room jump counter). The counter also moves when the user moves on without a request: returning to live (`.` or sending a message, D8) and a jump that is placed locally (D6). A late answer then cannot switch the buffer back to a window. Only then does it apply the page:
 
 1. Create the new segment. Do not install it yet.
 2. If `event` has an `m.thread` relation, apply nothing and go to the thread instead (D6).
@@ -133,7 +133,7 @@ What happens to the old helpers:
 What it does:
 
 1. **Find the messages to drop.** Let D be the messages whose `neoment-message-id` is in `ids`. A message of a thread whose thread buffer is open is not dropped. It is marked `thread-only` instead, so the room buffer hides it and it is not counted as history, which is exactly the `thread-only` meaning.
-2. **Release raw events.** Remove the raw events of D from `neoment-room-events`, so they are applied again if loaded again. Then look at every raw event in the table whose relation target (`m.relates_to.event_id` or `redacts`) is in D. If its own id is in `ids`, remove it: it comes back with its window. Otherwise, put it back as pending with `neoment-events--add-pending`, so a live reaction or edit is applied again when its target returns. Window relations to targets that stay are kept, so they are not applied twice.
+2. **Release raw events.** Remove the raw events of D from `neoment-room-events`, so they are applied again if loaded again. Then look at every raw event in the table whose relation target (`m.relates_to.event_id` or `redacts`) is in D. If its own id is in `ids`, remove it: it comes back with its window. Otherwise, put it back as pending with `neoment-events--add-pending`, so a live reaction or edit is applied again when its target returns. Window relations to targets that stay are kept, so they are not applied twice. A window message that stays is `thread-only`, so these relations are held only for a thread: D2 does not count them as live, and D6 does not treat them as held by the room. Removing them instead would apply them again when they are loaded again, and an old edit applied after a newer one would show the wrong text.
 3. **Remove the messages.** Remove D from `messages` through `neoment-room--removing-messages`. Its hook `neoment-events--keep-reply-versions` keeps the reply quotes of shown messages.
 4. Set `detached` to nil.
 

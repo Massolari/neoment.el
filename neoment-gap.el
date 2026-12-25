@@ -232,18 +232,47 @@ Nothing happens when ROOM was left or closed, or GAP was dropped."
 ;; are reported here, so that the window joins the live timeline as
 ;; soon as the two share an event.
 
+(defun neoment-room--relation-target (event)
+  "Return the id of the event EVENT applies to, or nil.
+That is the target of a reaction, of an edit or of a redaction."
+  (let* ((content (alist-get 'content event))
+         (relates (and (consp content) (alist-get 'm.relates_to content))))
+    (cond
+     ((equal (alist-get 'type event) "m.room.redaction")
+      (or (alist-get 'redacts event)
+          (and (consp content) (alist-get 'redacts content))))
+     ((and (consp relates)
+           (member (alist-get 'rel_type relates) '("m.annotation" "m.replace")))
+      (alist-get 'event_id relates)))))
+
+(defun neoment-room--thread-only-p (room id)
+  "Return non-nil when ROOM holds the event ID only for a thread.
+That is a message loaded only for a thread, or a reaction, edit or
+redaction of one, or of such an event.  Dropping a window keeps the
+window's own reactions, edits and redactions of a message of an open
+thread (see `neoment-room--drop-window'), yet the live timeline never
+held them."
+  (let ((hops 0) (result nil))
+    (while (and id (not result) (< hops 4))
+      (if-let* ((message (neoment-room-get-message room id)))
+          (setq result (neoment-message-thread-only message)
+                id nil)
+        (setq id (neoment-room--relation-target
+                  (gethash id (neoment-room-events room)))
+              hops (1+ hops))))
+    result))
+
 (defun neoment-room--live-ids (room segment ids)
   "Return the IDS of a page of the window SEGMENT that ROOM holds live.
 Call it before the page is applied.  An id is live when ROOM handled
-it, it is not one of SEGMENT, and it is not a message loaded only for
-a thread: applying the page would make such a message room history,
-but the live timeline never held it."
+it, it is not one of SEGMENT, and ROOM does not hold it only for a
+thread (see `neoment-room--thread-only-p'): applying the page would
+make such a message room history, but the live timeline never held it."
   (let ((window (neoment-segment-ids segment)))
     (seq-filter (lambda (id)
                   (and (not (gethash id window))
                        (gethash id (neoment-room-events room))
-                       (not (when-let* ((message (neoment-room-get-message room id)))
-                              (neoment-message-thread-only message)))))
+                       (not (neoment-room--thread-only-p room id))))
                 ids)))
 
 (defun neoment-room--window-oldest-ts (room segment)

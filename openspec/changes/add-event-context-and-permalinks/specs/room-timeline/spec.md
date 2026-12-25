@@ -3,7 +3,11 @@
 ## ADDED Requirements
 
 ### Requirement: Go to an event
-Going to an event of a joined room SHALL select its room buffer, opening it when needed and waiting for its first history page as a jump to a pinned message does. When the buffer shows the event, point SHALL move to it with no request. Otherwise the client SHALL load the timeline window around the event and show it in the room buffer with point on the event.
+Going to an event of a joined room SHALL select its room buffer, opening it when needed and waiting for its first history page as a jump to a pinned message does. When the buffer shows the event, point SHALL move to it with no request. Otherwise the client SHALL load the timeline window around the event and show it in the room buffer with point on the event. A window that arrives after the user went to another event, returned to the live timeline or sent a message from the room SHALL be ignored.
+
+#### Scenario: Late window after returning to live
+- **WHEN** the user goes to `$old`, presses `.` before its window arrives, and the window then arrives
+- **THEN** the room buffer still shows the live timeline
 
 #### Scenario: Event shown
 - **WHEN** the room buffer shows `$e` and the user goes to `$e`
@@ -119,7 +123,7 @@ Returning to the live timeline SHALL show it in the room buffer with point at th
 - **THEN** point moves to the end of the buffer and nothing is requested
 
 ### Requirement: Dropping a window
-When a window is dropped (return to live, a jump to another window, room buffer killed, room untracked or client reset), the messages only the window holds SHALL be forgotten, so the room's memory does not grow and loading them again shows them again. A message of a thread whose thread buffer is open SHALL stay, shown only in that thread buffer. Reply quotes of shown messages SHALL keep their text.
+When a window is dropped (return to live, a jump to another window, room buffer killed, room untracked or client reset), the messages only the window holds SHALL be forgotten, so the room's memory does not grow and loading them again shows them again. A message of an open thread buffer SHALL stay, shown only there, with the window's reactions and edits of it, which SHALL NOT count as live. Reply quotes of shown messages SHALL keep their text.
 
 #### Scenario: Window forgotten
 - **WHEN** the user returns to the live timeline from a window around `$old`
@@ -128,6 +132,10 @@ When a window is dropped (return to live, a jump to another window, room buffer 
 #### Scenario: Message also live
 - **WHEN** a dropped window contained `$x`, which the live timeline also holds
 - **THEN** `$x` is still shown in the live view
+
+#### Scenario: Reaction on a thread root that stays
+- **WHEN** a window holds the root `$root` of an open thread buffer and a reaction `$rx` on it, the window is dropped, and a window around `$w9` holding `$rx` and `$root` is loaded
+- **THEN** the room buffer shows the window around `$w9`, not the live timeline
 
 #### Scenario: Reaction kept for later
 - **WHEN** a reaction received by sync targets `$old` of a window, the window is dropped, and `$old` is loaded again
@@ -160,11 +168,15 @@ In a detached view, the unread marker SHALL be shown only when the fully read ev
 - **THEN** the unread marker is right after it
 
 ### Requirement: Sending from a detached view
-Composing from a detached view SHALL send to the room as usual. When a message that is not in a thread is sent, the room buffer SHALL return to the live timeline with point at the end, where its local echo is shown. Edits, reactions, redactions and thread messages SHALL NOT change the view.
+Composing from a detached view SHALL send to the room as usual. When a message that is not in a thread is sent, the room buffer SHALL return to the live timeline with point at the end, where its local echo is shown. A sticker that is not in a thread SHALL return there too when it is sent, and shows once sync delivers it. Edits, reactions, redactions and thread messages SHALL NOT change the view.
 
 #### Scenario: Message sent
 - **WHEN** the user composes a message with `RET` in a detached view and sends it
 - **THEN** the room buffer shows the live timeline with the echo at the end and point after it
+
+#### Scenario: Sticker sent
+- **WHEN** the user sends a sticker that is not in a thread from a detached view
+- **THEN** the room buffer shows the live timeline with point at the end
 
 #### Scenario: Reaction
 - **WHEN** the user reacts to a window message

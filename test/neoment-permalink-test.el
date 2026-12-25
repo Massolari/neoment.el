@@ -54,7 +54,10 @@ returns `pending' by default.  `went' records the calls of
                  '(:room "#dev:s" :event nil :via ("s"))))
   ;; A room id without a server part, as in recent room versions.
   (should (equal (neoment-permalink-parse "https://matrix.to/#/!abcdef/$ev1")
-                 '(:room "!abcdef" :event "$ev1" :via nil))))
+                 '(:room "!abcdef" :event "$ev1" :via nil)))
+  ;; A standard base64 event id holds an encoded slash.
+  (should (equal (neoment-permalink-parse "https://matrix.to/#/!r:s/$abc%2Fdef")
+                 '(:room "!r:s" :event "$abc/def" :via nil))))
 
 (ert-deftest neoment-permalink-matrix-uri ()
   (should (equal (neoment-permalink-parse

@@ -301,10 +301,15 @@ See `neoment-compose-sticker-content' for STICKER, THREAD-ROOT-ID,
 REPLY-TO and REPLY-SENDER.  There is no local echo: the sticker shows
 once sync delivers it.  On success the room's fully read marker moves
 to it and, unless THREAD-ROOT-ID, the room's read marker hold is
-cleared.  A failure is shown as an error."
+cleared.  Unless THREAD-ROOT-ID, a room buffer showing older messages
+shows the latest ones again, where the sticker arrives.  A failure is
+shown as an error."
   (let ((content (neoment-compose-sticker-content
                   sticker :thread-root-id thread-root-id :reply-to reply-to
                   :reply-sender reply-sender)))
+    (unless thread-root-id
+      (when (fboundp 'neoment-room-show-live)
+        (neoment-room-show-live room-id)))
     (neoment-notify--message "Sending sticker...")
     (neoment-api-send-event
      room-id "m.sticker" content

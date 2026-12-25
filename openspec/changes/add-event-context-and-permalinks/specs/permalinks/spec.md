@@ -7,7 +7,7 @@ Lets Matrix permalinks to rooms and events (matrix.to links and `matrix:` URIs) 
 ## ADDED Requirements
 
 ### Requirement: matrix.to permalinks
-A `https://matrix.to/#/<room>` or `https://matrix.to/#/<room>/<event>` link (also `http`), with optional `?via=<server>` parameters, SHALL be a permalink. `<room>` is a room id (`!`) or an alias (`#`), `<event>` an event id (`$`). Each part SHALL be percent-decoded, and every `via` SHALL be kept, in order.
+A `https://matrix.to/#/<room>` or `https://matrix.to/#/<room>/<event>` link (also `http`), with optional `?via=<server>` parameters, SHALL be a permalink. `<room>` is a room id (`!`) or an alias (`#`), `<event>` an event id (`$`). Each part SHALL be percent-decoded after the path is split, so an event id may hold an encoded `/` (`%2F`), and every `via` SHALL be kept, in order.
 
 #### Scenario: Event link with servers
 - **WHEN** the link is `https://matrix.to/#/!abc%3Aexample.org/%24ev1?via=example.org&via=other.net`
@@ -16,6 +16,10 @@ A `https://matrix.to/#/<room>` or `https://matrix.to/#/<room>/<event>` link (als
 #### Scenario: Alias link
 - **WHEN** the link is `https://matrix.to/#/%23dev%3Aexample.org`
 - **THEN** it names the room `#dev:example.org`, no event and no servers
+
+#### Scenario: Event id with a slash
+- **WHEN** the link is `https://matrix.to/#/!r:s/$abc%2Fdef`
+- **THEN** it names the room `!r:s` and the event `$abc/def`
 
 ### Requirement: matrix URI permalinks
 A `matrix:roomid/<id>` or `matrix:r/<alias>` URI, optionally followed by `/e/<event>` and `?via=<server>` parameters, SHALL be a permalink. The parts have no sigil: `!`, `#` and `$` SHALL be added. Other query parameters SHALL be ignored.

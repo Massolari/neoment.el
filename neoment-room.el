@@ -2545,18 +2545,12 @@ or when there is no more history; not when the load fails."
   "Room id -> number of the latest window requested for that room.
 A window answer whose number is not the latest one is ignored.")
 
-(defun neoment-room--relation-target (event)
-  "Return the id of the event EVENT applies to, or nil.
-That is the target of a reaction, of an edit or of a redaction."
-  (let* ((content (alist-get 'content event))
-         (relates (and (consp content) (alist-get 'm.relates_to content))))
-    (cond
-     ((equal (alist-get 'type event) "m.room.redaction")
-      (or (alist-get 'redacts event)
-          (and (consp content) (alist-get 'redacts content))))
-     ((and (consp relates)
-           (member (alist-get 'rel_type relates) '("m.annotation" "m.replace")))
-      (alist-get 'event_id relates)))))
+(defun neoment-room--cancel-jump (room-id)
+  "Make the window requested for ROOM-ID, if any, ignored when it arrives.
+For when the user moved on: the room buffer must not switch to it.
+Return the new number of the latest window, see `neoment-room--jumps'."
+  (puthash room-id (1+ (gethash room-id neoment-room--jumps 0))
+           neoment-room--jumps))
 
 (defun neoment-room--drop-window (room)
   "Drop the detached window of ROOM, forgetting what only the window holds.
@@ -2564,7 +2558,10 @@ The messages of the window are removed, so loading them again applies
 them again; a message of a thread whose thread buffer is open stays,
 marked thread-only, so only that buffer shows it.  The raw events of
 the window go too, except the reactions, edits and redactions of a
-message that stays.  A reaction, edit or redaction from outside the
+message that stays, so they are not applied twice.  A message of the
+window that stays is one of an open thread, so these are held only for
+a thread (see `neoment-room--thread-only-p') and do not count as live.
+A reaction, edit or redaction from outside the
 window of a removed message is kept pending, so it is applied again
 when the message is loaded again.  Nothing happens without a window."
   (when-let* ((segment (neoment-room-detached room)))
@@ -2627,7 +2624,9 @@ The point of every window showing the buffer moves too."
   "Show the live timeline in the room buffer of ROOM-ID, point at the end.
 The detached window of ROOM-ID is dropped, and the mark is set on the
 message point was on when the window was opened, when it is shown.
-Nothing happens when the room has no window."
+A window still loading for ROOM-ID is not shown when it arrives.
+Nothing else happens when the room has no window."
+  (neoment-room--cancel-jump room-id)
   (when-let* ((room (neoment-has-room room-id))
               (segment (neoment-room-detached room)))
     (let ((origin (neoment-segment-origin segment)))
@@ -2668,8 +2667,7 @@ BUFFER unchanged."
   (let* ((room (with-current-buffer buffer (neoment-room--buffer-room)))
          (room-id (neoment-room-id room))
          (generation (neoment-room-history-generation room))
-         (jump (puthash room-id (1+ (gethash room-id neoment-room--jumps 0))
-                        neoment-room--jumps)))
+         (jump (neoment-room--cancel-jump room-id)))
     (neoment-api-room-context
      room-id event-id neoment-room--context-limit
      (lambda (result)
@@ -2812,9 +2810,11 @@ in a thread buffer, move point to the end of the buffer instead."
 When the room buffer shows older messages, they are forgotten and the
 mark is set on the message point was on before they were shown, so
 \\[universal-argument] \\[set-mark-command] goes back there.  Otherwise
-only move point to the end of the buffer."
+only move point to the end of the buffer.  Older messages still loading
+are not shown when they arrive."
   (interactive nil neoment-room-mode)
   (neoment-room--ensure-room-buffer)
+  (neoment-room--cancel-jump neoment--room-id)
   (if (neoment-room--detached-p)
       (neoment-room-show-live neoment--room-id)
     (neoment-room--goto-end)))
@@ -2845,8 +2845,10 @@ OPTIONS is a plist:
   :threads      non-nil to go to a thread reply in its thread buffer.
   :error-prefix see `neoment-room--context-failed'.
 A shown event is moved to at once.  An event the room holds but does
-not show here is placed in the timeline that holds it.  Any other event
-is loaded with its window, see `neoment-room--fetch-context'."
+not show here is placed in the timeline that holds it.  Either way, a
+window still loading for an earlier jump is not shown when it arrives.
+Any other event is loaded with its window, see
+`neoment-room--fetch-context'."
   (set-buffer buffer)
   (let* ((room (neoment-room--buffer-room))
          (segment (neoment-room-detached room))
@@ -2855,6 +2857,8 @@ is loaded with its window, see `neoment-room--fetch-context'."
          (root (and message (plist-get options :threads)
                     (neoment-message-thread-root-id message)))
          (place (plist-get options :place)))
+    ;; A local answer supersedes a pending one; a new request does too.
+    (neoment-room--cancel-jump (neoment-room-id room))
     (cond
      ((neoment-room--shown-message-position event-id)
       (funcall place nil nil))
@@ -2864,7 +2868,8 @@ is loaded with its window, see `neoment-room--fetch-context'."
      ;; Held by the room, yet not shown: a reaction, a hidden message,
      ;; or a message of the live timeline while a window is shown.
      ((and (or message raw)
-           (not (and message (neoment-message-thread-only message))))
+           (not (and message (neoment-message-thread-only message)))
+           (not (neoment-room--thread-only-p room event-id)))
       (if (and segment (not (gethash event-id (neoment-segment-ids segment))))
           (let ((origin (neoment-segment-origin segment)))
             (neoment-room--drop-window room)

@@ -69,7 +69,7 @@
   "Return the permalink plist of ROOM, EVENT and VIA, or nil.
 ROOM must be a room id or an alias, and EVENT nil or an event id."
   (when (and (neoment-permalink--valid-room-p room)
-             (or (null event) (string-match-p "\\`\\$[^ \t\n/]+\\'" event)))
+             (or (null event) (string-match-p "\\`\\$[^ \t\n]+\\'" event)))
     (list :room room :event event :via via)))
 
 (defun neoment-permalink--parse-matrix-to (fragment)

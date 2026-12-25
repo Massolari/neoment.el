@@ -7363,6 +7363,89 @@ pending, see `neoment-room-test-answer-last'."
             (should-not (neoment-room-get-message room "$old")))
         (kill-buffer thread)))))
 
+(defun neoment-room-test-old-reaction (id target h m)
+  "Return a reaction ID of Bob on TARGET, of 20 November at H:M."
+  (neoment-test-event "m.reaction" :id id :sender "@bob:s"
+                      :ts (neoment-room-test-ts h m 0 20)
+                      :content `((m.relates_to . ((rel_type . "m.annotation")
+                                                  (event_id . ,target)
+                                                  (key . "+"))))))
+
+(ert-deftest neoment-room-drop-window-kept-relations ()
+  ;; A reaction of the window on a thread root that stays is not live.
+  (neoment-room-test-detached
+    (let ((thread (generate-new-buffer "neoment-thread-test")))
+      (unwind-protect
+          (progn
+            (neoment-room--setup-buffer thread "!r:s" "$root")
+            (neoment-room-goto-event "!r:s" "$root")
+            (neoment-room-test-answer-last
+             "/context/"
+             (neoment-room-test-context
+              (neoment-room-test-old "$root" 8 0)
+              :after (list (neoment-room-test-old-reaction "$rx" "$root" 8 5)
+                           (neoment-room-test-old "$w9" 8 10))))
+            (neoment-room-goto-live)
+            (should (neoment-message-thread-only (neoment-room-get-message room "$root")))
+            (should (gethash "$rx" (neoment-room-events room)))
+            ;; Still applied once.
+            (should (equal (neoment-message-reactions (neoment-room-get-message room "$root"))
+                           '(("+" ("$rx" . "@bob:s")))))
+            ;; Going to the reaction loads its window.
+            (neoment-room-goto-event "!r:s" "$rx")
+            (should (= (length (neoment-test-requests-to "/context/")) 2))
+            ;; A window holding the reaction and the root stays detached.
+            (neoment-room-goto-event "!r:s" "$w9")
+            (should (= (length (neoment-test-requests-to "/context/")) 3))
+            (neoment-room-test-answer-last
+             "/context/"
+             (neoment-room-test-context
+              (neoment-room-test-old "$w9" 8 10)
+              :before (list (neoment-room-test-old-reaction "$rx" "$root" 8 5)
+                            (neoment-room-test-old "$root" 8 0))))
+            (should (neoment-room-detached room))
+            (should (equal (neoment-room-test-shown-ids) '("$root" "$w9")))
+            (should (equal (neoment-message-reactions (neoment-room-get-message room "$root"))
+                           '(("+" ("$rx" . "@bob:s"))))))
+        (kill-buffer thread)))))
+
+(ert-deftest neoment-room-late-window-ignored ()
+  ;; Returning to live before the window arrives.
+  (neoment-room-test-detached
+    (neoment-room-goto-event "!r:s" "$old")
+    (neoment-room-goto-live)
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context (neoment-room-test-old "$old" 8 10)))
+    (should-not (neoment-room-detached room))
+    (should-not (neoment-room-get-message room "$old"))
+    (should (equal (neoment-room-test-shown-ids) '("$l1" "$l2"))))
+  ;; Returning to live from a window before the next one arrives.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (neoment-room-goto-event "!r:s" "$old")
+    (neoment-room-goto-live)
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context (neoment-room-test-old "$old" 8 30)))
+    (should-not (neoment-room-detached room))
+    (should-not (member "$old" (neoment-room-test-shown-ids))))
+  ;; Sending a message before the window arrives.
+  (neoment-room-test-detached
+    (neoment-room-goto-event "!r:s" "$old")
+    (neoment-test-send "hello there")
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context (neoment-room-test-old "$old" 8 10)))
+    (should-not (neoment-room-detached room))
+    (should-not (neoment-room-get-message room "$old")))
+  ;; Going to a shown message before the window arrives.
+  (neoment-room-test-detached
+    (neoment-room-goto-event "!r:s" "$old")
+    (neoment-room-goto-event "!r:s" "$l1")
+    (should (= (length (neoment-test-requests-to "/context/")) 1))
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context (neoment-room-test-old "$old" 8 10)))
+    (should-not (neoment-room-detached room))
+    (should (equal (get-text-property (point) 'neoment-message) "$l1"))))
+
 (ert-deftest neoment-room-detached-read-marking ()
   (neoment-room-test-detached
     (neoment-room-test-open-window)
@@ -7411,7 +7494,18 @@ pending, see `neoment-room-test-answer-last'."
   (neoment-room-test-detached
     (neoment-room-test-open-window)
     (neoment-room-react (neoment-room-get-message room "$e") "+")
-    (should (neoment-room-detached room))))
+    (should (neoment-room-detached room)))
+  ;; A sticker returns to the live view, unless in a thread.
+  (neoment-room-test-detached
+    (require 'neoment-compose)
+    (neoment-room-test-open-window)
+    (neoment-compose-send-sticker "!r:s" '(:url "mxc://s/st" :body "cat")
+                                  :thread-root-id "$root")
+    (should (neoment-room-detached room))
+    (neoment-compose-send-sticker "!r:s" '(:url "mxc://s/st" :body "cat"))
+    (should-not (neoment-room-detached room))
+    (should (= (point) (point-max)))
+    (should (= (length (neoment-test-requests-to "m.sticker")) 2))))
 
 (ert-deftest neoment-room-detached-keys ()
   ;; > in the live view moves to the end and sends nothing.

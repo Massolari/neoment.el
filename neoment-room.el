@@ -2375,11 +2375,7 @@ gets (:ok nil).  Errors are passed to CALLBACK unchanged."
                         (null (neoment-room-prev-batch room))
                         (neoment-room-gaps room)))
           (buffers (and (not first-query)
-                        (or (null (neoment-room-prev-batch room))
-                            ;; Opening the room buffer next to one of its
-                            ;; threads clears the messages but keeps the
-                            ;; token.
-                            (hash-table-empty-p (neoment-room-messages room)))
+                        (null (neoment-room-prev-batch room))
                         (neoment-room-buffers (neoment-room-id room)))))
       (dolist (buffer buffers)
         (with-current-buffer buffer (setq neoment-room--first-load t)))
@@ -2691,8 +2687,10 @@ power levels are fetched by `neoment-moderation-fetch-power-levels'."
 (defun neoment-room-open (room-id &optional on-ready)
   "Show the buffer of ROOM-ID in the selected window, creating it.
 ON-READY, if non-nil, is called with no arguments once the buffer shows
-its messages: at once for an existing buffer, after the first history
-page for a new one (not at all when that load fails)."
+its messages: at once for an existing buffer, or for a new one of a
+room already tracked (by one of its thread buffers) with a history
+token, whose kept messages are shown without a request; else after the
+first history page (not at all when that load fails)."
   (let ((existing (neoment-room--find-buffer room-id)))
     (if existing
         (progn
@@ -2704,8 +2702,19 @@ page for a new one (not at all when that load fails)."
       (let ((buffer (generate-new-buffer (neoment-room-buffer-name room-id))))
         (neoment-room--setup-buffer buffer room-id)
         (switch-to-buffer buffer)
-        (neoment-room-set-tracked (neoment-get-room room-id) t)
-        (neoment-room-load-more room-id buffer on-ready)
+        (let ((room (neoment-get-room room-id)))
+          (if (and (neoment-room-is-tracked room)
+                   (neoment-room-prev-batch room))
+              ;; Kept current by sync while a thread buffer tracked it.
+              (progn
+                (with-current-buffer buffer
+                  (neoment-room-render-buffer)
+                  (goto-char (point-max))
+                  (when-let* ((window (get-buffer-window buffer)))
+                    (set-window-point window (point-max))))
+                (when on-ready (funcall on-ready)))
+            (neoment-room-set-tracked room t)
+            (neoment-room-load-more room-id buffer on-ready)))
         (neoment-room--fetch-members room-id)
         (neoment-room--fetch-power-levels room-id)
         (neoment-rooms-schedule-refresh)
@@ -4087,12 +4096,13 @@ CALLBACK gets `:unavailable'."
 (defun neoment-room--show-room-buffer (room-id callback &optional what)
   "Select the room buffer of ROOM-ID, opening it when needed, then call CALLBACK.
 CALLBACK is called with the buffer, made current, once the buffer shows
-its messages: at once when it exists, after its first history page when
-it has to be opened, so that no search or second history load starts
-before that page arrives.  When the buffer opened here is killed before
-that page arrives, CALLBACK is not called, even when the room was opened
-again meanwhile.  When that page is already loading, say so and
-do nothing else.  The current buffer is kept when it is the room buffer.
+its messages, as `neoment-room-open' calls its ON-READY: at once when it
+exists or shows kept messages, else after its first history page, so
+that no search or second history load starts before that page arrives.
+When the buffer opened here is killed before that page arrives,
+CALLBACK is not called, even when the room was opened again meanwhile.
+When that page is already loading, say so and do nothing else.  The
+current buffer is kept when it is the room buffer.
 WHAT names the message to reach in the message shown when the buffer was
 killed meanwhile, and defaults to \"pinned message\"."
   (let* ((existing (neoment-room--find-buffer room-id))

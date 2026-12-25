@@ -102,8 +102,9 @@ insertion order, oldest first."
   ;; Thread history state: root id -> plist (:next TOKEN-or-`end'
   ;; :loading BOOL :root-loading BOOL :unsupported BOOL :failed BOOL).
   ;; A fresh table replaces it whenever `neoment-room-set-tracked'
-  ;; clears the messages, so a late thread response can tell it is
-  ;; stale.  In memory only, never written by `neoment-storage'.
+  ;; untracks the room or tracks an untracked one (not when tracking
+  ;; a room already tracked), so a late thread response can tell it
+  ;; is stale.  In memory only, never written by `neoment-storage'.
   (thread-batches (make-hash-table :test 'equal))
   ;; Both only while tracked, in memory only, never written by
   ;; `neoment-storage'; see `neoment-gap'.
@@ -640,7 +641,19 @@ being tracked, and their timestamps can still be looked up."
       (neoment-room-remember-event-id room (nth 1 entry) (nth 2 entry)))))
 
 (defun neoment-room-set-tracked (room tracked)
-  "Set whether ROOM is TRACKED (open in a buffer)."
+  "Set whether ROOM is TRACKED (open in a buffer).
+Tracking a room that is already tracked changes nothing: its messages,
+raw events, thread history, history token and gaps are kept.  Tracking
+an untracked room clears its messages (only its last message is kept
+while untracked) and its thread history.  Untracking releases all of
+its data except its last message."
+  (if (and tracked (neoment-room-is-tracked room))
+      room
+    (neoment-room--set-tracked room tracked)))
+
+(defun neoment-room--set-tracked (room tracked)
+  "Set whether ROOM is TRACKED, ROOM changing between the two states.
+See `neoment-room-set-tracked'."
   (neoment-room-forget-event-ids room)
   (if tracked
       (progn

@@ -266,18 +266,18 @@ In the results buffer, `s` SHALL read a new term for the same scope and order, `
 - **THEN** `This search was not started from a room` is shown and no request is sent
 
 ### Requirement: Jump to a result
-`RET` on a result SHALL open its room, or select the window already showing it, and once the room shows its messages move point to the message there, pushing the mark and showing `Found message`. A thread reply SHALL open in its thread buffer, with point on it. An edited message is found by its original event. Nothing SHALL be searched in the room before the first history page of a room buffer that had to be opened arrives.
+`RET` on a result SHALL open its room, or select the window showing it, and once the room shows its messages move point to the message, pushing the mark and showing `Found message`. A thread reply SHALL open in its thread buffer, with point on it. An edited message is found by its original event. A room buffer that had to be opened SHALL be searched only after its first history page arrives, or at once when the room was already tracked with a history token.
 
 #### Scenario: Loaded message
 - **WHEN** the user presses `RET` on a result whose message the open room buffer shows
 - **THEN** the room buffer is selected and point is on the message
 
 #### Scenario: Room not open yet
-- **WHEN** the room of the result has no buffer
+- **WHEN** the room of the result has no room or thread buffer
 - **THEN** the room buffer opens, one history page is requested, and point moves to the message after it arrives if it holds it
 
 #### Scenario: Thread reply in a room not open yet
-- **WHEN** the result is a reply in thread `$root` and its room has no buffer
+- **WHEN** the result is a reply in thread `$root` and its room has no room or thread buffer
 - **THEN** the room buffer opens and loads its first page, and then the thread of `$root` opens with point on the reply once `$root` is loaded
 
 #### Scenario: Main timeline reply
@@ -299,6 +299,10 @@ In the results buffer, `s` SHALL read a new term for the same scope and order, `
 #### Scenario: Room buffer killed and opened by another jump
 - **WHEN** the room buffer opened by a jump to a result is killed, `RET` on another result of the room opens it again, and the page of the new buffer arrives before the first page requested for the killed buffer
 - **THEN** point moves to the second result once its page arrives, and when the late page arrives `The room buffer was closed before the message was reached` is shown, point is not moved, nothing is asked and no request is sent
+
+#### Scenario: Room still tracked by its thread buffer
+- **WHEN** the room buffer was killed after loading history while a thread buffer of it stayed open, and the user presses `RET` on a result of that room
+- **THEN** the room buffer opens showing its kept messages, no history page is requested, and point moves to the message at once if they hold it
 
 ### Requirement: Jump while history is loading
 While the first history page of a room is loading, however the room was opened, another jump into it SHALL only show `Already loading`. When another window or the minibuffer is selected by the time a jump reaches the message, the window showing the message SHALL have its point on it. The selected window SHALL stay selected, except that a thread opens selected unless the minibuffer is selected.

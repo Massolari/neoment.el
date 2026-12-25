@@ -1705,6 +1705,32 @@ in the request URL gives the result."
       (neoment-api-timestamp-to-event "!r:s" 5 "f" (lambda (r) (setq result r)))
       (should (equal result '(:error (:error "No event in the answer")))))))
 
+(ert-deftest neoment-actions-thread-api-requests ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http (lambda (_) '(:ok ((chunk)))))
+    (let (result)
+      (neoment-api-room-threads "!r:s" "all" nil (lambda (r) (setq result r)))
+      (let ((req (car (last neoment-test--requests))))
+        (should (memq (plist-get req :method) '(nil get)))
+        (should (equal (plist-get req :url)
+                       "https://hs.example/_matrix/client/v1/rooms/%21r%3As/threads"))
+        (should (equal (plist-get req :query) '((include . "all") (limit . "50")))))
+      (should (equal result '(:ok ((chunk))))))
+    (neoment-api-room-threads "!r:s" "participated" "n1" #'ignore)
+    (should (equal (plist-get (car (last neoment-test--requests)) :query)
+                   '((include . "participated") (limit . "50") (from . "n1"))))
+    (neoment-api-thread-replies "!r:s" "$root" nil #'ignore)
+    (let ((req (car (last neoment-test--requests))))
+      (should (memq (plist-get req :method) '(nil get)))
+      (should (equal (plist-get req :url)
+                     (concat "https://hs.example/_matrix/client/v1/rooms/%21r%3As"
+                             "/relations/%24root/m.thread")))
+      (should (equal (plist-get req :query) '((dir . "b") (limit . "50")))))
+    (let ((neoment-thread-page-size 7))
+      (neoment-api-thread-replies "!r:s" "$root" "t2" #'ignore))
+    (should (equal (plist-get (car (last neoment-test--requests)) :query)
+                   '((dir . "b") (limit . "7") (from . "t2"))))))
+
 (ert-deftest neoment-actions-knock-command ()
   ;; Logged out: nothing is sent.
   (let ((neoment--client nil))
@@ -1959,6 +1985,7 @@ list of questions asked, newest first, and `opened' the rooms opened."
                    ("V" . neoment-room-show-event) ("W" . neoment-room-show-read-receipts)
                    ("TAB" . neoment-room-toggle-reply-quote)
                    ("x" . neoment-room-toggle-pin) ("v" . neoment-room-list-pinned)
+                   ("M-t" . neoment-room-list-threads)
                    ("!" . neoment-room-report)
                    ("P" . neoment-room-load-previous)
                    ("L" . neoment-room-leave) ("o" . neoment-room-open-attachment)
@@ -3080,6 +3107,171 @@ default the first candidate.  `jumps' records the calls of
     (neoment-room-list-pinned)
     (should (neoment-test-message-p "Only available in joined rooms"))
     (should-not neoment-test--requests)))
+
+;;;; Thread list (issue #319)
+
+(defun neoment-actions-test-thread-root (id sender body &rest props)
+  "Return a /threads entry: root ID by SENDER with BODY.
+PROPS are :ts (the root's), :count and :latest-ts."
+  (let ((thread `((count . ,(or (plist-get props :count) 1)))))
+    (when (plist-get props :latest-ts)
+      (push `(latest_event . ((type . "m.room.message") (event_id . ,(concat id "-latest"))
+                              (sender . "@bob:s")
+                              (origin_server_ts . ,(plist-get props :latest-ts))
+                              (content . ((msgtype . "m.text") (body . "latest")))))
+            thread))
+    `((type . "m.room.message") (event_id . ,id) (sender . ,sender)
+      (origin_server_ts . ,(or (plist-get props :ts) 1000))
+      (content . ((msgtype . "m.text") (body . ,body)))
+      (unsigned . ((m.relations . ((m.thread . ,thread))))))))
+
+(defun neoment-actions-test-utc-ms (year month day hour minute)
+  "Return the ms timestamp of YEAR-MONTH-DAY HOUR:MINUTE UTC."
+  (* 1000 (truncate (float-time (encode-time (list 0 minute hour day month year nil nil 0))))))
+
+(defmacro neoment-actions-test-thread-list (&rest body)
+  "Run BODY with `completing-read' answering `answer' and recording `candidates'.
+`answer' is a function of the candidates returning the choice; by
+default the first candidate.  `prompts' records the prompts.  Thread
+buffers opened by BODY are killed."
+  (declare (indent 0))
+  `(let ((candidates nil)
+         (prompts nil)
+         (answer #'car))
+     (unwind-protect
+         (save-window-excursion
+           (cl-letf (((symbol-function 'completing-read)
+                      (lambda (prompt table &rest _)
+                        (push prompt prompts)
+                        (setq candidates (all-completions "" table))
+                        (funcall answer candidates))))
+             ,@body))
+       (dolist (b (buffer-list))
+         (when (and (buffer-live-p b)
+                    (buffer-local-value 'neoment--thread-root-id b))
+           (kill-buffer b))))))
+
+(defun neoment-actions-test-threads-query ()
+  "Return the query of the latest /threads request."
+  (plist-get (car (last (neoment-actions-test-requests-to "/threads"))) :query))
+
+(ert-deftest neoment-actions-list-threads-labels-and-open ()
+  (neoment-actions-test
+    (neoment-actions-test-standard)
+    (setq neoment-actions-test--http
+          (neoment-actions-test-pin-route
+           `(("/threads"
+              . (:ok ((chunk
+                       . (,(neoment-actions-test-thread-root
+                            "$plan" "@alice:s" "Release plan\nmore" :count 4
+                            :ts (neoment-actions-test-utc-ms 2026 12 1 9 0)
+                            :latest-ts (neoment-actions-test-utc-ms 2026 12 20 14 5))
+                          ,(neoment-actions-test-thread-root
+                            "$one" "@bob:s" "Lunch?" :count 1
+                            :ts (neoment-actions-test-utc-ms 2026 12 19 12 0))
+                          ,(neoment-actions-test-thread-root
+                            "$same" "@bob:s" "Lunch?" :count 1
+                            :ts (neoment-actions-test-utc-ms 2026 12 19 12 0))))))))))
+    (neoment-actions-test-thread-list
+      (neoment-room-list-threads)
+      (let ((req (car (neoment-actions-test-requests-to "/threads"))))
+        (should (equal (plist-get req :url)
+                       "https://hs.example/_matrix/client/v1/rooms/%21r%3As/threads")))
+      (should (equal (neoment-actions-test-threads-query) '((include . "all") (limit . "50"))))
+      (should (equal prompts '("Thread: ")))
+      ;; Server order, no "Load more threads..." without a next page.
+      (should (equal candidates
+                     '("2026-12-20 14:05  Alice: Release plan  (4 replies)"
+                       "2026-12-19 12:00  Bob: Lunch?  (1 reply)"
+                       "2026-12-19 12:00  Bob: Lunch?  (1 reply) (2)")))
+      ;; The chosen thread opens with its root from the list.
+      (let ((thread (neoment-room--find-buffer "!r:s" "$plan")))
+        (should thread)
+        (should (equal (buffer-name thread) "*neoment-thread: Alice in dev*")))
+      (should-not (neoment-actions-test-requests-to "/event/"))
+      (should (neoment-actions-test-requests-to "/relations/%24plan/m.thread"))
+      (should (neoment-message-thread-only (neoment-room-get-message room "$plan")))
+      ;; With a prefix argument, only the user's threads.
+      (neoment-room-list-threads '(4))
+      (should (equal (neoment-actions-test-threads-query)
+                     '((include . "participated") (limit . "50")))))))
+
+(ert-deftest neoment-actions-list-threads-ignored-sender ()
+  (neoment-actions-test
+    (neoment-client-set-ignored-users '("@alice:s"))
+    (setq neoment-actions-test--http
+          (neoment-actions-test-pin-route
+           `(("/threads"
+              . (:ok ((chunk . (,(neoment-actions-test-thread-root
+                                  "$a" "@alice:s" "secret text" :count 2
+                                  :ts (neoment-actions-test-utc-ms 2026 12 19 12 0))))))))))
+    (neoment-actions-test-thread-list
+      (setq answer #'ignore)
+      (neoment-room-list-threads)
+      (should (equal candidates '("2026-12-19 12:00  Thread from an ignored user"))))))
+
+(ert-deftest neoment-actions-list-threads-load-more ()
+  (neoment-actions-test
+    (setq neoment-actions-test--http
+          (lambda (args)
+            (if (not (string-search "/threads" (plist-get args :url)))
+                'pending
+              (if (assq 'from (plist-get args :query))
+                  `(:ok ((chunk . (,(neoment-actions-test-thread-root "$b" "@bob:s" "second"
+                                                                      :ts 1000)))))
+                `(:ok ((chunk . (,(neoment-actions-test-thread-root "$a" "@alice:s" "first"
+                                                                    :ts 2000)))
+                       (next_batch . "n1")))))))
+    (neoment-actions-test-thread-list
+      (let ((asked nil))
+        (setq answer (lambda (c) (push c asked) (car (last c))))
+        (neoment-room-list-threads)
+        (should (equal (neoment-actions-test-threads-query)
+                       '((include . "all") (limit . "50") (from . "n1"))))
+        (should (equal (nreverse asked)
+                       '(("1970-01-01 00:00  Alice: first  (1 reply)"
+                          "Load more threads...")
+                         ("1970-01-01 00:00  Alice: first  (1 reply)"
+                          "1970-01-01 00:00  Bob: second  (1 reply)"))))
+        ;; The last entry of the last page was opened.
+        (should (neoment-room--find-buffer "!r:s" "$b"))))))
+
+(ert-deftest neoment-actions-list-threads-from-thread-buffer ()
+  (neoment-actions-test
+    (setq neoment--thread-root-id "$x")
+    (setq neoment-actions-test--http
+          (neoment-actions-test-pin-route '(("/threads" . (:ok ((chunk)))))))
+    (neoment-actions-test-thread-list
+      (neoment-room-list-threads)
+      (should (string-suffix-p "/v1/rooms/%21r%3As/threads"
+                               (plist-get (car (neoment-actions-test-requests-to "/threads"))
+                                          :url)))
+      ;; No threads: nothing is read.
+      (should (neoment-test-message-p "No threads in this room"))
+      (should-not prompts))))
+
+(ert-deftest neoment-actions-list-threads-errors ()
+  (neoment-actions-test
+    (neoment-actions-test-thread-list
+      (setq neoment-actions-test--http
+            (neoment-actions-test-pin-route
+             '(("/threads" . (:error (:status 400 :errcode "M_UNRECOGNIZED"))))))
+      (neoment-room-list-threads)
+      (should (neoment-test-message-p "This server does not support thread lists"))
+      (setq neoment-actions-test--http
+            (neoment-actions-test-pin-route '(("/threads" . (:error (:error "Timeout"))))))
+      (neoment-room-list-threads)
+      (should (neoment-test-message-p "Failed to load the threads: Timeout"))
+      (should-not prompts)))
+  ;; Not a joined room, such as a preview.
+  (neoment-actions-test
+    (setq neoment--room-id "!nope:s")
+    (neoment-room-list-threads)
+    (should (neoment-test-message-p "Only available in joined rooms"))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-actions-list-threads-menu-key ()
+  (should (eq (neoment-actions-test-menu-command "M-t") 'neoment-room-list-threads)))
 
 (defun neoment-actions-test-pin-sent ()
   "Return the JSON of the pin state sent, or nil."

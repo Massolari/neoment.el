@@ -1036,6 +1036,13 @@ MESSAGE unchanged when neither exists.  Return non-nil when it changed."
       (neoment-events--restore-original message)
       t))))
 
+(defvar neoment-events--thread-page nil
+  "Non-nil while applying events loaded only for a thread.
+These are the replies of a thread relations page and a thread root
+fetched or listed for a thread buffer.  They are applied as history,
+and the messages they add are thread-only, see
+`neoment-events--handle-message'.")
+
 (defun neoment-events--resolved-message (room event)
   "Convert the message EVENT of ROOM, with the quote it replies to.
 An untracked room resolves no reply: opening its buffer reloads history
@@ -1059,9 +1066,16 @@ room changed.
 A thread reply adds one to its loaded root's replies count unless the
 root was stored in the same batch with a server count: that count
 already includes the replies that existed when the server sent the
-root.  The root of a reply from older history is always in its own page
-or not loaded yet, so only a reply that a sync skipped adds to an
-earlier count."
+root.  A reply from a thread page (`neoment-events--thread-page')
+never adds to the count, and neither does a reply from older history
+whose root is thread-only: such a root's server count was read after
+every reply that history can still deliver.  Otherwise the root of a
+reply from older history is in its own page or not loaded yet, so only
+a reply that a sync skipped adds to an earlier count.
+
+While `neoment-events--thread-page' is non-nil, the new message is
+stored as thread-only, and the room's last activity and unread
+activity do not change."
   (let* ((content (alist-get 'content event))
          (relates (alist-get 'm.relates_to content))
          (event-ts (or (alist-get 'origin_server_ts event) 0)))
@@ -1103,6 +1117,8 @@ earlier count."
             t)))))
      (t
       (let ((message (neoment-events--resolved-message room event)))
+        (when neoment-events--thread-page
+          (setf (neoment-message-thread-only message) t))
         (neoment-room-add-message room message)
         (neoment-events--remove-echo room event)
         (when-let* ((neoment-events--batch-ids)
@@ -1114,18 +1130,22 @@ earlier count."
                     (neoment-user-ignored-p (neoment-message-sender message)))
           (neoment-notify-add-candidate room message))
         ;; An ignored user's reply is hidden, so it is not counted.
-        (when-let* ((root-id (neoment-message-thread-root-id message))
+        (when-let* (((not neoment-events--thread-page))
+                    (root-id (neoment-message-thread-root-id message))
                     ((not (neoment-user-ignored-p (neoment-message-sender message))))
                     ((not (and neoment-events--batch-ids
                                (gethash root-id neoment-events--batch-ids))))
-                    (root (neoment-room-get-message room root-id)))
+                    (root (neoment-room-get-message room root-id))
+                    ((not (and is-history (neoment-message-thread-only root)))))
           (setf (neoment-message-thread-replies-count root)
                 (1+ (or (neoment-message-thread-replies-count root) 0))))
         (when-let* ((replace (neoment-events--get event 'unsigned 'm.relations
                                                   'm.replace)))
           (neoment-events-handle room replace is-history))
-        ;; A message redacted before it arrived is not new activity.
-        (unless (neoment-message-was-redacted message)
+        ;; A message redacted before it arrived is not new activity,
+        ;; and neither is one loaded only for a thread.
+        (unless (or (neoment-message-was-redacted message)
+                    neoment-events--thread-page)
           (let ((id (alist-get 'event_id event))
                 (age (neoment-events--get event 'unsigned 'age)))
             (neoment-room-set-last-activity room event-ts id age)
@@ -1873,7 +1893,14 @@ when the room changed in a way that needs a re-render."
     (neoment-room-record-fully-read-event room event)
     (if (and id (not neoment-events--state-block)
              (neoment-events-known-p room id))
-        nil
+        ;; The room timeline reached a message loaded only for a thread:
+        ;; it is part of the room's history from now on.
+        (when-let* (((not neoment-events--thread-page))
+                    ((neoment-room-is-tracked room))
+                    (message (neoment-room-get-message room id))
+                    ((neoment-message-thread-only message)))
+          (setf (neoment-message-thread-only message) nil)
+          t)
       (when id
         (cond
          ;; A state block event is only known, so that a redaction of it

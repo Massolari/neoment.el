@@ -1357,6 +1357,11 @@ The question is answered with yes, or no when BODY starts with
                                           :timestamp (neoment-search-test-ts 23 9 30))
      "message")
     (should (neoment-test-message-p "The message was not found in the room timeline"))
+    ;; The thread has no more replies than those loaded.
+    (setq other (lambda (args)
+                  (if (string-search "/relations/" (plist-get args :url))
+                      '(:ok ((chunk)))
+                    'pending)))
     (neoment-room--goto-pinned
      "!r:s" "$x" (neoment-message--create :id "$x" :sender "@alice:s" :thread-root-id "$root"
                                           :timestamp (neoment-search-test-ts 23 9 30))

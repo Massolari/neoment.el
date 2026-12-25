@@ -127,6 +127,13 @@ When nil, quotes are shown in full; a number below 1 counts as 1.  A
 change takes effect on the next render."
   :type '(choice (const :tag "No limit" nil) integer))
 
+(defcustom neoment-thread-page-size 50
+  "Number of threads or thread replies requested per page.
+It is the `limit' of the thread list and of each page of a thread's
+replies loaded in a thread buffer."
+  :type 'integer
+  :group 'neoment)
+
 (defcustom neoment-sticker-preview nil
   "Whether sending a sticker shows it and asks before sending.
 When nil, `neoment-room-send-sticker' sends the chosen sticker at once.

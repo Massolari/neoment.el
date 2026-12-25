@@ -99,6 +99,12 @@ insertion order, oldest first."
   ;; can be ignored; whoever resets `prev-batch' must advance it.  In
   ;; memory only, never written by `neoment-storage'.
   (history-generation 0)
+  ;; Thread history state: root id -> plist (:next TOKEN-or-`end'
+  ;; :loading BOOL :root-loading BOOL :unsupported BOOL :failed BOOL).
+  ;; A fresh table replaces it whenever `neoment-room-set-tracked'
+  ;; clears the messages, so a late thread response can tell it is
+  ;; stale.  In memory only, never written by `neoment-storage'.
+  (thread-batches (make-hash-table :test 'equal))
   ;; Both only while tracked, in memory only, never written by
   ;; `neoment-storage'; see `neoment-gap'.
   gaps                                  ; list of `neoment-gap', oldest first
@@ -192,6 +198,10 @@ insertion order, oldest first."
   is-sticker                            ; from an `m.sticker' event
   msgtype                               ; msgtype string of the version shown, or nil
   thread-root-id thread-replies-count
+  ;; Non-nil while the message was only loaded for a thread (an old root
+  ;; or a reply from a thread page), until the room timeline delivers
+  ;; it.  Not persisted.
+  thread-only
   placeholder
   pinned-id)                            ; event id a pin notice refers to, not persisted
 
@@ -524,10 +534,13 @@ Messages sort by timestamp, then by larger age first."
 
 (defun neoment-room-last-message (room &optional predicate)
   "Return the newest non-state message of ROOM, or nil.
-With PREDICATE, only messages for which it returns non-nil count."
+Thread-only messages are not part of the room timeline, so they never
+count.  With PREDICATE, only messages for which it returns non-nil
+count."
   (let (best)
     (maphash (lambda (_ m)
                (when (and (not (neoment-message-is-state m))
+                          (not (neoment-message-thread-only m))
                           (or (null predicate) (funcall predicate m))
                           (or (null best) (neoment-message< best m)))
                  (setq best m)))
@@ -633,7 +646,8 @@ being tracked, and their timestamps can still be looked up."
       (progn
         (neoment-room--removing-messages
          room (hash-table-values (neoment-room-messages room)))
-        (clrhash (neoment-room-messages room)))
+        (clrhash (neoment-room-messages room))
+        (setf (neoment-room-thread-batches room) (make-hash-table :test 'equal)))
     (neoment-room--remember-tracked-event-ids room)
     (let ((last (neoment-room-last-message room)))
       (neoment-room--removing-messages
@@ -642,6 +656,7 @@ being tracked, and their timestamps can still be looked up."
       (when last
         (puthash (neoment-message-effective-id last) last
                  (neoment-room-messages room))))
+    (setf (neoment-room-thread-batches room) (make-hash-table :test 'equal))
     (clrhash (neoment-room-events room))
     (clrhash (neoment-room-pending-events room))
     (clrhash (neoment-room-state-ids room))

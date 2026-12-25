@@ -4964,7 +4964,7 @@ counts the pages requested and `questions' collects the questions."
     (neoment-room-test-pin-history nil
       (let ((opened nil))
         (cl-letf (((symbol-function 'neoment-room-open-thread-buffer)
-                   (lambda (room-id root) (push (list room-id root) opened))))
+                   (lambda (room-id root &rest _) (push (list room-id root) opened))))
           (neoment-room--goto-pinned "!r:s" "$r1" (neoment-room-get-message room "$r1")))
         (should (equal opened '(("!r:s" "$root"))))))))
 
@@ -6150,6 +6150,403 @@ requests by PAGES, in order; a `pending' answer is kept unanswered.
                                         :ts (neoment--now-ms) :content nil))
               (should (equal (neoment-room--header-line) "dev - Daily chat"))))
         (kill-buffer buffer)))))
+
+;;;; Thread history (issue #319)
+
+(defun neoment-room-test-thread-reply-event (id ts &optional extra)
+  "Return Bob's reply event ID at TS in the thread $root, with EXTRA fields."
+  `((type . "m.room.message") (event_id . ,id) (sender . "@bob:s")
+    (origin_server_ts . ,ts)
+    (content . ((msgtype . "m.text") (body . ,id)
+                (m.relates_to . ((rel_type . "m.thread") (event_id . "$root")))))
+    ,@extra))
+
+(defun neoment-room-test-root-event (count &optional ts)
+  "Return Alice's root event $root with the server COUNT, at TS."
+  `((type . "m.room.message") (event_id . "$root") (sender . "@alice:s")
+    (origin_server_ts . ,(or ts (neoment-room-test-ts 9 0 0)))
+    (content . ((msgtype . "m.text") (body . "root")))
+    (unsigned . ((m.relations . ((m.thread . ((count . ,count)))))))))
+
+(defun neoment-room-test-thread-page (next &rest events)
+  "Return a thread page result with the token NEXT (nil for none) and EVENTS."
+  `(:ok ((chunk . ,events) ,@(and next `((next_batch . ,next))))))
+
+(defun neoment-room-test-answer (path result)
+  "Answer the latest request whose URL contains PATH with RESULT."
+  (funcall (plist-get (car (last (neoment-test-requests-to path))) :callback) result))
+
+(defun neoment-room-test-thread-entry (room)
+  "Return the thread history entry of ROOM's thread $root."
+  (neoment-room--thread-entry room "$root"))
+
+(defun neoment-room-test-ids-in (text &rest ids)
+  "Return non-nil when TEXT shows IDS once each, in that order."
+  (let ((positions (mapcar (lambda (id) (string-search id text)) ids)))
+    (and (seq-every-p #'identity positions)
+         (seq-every-p (lambda (id)
+                        (not (string-search id text (1+ (string-search id text)))))
+                      ids)
+         (apply #'< positions))))
+
+(ert-deftest neoment-room-fetch-thread-pages ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$root" "@alice:s" "root" (neoment-room-test-ts 9 0 0)
+                           :thread-replies-count 5)
+    (let ((results nil))
+      (neoment-room--fetch-thread room "$root" (lambda (r) (push r results)))
+      (let ((req (car (last neoment-test--requests))))
+        (should (memq (plist-get req :method) '(nil get)))
+        (should (equal (plist-get req :url)
+                       (concat "https://hs.example/_matrix/client/v1/rooms/%21r%3As"
+                               "/relations/%24root/m.thread")))
+        (should (equal (plist-get req :query) '((dir . "b") (limit . "50")))))
+      (should (plist-get (neoment-room-test-thread-entry room) :loading))
+      (neoment-room-test-answer
+       "/relations/" (neoment-room-test-thread-page
+                      "t2"
+                      (neoment-room-test-thread-reply-event "$r5" (neoment-room-test-ts 9 5 0))
+                      (neoment-room-test-thread-reply-event "$r4" (neoment-room-test-ts 9 4 0))))
+      (should results)
+      (let ((entry (neoment-room-test-thread-entry room)))
+        (should (equal (plist-get entry :next) "t2"))
+        (should-not (plist-get entry :loading)))
+      ;; Stored as thread-only history: the root's count is unchanged.
+      (should (neoment-message-thread-only (neoment-room-get-message room "$r5")))
+      (should (= (neoment-message-thread-replies-count (neoment-room-get-message room "$root"))
+                 5))
+      ;; The next page starts at the token; no token means the end.
+      (neoment-room--fetch-thread room "$root" nil)
+      (should (equal (plist-get (car (last neoment-test--requests)) :query)
+                     '((dir . "b") (limit . "50") (from . "t2"))))
+      (neoment-room-test-answer
+       "/relations/" (neoment-room-test-thread-page
+                      nil (neoment-room-test-thread-reply-event "$r3" (neoment-room-test-ts 9 3 0))))
+      (should (eq (plist-get (neoment-room-test-thread-entry room) :next) 'end))
+      ;; Oldest first under the root in the thread buffer, not in the room.
+      (should (neoment-room-test-ids-in (neoment-room-test-plain "!r:s" "$root")
+                                        "root" "$r3" "$r4" "$r5"))
+      (should-not (string-search "$r4" (neoment-room-test-plain "!r:s")))
+      ;; The page size option.
+      (let ((neoment-thread-page-size 20))
+        (neoment-room--fetch-thread room "$root" nil))
+      (should (equal (plist-get (car (last neoment-test--requests)) :query)
+                     '((dir . "b") (limit . "20")))))))
+
+(ert-deftest neoment-room-unsupported-endpoint ()
+  (should (neoment-room--unsupported-endpoint-p '(:status 400 :errcode "M_UNRECOGNIZED")))
+  (should (neoment-room--unsupported-endpoint-p '(:status 404 :errcode "M_UNRECOGNIZED")))
+  (should (neoment-room--unsupported-endpoint-p '(:status 404)))
+  (should (neoment-room--unsupported-endpoint-p '(:status 405)))
+  (should-not (neoment-room--unsupported-endpoint-p '(:status 404 :errcode "M_NOT_FOUND")))
+  (should-not (neoment-room--unsupported-endpoint-p '(:status 500)))
+  (should-not (neoment-room--unsupported-endpoint-p '(:error "Timeout"))))
+
+(ert-deftest neoment-room-fetch-thread-unsupported ()
+  (neoment-room-test
+    (neoment-room-test-thread-messages room)
+    (dolist (err '((:status 404 :errcode "M_UNRECOGNIZED") (:status 404)))
+      (clrhash (neoment-room-thread-batches room))
+      (setq neoment-test--messages nil)
+      (dotimes (_ 2)
+        (neoment-room--fetch-thread room "$root" nil)
+        (neoment-room-test-answer "/relations/" `(:error ,err)))
+      (should (plist-get (neoment-room-test-thread-entry room) :unsupported))
+      ;; Said once per thread.
+      (should (equal neoment-test--messages
+                     '("[Neoment] This server does not support thread history"))))
+    ;; The thread buffer shows the replies of the room timeline.
+    (should (neoment-room-test-ids-in (neoment-room-test-plain "!r:s" "$root")
+                                      "root" "first reply" "second reply"))
+    ;; A 404 M_NOT_FOUND is a failure.
+    (clrhash (neoment-room-thread-batches room))
+    (neoment-room--fetch-thread room "$root" nil)
+    (neoment-room-test-answer
+     "/relations/" '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Event not found")))
+    (should (plist-get (neoment-room-test-thread-entry room) :failed))
+    (should-not (plist-get (neoment-room-test-thread-entry room) :unsupported))
+    (should (neoment-test-message-p "Error loading the thread: Event not found"))))
+
+(ert-deftest neoment-room-late-thread-pages-dropped ()
+  (dolist (stop (list (lambda (room) (neoment-room-set-tracked room nil))
+                      (lambda (room)
+                        (neoment-room-set-tracked room nil)
+                        (neoment-room-set-tracked room t))
+                      (lambda (_room) (neoment-test-new-client))))
+    (neoment-room-test
+      (neoment-room-test-msg room "$root" "@alice:s" "root" (neoment-room-test-ts 9 0 0))
+      (let ((neoment-ui--dirty (make-hash-table :test 'eq))
+            (called nil))
+        (neoment-room-test-thread
+          (neoment-room--fetch-thread room "$root" (lambda (_) (setq called t)))
+          (neoment-room--fetch-thread-root room "$old" nil (lambda () (setq called t)))
+          (funcall stop room)
+          (setq neoment-test--messages nil)
+          (clrhash neoment-ui--dirty)
+          (neoment-room-test-answer
+           "/relations/" (neoment-room-test-thread-page
+                          "t2" (neoment-room-test-thread-reply-event "$r1" (neoment-room-test-ts 9 1 0))))
+          (neoment-room-test-answer
+           "/event/" `(:ok ((type . "m.room.message") (event_id . "$old") (sender . "@alice:s")
+                            (origin_server_ts . 5) (content . ((msgtype . "m.text")
+                                                                (body . "old"))))))
+          (should-not called)
+          (should-not (neoment-room-get-message room "$r1"))
+          (should-not (neoment-room-get-message room "$old"))
+          (should-not (gethash buffer neoment-ui--dirty))
+          (should-not neoment-test--messages)
+          ;; An error is not shown either.
+          (neoment-room--fetch-thread room "$root" nil)
+          (funcall stop room)
+          (neoment-room-test-answer "/relations/" '(:error (:error "Timeout")))
+          (should-not neoment-test--messages))))))
+
+(ert-deftest neoment-room-open-old-thread ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
+    (save-window-excursion
+      (let* ((ready 0)
+             (buffer (neoment-room-open-thread-buffer "!r:s" "$root" nil
+                                                      (lambda () (cl-incf ready)))))
+        (unwind-protect
+            (progn
+              (should (equal (buffer-name buffer) "*neoment-thread: unknown author in dev*"))
+              (should (neoment-test-requests-to "/v3/rooms/%21r%3As/event/%24root"))
+              (should (equal (plist-get (car (neoment-test-requests-to "/relations/")) :url)
+                             (concat "https://hs.example/_matrix/client/v1/rooms/%21r%3As"
+                                     "/relations/%24root/m.thread")))
+              (should (equal (neoment-room-test-plain "!r:s" "$root") "Loading thread..."))
+              (neoment-room-test-answer
+               "/relations/" (neoment-room-test-thread-page
+                              nil
+                              (neoment-room-test-thread-reply-event "$r2" (neoment-room-test-ts 9 2 0))
+                              (neoment-room-test-thread-reply-event "$r1" (neoment-room-test-ts 9 1 0))))
+              (should (= ready 0))
+              (neoment-room-test-answer "/event/" `(:ok ,(neoment-room-test-root-event 2)))
+              (should (= ready 1))
+              ;; The root comes first in the thread buffer only.
+              (should (neoment-room-test-ids-in (neoment-room-test-plain "!r:s" "$root")
+                                                "root" "$r1" "$r2"))
+              (should (neoment-message-thread-only (neoment-room-get-message room "$root")))
+              (should-not (string-search "root" (neoment-room-test-plain "!r:s")))
+              ;; Opened again: nothing is requested.
+              (let ((count (length neoment-test--requests))
+                    (again 0))
+                (neoment-room-open-thread-buffer "!r:s" "$root" nil (lambda () (cl-incf again)))
+                (should (= (length neoment-test--requests) count))
+                (should (= again 1))))
+          (kill-buffer buffer))))))
+
+(ert-deftest neoment-room-thread-page-duplicates-and-edits ()
+  (neoment-room-test
+    ;; The root and $r1 came from the timeline.
+    (neoment-events-handle-multiple
+     room (list (neoment-room-test-root-event 2)
+                (neoment-room-test-thread-reply-event "$r1" (neoment-room-test-ts 9 1 0))))
+    (let ((edit `((type . "m.room.message") (event_id . "$e2") (sender . "@bob:s")
+                  (origin_server_ts . ,(neoment-room-test-ts 9 3 0))
+                  (content . ((msgtype . "m.text") (body . "* fixed")
+                              (m.new_content . ((msgtype . "m.text") (body . "fixed")))
+                              (m.relates_to . ((rel_type . "m.replace")
+                                               (event_id . "$r2"))))))))
+      (neoment-room--fetch-thread room "$root" nil)
+      (neoment-room-test-answer
+       "/relations/"
+       (neoment-room-test-thread-page
+        nil
+        (neoment-room-test-thread-reply-event
+         "$r2" (neoment-room-test-ts 9 2 0)
+         `((unsigned . ((m.relations . ((m.replace . ,edit)))))))
+        (neoment-room-test-thread-reply-event "$r1" (neoment-room-test-ts 9 1 0)))))
+    (let ((text (neoment-room-test-plain "!r:s" "$root")))
+      (should (neoment-room-test-ids-in text "root" "$r1" "fixed (edited)")))
+    (should-not (neoment-message-thread-only (neoment-room-get-message room "$r1")))
+    (should (= (neoment-message-thread-replies-count (neoment-room-get-message room "$root"))
+               2))))
+
+(ert-deftest neoment-room-thread-loading-text ()
+  ;; Nothing loaded and the first page fails.
+  (neoment-room-test
+    (neoment-room--load-thread "!r:s" "$root" nil nil)
+    (should (equal (neoment-room-test-plain "!r:s" "$root") "Loading thread..."))
+    (neoment-room-test-answer "/event/" '(:error (:error "Timeout")))
+    (neoment-room-test-answer "/relations/" '(:error (:error "Timeout")))
+    (should (equal (neoment-room-test-plain "!r:s" "$root") "Could not load the thread"))
+    (should (neoment-test-message-p "Error loading the thread: Timeout")))
+  ;; The timeline holds two replies: they are still shown.
+  (neoment-room-test
+    (neoment-room-test-msg room "$r1" "@bob:s" "first reply" (neoment-room-test-ts 9 1 0)
+                           :thread-root-id "$root")
+    (neoment-room-test-msg room "$r2" "@bob:s" "second reply" (neoment-room-test-ts 9 2 0)
+                           :thread-root-id "$root")
+    (neoment-room--load-thread "!r:s" "$root" nil nil)
+    (neoment-room-test-answer "/relations/" '(:error (:error "Timeout")))
+    (let ((text (neoment-room-test-plain "!r:s" "$root")))
+      (should (neoment-room-test-ids-in text "first reply" "second reply"))
+      (should-not (string-search "Could not load" text)))
+    (should (neoment-test-message-p "Error loading the thread: Timeout"))))
+
+(ert-deftest neoment-room-thread-only-messages ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$m" "@carol:s" "main" (neoment-room-test-ts 9 0 0 20))
+    (neoment-room--apply-thread-events
+     room (list (neoment-room-test-root-event 2 (neoment-room-test-ts 9 0 0 1))))
+    ;; Hidden in the room buffer, at the top of the thread buffer.
+    (should-not (string-search "root" (neoment-room-test-plain "!r:s")))
+    (should (string-search "root" (neoment-room-test-plain "!r:s" "$root")))
+    ;; It is not loaded room history.
+    (should (= (neoment-room--oldest-timestamp room) (neoment-room-test-ts 9 0 0 20)))
+    ;; Room history reaches the root.
+    (neoment-events-handle-history-page
+     room `((chunk . (,(neoment-room-test-root-event 2 (neoment-room-test-ts 9 0 0 1))))))
+    (should-not (neoment-message-thread-only (neoment-room-get-message room "$root")))
+    (let ((text (neoment-room-test-plain "!r:s")))
+      (should (neoment-room-test-ids-in text "root" "2 replies" "main")))
+    (should (= (neoment-room--oldest-timestamp room) (neoment-room-test-ts 9 0 0 1)))))
+
+(ert-deftest neoment-room-load-previous-in-thread ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$root" "@alice:s" "root" (neoment-room-test-ts 9 0 0)
+                           :thread-replies-count 5)
+    (puthash "$root" '(:next "t2") (neoment-room-thread-batches room))
+    (neoment-room--apply-thread-events
+     room (list (neoment-room-test-thread-reply-event "$r5" (neoment-room-test-ts 9 5 0))
+                (neoment-room-test-thread-reply-event "$r4" (neoment-room-test-ts 9 4 0))))
+    (neoment-room-test-thread
+      (neoment-room-render-buffer)
+      (goto-char (point-min))
+      (search-forward "$r5")
+      (neoment-room-load-previous)
+      (should (neoment-test-message-p "Loading more replies..."))
+      (should (equal (plist-get (car (last (neoment-test-requests-to "/relations/"))) :query)
+                     '((dir . "b") (limit . "50") (from . "t2"))))
+      ;; A second P while the page loads.
+      (neoment-room-load-previous)
+      (should (neoment-test-message-p "Already loading"))
+      (should (= (length (neoment-test-requests-to "/relations/")) 1))
+      (neoment-room-test-answer
+       "/relations/" (neoment-room-test-thread-page
+                      nil
+                      (neoment-room-test-thread-reply-event "$r3" (neoment-room-test-ts 9 3 0))
+                      (neoment-room-test-thread-reply-event "$r2" (neoment-room-test-ts 9 2 0))))
+      (should (neoment-test-message-p "Replies loaded"))
+      (should (neoment-room-test-ids-in (buffer-string) "root" "$r2" "$r3" "$r4" "$r5"))
+      ;; Point stays on $r5.
+      (should (equal (neoment-message-id (neoment-room-message-at-point)) "$r5"))
+      ;; The end of the thread.
+      (neoment-room-load-previous)
+      (should (neoment-test-message-p "No more replies to load"))
+      (should (= (length (neoment-test-requests-to "/relations/")) 1))
+      (should-not (neoment-test-requests-to "/messages"))
+      ;; Without thread history, P loads room history.
+      (puthash "$root" '(:unsupported t) (neoment-room-thread-batches room))
+      (neoment-room-load-previous)
+      (should (neoment-test-requests-to "/messages"))
+      (should (= (length (neoment-test-requests-to "/relations/")) 1)))))
+
+(ert-deftest neoment-room-thread-page-sends-receipt ()
+  (neoment-room-test
+    (neoment-room-test-msg room "$root" "@alice:s" "root" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-msg room "$r1" "@bob:s" "first reply" (neoment-room-test-ts 9 1 0)
+                           :thread-root-id "$root")
+    (let ((neoment-ui--dirty (make-hash-table :test 'eq)))
+      (neoment-room-test-thread
+        (neoment-room-render-buffer)
+        (should (string-suffix-p "/%24r1" (plist-get (car (last (neoment-room-test-receipt-requests)))
+                                                     :url)))
+        ;; A page with a newer reply moves the receipt.
+        (neoment-room--fetch-thread room "$root" nil)
+        (neoment-room-test-answer
+         "/relations/" (neoment-room-test-thread-page
+                        "t2" (neoment-room-test-thread-reply-event "$r2" (neoment-room-test-ts 9 2 0))))
+        (neoment-ui-flush)
+        (let ((req (car (last (neoment-room-test-receipt-requests)))))
+          (should (string-suffix-p "/%24r2" (plist-get req :url)))
+          (should (equal (plist-get req :json) '((thread_id . "$root")))))
+        ;; After m on $r1, a page does not move it.
+        (goto-char (point-min))
+        (search-forward "first reply")
+        (neoment-room-set-read-marker)
+        (let ((count (length (neoment-room-test-receipt-requests))))
+          (neoment-room--fetch-thread room "$root" nil)
+          (neoment-room-test-answer
+           "/relations/" (neoment-room-test-thread-page
+                          nil (neoment-room-test-thread-reply-event "$r0" (neoment-room-test-ts 8 0 0))))
+          (neoment-ui-flush)
+          (should (= (length (neoment-room-test-receipt-requests)) count)))))))
+
+(defmacro neoment-room-test-thread-jump (pages &rest body)
+  "Run BODY in a room buffer whose thread page requests answer PAGES.
+PAGES is a list of thread page results, served in order; `served'
+counts the pages requested and `questions' collects the questions.
+Thread buffers are killed afterwards."
+  (declare (indent 1))
+  `(let ((pages ,pages)
+         (served 0)
+         (questions nil))
+     (neoment-test-with-http
+         (lambda (args)
+           (if (not (string-search "/relations/" (plist-get args :url)))
+               'pending
+             (cl-incf served)
+             (or (pop pages) (error "No more pages"))))
+       (cl-letf (((symbol-function 'y-or-n-p) (lambda (q) (push q questions) t)))
+         (save-window-excursion
+           (let ((buffer (neoment-room-test-buffer)))
+             (unwind-protect
+                 (progn (switch-to-buffer buffer)
+                        (with-current-buffer buffer ,@body))
+               (when-let* ((thread (neoment-room--find-buffer "!r:s" "$root")))
+                 (kill-buffer thread))
+               (kill-buffer buffer))))))))
+
+(ert-deftest neoment-room-goto-pinned-reply-in-older-thread-page ()
+  (let ((reply (lambda ()
+                 (neoment-message--create :id "$r1" :sender "@bob:s" :thread-root-id "$root"
+                                          :timestamp (neoment-room-test-ts 9 1 0)))))
+    ;; In the second page: both pages load, with no question.
+    (neoment-room-test
+      (neoment-room-test-msg room "$root" "@alice:s" "root" (neoment-room-test-ts 9 0 0))
+      (neoment-room-test-thread-jump
+          (list (neoment-room-test-thread-page
+                 "t2" (neoment-room-test-thread-reply-event "$r5" (neoment-room-test-ts 9 5 0)))
+                (neoment-room-test-thread-page
+                 nil (neoment-room-test-thread-reply-event "$r1" (neoment-room-test-ts 9 1 0))))
+        (neoment-room--goto-pinned "!r:s" "$r1" (funcall reply))
+        (should (= served 2))
+        (should-not questions)
+        (should (eq (current-buffer) (neoment-room--find-buffer "!r:s" "$root")))
+        (should (equal (get-text-property (point) 'neoment-message) "$r1"))
+        (should (neoment-test-message-p "Found pinned message"))))
+    ;; In no page of the thread.
+    (neoment-room-test
+      (neoment-room-test-msg room "$root" "@alice:s" "root" (neoment-room-test-ts 9 0 0))
+      (neoment-room-test-thread-jump
+          (list (neoment-room-test-thread-page
+                 "t2" (neoment-room-test-thread-reply-event "$r5" (neoment-room-test-ts 9 5 0)))
+                (neoment-room-test-thread-page
+                 nil (neoment-room-test-thread-reply-event "$r4" (neoment-room-test-ts 9 4 0))))
+        (neoment-room--goto-pinned "!r:s" "$r1" (funcall reply))
+        (should (= served 2))
+        (should (equal (car (last neoment-test--messages))
+                       "[Neoment] The pinned message was not found in its thread"))))
+    ;; Waiting for the first page.
+    (neoment-room-test
+      (neoment-room-test-msg room "$root" "@alice:s" "root" (neoment-room-test-ts 9 0 0))
+      (neoment-room-test-thread-jump (list 'pending)
+        (neoment-room--goto-pinned "!r:s" "$r1" (funcall reply))
+        (should-not (neoment-test-message-p "The pinned message was not found in its thread"))
+        (neoment-room-test-answer
+         "/relations/" (neoment-room-test-thread-page
+                        nil (neoment-room-test-thread-reply-event "$r1" (neoment-room-test-ts 9 1 0))))
+        (should (equal (get-text-property (point) 'neoment-message) "$r1"))))
+    ;; A server without thread history.
+    (neoment-room-test
+      (neoment-room-test-msg room "$root" "@alice:s" "root" (neoment-room-test-ts 9 0 0))
+      (neoment-room-test-thread-jump (list '(:error (:status 400 :errcode "M_UNRECOGNIZED")))
+        (neoment-room--goto-pinned "!r:s" "$r1" (funcall reply))
+        (should (= served 1))
+        (should (neoment-test-message-p "The pinned message was not found in its thread"))))))
 
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

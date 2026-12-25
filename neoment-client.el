@@ -391,7 +391,7 @@ no change."
 
 ;;;; Image packs
 
-(defconst neoment-image-packs-account-data-types
+(defconst neoment-client-image-pack-data-types
   '(("im.ponies.user_emotes" . :user-emotes)
     ("im.ponies.emote_rooms" . :emote-rooms))
   "The MSC2545 global account data types and their keys in the client.")
@@ -402,18 +402,18 @@ no change."
        (seq-every-p (lambda (pair) (and (consp pair) (symbolp (car pair)))) value)
        value))
 
-(defun neoment-image-packs-user-data (type)
+(defun neoment-client-image-pack-data (type)
   "Return the stored content of the image pack account data TYPE.
 TYPE is `im.ponies.user_emotes' or `im.ponies.emote_rooms'.  Return
 nil when it is unknown or empty."
   (let ((data (and neoment--client
                    (neoment-client-user-image-packs neoment--client)))
-        (key (alist-get type neoment-image-packs-account-data-types nil nil #'equal)))
+        (key (alist-get type neoment-client-image-pack-data-types nil nil #'equal)))
     (and (consp data) key
          (let ((content (plist-get data key)))
            (and (listp content) content)))))
 
-(defun neoment-image-packs-user-known-p (&optional type)
+(defun neoment-client-image-pack-data-known-p (&optional type)
   "Return non-nil when the image pack account data TYPE is known.
 Without TYPE, return non-nil when both types are known."
   (let ((data (and neoment--client
@@ -423,15 +423,15 @@ Without TYPE, return non-nil when both types are known."
                         (not (eq (plist-get data (cdr entry)) 'unknown)))
                       (if type
                           (seq-filter (lambda (entry) (equal (car entry) type))
-                                      neoment-image-packs-account-data-types)
-                        neoment-image-packs-account-data-types)))))
+                                      neoment-client-image-pack-data-types)
+                        neoment-client-image-pack-data-types)))))
 
 (defun neoment-client-set-image-pack-data (type content)
   "Store CONTENT as the image pack account data TYPE and mark it known.
 TYPE is `im.ponies.user_emotes' or `im.ponies.emote_rooms'; any other
 TYPE is ignored.  A CONTENT that is not a JSON object counts as empty.
 The other type stays as it was, unknown until set."
-  (when-let* ((key (alist-get type neoment-image-packs-account-data-types
+  (when-let* ((key (alist-get type neoment-client-image-pack-data-types
                               nil nil #'equal)))
     (let ((data (neoment-client-user-image-packs neoment--client)))
       (unless (consp data)

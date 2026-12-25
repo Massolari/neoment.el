@@ -1561,6 +1561,35 @@ state key other than \"\".  Return non-nil when the slot changed."
         (funcall setter room value)
         t))))
 
+(defvar neoment-events--room-pack-fetches
+  (make-hash-table :test 'eq :weakness 'key)
+  "Room struct -> pack changes seen while its packs are being fetched.
+A room is a key while a fetch of its whole state is in flight, see
+`neoment-events-room-pack-fetch-start'; the value lists, newest first,
+functions that replay the live pack changes that arrived meanwhile.")
+
+(defun neoment-events-room-pack-fetch-start (room)
+  "Record that the whole state of ROOM is being fetched for its packs.
+Until `neoment-events-room-pack-fetch-end', live pack changes that
+cannot apply because the packs of ROOM are unknown are kept."
+  (when (eq (gethash room neoment-events--room-pack-fetches 'none) 'none)
+    (puthash room nil neoment-events--room-pack-fetches)))
+
+(defun neoment-events-room-pack-fetch-end (room)
+  "End the pack fetch of ROOM and return the changes kept meanwhile.
+They are functions of no argument, oldest first, to call once the
+fetched packs are installed, as those are older than the changes."
+  (prog1 (reverse (gethash room neoment-events--room-pack-fetches))
+    (remhash room neoment-events--room-pack-fetches)))
+
+(defun neoment-events--keep-pack-change (room function)
+  "Keep FUNCTION to replay when the pack fetch of ROOM lands.
+Return non-nil when a fetch is in flight, so FUNCTION was kept."
+  (let ((pending (gethash room neoment-events--room-pack-fetches 'none)))
+    (unless (eq pending 'none)
+      (puthash room (cons function pending) neoment-events--room-pack-fetches)
+      t)))
+
 (defun neoment-events--set-room-pack (room event is-history &optional complete)
   "Set or remove the image pack of ROOM from the `im.ponies.room_emotes' EVENT.
 Nothing changes for paginated history (IS-HISTORY non-nil) or a state
@@ -1570,10 +1599,16 @@ any other content becomes the pack, with the id of EVENT.  The event
 adds no message.
 While the packs of ROOM are unknown, one event cannot tell the others,
 so nothing changes unless COMPLETE is non-nil, given when EVENT comes
-with the whole room state: the packs then become known.  Return non-nil
-when the packs changed."
+with the whole room state: the packs then become known.  While a fetch
+of that state is in flight, EVENT is kept and applied on top of the
+fetched state, see `neoment-events-room-pack-fetch-start'.  Return
+non-nil when the packs changed."
   (let ((key (alist-get 'state_key event))
         (content (neoment-client--json-object (alist-get 'content event))))
+    (when (and (not is-history) (stringp key) (not complete)
+               (not (neoment-room-image-packs-known-p room)))
+      (neoment-events--keep-pack-change
+       room (lambda () (neoment-events--set-room-pack room event nil))))
     (unless (or is-history (not (stringp key))
                 (and (not complete)
                      (not (neoment-room-image-packs-known-p room))))
@@ -1595,8 +1630,13 @@ when the packs changed."
 
 (defun neoment-events--remove-redacted-pack (room redacts)
   "Remove the image pack of ROOM set by the event REDACTS.
-Return non-nil when a pack was removed."
+While the packs of ROOM are unknown and being fetched, the redaction is
+kept and applied on top of the fetched state.  Return non-nil when a
+pack was removed."
   (let ((packs (neoment-room-image-packs room)))
+    (unless (neoment-room-image-packs-known-p room)
+      (neoment-events--keep-pack-change
+       room (lambda () (neoment-events--remove-redacted-pack room redacts))))
     (when (and (consp packs)
                (seq-some (lambda (pair)
                            (equal (plist-get (cdr pair) :event-id) redacts))

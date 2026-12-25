@@ -465,15 +465,15 @@ applies only while that type is still unknown, so data that sync
 delivered first wins.  A failure leaves the type unknown, silently."
   (when (neoment-client-sync-token neoment--client)
     (let ((client neoment--client))
-      (dolist (entry neoment-image-packs-account-data-types)
+      (dolist (entry neoment-client-image-pack-data-types)
         (let ((type (car entry)))
-          (unless (neoment-image-packs-user-known-p type)
+          (unless (neoment-client-image-pack-data-known-p type)
             (neoment-api-get-account-data
              type
              (lambda (result)
                (when (and (eq client neoment--client)
                           (not (plist-get result :error))
-                          (not (neoment-image-packs-user-known-p type)))
+                          (not (neoment-client-image-pack-data-known-p type)))
                  (neoment-client-set-image-pack-data
                   type (plist-get result :ok)))))))))))
 

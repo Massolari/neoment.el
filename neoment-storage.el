@@ -366,13 +366,12 @@ Each alist maps a name (string) to non-nil when folded."
 
 (defun neoment-storage--room-packs-to-json (packs)
   "Return the JSON object of the room image PACKS, `{}' when none."
-  (or (mapcar (lambda (pair)
-                (cons (car pair)
-                      `((event_id . ,(or (plist-get (cdr pair) :event-id) :null))
-                        (content . ,(plist-get (cdr pair) :content)))))
-              packs)
-      ;; nil is written as `{}'.
-      nil))
+  ;; nil is written as `{}'.
+  (mapcar (lambda (pair)
+            (cons (car pair)
+                  `((event_id . ,(or (plist-get (cdr pair) :event-id) :null))
+                    (content . ,(plist-get (cdr pair) :content)))))
+          packs))
 
 (defun neoment-storage--room-packs-from-json (data)
   "Return the room image packs of the cached room DATA.

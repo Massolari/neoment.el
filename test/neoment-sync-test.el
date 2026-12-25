@@ -1505,43 +1505,43 @@ SINCE, when non-nil, is set as the sync token first."
     (neoment-sync-test-account-data
      "[{\"type\":\"im.ponies.user_emotes\",\"content\":{\"images\":{\"wave\":{\"url\":\"mxc://s/w\"}}}},
        {\"type\":\"im.ponies.emote_rooms\",\"content\":{\"rooms\":{\"!a:s\":{\"cats\":{}}}}}]")
-    (should (neoment-image-packs-user-known-p))
-    (should (assq 'wave (alist-get 'images (neoment-image-packs-user-data
+    (should (neoment-client-image-pack-data-known-p))
+    (should (assq 'wave (alist-get 'images (neoment-client-image-pack-data
                                             "im.ponies.user_emotes"))))
-    (should (equal (alist-get 'rooms (neoment-image-packs-user-data
+    (should (equal (alist-get 'rooms (neoment-client-image-pack-data
                                       "im.ponies.emote_rooms"))
                    '((!a:s . ((cats))))))
     ;; A newer event replaces that type only.
     (neoment-sync-test-account-data
      "[{\"type\":\"im.ponies.user_emotes\",\"content\":{\"images\":{\"hi\":{\"url\":\"mxc://s/h\"}}}}]"
      "s1")
-    (let ((images (alist-get 'images (neoment-image-packs-user-data
+    (let ((images (alist-get 'images (neoment-client-image-pack-data
                                       "im.ponies.user_emotes"))))
       (should (assq 'hi images))
       (should-not (assq 'wave images)))
-    (should (neoment-image-packs-user-data "im.ponies.emote_rooms"))
+    (should (neoment-client-image-pack-data "im.ponies.emote_rooms"))
     ;; An incremental sync without them leaves them unchanged.
     (neoment-sync-test-account-data "[]" "s2")
-    (should (neoment-image-packs-user-data "im.ponies.user_emotes"))
-    (should (neoment-image-packs-user-data "im.ponies.emote_rooms"))))
+    (should (neoment-client-image-pack-data "im.ponies.user_emotes"))
+    (should (neoment-client-image-pack-data "im.ponies.emote_rooms"))))
 
 (ert-deftest neoment-sync-image-pack-initial-sync-without-data ()
   (neoment-sync-test (lambda (_) 'pending)
     (neoment-sync-test-account-data "[]")
-    (should (neoment-image-packs-user-known-p))
-    (should-not (neoment-image-packs-user-data "im.ponies.user_emotes"))
-    (should-not (neoment-image-packs-user-data "im.ponies.emote_rooms")))
+    (should (neoment-client-image-pack-data-known-p))
+    (should-not (neoment-client-image-pack-data "im.ponies.user_emotes"))
+    (should-not (neoment-client-image-pack-data "im.ponies.emote_rooms")))
   ;; Data known from before is cleared by an initial sync without it.
   (neoment-sync-test (lambda (_) 'pending)
     (neoment-client-set-image-pack-data "im.ponies.user_emotes" '((images)))
     (neoment-sync-test-account-data
      "[{\"type\":\"im.ponies.emote_rooms\",\"content\":{\"rooms\":{}}}]")
-    (should-not (neoment-image-packs-user-data "im.ponies.user_emotes"))
-    (should (neoment-image-packs-user-known-p)))
+    (should-not (neoment-client-image-pack-data "im.ponies.user_emotes"))
+    (should (neoment-client-image-pack-data-known-p)))
   ;; An incremental sync without them leaves them unknown.
   (neoment-sync-test (lambda (_) 'pending)
     (neoment-sync-test-account-data "[]" "s1")
-    (should-not (neoment-image-packs-user-known-p "im.ponies.user_emotes"))))
+    (should-not (neoment-client-image-pack-data-known-p "im.ponies.user_emotes"))))
 
 (ert-deftest neoment-sync-room-packs-initial-sync-known ()
   ;; A room loaded with unknown packs becomes known by an initial sync.

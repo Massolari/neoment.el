@@ -2,7 +2,7 @@
 
 ## 1. Pack storage on client and rooms
 
-- [x] 1.1 Add the `user-image-packs` slot (default `unknown`) to `neoment-client` and the `image-packs` slot (default nil) to `neoment-room` in `neoment-client.el`, with accessors `neoment-image-packs-user-known-p` and a setter that stores `(:user-emotes C :emote-rooms C)`. Verify with an ERT test that a reset client has unknown user packs and a new room has no packs.
+- [x] 1.1 Add the `user-image-packs` slot (default `unknown`) to `neoment-client` and the `image-packs` slot (default nil) to `neoment-room` in `neoment-client.el`, with accessors `neoment-client-image-pack-data-known-p` and a setter that stores `(:user-emotes C :emote-rooms C)`. Verify with an ERT test that a reset client has unknown user packs and a new room has no packs.
 - [x] 1.2 Handle `im.ponies.user_emotes` and `im.ponies.emote_rooms` in `neoment-sync--process-account-data` (replace the stored content of that type); in `neoment-sync-process`, after an initial sync, mark both known (nil content for a type that was absent). Verify in `test/neoment-sync-test.el`: set, later event replaces, initial sync without them gives known and empty, incremental sync without them leaves them unchanged.
 - [x] 1.3 Add `neoment-events--set-room-pack` and an `"im.ponies.room_emotes"` branch in `neoment-events-handle`: ignore history and non-string state keys; remove on empty or non-object content or a redacted event (`neoment-events--redacted-p`); else store `(:event-id ID :content C)`; add no timeline message. Verify in `test/neoment-events-test.el`: two state keys give two packs, state block and live timeline both apply, a newer event replaces, empty and redacted events remove, a history page changes nothing.
 - [x] 1.4 In `neoment-events--handle-redaction`, drop the room pack whose `:event-id` is the redaction target. Verify in `test/neoment-events-test.el` that a live `m.room.redaction` of the pack event removes the pack and leaves other packs.
@@ -33,3 +33,12 @@
 
 - [x] 5.1 Run the full test suite and the linter (`make test`, `make lint` or the Makefile's equivalents) and verify both pass with no new warnings from byte compilation.
 - [x] 5.2 Run `openspec validate send-image-pack-stickers --strict` and verify it passes.
+
+## 6. Review fixes
+
+- [x] 6.1 Defer the sticker prompt after the pack fetch and the preview confirmation after the download through `neoment-moderation--prompt-later`, re-checking buffer liveness and client inside the deferred function (`neoment-room--prompt-in`). Verify in `test/neoment-actions-test.el` that nothing is asked from the callbacks, a killed buffer or changed client asks nothing, and quit/error cancel without escaping.
+- [x] 6.2 Always include `m.mentions` in sticker content: the reply sender for a reply (not the current user), `{}` otherwise; pass `:reply-sender` from the command. Verify in `test/neoment-compose-test.el` and `test/neoment-actions-test.el`.
+- [x] 6.3 Keep live room pack events and redactions that arrive while a state fetch is in flight and replay them on top of the fetched state. Verify in `test/neoment-image-packs-test.el`.
+- [x] 6.4 Add a `message-actions` delta: `S` in the room keys, `S` "Send sticker" in the menu's Attachments group, Permissions on `=`.
+- [x] 6.5 Skip images whose shortcode is blank once cleaned; verify in `test/neoment-image-packs-test.el`.
+- [x] 6.6 Choose the no-permission message of `neoment-room--ensure-can-post` from an alist; rename the client's image pack helpers to `neoment-client-image-pack-data-types`, `neoment-client-image-pack-data` and `neoment-client-image-pack-data-known-p`; drop the no-op `or` in `neoment-storage--room-packs-to-json`. Verify with `make test`, `make compile` and `make lint`.

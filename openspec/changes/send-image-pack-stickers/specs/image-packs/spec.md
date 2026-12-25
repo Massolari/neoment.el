@@ -105,7 +105,7 @@ An image SHALL be a sticker candidate only when its effective usage includes `st
 - **THEN** the image is not a candidate
 
 ### Requirement: Malformed pack images are skipped
-An image SHALL be skipped when the pack's `images` is not an object, or when the image's `url` is not a valid `mxc://` URI. Skipping one image MUST NOT drop the other images of the pack.
+An image SHALL be skipped when the pack's `images` is not an object, when the image's `url` is not a valid `mxc://` URI, or when its shortcode is empty or blank once control characters are replaced by spaces, so an empty answer to the prompt cannot choose it. Skipping one image MUST NOT drop the other images of the pack.
 
 #### Scenario: Non-mxc URL
 - **WHEN** a pack has image `a` with `url` `https://e.org/a.png` and image `b` with a valid mxc `url`
@@ -114,6 +114,10 @@ An image SHALL be skipped when the pack's `images` is not an object, or when the
 #### Scenario: Images not an object
 - **WHEN** a pack's `images` is a list
 - **THEN** the pack gives no candidates and no error
+
+#### Scenario: Blank shortcode
+- **WHEN** a pack has images with the shortcodes `""`, `" "` and `"\n"` and image `ok`, all with valid mxc `url`s
+- **THEN** only `ok` is a candidate
 
 ### Requirement: Sticker candidate order
 Candidates SHALL come from the user pack first, then the current room's packs, then the packs listed in `im.ponies.emote_rooms` whose room is joined and loaded. A pack SHALL be read once even when listed twice. An enabled pack of a room that is not joined or not loaded SHALL be skipped without any request.
@@ -167,6 +171,21 @@ In a thread buffer the sticker content SHALL hold `m.relates_to` with `rel_type`
 - **WHEN** a sticker is sent as a reply to `$m` in the main timeline
 - **THEN** its content has `m.relates_to` `{"m.in_reply_to": {"event_id": "$m"}}`
 
+### Requirement: Sticker mentions
+The sticker content SHALL always hold `m.mentions`: for a reply, `{"user_ids": [<sender of the replied event>]}` unless that sender is the current user; otherwise `{}`. Push rules for `m.room.message` do not apply to `m.sticker`, and without `m.mentions` servers fall back to matching the body against mention keywords, so the mention is what notifies the replied user.
+
+#### Scenario: Sticker reply mentions the replied sender
+- **WHEN** a sticker is sent as a reply to `$m`, sent by `@bob:s`, and the current user is `@me:s`
+- **THEN** its content has `m.mentions` `{"user_ids": ["@bob:s"]}`
+
+#### Scenario: Sticker reply to oneself
+- **WHEN** a sticker is sent as a reply to a message of the current user
+- **THEN** its content has `m.mentions` `{}`
+
+#### Scenario: Sticker that is not a reply
+- **WHEN** a sticker is sent without replying
+- **THEN** its content has `m.mentions` `{}`, so nobody is notified by keyword
+
 ### Requirement: Send sticker command
 In a room or thread buffer, `S` and the room menu's `S` ("Send sticker", in the "Attachments" group) SHALL read a sticker label with completion, requiring a match, and send `PUT /rooms/<r>/send/m.sticker/<txn>`. With a prefix argument the sticker replies to the message at point. On success the room's fully read marker moves to the sent event, and in the main timeline the read marker hold is cleared. A failure SHALL be shown as an error.
 
@@ -207,6 +226,24 @@ When the current room's packs, or those of a joined and loaded room named in `im
 #### Scenario: Fetch failure
 - **WHEN** the current room's packs are unknown and the state request fails
 - **THEN** the candidates come from the other sources only
+
+### Requirement: Live pack events during a fetch
+Live `im.ponies.room_emotes` events and redactions of a room that arrive while its state fetch is in flight SHALL be applied on top of the fetched state, which may be older than them. A failed fetch SHALL drop them and leave the room's packs unknown.
+
+#### Scenario: Live pack event during the fetch
+- **WHEN** the current room's packs are unknown, its state fetch is in flight, a live `im.ponies.room_emotes` event sets pack `cats` to image `newcat`, and the fetch then answers with pack `cats` holding `oldcat`
+- **THEN** the room's pack `cats` holds `newcat`
+
+### Requirement: Sticker prompts wait for the command loop
+The sticker prompt after a pack fetch, and the preview confirmation after the image download, SHALL be asked from the command loop, not from the request callback, and only while the room buffer is live and the client unchanged. Quitting either prompt SHALL cancel silently; any other error SHALL be shown and cancel.
+
+#### Scenario: Room buffer killed before the prompt
+- **WHEN** the state fetch answers after the room buffer was killed
+- **THEN** no sticker is asked for and nothing is sent
+
+#### Scenario: Quit the sticker prompt
+- **WHEN** the user quits the `Sticker: ` prompt with `C-g`
+- **THEN** nothing is sent and no error is shown
 
 ### Requirement: Sticker preview
 When the user option `neoment-sticker-preview` is non-nil, the command SHALL show the chosen sticker's image and ask for confirmation before sending; a declined confirmation sends nothing. When it is nil (the default) the sticker is sent without asking.

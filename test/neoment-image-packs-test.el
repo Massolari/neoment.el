@@ -50,21 +50,21 @@ filled in as mxc://s/SHORTCODE."
 
 (ert-deftest neoment-image-packs-default-state ()
   (neoment-image-packs-test
-    (should-not (neoment-image-packs-user-known-p))
+    (should-not (neoment-client-image-pack-data-known-p))
     (should (eq (neoment-client-user-image-packs neoment--client) 'unknown))
     ;; A new room has no packs, and they are known.
     (should (null (neoment-room-image-packs room)))
     (should (neoment-room-image-packs-known-p room))
     (neoment-client-set-image-pack-data "im.ponies.user_emotes" '((images)))
-    (should (neoment-image-packs-user-known-p "im.ponies.user_emotes"))
-    (should-not (neoment-image-packs-user-known-p "im.ponies.emote_rooms"))
-    (should-not (neoment-image-packs-user-known-p))
+    (should (neoment-client-image-pack-data-known-p "im.ponies.user_emotes"))
+    (should-not (neoment-client-image-pack-data-known-p "im.ponies.emote_rooms"))
+    (should-not (neoment-client-image-pack-data-known-p))
     (neoment-client-set-image-pack-data "im.ponies.emote_rooms" "junk")
-    (should (neoment-image-packs-user-known-p))
-    (should-not (neoment-image-packs-user-data "im.ponies.emote_rooms"))
+    (should (neoment-client-image-pack-data-known-p))
+    (should-not (neoment-client-image-pack-data "im.ponies.emote_rooms"))
     ;; A reset client has the user packs unknown.
     (neoment-client-reset "https://hs.example")
-    (should-not (neoment-image-packs-user-known-p))
+    (should-not (neoment-client-image-pack-data-known-p))
     (should (eq (neoment-client-user-image-packs neoment--client) 'unknown))))
 
 ;;;; Usage and malformed images
@@ -219,6 +219,61 @@ filled in as mxc://s/SHORTCODE."
         (should (= called 1))
         (should-not (neoment-room-image-packs-known-p room))
         (should (neoment-room-image-packs-known-p other))))))
+
+(ert-deftest neoment-image-packs-live-events-during-fetch ()
+  ;; Live pack events and redactions that arrive while the state fetch
+  ;; is in flight apply on top of the older fetched state.
+  (neoment-image-packs-test
+    (setf (neoment-room-image-packs room) 'unknown)
+    (let ((answer nil)
+          (called 0))
+      (cl-letf (((symbol-function 'neoment-api-request)
+                 (lambda (&rest args) (setq answer (plist-get args :callback)))))
+        (neoment-image-packs-ensure-rooms '("!r:s") (lambda () (cl-incf called))))
+      ;; In flight: the live events change nothing yet.
+      (neoment-image-packs-test-room-pack
+       room "cats" (neoment-image-packs-test-pack '(("newcat"))) "$new")
+      (neoment-image-packs-test-room-pack
+       room "dogs" (neoment-image-packs-test-pack '(("dog"))) "$dog")
+      (neoment-events-handle room (neoment-test-event
+                                   "m.room.redaction" :id "$r"
+                                   :content '((redacts . "$old-owl"))))
+      (should-not (neoment-room-image-packs-known-p room))
+      (funcall answer
+               `(:ok (((type . "im.ponies.room_emotes") (state_key . "cats")
+                       (event_id . "$old")
+                       (content . ,(neoment-image-packs-test-pack '(("oldcat")))))
+                      ((type . "im.ponies.room_emotes") (state_key . "owls")
+                       (event_id . "$old-owl")
+                       (content . ,(neoment-image-packs-test-pack '(("owl"))))))))
+      (should (= called 1))
+      (should (equal (neoment-image-packs-test-labels) '("newcat" "dog")))
+      (should (equal (plist-get (cdr (assoc "cats" (neoment-room-image-packs room)))
+                                :event-id)
+                     "$new"))
+      ;; Once landed, live events apply directly and nothing is kept.
+      (should-not (neoment-events-room-pack-fetch-end room))))
+  ;; A failed fetch drops what was kept; the room stays unknown.
+  (neoment-image-packs-test
+    (setf (neoment-room-image-packs room) 'unknown)
+    (neoment-test-with-http (lambda (_) '(:error (:status 500 :error "Boom")))
+      (neoment-image-packs-ensure-rooms '("!r:s") #'ignore))
+    (neoment-image-packs-test-room-pack
+     room "cats" (neoment-image-packs-test-pack '(("cat"))))
+    (should-not (neoment-room-image-packs-known-p room))
+    (should-not (neoment-events-room-pack-fetch-end room))))
+
+(ert-deftest neoment-image-packs-blank-shortcode ()
+  ;; A shortcode blank once cleaned is not a candidate, so an empty
+  ;; answer cannot pick it.
+  (neoment-image-packs-test
+    (neoment-client-set-image-pack-data
+     "im.ponies.user_emotes"
+     (neoment-image-packs-test-pack '(("" (url . "mxc://s/e"))
+                                      (" " (url . "mxc://s/s"))
+                                      ("\n\t" (url . "mxc://s/n"))
+                                      ("ok"))))
+    (should (equal (neoment-image-packs-test-labels) '("ok")))))
 
 (provide 'neoment-image-packs-test)
 ;;; neoment-image-packs-test.el ends here

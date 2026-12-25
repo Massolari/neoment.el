@@ -2650,16 +2650,21 @@ buffers are not, so commands writing to a room stop here."
   "You do not have permission to send stickers in this room"
   "Error shown where the user cannot send stickers.")
 
+(defconst neoment-room--no-permission-messages
+  '(("m.sticker" . neoment-room--no-sticker-permission-message))
+  "Event type -> variable holding the error shown without permission.
+A type not listed uses `neoment-no-post-permission-message'.")
+
 (defun neoment-room--ensure-can-post (room-id &optional event-type)
   "Return non-nil when the user may send EVENT-TYPE events in ROOM-ID.
-EVENT-TYPE defaults to `m.room.message'.  Otherwise show an error and
-return nil."
+EVENT-TYPE defaults to `m.room.message'.  Otherwise show the error of
+EVENT-TYPE in `neoment-room--no-permission-messages' and return nil."
   (let ((type (or event-type "m.room.message")))
     (or (neoment-room-can-send-p (neoment-has-room room-id) type)
         (progn (neoment-notify--error
-                (if (equal type "m.sticker")
-                    neoment-room--no-sticker-permission-message
-                  neoment-no-post-permission-message))
+                (symbol-value
+                 (alist-get type neoment-room--no-permission-messages
+                            'neoment-no-post-permission-message nil #'equal)))
                nil))))
 
 (defun neoment-room-compose ()
@@ -2692,15 +2697,30 @@ sticker is shown and confirmed before it is sent."
           (neoment-image-packs-ensure-rooms
            (neoment-image-packs-rooms-to-fetch room-id)
            (lambda ()
-             (when (and (buffer-live-p buffer) (eq client neoment--client))
-               (with-current-buffer buffer
-                 (neoment-room--choose-sticker
-                  room-id thread-root-id
-                  (and message (neoment-message-effective-id message))))))))))))
+             ;; This may be an HTTP callback, which must not prompt.
+             (neoment-room--prompt-in
+              buffer client
+              (lambda ()
+                (neoment-room--choose-sticker
+                 room-id thread-root-id
+                 (and message (neoment-message-effective-id message))
+                 (and message (neoment-message-sender message))))))))))))
 
-(defun neoment-room--choose-sticker (room-id thread-root-id reply-to)
+(defun neoment-room--prompt-in (buffer client function)
+  "Call FUNCTION, which prompts, in BUFFER from the command loop.
+Nothing happens when, by then, BUFFER is dead or the client is not
+CLIENT.  See `neoment-moderation--prompt-later' for quitting and
+errors."
+  (neoment-moderation--prompt-later
+   (lambda ()
+     (when (and (buffer-live-p buffer) (eq client neoment--client))
+       (with-current-buffer buffer
+         (funcall function))))))
+
+(defun neoment-room--choose-sticker (room-id thread-root-id reply-to reply-sender)
   "Read a sticker of ROOM-ID and send it.
-THREAD-ROOT-ID and REPLY-TO give its relation."
+THREAD-ROOT-ID and REPLY-TO give its relation, and REPLY-SENDER is the
+sender of REPLY-TO."
   (let ((candidates (neoment-image-packs-stickers room-id)))
     (if (null candidates)
         (neoment-notify--message "No stickers in your image packs")
@@ -2713,7 +2733,8 @@ THREAD-ROOT-ID and REPLY-TO give its relation."
                         (require 'neoment-compose)
                         (neoment-compose-send-sticker
                          room-id sticker
-                         :thread-root-id thread-root-id :reply-to reply-to))))
+                         :thread-root-id thread-root-id :reply-to reply-to
+                         :reply-sender reply-sender))))
             (if neoment-sticker-preview
                 (neoment-room--preview-sticker label sticker send)
               (funcall send))))))))
@@ -2728,19 +2749,21 @@ displayed, else only LABEL."
     (neoment-media-image-file
      (plist-get sticker :url)
      (lambda (result)
-       (when (and (buffer-live-p buffer) (eq client neoment--client))
-         (with-current-buffer buffer
-           (let* ((path (plist-get result :ok))
-                  (image (and path (display-images-p)
-                              (ignore-errors
-                                (create-image path nil nil :max-height 128
-                                              :max-width 256))))
-                  (prompt (if image
-                              (concat (propertize " " 'display image) "\n"
-                                      "Send sticker " label "? ")
-                            (concat "Send sticker " label "? "))))
-             (when (y-or-n-p prompt)
-               (funcall send)))))))))
+       ;; An HTTP callback, which must not prompt.
+       (neoment-room--prompt-in
+        buffer client
+        (lambda ()
+          (let* ((path (plist-get result :ok))
+                 (image (and path (display-images-p)
+                             (ignore-errors
+                               (create-image path nil nil :max-height 128
+                                             :max-width 256))))
+                 (prompt (if image
+                             (concat (propertize " " 'display image) "\n"
+                                     "Send sticker " label "? ")
+                           (concat "Send sticker " label "? "))))
+            (when (y-or-n-p prompt)
+              (funcall send)))))))))
 
 (defun neoment-room-reply ()
   "Reply to the message under the cursor."

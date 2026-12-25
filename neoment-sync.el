@@ -440,7 +440,7 @@ in one warning.  Return the ids of the rooms that changed."
             (neoment-client-set-ignored-users nil))
           ;; Likewise no image pack data means none.
           (when initial
-            (dolist (entry neoment-image-packs-account-data-types)
+            (dolist (entry neoment-client-image-pack-data-types)
               (unless (seq-some (lambda (event)
                                   (equal (alist-get 'type event) (car entry)))
                                 (neoment-json-get data 'account_data 'events))

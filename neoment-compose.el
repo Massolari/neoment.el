@@ -253,7 +253,8 @@ thread event is marked `is_falling_back' only when it is not a reply."
       (setq relates (append relates `((m.in_reply_to . ((event_id . ,reply-to)))))))
     relates))
 
-(cl-defun neoment-compose-sticker-content (sticker &key thread-root-id reply-to)
+(cl-defun neoment-compose-sticker-content (sticker &key thread-root-id reply-to
+                                                   reply-sender)
   "Return the `m.sticker' content of STICKER.
 STICKER is a plist (:url :body :info :shortcode), see
 `neoment-image-packs-stickers'.  `body' is its :body when a non-empty
@@ -261,7 +262,10 @@ string, else its :shortcode.  `info' is always present: it holds `w'
 and `h' only when positive integers, `size' only when a non-negative
 integer and `mimetype' only when a string, and is `{}' when none
 remain.  THREAD-ROOT-ID and REPLY-TO give the relation, as in
-`neoment-compose-message-content'."
+`neoment-compose-message-content'.  `m.mentions' is always present, so
+servers do not match the body against mention keywords: it lists
+REPLY-SENDER, the sender of REPLY-TO, unless that is the current user,
+and is `{}' otherwise."
   (let* ((info (plist-get sticker :info))
          (info (and (consp info) (proper-list-p info) info))
          (valid nil))
@@ -278,21 +282,27 @@ remain.  THREAD-ROOT-ID and REPLY-TO give the relation, as in
                                   (plist-get sticker :shortcode)))
                      (url . ,(plist-get sticker :url))
                      ;; nil is written as `{}'.
-                     (info . ,(nreverse valid))))
+                     (info . ,(nreverse valid))
+                     (m.mentions
+                      . ,(and reply-to reply-sender
+                              (not (equal reply-sender (neoment-user-id)))
+                              `((user_ids . ,(vector reply-sender)))))))
           (relates (neoment-compose--relates-to thread-root-id reply-to)))
       (if relates
           (append content `((m.relates_to . ,relates)))
         content))))
 
-(cl-defun neoment-compose-send-sticker (room-id sticker &key thread-root-id reply-to)
+(cl-defun neoment-compose-send-sticker (room-id sticker &key thread-root-id reply-to
+                                                reply-sender)
   "Send STICKER to ROOM-ID as an `m.sticker' event.
-See `neoment-compose-sticker-content' for STICKER, THREAD-ROOT-ID and
-REPLY-TO.  There is no local echo: the sticker shows once sync delivers
-it.  On success the room's fully read marker moves to it and, unless
-THREAD-ROOT-ID, the room's read marker hold is cleared.  A failure is
-shown as an error."
+See `neoment-compose-sticker-content' for STICKER, THREAD-ROOT-ID,
+REPLY-TO and REPLY-SENDER.  There is no local echo: the sticker shows
+once sync delivers it.  On success the room's fully read marker moves
+to it and, unless THREAD-ROOT-ID, the room's read marker hold is
+cleared.  A failure is shown as an error."
   (let ((content (neoment-compose-sticker-content
-                  sticker :thread-root-id thread-root-id :reply-to reply-to)))
+                  sticker :thread-root-id thread-root-id :reply-to reply-to
+                  :reply-sender reply-sender)))
     (neoment-notify--message "Sending sticker...")
     (neoment-api-send-event
      room-id "m.sticker" content

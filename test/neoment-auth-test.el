@@ -421,22 +421,22 @@ ANSWER is a result or `pending'.  Return the captured requests."
                              requests)
                      '((get "https://hs/_matrix/client/v3/user/%40me%3As/account_data/im.ponies.user_emotes")
                        (get "https://hs/_matrix/client/v3/user/%40me%3As/account_data/im.ponies.emote_rooms"))))
-      (should (neoment-image-packs-user-known-p))
-      (should (assq 'wave (alist-get 'images (neoment-image-packs-user-data
+      (should (neoment-client-image-pack-data-known-p))
+      (should (assq 'wave (alist-get 'images (neoment-client-image-pack-data
                                               "im.ponies.user_emotes"))))))
   ;; M_NOT_FOUND gives known and empty, with no error.
   (neoment-auth-test-env
     (neoment-auth-test-restore-with-cache
      '((sync_token . "s1") (ignored_users . []))
      '(:error (:status 404 :errcode "M_NOT_FOUND" :error "no")))
-    (should (neoment-image-packs-user-known-p))
-    (should-not (neoment-image-packs-user-data "im.ponies.user_emotes"))
+    (should (neoment-client-image-pack-data-known-p))
+    (should-not (neoment-client-image-pack-data "im.ponies.user_emotes"))
     (should-not (seq-find (lambda (m) (string-search "rror" m)) neoment-test--messages)))
   ;; Another error leaves it unknown, silently.
   (neoment-auth-test-env
     (neoment-auth-test-restore-with-cache
      '((sync_token . "s1") (ignored_users . [])) '(:error (:status 500 :error "Boom")))
-    (should-not (neoment-image-packs-user-known-p "im.ponies.user_emotes"))
+    (should-not (neoment-client-image-pack-data-known-p "im.ponies.user_emotes"))
     (should-not (seq-find (lambda (m) (string-search "Boom" m)) neoment-test--messages)))
   ;; Known in the cache: no request.
   (neoment-auth-test-env
@@ -452,7 +452,7 @@ ANSWER is a result or `pending'.  Return the captured requests."
       (neoment-client-set-image-pack-data "im.ponies.user_emotes" '((images)))
       (funcall (plist-get request :callback)
                '(:ok ((images . ((wave . ((url . "mxc://s/w")))))))))
-    (should (equal (neoment-image-packs-user-data "im.ponies.user_emotes")
+    (should (equal (neoment-client-image-pack-data "im.ponies.user_emotes")
                    '((images))))))
 
 (ert-deftest neoment-auth-save-session-respects-option ()

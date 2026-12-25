@@ -3525,7 +3525,9 @@ The prompts asked are bound to `asked', newest first."
                               'neoment-sticker))
                   ,choice))
                ((symbol-function 'y-or-n-p)
-                (lambda (prompt) (push prompt asked) nil)))
+                (lambda (prompt) (push prompt asked) nil))
+               ((symbol-function 'neoment--defer)
+                (lambda (fn &rest args) (apply fn args))))
        ,@body)))
 
 (ert-deftest neoment-actions-send-sticker ()
@@ -3536,7 +3538,10 @@ The prompts asked are bound to `asked', newest first."
       (should (equal asked '("Sticker: "))))
     (let ((put (car (neoment-actions-test-sticker-puts))))
       (should (string-search "/rooms/%21r%3As/send/m.sticker/" (car put)))
-      (should (equal (cdr put) '((body . "wave") (url . "mxc://s/w") (info))))))
+      (should (equal (cdr put) '((body . "wave") (url . "mxc://s/w") (info)
+                                 (m.mentions))))
+      ;; Not a reply: `m.mentions' is `{}', mentioning nobody.
+      (should (string-search "\"m.mentions\":{}" (neoment-json-encode (cdr put))))))
   ;; The menu and the room key run it.
   (should (eq (keymap-lookup neoment-room-mode-map "S") 'neoment-room-send-sticker)))
 
@@ -3552,7 +3557,10 @@ The prompts asked are bound to `asked', newest first."
     (let ((json (cdar (neoment-actions-test-sticker-puts))))
       (should (equal (alist-get 'body json) "Hi"))
       (should (equal (alist-get 'm.relates_to json)
-                     '((m.in_reply_to . ((event_id . "$a"))))))))
+                     '((m.in_reply_to . ((event_id . "$a"))))))
+      ;; The replied-to sender is mentioned, so the reply notifies them.
+      (should (equal (alist-get 'm.mentions json)
+                     '((user_ids . ["@alice:s"]))))))
   ;; In a thread buffer the sticker goes to the thread.
   (neoment-actions-test
     (neoment-actions-test-sticker-pack)
@@ -3647,9 +3655,82 @@ The prompts asked are bound to `asked', newest first."
       (cl-letf (((symbol-function 'neoment-media-image-file)
                  (lambda (_mxc callback) (funcall callback '(:error "no"))))
                 ((symbol-function 'completing-read) (lambda (&rest _) "wave"))
-                ((symbol-function 'y-or-n-p) (lambda (_) t)))
+                ((symbol-function 'y-or-n-p) (lambda (_) t))
+                ((symbol-function 'neoment--defer)
+                 (lambda (fn &rest args) (apply fn args))))
         (call-interactively #'neoment-room-send-sticker)))
     (should (neoment-actions-test-sticker-puts))))
+
+(ert-deftest neoment-actions-send-sticker-prompts-deferred ()
+  ;; The prompts after a fetch and after the preview download wait for
+  ;; the command loop, and run only while the buffer and client last.
+  (neoment-actions-test
+    (neoment-actions-test-sticker-pack)
+    (setf (neoment-room-image-packs (neoment-get-room "!r:s")) 'unknown)
+    (setq neoment-actions-test--http
+          (lambda (args)
+            (if (string-suffix-p "/state" (plist-get args :url))
+                '(:ok nil)
+              '(:ok ((event_id . "$new"))))))
+    (let ((deferred nil)
+          (neoment-sticker-preview t)
+          (asked nil))
+      (cl-letf (((symbol-function 'neoment--defer)
+                 (lambda (fn &rest args) (push (cons fn args) deferred)))
+                ((symbol-function 'completing-read)
+                 (lambda (prompt &rest _) (push prompt asked) "wave"))
+                ((symbol-function 'y-or-n-p)
+                 (lambda (prompt) (push prompt asked) t))
+                ((symbol-function 'neoment-media-image-file)
+                 (lambda (_mxc callback) (funcall callback '(:error "no")))))
+        (call-interactively #'neoment-room-send-sticker)
+        ;; The fetch answered, but nothing was asked from its callback.
+        (should-not asked)
+        (should (= (length deferred) 1))
+        (let ((next (pop deferred))) (apply (car next) (cdr next)))
+        (should (equal asked '("Sticker: ")))
+        ;; The download answered; the confirmation waits too.
+        (should (= (length deferred) 1))
+        (should-not (neoment-actions-test-sticker-puts))
+        (let ((next (pop deferred))) (apply (car next) (cdr next)))
+        (should (equal asked '("Send sticker wave? " "Sticker: ")))
+        (should (neoment-actions-test-sticker-puts)))))
+  ;; A buffer killed, or a client changed, before the prompt: nothing.
+  (dolist (change '(kill client))
+    (neoment-actions-test
+      (neoment-actions-test-sticker-pack)
+      (let ((deferred nil)
+            (asked nil))
+        (cl-letf (((symbol-function 'neoment--defer)
+                   (lambda (fn &rest args) (push (cons fn args) deferred)))
+                  ((symbol-function 'completing-read)
+                   (lambda (prompt &rest _) (push prompt asked) "wave")))
+          (call-interactively #'neoment-room-send-sticker)
+          (should (= (length deferred) 1))
+          (let ((neoment--client (if (eq change 'client)
+                                     (neoment-client--create)
+                                   neoment--client)))
+            (when (eq change 'kill)
+              (kill-buffer (current-buffer)))
+            (let ((next (pop deferred))) (apply (car next) (cdr next))))
+          (should-not asked)
+          (should-not (neoment-actions-test-sticker-puts))))))
+  ;; Quitting the prompt cancels quietly; an error is shown, not raised.
+  (dolist (case '((quit) (error "Boom")))
+    (neoment-actions-test
+      (neoment-actions-test-sticker-pack)
+      (let ((deferred nil))
+        (cl-letf (((symbol-function 'neoment--defer)
+                   (lambda (fn &rest args) (push (cons fn args) deferred)))
+                  ((symbol-function 'completing-read)
+                   (lambda (&rest _) (signal (car case) (cdr case)))))
+          (call-interactively #'neoment-room-send-sticker)
+          (let ((next (pop deferred))) (apply (car next) (cdr next)))
+          (should-not (neoment-actions-test-sticker-puts))
+          (should (eq (and (seq-find (lambda (m) (string-search "Boom" m))
+                                     neoment-test--messages)
+                           t)
+                      (eq (car case) 'error))))))))
 
 (provide 'neoment-actions-test)
 ;;; neoment-actions-test.el ends here

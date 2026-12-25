@@ -7982,7 +7982,7 @@ PROPS are those of `neoment-test-event'; :prev is the previous list."
             (packs (neoment-room-image-packs room)))
         (neoment-events-test-cache-round-trip)
         (should (equal (neoment-client-user-image-packs neoment--client) user))
-        (should (neoment-image-packs-user-known-p))
+        (should (neoment-client-image-pack-data-known-p))
         (should (equal (neoment-room-image-packs (neoment-has-room "!a:s")) packs)))
       ;; A room with no packs stays known and empty.
       (neoment-test-new-client)
@@ -7997,7 +7997,7 @@ PROPS are those of `neoment-test-event'; :prev is the previous list."
     ;; A cache from an older version: unknown, without error.
     (neoment-storage-load-cache-json
      '((sync_token . "s1") (rooms . ((!a:s . ((id . "!a:s") (name . "a")))))))
-    (should-not (neoment-image-packs-user-known-p))
+    (should-not (neoment-client-image-pack-data-known-p))
     (should-not (neoment-room-image-packs-known-p (neoment-has-room "!a:s")))
     ;; Unknown data is not saved, so it loads as unknown again.
     (let ((data (neoment-json-decode (neoment-json-encode (neoment-storage-cache-json)))))
@@ -8005,14 +8005,14 @@ PROPS are those of `neoment-test-event'; :prev is the previous list."
       (should-not (assq 'image_packs (cdr (assq '!a:s (alist-get 'rooms data)))))
       (neoment-test-new-client)
       (neoment-storage-load-cache-json data)
-      (should-not (neoment-image-packs-user-known-p))
+      (should-not (neoment-client-image-pack-data-known-p))
       (should-not (neoment-room-image-packs-known-p (neoment-has-room "!a:s"))))
     ;; Only the known type is saved.
     (neoment-client-set-image-pack-data "im.ponies.user_emotes" nil)
     (let ((data (neoment-events-test-cache-round-trip)))
       (should (equal (alist-get 'image_packs data) '((user_emotes))))
-      (should (neoment-image-packs-user-known-p "im.ponies.user_emotes"))
-      (should-not (neoment-image-packs-user-known-p "im.ponies.emote_rooms")))))
+      (should (neoment-client-image-pack-data-known-p "im.ponies.user_emotes"))
+      (should-not (neoment-client-image-pack-data-known-p "im.ponies.emote_rooms")))))
 
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

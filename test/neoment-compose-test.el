@@ -2399,7 +2399,8 @@ They are in `shown'.  The buffer of unsent texts is killed around BODY."
     (should (equal (neoment-compose-sticker-content neoment-compose-test-sticker)
                    '((body . "Waving") (url . "mxc://s/w")
                      (info . ((w . 128) (h . 128) (size . 4000)
-                              (mimetype . "image/png"))))))
+                              (mimetype . "image/png")))
+                     (m.mentions))))
     ;; No body or info: the shortcode and `{}'.
     (let ((content (neoment-compose-sticker-content
                     '(:url "mxc://s/w" :shortcode "wave" :body ""))))
@@ -2432,6 +2433,38 @@ They are in `shown'.  The buffer of unsent texts is killed around BODY."
                    '((m.in_reply_to . ((event_id . "$m"))))))
     (should-not (assq 'm.relates_to (neoment-compose-sticker-content
                                      neoment-compose-test-sticker)))))
+
+(ert-deftest neoment-compose-sticker-mentions ()
+  (neoment-compose-test
+    ;; Always present, `{}' when not a reply, so no keyword matching.
+    (should (string-search "\"m.mentions\":{}"
+                           (neoment-json-encode
+                            (neoment-compose-sticker-content
+                             neoment-compose-test-sticker))))
+    ;; A reply mentions its sender.
+    (should (equal (alist-get 'm.mentions
+                              (neoment-compose-sticker-content
+                               neoment-compose-test-sticker
+                               :reply-to "$m" :reply-sender "@bob:s"))
+                   '((user_ids . ["@bob:s"]))))
+    ;; Also in a thread.
+    (should (equal (alist-get 'm.mentions
+                              (neoment-compose-sticker-content
+                               neoment-compose-test-sticker :thread-root-id "$root"
+                               :reply-to "$m" :reply-sender "@bob:s"))
+                   '((user_ids . ["@bob:s"]))))
+    ;; A reply to oneself mentions nobody.
+    (let ((content (neoment-compose-sticker-content
+                    neoment-compose-test-sticker
+                    :reply-to "$m" :reply-sender (neoment-user-id))))
+      (should (assq 'm.mentions content))
+      (should-not (alist-get 'm.mentions content)))
+    ;; The sender is sent along.
+    (neoment-compose-send-sticker "!r:s" neoment-compose-test-sticker
+                                  :reply-to "$m" :reply-sender "@bob:s")
+    (should (equal (alist-get 'm.mentions
+                              (plist-get (car neoment-test--requests) :json))
+                   '((user_ids . ["@bob:s"]))))))
 
 (ert-deftest neoment-compose-send-sticker ()
   (neoment-compose-test

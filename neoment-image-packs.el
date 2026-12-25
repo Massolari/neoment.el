@@ -65,8 +65,9 @@ The name is `pack.display_name' when it is a non-empty string."
 (defun neoment-image-packs--stickers-of (content fallback)
   "Return the sticker images of the pack CONTENT, in order.
 Each is a plist (:shortcode :url :body :info :pack-name); the pack name
-falls back to FALLBACK.  Images whose `url' is not an mxc URI, or that
-are not objects, are skipped; an `images' that is not an object gives
+falls back to FALLBACK.  Images whose `url' is not an mxc URI, that are
+not objects, or whose shortcode is blank once control characters are
+spaces, are skipped; an `images' that is not an object gives
 none."
   (let* ((images (neoment-client--json-object
                   (and (listp content) (alist-get 'images content))))
@@ -75,7 +76,11 @@ none."
          (result nil))
     (dolist (pair images)
       (let ((image (cdr pair)))
-        (when (and (neoment-client--json-object image)
+        ;; A blank shortcode gives a blank label, which an empty answer
+        ;; to the prompt would choose.
+        (when (and (not (string-blank-p (neoment-image-packs--clean
+                                         (symbol-name (car pair)))))
+                   (neoment-client--json-object image)
                    (neoment-events-mxc-p (alist-get 'url image))
                    (neoment-image-packs--sticker-p image pack))
           (push (list :shortcode (symbol-name (car pair))
@@ -102,7 +107,7 @@ none."
 They are the `rooms' of `im.ponies.emote_rooms'.  ROOM-ID is the room
 whose packs come first, so it is not listed."
   (let ((rooms (neoment-client--json-object
-                (alist-get 'rooms (neoment-image-packs-user-data
+                (alist-get 'rooms (neoment-client-image-pack-data
                                    "im.ponies.emote_rooms"))))
         (result nil))
     (dolist (pair rooms)
@@ -165,7 +170,7 @@ nothing, and nothing is requested."
     (setq stickers
           (append stickers
                   (neoment-image-packs--stickers-of
-                   (neoment-image-packs-user-data "im.ponies.user_emotes")
+                   (neoment-client-image-pack-data "im.ponies.user_emotes")
                    neoment-image-packs-user-pack-name)))
     (dolist (pair (neoment-image-packs--room-packs room))
       (puthash (cons room-id (car pair)) t seen)
@@ -210,21 +215,27 @@ Its metadata shows the pack name of each and has the category
 
 ;;;; Fetching unknown room packs
 
-(defun neoment-image-packs--apply-state (room events)
+(defun neoment-image-packs--apply-state (room events &optional later)
   "Make the packs of ROOM those of the room state EVENTS.
-Nothing changes when the packs became known meanwhile."
+LATER are the live pack changes kept while EVENTS were fetched, see
+`neoment-events-room-pack-fetch-end'; they are newer than EVENTS, so
+they are applied on top.  Nothing changes when the packs became known
+meanwhile."
   (unless (neoment-room-image-packs-known-p room)
     (setf (neoment-room-image-packs room) nil)
     (dolist (event (and (proper-list-p events) events))
       (when (and (consp event)
                  (equal (alist-get 'type event) "im.ponies.room_emotes"))
-        (neoment-events--set-room-pack room event nil t)))))
+        (neoment-events--set-room-pack room event nil t)))
+    (mapc #'funcall later)))
 
 (defun neoment-image-packs-ensure-rooms (room-ids callback)
   "Fetch the packs of the rooms ROOM-IDS that are unknown, then call CALLBACK.
 Each room is fetched with `GET /rooms/<r>/state', all at once; a failed
-room stays unknown.  CALLBACK is called once with no argument, when
-every request answered, or at once when no pack is unknown."
+room stays unknown.  Live pack events of a room that arrive while its
+fetch is in flight are applied on top of the fetched state.  CALLBACK
+is called once with no argument, when every request answered, or at
+once when no pack is unknown."
   (let* ((rooms (seq-filter (lambda (room)
                               (and room (not (neoment-room-image-packs-known-p room))))
                             (mapcar #'neoment-has-room (delete-dups
@@ -233,17 +244,21 @@ every request answered, or at once when no pack is unknown."
     (if (zerop left)
         (funcall callback)
       (dolist (room rooms)
+        (neoment-events-room-pack-fetch-start room)
         (condition-case nil
             (neoment-api-request
              'get (neoment-api-room-path (neoment-room-id room) "state")
              :callback
              (lambda (result)
-               (unless (plist-get result :error)
-                 (ignore-errors
-                   (neoment-image-packs--apply-state room (plist-get result :ok))))
+               (let ((later (neoment-events-room-pack-fetch-end room)))
+                 (unless (plist-get result :error)
+                   (ignore-errors
+                     (neoment-image-packs--apply-state
+                      room (plist-get result :ok) later))))
                (when (zerop (setq left (1- left)))
                  (funcall callback))))
-          (error (when (zerop (setq left (1- left)))
+          (error (neoment-events-room-pack-fetch-end room)
+                 (when (zerop (setq left (1- left)))
                    (funcall callback))))))))
 
 (provide 'neoment-image-packs)

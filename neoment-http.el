@@ -949,6 +949,19 @@ maybe `next_batch', or (:error ERR)."
             ,@(and from `((from . ,from))))
    :callback callback))
 
+(defun neoment-api-relations (room-id event-id rel-type from callback)
+  "Request a page of the REL-TYPE relations of EVENT-ID in ROOM-ID.
+The page has at most 50 events.  FROM, when non-nil, is the
+`next_batch' token of the previous page.  CALLBACK receives (:ok DATA),
+DATA holding `chunk' and maybe `next_batch', or (:error ERR)."
+  (neoment-api-request
+   'get (concat "/_matrix/client/v1/rooms/" (neoment-api-encode room-id)
+                "/relations/" (neoment-api-encode event-id)
+                "/" (neoment-api-encode rel-type))
+   :query `((limit . "50")
+            ,@(and from `((from . ,from))))
+   :callback callback))
+
 (defun neoment-api-resolve-alias (alias callback)
   "Resolve the room ALIAS to its room id.
 CALLBACK receives (:ok (ROOM-ID . SERVERS)), SERVERS being the list of

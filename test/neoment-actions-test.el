@@ -3732,5 +3732,57 @@ The prompts asked are bound to `asked', newest first."
                            t)
                       (eq (car case) 'error))))))))
 
+;;;; Open call
+
+(defmacro neoment-actions-test-open-call (&rest body)
+  "Run BODY in a room buffer of !abc:s, collecting browsed URLs in `urls'."
+  (declare (indent 0))
+  `(neoment-test-with-temp-dir
+     (let ((neoment--client nil)
+           (neoment-client-room-changed-functions nil)
+           (urls nil)
+           (buffer (generate-new-buffer "neoment-call-test")))
+       (neoment-test-new-client)
+       (neoment-test-with-http (lambda (_) 'pending)
+         (setf (neoment-room-name (neoment-get-room "!abc:s")) "abc")
+         (neoment-room--setup-buffer buffer "!abc:s")
+         (cl-letf (((symbol-function 'browse-url)
+                    (lambda (url &rest _) (push url urls))))
+           (unwind-protect
+               (with-current-buffer buffer
+                 (let ((inhibit-read-only t))
+                   (erase-buffer)
+                   (insert "line one\nline two\nline three\n"))
+                 ,@body)
+             (kill-buffer buffer)))))))
+
+(ert-deftest neoment-actions-open-call ()
+  (neoment-actions-test-open-call
+    (should (eq (keymap-lookup neoment-room-mode-map "Z") #'neoment-room-open-call))
+    (goto-char (point-min))
+    (forward-line 1)
+    (forward-char 3)
+    (let ((point (point)))
+      (call-interactively #'neoment-room-open-call)
+      (should (= (point) point)))
+    (should (equal urls '("https://app.element.io/#/room/%21abc%3As")))))
+
+(ert-deftest neoment-actions-open-call-custom-format ()
+  (neoment-actions-test-open-call
+    (let ((neoment-call-url-format "https://call.example.org/room/%s"))
+      (neoment-room-open-call))
+    (should (equal urls '("https://call.example.org/room/%21abc%3As")))))
+
+(ert-deftest neoment-actions-open-call-thread ()
+  (neoment-actions-test-open-call
+    (setq neoment--thread-root-id "$root")
+    (neoment-room-open-call)
+    (should (equal urls '("https://app.element.io/#/room/%21abc%3As")))))
+
+(ert-deftest neoment-actions-open-call-menu ()
+  (should (eq (neoment-actions-test-menu-command "Z") 'neoment-room-open-call))
+  (should (member "Open call in browser"
+                  (flatten-tree (transient-get-suffix 'neoment-room-menu "Z")))))
+
 (provide 'neoment-actions-test)
 ;;; neoment-actions-test.el ends here

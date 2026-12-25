@@ -4899,7 +4899,8 @@ The room also saw the older message `$old' while it was tracked."
                                      "power_levels" "creators" "creators_known"
                                      "room_type" "join_rules" "room_version"
                                      "history_visibility" "guest_access" "canonical_alias"
-                                     "predecessor" "pinned_events" "encrypted" "image_packs" "events"
+                                     "predecessor" "pinned_events" "encrypted" "image_packs"
+                                     "call_members" "events"
                                      "pending_events" "typing"
                                      "is_tracked")
                                #'string<)))
@@ -8013,6 +8014,510 @@ PROPS are those of `neoment-test-event'; :prev is the previous list."
       (should (equal (alist-get 'image_packs data) '((user_emotes))))
       (should (neoment-client-image-pack-data-known-p "im.ponies.user_emotes"))
       (should-not (neoment-client-image-pack-data-known-p "im.ponies.emote_rooms")))))
+
+;;;; Calls
+
+(defun neoment-events-test-call (type id ts sender &rest content)
+  "Return a call event of TYPE with id ID at TS from SENDER.
+CONTENT is an alist of extra content; `call_id' defaults to \"c1\"
+unless CONTENT has the key `call_id'."
+  (neoment-test-event type :id id :ts ts :sender sender
+                      :content (if (assq 'call_id (car content))
+                                   (car content)
+                                 (cons '(call_id . "c1") (car content)))))
+
+(defconst neoment-events-test-audio-sdp
+  "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n")
+
+(defconst neoment-events-test-video-sdp
+  "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n")
+
+(defmacro neoment-events-test-calls (&rest body)
+  "Run BODY in `neoment-events-test' with Alice and Bob named."
+  (declare (indent 0))
+  `(neoment-events-test
+     (neoment-set-display-name "@alice:s" "Alice" 1)
+     (neoment-set-display-name "@bob:s" "Bob" 1)
+     ,@body))
+
+(ert-deftest neoment-events-call-invite-voice ()
+  (neoment-events-test-calls
+    (should (neoment-events-handle
+             room (neoment-events-test-call
+                   "m.call.invite" "$i" 1 "@alice:s"
+                   `((offer . ((type . "offer")
+                               (sdp . ,neoment-events-test-audio-sdp)))))))
+    (should (equal (neoment-events-test-state-text room "$i")
+                   "Alice started a voice call"))))
+
+(ert-deftest neoment-events-call-invite-video ()
+  (neoment-events-test-calls
+    (neoment-events-handle
+     room (neoment-events-test-call
+           "m.call.invite" "$i" 1 "@alice:s"
+           `((offer . ((type . "offer") (sdp . ,neoment-events-test-video-sdp))))))
+    (should (equal (neoment-events-test-state-text room "$i")
+                   "Alice started a video call"))
+    ;; A leading `m=video' line counts too.
+    (neoment-events-handle
+     room (neoment-events-test-call
+           "m.call.invite" "$j" 2 "@alice:s"
+           '((call_id . "c2") (offer . ((sdp . "m=video 9 RTP/AVP 96")))))
+     )
+    (should (equal (neoment-events-test-state-text room "$j")
+                   "Alice started a video call"))))
+
+(ert-deftest neoment-events-call-invite-without-offer ()
+  (neoment-events-test-calls
+    (neoment-events-handle
+     room (neoment-events-test-call "m.call.invite" "$i" 1 "@alice:s"))
+    (should (equal (neoment-events-test-state-text room "$i")
+                   "Alice started a voice call"))
+    ;; An SDP that is not a string is a voice call.
+    (neoment-events-handle
+     room (neoment-events-test-call "m.call.invite" "$j" 2 "@alice:s"
+                                    '((call_id . "c2") (offer . ((sdp . 5))))))
+    (should (equal (neoment-events-test-state-text room "$j")
+                   "Alice started a voice call"))))
+
+(ert-deftest neoment-events-call-answer-adds-nothing ()
+  (neoment-events-test-calls
+    (should-not (neoment-events-handle
+                 room (neoment-events-test-call "m.call.answer" "$a" 1 "@bob:s")))
+    (should-not (neoment-room-get-message room "$a"))
+    (should (equal (plist-get (gethash "c1" (neoment-room-calls room)) :answer-ts)
+                   1))))
+
+(ert-deftest neoment-events-call-signalling-adds-nothing ()
+  (neoment-events-test-calls
+    (dolist (type '("m.call.candidates" "m.call.select_answer" "m.call.negotiate"
+                    "m.call.sdp_stream_metadata_changed"))
+      (let ((id (concat "$" type)))
+        (should-not (neoment-events-handle-multiple
+                     room (list (neoment-events-test-call type id 1 "@alice:s"))))
+        (should-not (neoment-room-get-message room id))))
+    (should (zerop (hash-table-count (neoment-room-calls room))))))
+
+(defun neoment-events-test-call-flow (room &rest events)
+  "Handle EVENTS in ROOM one batch at a time; return the last one's text."
+  (dolist (event events)
+    (neoment-events-handle-multiple room (list event)))
+  (neoment-events-test-state-text room (alist-get 'event_id (car (last events)))))
+
+(ert-deftest neoment-events-call-hangup-answered ()
+  (neoment-events-test-calls
+    (should (equal (neoment-events-test-call-flow
+                    room
+                    (neoment-events-test-call "m.call.invite" "$i" 1 "@alice:s")
+                    (neoment-events-test-call "m.call.answer" "$a" 10000 "@bob:s")
+                    (neoment-events-test-call "m.call.hangup" "$h" 190000 "@alice:s"
+                                              '((reason . "user_hangup"))))
+                   "Call ended, 3 min"))
+    ;; The entry is dropped after the hangup.
+    (should-not (gethash "c1" (neoment-room-calls room)))))
+
+(ert-deftest neoment-events-call-hangup-timeout ()
+  (neoment-events-test-calls
+    (should (equal (neoment-events-test-call-flow
+                    room
+                    (neoment-events-test-call "m.call.invite" "$i" 1 "@alice:s")
+                    (neoment-events-test-call "m.call.hangup" "$h" 60000 "@alice:s"
+                                              '((reason . "invite_timeout"))))
+                   "Missed call from Alice"))))
+
+(ert-deftest neoment-events-call-hangup-caller-cancels ()
+  (neoment-events-test-calls
+    (should (equal (neoment-events-test-call-flow
+                    room
+                    (neoment-events-test-call "m.call.invite" "$i" 1 "@alice:s")
+                    (neoment-events-test-call "m.call.hangup" "$h" 5000 "@alice:s"
+                                              '((reason . "user_hangup"))))
+                   "Missed call from Alice"))))
+
+(ert-deftest neoment-events-call-hangup-timeout-unknown-invite ()
+  (neoment-events-test-calls
+    (should (equal (neoment-events-test-call-flow
+                    room
+                    (neoment-events-test-call "m.call.hangup" "$h" 5000 "@alice:s"
+                                              '((call_id . "c9")
+                                                (reason . "invite_timeout"))))
+                   "Missed call from Alice"))))
+
+(ert-deftest neoment-events-call-hangup-unknown-invite ()
+  (neoment-events-test-calls
+    (should (equal (neoment-events-test-call-flow
+                    room
+                    (neoment-events-test-call "m.call.hangup" "$h" 5000 "@bob:s"
+                                              '((call_id . "c9")
+                                                (reason . "user_hangup"))))
+                   "Bob ended the call"))))
+
+(ert-deftest neoment-events-call-hangup-callee-busy ()
+  (neoment-events-test-calls
+    (should (equal (neoment-events-test-call-flow
+                    room
+                    (neoment-events-test-call "m.call.invite" "$i" 1 "@alice:s")
+                    (neoment-events-test-call "m.call.hangup" "$h" 5000 "@bob:s"
+                                              '((reason . "user_busy"))))
+                   "Bob ended the call"))))
+
+(ert-deftest neoment-events-call-duration-format ()
+  (should (equal (neoment-events--call-duration (- 43500 1000)) "42 sec"))
+  (should (equal (neoment-events--call-duration 150000) "3 min"))
+  (should (equal (neoment-events--call-duration 149999) "2 min"))
+  (should (equal (neoment-events--call-duration (* 75 60000)) "75 min"))
+  (should (equal (neoment-events--call-duration 59999) "59 sec"))
+  (should (equal (neoment-events--call-duration 60000) "1 min"))
+  (should (equal (neoment-events--call-duration -500) "0 sec")))
+
+(ert-deftest neoment-events-call-duration-in-text ()
+  (neoment-events-test-calls
+    (should (equal (neoment-events-test-call-flow
+                    room
+                    (neoment-events-test-call "m.call.invite" "$i" 1 "@alice:s")
+                    (neoment-events-test-call "m.call.answer" "$a" 1000 "@bob:s")
+                    (neoment-events-test-call "m.call.hangup" "$h" 43500 "@bob:s"))
+                   "Call ended, 42 sec"))
+    (should (equal (neoment-events-test-call-flow
+                    room
+                    (neoment-events-test-call "m.call.invite" "$i2" 0 "@alice:s"
+                                              '((call_id . "c2")))
+                    (neoment-events-test-call "m.call.answer" "$a2" 0 "@bob:s"
+                                              '((call_id . "c2")))
+                    (neoment-events-test-call "m.call.hangup" "$h2" (* 75 60000)
+                                              "@bob:s" '((call_id . "c2"))))
+                   "Call ended, 75 min"))))
+
+(ert-deftest neoment-events-call-reject ()
+  (neoment-events-test-calls
+    (should (equal (neoment-events-test-call-flow
+                    room
+                    (neoment-events-test-call "m.call.invite" "$i" 1 "@alice:s")
+                    (neoment-events-test-call "m.call.reject" "$r" 2 "@bob:s"))
+                   "Bob declined the call"))
+    (should-not (gethash "c1" (neoment-room-calls room)))))
+
+(ert-deftest neoment-events-call-missing-call-id ()
+  (neoment-events-test-calls
+    (dolist (call-id '(nil "" 5))
+      (let ((event (neoment-test-event "m.call.hangup" :id "$h" :ts 1
+                                       :sender "@alice:s"
+                                       :content (and call-id
+                                                     `((call_id . ,call-id))))))
+        (should-not (neoment-events-handle room event))
+        (should-not (neoment-room-get-message room "$h"))
+        (remhash "$h" (neoment-room-events room))))))
+
+(ert-deftest neoment-events-call-untracked-room ()
+  (neoment-events-test-untracked
+    (let ((last (neoment-room-last-message room)))
+      (should-not (neoment-events-handle
+                   room (neoment-events-test-call "m.call.invite" "$i" 5 "@alice:s")))
+      (should (equal (hash-table-keys (neoment-room-messages room)) '("$last")))
+      (should (eq (neoment-room-last-message room) last))
+      (should (zerop (hash-table-count (neoment-room-calls room)))))))
+
+(ert-deftest neoment-events-call-table-cleared-on-untrack ()
+  (neoment-events-test-calls
+    (neoment-events-handle
+     room (neoment-events-test-call "m.call.invite" "$i" 1 "@alice:s"))
+    (should (gethash "c1" (neoment-room-calls room)))
+    (neoment-room-set-tracked room nil)
+    (should (zerop (hash-table-count (neoment-room-calls room))))
+    (neoment-room-set-tracked room t)
+    (should (equal (neoment-events-test-call-flow
+                    room
+                    (neoment-events-test-call "m.call.hangup" "$h" 5000 "@bob:s"
+                                              '((reason . "user_hangup"))))
+                   "Bob ended the call"))))
+
+(ert-deftest neoment-events-call-history-page ()
+  (neoment-events-test-calls
+    (neoment-events-handle-history-page
+     room `((chunk . ,(list (neoment-events-test-call
+                             "m.call.hangup" "$h" 60000 "@alice:s"
+                             '((reason . "invite_timeout")))
+                            (neoment-events-test-call
+                             "m.call.invite" "$i" 1 "@alice:s")))))
+    (should (equal (neoment-events-test-state-text room "$i")
+                   "Alice started a voice call"))
+    (should (equal (neoment-events-test-state-text room "$h")
+                   "Missed call from Alice"))))
+
+(ert-deftest neoment-events-call-not-notified ()
+  (neoment-events-test-calls
+    (neoment-events-test-with-candidates
+      (neoment-room-set-tracked room nil)
+      (neoment-sync--process-joined
+       `((!r:s . ((timeline . ((events . ,(vector (neoment-events-test-call
+                                                    "m.call.invite" "$i" 5
+                                                    "@alice:s")))))))))
+      (should (zerop (hash-table-count neoment-notify--candidates)))
+      (neoment-room-set-tracked room t)
+      (neoment-sync--process-joined
+       `((!r:s . ((timeline . ((events . ,(vector (neoment-events-test-call
+                                                    "m.call.invite" "$j" 6
+                                                    "@alice:s"
+                                                    '((call_id . "c2")))))))))))
+      (should (neoment-room-get-message room "$j"))
+      (should (zerop (hash-table-count neoment-notify--candidates))))))
+
+(ert-deftest neoment-events-call-arrived-redacted ()
+  (neoment-events-test-calls
+    (should (neoment-events-handle
+             room (neoment-test-event "m.call.invite" :id "$i" :ts 1
+                                      :sender "@alice:s" :content nil
+                                      :unsigned '((redacted_because
+                                                   . ((sender . "@alice:s")))))))
+    (should (equal (neoment-events-test-state-text room "$i") "[Redacted]"))
+    (should (neoment-message-was-redacted (neoment-room-get-message room "$i")))
+    (neoment-events-handle
+     room (neoment-test-event "m.call.hangup" :id "$h" :ts 2
+                              :sender "@alice:s" :content nil
+                              :unsigned '((redacted_because
+                                           . ((sender . "@bob:s")
+                                              (content . ((reason . "spam"))))))))
+    (should (equal (neoment-events-test-state-text room "$h")
+                   "[Redacted by Bob: spam]"))))
+
+(ert-deftest neoment-events-call-redacted-live ()
+  (neoment-events-test-calls
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-call "m.call.invite" "$i" 1 "@alice:s")))
+    (should (equal (neoment-events-test-state-text room "$i")
+                   "Alice started a voice call"))
+    (should (neoment-events-handle-multiple
+             room (list (neoment-test-event "m.room.redaction" :id "$x" :ts 2
+                                            :sender "@alice:s"
+                                            :content '((redacts . "$i"))))))
+    (should (equal (neoment-events-test-state-text room "$i") "[Redacted]"))
+    (should (neoment-message-was-redacted (neoment-room-get-message room "$i")))))
+
+;;;; Call members
+
+(defmacro neoment-events-test-at (now &rest body)
+  "Run BODY with `neoment--now-ms' returning NOW."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'neoment--now-ms) (lambda () ,now)))
+     ,@body))
+
+(defun neoment-events-test-call-member (key ts content &optional type)
+  "Return a call member state event of TYPE for KEY at TS with CONTENT.
+TYPE defaults to `org.matrix.msc3401.call.member'."
+  (neoment-test-event (or type "org.matrix.msc3401.call.member")
+                      :ts ts :sender "@alice:s" :state-key key :content content))
+
+(defconst neoment-events-test-session
+  '((application . "m.call") (call_id . "") (device_id . "DEV")
+    (focus_active . ((type . "livekit"))) (scope . "m.room"))
+  "A session call member content without `expires'.")
+
+(ert-deftest neoment-room-call-active-p-entries ()
+  (neoment-events-test
+    (neoment-events-test-at 1000
+      (should-not (neoment-room-call-active-p room))
+      (puthash "a" 500 (neoment-room-call-members room))
+      (should-not (neoment-room-call-active-p room))
+      ;; The check is read-only: the expired entry stays.
+      (should (= (hash-table-count (neoment-room-call-members room)) 1))
+      (puthash "b" 2000 (neoment-room-call-members room))
+      (should (neoment-room-call-active-p room))
+      ;; NOW-MS is the time judged at.
+      (should (neoment-room-call-active-p room 400))
+      (should-not (neoment-room-call-active-p room 2000))
+      (should (= (hash-table-count (neoment-room-call-members room)) 2))
+      ;; Pruning drops the expired entry only.
+      (neoment-room-prune-call-members room)
+      (should (equal (hash-table-keys (neoment-room-call-members room)) '("b"))))))
+
+(ert-deftest neoment-events-call-member-prunes-expired ()
+  (neoment-events-test
+    (neoment-events-test-at 2000
+      (puthash "old" 1500 (neoment-room-call-members room))
+      (neoment-events-handle
+       room (neoment-events-test-call-member "_@alice:s_DEV" 1000
+                                             neoment-events-test-session))
+      (should (equal (hash-table-keys (neoment-room-call-members room))
+                     '("_@alice:s_DEV"))))))
+
+(ert-deftest neoment-events-call-member-joins ()
+  (neoment-events-test
+    (neoment-events-test-at 2000
+      (should (neoment-events-handle-multiple
+               room (list (neoment-events-test-call-member
+                           "_@alice:s_DEV" 1000 neoment-events-test-session))))
+      (should (neoment-room-call-active-p room))
+      (should (zerop (hash-table-count (neoment-room-messages room)))))))
+
+(ert-deftest neoment-events-call-member-state-block ()
+  (neoment-events-test
+    (neoment-events-test-at 2000
+      (neoment-sync--process-joined-room
+       "!r:s" `((state . ((events . ,(vector (neoment-events-test-call-member
+                                              "_@alice:s_DEV" 1000
+                                              neoment-events-test-session
+                                              "m.rtc.member")))))))
+      (should (neoment-room-call-active-p room)))))
+
+(ert-deftest neoment-events-call-member-refresh-unchanged ()
+  (neoment-events-test
+    (neoment-events-test-at 2000
+      (should (neoment-events-handle
+               room (neoment-events-test-call-member
+                     "_@alice:s_DEV" 1000 neoment-events-test-session)))
+      (should-not (neoment-events-handle
+                   room (neoment-events-test-call-member
+                         "_@alice:s_DEV" 1500 neoment-events-test-session)))
+      (should (neoment-room-call-active-p room))
+      ;; The room state refresh (a state block) reports no change either.
+      (should-not (let ((neoment-events--state-block t))
+                    (neoment-events-handle-multiple
+                     room (list (neoment-events-test-call-member
+                                 "_@alice:s_DEV" 1500
+                                 neoment-events-test-session))))))))
+
+(ert-deftest neoment-events-call-member-content-formats ()
+  (neoment-events-test
+    (let ((expiry (lambda (ts content)
+                    (neoment-events--call-member-expiry
+                     (neoment-events-test-call-member "k" ts content)))))
+      ;; Session with expires.
+      (should (= (funcall expiry 1000 (append '((expires . 60000))
+                                              neoment-events-test-session))
+                 61000))
+      ;; created_ts wins over origin_server_ts.
+      (should (= (funcall expiry 1000 (append '((created_ts . 5000) (expires . 10))
+                                              neoment-events-test-session))
+                 5010))
+      ;; Default expiry of 4 hours.
+      (should (= (funcall expiry 0 neoment-events-test-session)
+                 (* 4 60 60 1000)))
+      ;; Other application.
+      (should-not (funcall expiry 0 '((application . "m.other"))))
+      ;; Empty content.
+      (should-not (funcall expiry 0 nil))
+      ;; Legacy formats: latest membership wins.
+      (should (= (funcall expiry 0 '((memberships . [((expires_ts . 100))
+                                                     ((expires_ts . 300))
+                                                     ((created_ts . 50)
+                                                      (expires . 100))])))
+                 300))
+      (should (= (funcall expiry 1000 '((memberships . [((expires . 100))])))
+                 1100))
+      (should-not (funcall expiry 0 '((memberships . [])))))
+    ;; Scenarios against the clock.
+    (neoment-events-test-at 30000
+      (neoment-events-handle
+       room (neoment-events-test-call-member
+             "a" 1000 (append '((expires . 60000)) neoment-events-test-session)))
+      (should (neoment-room-call-active-p room)))
+    (clrhash (neoment-room-call-members room))
+    (neoment-events-test-at (* 3 60 60 1000)
+      (neoment-events-handle
+       room (neoment-events-test-call-member "b" 0 neoment-events-test-session))
+      (should (neoment-room-call-active-p room)))
+    (clrhash (neoment-room-call-members room))
+    (neoment-events-test-at 1000
+      (neoment-events-handle
+       room (neoment-events-test-call-member
+             "c" 500 '((memberships . [((application . "m.call")
+                                       (expires_ts . 999999))]))))
+      (should (neoment-room-call-active-p room)))
+    (clrhash (neoment-room-call-members room))
+    (neoment-events-test-at 1000
+      (neoment-events-handle
+       room (neoment-events-test-call-member "d" 500 '((application . "m.other"))))
+      (should-not (neoment-room-call-active-p room)))))
+
+(ert-deftest neoment-events-call-member-leaves ()
+  (neoment-events-test
+    (neoment-events-test-at 2000
+      (neoment-events-handle
+       room (neoment-events-test-call-member "a" 1000 neoment-events-test-session))
+      (should (neoment-events-handle
+               room (neoment-events-test-call-member "a" 1500 nil)))
+      (should-not (neoment-room-call-active-p room))
+      (neoment-events-handle
+       room (neoment-events-test-call-member "b" 1000 neoment-events-test-session))
+      (should (neoment-events-handle
+               room (neoment-events-test-call-member "b" 1600 '((memberships . [])))))
+      (should-not (neoment-room-call-active-p room)))))
+
+(ert-deftest neoment-events-call-member-expired ()
+  (neoment-events-test
+    (neoment-events-test-at 1000
+      (neoment-events-handle
+       room (neoment-events-test-call-member
+             "a" 1000 (append '((expires . 60000)) neoment-events-test-session)))
+      (should (neoment-room-call-active-p room)))
+    (neoment-events-test-at 121000
+      (should-not (neoment-room-call-active-p room)))))
+
+(ert-deftest neoment-events-call-member-history ()
+  (neoment-events-test
+    (neoment-events-test-at 2000
+      (should-not
+       (neoment-events-handle-history-page
+        room `((chunk . ,(list (neoment-events-test-call-member
+                                "a" 1000 neoment-events-test-session)))
+               (state . ,(list (neoment-events-test-call-member
+                                "b" 1000 neoment-events-test-session))))))
+      (should-not (neoment-room-call-active-p room))
+      ;; A state key that is not a string is ignored.
+      (should-not (neoment-events-handle
+                   room (neoment-events-test-call-member 5 1000
+                                                    neoment-events-test-session)))
+      (should-not (neoment-room-call-active-p room)))))
+
+(ert-deftest neoment-storage-call-members-round-trip ()
+  (neoment-events-test
+    (let ((now (neoment--now-ms)))
+      (puthash "_@alice:s_DEV" (+ now 3600000) (neoment-room-call-members room))
+      (let ((restored (neoment-events-test-round-trip room)))
+        (should (neoment-room-call-active-p restored))
+        (should (equal (gethash "_@alice:s_DEV" (neoment-room-call-members restored))
+                       (+ now 3600000))))
+      (clrhash (neoment-room-call-members room))
+      (should (equal (alist-get 'call_members
+                                (neoment-json-decode
+                                 (neoment-json-encode
+                                  (neoment-storage--room-to-json room))))
+                     nil))
+      (should (string-match-p "\"call_members\":{}"
+                              (neoment-json-encode
+                               (neoment-storage--room-to-json room)))))))
+
+(ert-deftest neoment-storage-call-members-expired-on-save ()
+  (neoment-events-test
+    (puthash "a" (- (neoment--now-ms) 1000) (neoment-room-call-members room))
+    (puthash "b" (+ (neoment--now-ms) 100000) (neoment-room-call-members room))
+    (should (equal (mapcar #'car (neoment-storage--call-members-to-json room))
+                   '("b")))))
+
+(ert-deftest neoment-storage-call-members-expired-on-restore ()
+  (neoment-events-test
+    (puthash "a" (- (neoment--now-ms) 1000) (neoment-room-call-members room))
+    (let ((restored (neoment-events-test-round-trip room)))
+      (should-not (neoment-room-call-active-p restored))
+      (should (zerop (hash-table-count (neoment-room-call-members restored)))))))
+
+(ert-deftest neoment-storage-call-members-older-cache ()
+  (neoment-events-test
+    (let ((data (neoment-json-decode
+                 (neoment-json-encode (neoment-storage--room-to-json room)))))
+      (should-not (neoment-room-call-active-p
+                   (neoment-storage--room-from-json
+                    (assq-delete-all 'call_members (copy-alist data)))))
+      (should-not (neoment-room-call-active-p
+                   (neoment-storage--room-from-json
+                    (cons '(call_members . [1 2]) (assq-delete-all 'call_members
+                                                                   (copy-alist data))))))
+      (let ((restored (neoment-storage--room-from-json
+                       (cons `(call_members . ((a . "x")
+                                               (b . ,(+ (neoment--now-ms) 100000))))
+                             (assq-delete-all 'call_members (copy-alist data))))))
+        (should (equal (hash-table-keys (neoment-room-call-members restored))
+                       '("b")))))))
 
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

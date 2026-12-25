@@ -813,6 +813,7 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
       (neoment-room-add-space-child sp "!c:s"))
     ;; Load the fold state before unfolding the space.
     (neoment-rooms-test-lines)
+    (neoment-rooms-test-lines)            ; loads the fold state
     (setq neoment-rooms--fold-spaces '(("!sp:s")))
     (let ((open '("!o:s")))
       (neoment-rooms-test-with-open open
@@ -929,6 +930,7 @@ PROPS: :ago (minutes since activity), :fav, :direct, :low, :unread,
       (neoment-room-add-space-child sp "!c:s"))
     ;; Load the fold state before unfolding the space.
     (neoment-rooms-test-lines)
+    (neoment-rooms-test-lines)            ; loads the fold state
     (setq neoment-rooms--fold-spaces '(("!sp:s")))
     (let ((open '("!c:s")))
       (neoment-rooms-test-with-open open
@@ -995,7 +997,8 @@ which rooms are open by setting the variable `open'."
        (neoment-room-add-space-child sp "!c:s"))
      ;; Load the fold state before unfolding the space.
      (neoment-rooms-test-lines)
-     (setq neoment-rooms--fold-spaces '(("!sp:s")))
+     (neoment-rooms-test-lines)            ; loads the fold state
+    (setq neoment-rooms--fold-spaces '(("!sp:s")))
      (let ((open ,open-ids))
        (neoment-rooms-test-with-open open
          (with-current-buffer (neoment-rooms-test-buffer)
@@ -1873,6 +1876,126 @@ The room list buffer is bound to `buffer' and killed afterwards."
         (text-scale-set 0))
       (should (= (hash-table-count neoment-ui--dirty) 1))
       (should (eq (gethash buffer neoment-ui--dirty) #'neoment-rooms-refresh)))))
+
+;;;; Calls
+
+(defun neoment-rooms-test-call-member (room-id key)
+  "Give ROOM-ID an active call member KEY expiring in one hour."
+  (puthash key (+ (neoment--now-ms) 3600000)
+           (neoment-room-call-members (neoment-get-room room-id))))
+
+(ert-deftest neoment-rooms-call-icon ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!r:s" "dev" :ago 5)
+    (neoment-rooms-test-call-member "!r:s" "_@alice:s_DEV")
+    (let* ((text (neoment-rooms-test-render))
+           (line (concat "  " (neoment-icon 'room) "  dev " (neoment-icon 'call) " 5m"))
+           (pos (string-search line (substring-no-properties text))))
+      (should pos)
+      (should (eq (get-text-property
+                   (+ pos (length (concat "  " (neoment-icon 'room) "  dev ")))
+                   'face text)
+                  'neoment-room-call)))
+    ;; The member leaves: no icon after the next render.
+    (neoment-events-handle
+     (neoment-get-room "!r:s")
+     (neoment-test-event "org.matrix.msc3401.call.member" :state-key "_@alice:s_DEV"
+                         :ts (neoment--now-ms) :content nil))
+    (should (member (concat "  " (neoment-icon 'room) "  dev 5m")
+                    (neoment-rooms-test-lines)))))
+
+(ert-deftest neoment-rooms-call-icon-render-now ()
+  ;; The icon is judged at the render's time, and rendering prunes nothing.
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 5))
+          (with-icon (concat "  " (neoment-icon 'room) "  dev "
+                             (neoment-icon 'call) " 5m")))
+      (puthash "k" (+ (truncate (* 1000 neoment-rooms-test-now)) 1000)
+               (neoment-room-call-members room))
+      (should (member with-icon (neoment-rooms-test-lines)))
+      (let ((neoment-rooms-test-now (+ neoment-rooms-test-now 2)))
+        (should-not (string-search
+                     (neoment-icon 'call)
+                     (substring-no-properties (neoment-rooms-test-render)))))
+      (should (= (hash-table-count (neoment-room-call-members room)) 1)))))
+
+(ert-deftest neoment-rooms-call-icon-plain ()
+  (neoment-rooms-test
+    (let ((neoment-icons neoment-plain-icons))
+      (should (equal (neoment-icon 'call) "☎"))
+      (neoment-rooms-test-room "!r:s" "dev" :ago 5)
+      (neoment-rooms-test-call-member "!r:s" "k")
+      (should (member (concat "  " (neoment-icon 'room) "  dev ☎ 5m")
+                      (neoment-rooms-test-lines))))))
+
+(ert-deftest neoment-rooms-call-icon-in-spaces ()
+  (neoment-rooms-test
+    (let ((space (neoment-rooms-test-room "!sp:s" "space" :ago 1)))
+      (setf (neoment-room-room-type space) "m.space"
+            (neoment-room-space-rooms space) '("!a:s")))
+    (neoment-rooms-test-room "!a:s" "a" :ago 1)
+    (neoment-rooms-test-call-member "!a:s" "k")
+    (neoment-rooms-test-lines)            ; loads the fold state
+    (setq neoment-rooms--fold-spaces '(("!sp:s")))
+    (should (member (concat "    " (neoment-icon 'room) "  a "
+                            (neoment-icon 'call) " 1m")
+                    (neoment-rooms-test-lines)))))
+
+(ert-deftest neoment-rooms-open-call ()
+  (neoment-rooms-test
+    (neoment-rooms-test-room "!abc:s" "dev" :ago 1)
+    (let (urls)
+      (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (push url urls))))
+        (neoment-rooms-test-at "dev 1m"
+          (should (eq (key-binding "Z") #'neoment-rooms-open-call))
+          (neoment-rooms-open-call))
+        (should (equal urls '("https://app.element.io/#/room/%21abc%3As")))
+        (setq urls nil)
+        (neoment-rooms-test-at "Rooms (1)"
+          (neoment-rooms-open-call))
+        (should-not urls)
+        (should (neoment-test-message-p
+                 "No room found on this line. Position the cursor directly over the room name."))))))
+
+(ert-deftest neoment-rooms-open-call-literal-percent ()
+  ;; Only %s is replaced: a literal %23 in the format stays.
+  (neoment-rooms-test
+    (let ((neoment-call-url-format "https://call.example.org/%23/room/%s?x=%25")
+          urls)
+      (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (push url urls))))
+        (neoment-rooms--browse-call "!abc:s"))
+      (should (equal urls '("https://call.example.org/%23/room/%21abc%3As?x=%25"))))))
+
+(ert-deftest neoment-rooms-refresh-state-call-member ()
+  ;; `u' applies call member state, and a call found counts as a change.
+  (neoment-rooms-test
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+      (should-not (neoment-room-call-active-p room))
+      (neoment-test-with-http
+          (lambda (_) `(:ok (((type . "org.matrix.msc3401.call.member")
+                              (event_id . "$c") (sender . "@alice:s")
+                              (state_key . "_@alice:s_DEV")
+                              (origin_server_ts . ,(neoment--now-ms))
+                              (content . ((application . "m.call")
+                                          (call_id . "") (device_id . "DEV")
+                                          (scope . "m.room")))))))
+        (neoment-rooms-test-at "dev 1m"
+          (neoment-rooms-refresh-room-state)))
+      (should (neoment-room-call-active-p room))
+      (should (neoment-test-message-p "State updated for dev"))
+      (should (zerop (hash-table-count (neoment-room-messages room))))
+      ;; The same state again reports no change.
+      (neoment-test-with-http
+          (lambda (_) `(:ok (((type . "m.rtc.member")
+                              (event_id . "$c2") (sender . "@alice:s")
+                              (state_key . "_@alice:s_DEV")
+                              (origin_server_ts . ,(neoment--now-ms))
+                              (content . ((application . "m.call")
+                                          (call_id . "") (device_id . "DEV")
+                                          (scope . "m.room")))))))
+        (neoment-rooms-test-at "dev"
+          (neoment-rooms-refresh-room-state)))
+      (should (neoment-test-message-p "No new state for dev")))))
 
 (provide 'neoment-rooms-test)
 ;;; neoment-rooms-test.el ends here

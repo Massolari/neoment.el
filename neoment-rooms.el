@@ -355,6 +355,10 @@ See `neoment-rooms-show-superseded-rooms'."
                        (propertize (concat (neoment-rooms--room-icon room) "  ")
                                    'face icon-face)
                        name
+                       (if (and (not invited) (neoment-room-call-active-p room now))
+                           (propertize (concat " " (neoment-icon 'call))
+                                       'face 'neoment-room-call)
+                         "")
                        (if activity
                            (propertize (concat " " (neoment-rooms--relative-time
                                                     activity now))
@@ -602,6 +606,7 @@ This flips `neoment-rooms-show-superseded-rooms' for the session."
   "U" #'neoment-rooms-toggle-superseded
   "/" #'neoment-room-directory
   "C" #'neoment-create-space
+  "Z" #'neoment-rooms-open-call
   "?" #'describe-mode)
 
 (define-derived-mode neoment-rooms-mode special-mode "Neoment Rooms"
@@ -1031,7 +1036,7 @@ when non-nil, is called with the joined room id before the room opens."
   '("m.room.tombstone" "m.room.name" "m.room.topic" "m.room.avatar"
     "m.room.canonical_alias" "m.space.child" "m.room.power_levels" "m.room.create"
     "m.room.join_rules" "m.room.history_visibility" "m.room.guest_access"
-    "m.room.encryption")
+    "m.room.encryption" "org.matrix.msc3401.call.member" "m.rtc.member")
   "State event types applied by `neoment-rooms-refresh-room-state'.")
 
 (defun neoment-rooms--state-snapshot (room)
@@ -1045,7 +1050,8 @@ when non-nil, is called with the joined room id before the room opens."
         (neoment-room-room-version room) (neoment-room-join-rules room)
         (neoment-room-history-visibility room) (neoment-room-guest-access room)
         (neoment-room-canonical-alias room) (neoment-room-predecessor room)
-        (neoment-room-encryption room)))
+        (neoment-room-encryption room)
+        (neoment-room-call-active-p room)))
 
 (defun neoment-rooms--state-has-encryption-p (events)
   "Return non-nil when EVENTS hold an `m.room.encryption' with state key \"\"."
@@ -1104,6 +1110,18 @@ when non-nil, is called with the joined room id before the room opens."
                        (neoment-room-refresh room-id))
                      (when (fboundp 'neoment-room-info-refresh)
                        (neoment-room-info-refresh room-id)))))))))))))
+
+(defun neoment-rooms--browse-call (room-id)
+  "Open the call of ROOM-ID in a browser, see `neoment-call-url-format'."
+  (browse-url (string-replace "%s" (url-hexify-string room-id)
+                              neoment-call-url-format)))
+
+(defun neoment-rooms-open-call ()
+  "Open the call of the room at point in a browser.
+The URL is `neoment-call-url-format' with the URL-encoded room id."
+  (interactive)
+  (when-let* ((room-id (neoment-rooms--room-at-point)))
+    (neoment-rooms--browse-call room-id)))
 
 (defun neoment-rooms-show-room-info ()
   "Show information about the room at point."

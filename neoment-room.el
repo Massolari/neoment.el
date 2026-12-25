@@ -1601,13 +1601,23 @@ DELETE is passed on to `buffer-substring--filter'."
 
 (defun neoment-room--header-line ()
   "Return the header line of the current room buffer."
-  (let ((name (neoment-room-display-name neoment--room-id)))
+  (let* ((room (neoment-get-room neoment--room-id))
+         (name (concat (neoment-room-display-name neoment--room-id)
+                       (and (neoment-room-call-active-p room)
+                            " [call in progress]"))))
     (if neoment--thread-root-id
         (concat "🧵 Thread in " name)
-      (let ((topic (neoment-room-topic (neoment-get-room neoment--room-id))))
+      (let ((topic (neoment-room-topic room)))
         (if (and topic (not (string-empty-p topic)))
             (concat name " - " (replace-regexp-in-string "\n" " " topic))
           name)))))
+
+(defun neoment-room-open-call ()
+  "Open the call of the current room in a browser.
+The URL is `neoment-call-url-format' with the URL-encoded room id.  It
+opens whether or not a call is active, so a call can be started there."
+  (interactive nil neoment-room-mode)
+  (neoment-rooms--browse-call neoment--room-id))
 
 (defvar-keymap neoment-room-mode-map
   :doc "Keymap of `neoment-room-mode'."
@@ -1659,6 +1669,7 @@ DELETE is passed on to `buffer-substring--filter'."
   "h" #'neoment-room-ignore-user
   "]" #'neoment-room-goto-replacement
   "[" #'neoment-room-goto-predecessor
+  "Z" #'neoment-room-open-call
   "M" #'neoment-room-menu)
 
 (transient-define-prefix neoment-room-address-menu ()
@@ -1727,6 +1738,7 @@ DELETE is passed on to `buffer-substring--filter'."
      :inapt-if-not neoment-room--may-goto-replacement-p)
     ("[" "Go to old room" neoment-room-goto-predecessor
      :inapt-if-not neoment-room--may-goto-predecessor-p)
+    ("Z" "Open call in browser" neoment-room-open-call)
     ("g" "Refresh" revert-buffer)
     ("q" "Quit" neoment-room-quit)
     ("?" "Describe mode" describe-mode)]

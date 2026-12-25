@@ -114,6 +114,9 @@ Its foreground is the background of `neoment-bubble-active-content'.")
 (defface neoment-notification-bell '((t :inherit error))
   "Face for the highlight badge.")
 
+(defface neoment-room-call '((t :inherit success))
+  "Face for the call icon of rooms with an active call.")
+
 (defface neoment-room-space '((t :inherit font-lock-doc-face))
   "Face for space names in the room list.")
 

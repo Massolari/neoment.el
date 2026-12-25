@@ -6121,5 +6121,35 @@ requests by PAGES, in order; a `pending' answer is kept unanswered.
   (should (memq 'neoment-room-jump-to-date
                 (flatten-tree (transient-get-suffix 'neoment-room-menu "j")))))
 
+;;;; Call marker
+
+(ert-deftest neoment-room-header-line-call ()
+  (neoment-room-test
+    (setf (neoment-room-topic room) "Daily chat")
+    (neoment-room-test-msg room "$a" "@alice:s" "hi" (neoment-room-test-ts 9 12 44))
+    (puthash "_@alice:s_DEV" (+ (neoment--now-ms) 3600000)
+             (neoment-room-call-members room))
+    (let ((buffer (generate-new-buffer "x")))
+      (unwind-protect
+          (progn
+            (neoment-room--setup-buffer buffer "!r:s")
+            (with-current-buffer buffer
+              (should (equal (neoment-room--header-line)
+                             "dev [call in progress] - Daily chat"))
+              (setf (neoment-room-topic room) "")
+              (should (equal (neoment-room--header-line) "dev [call in progress]"))
+              (setf (neoment-room-topic room) "Daily chat")
+              (setq neoment--thread-root-id "$a")
+              (should (equal (neoment-room--header-line)
+                             "🧵 Thread in dev [call in progress]"))
+              (setq neoment--thread-root-id nil)
+              ;; The only member leaves.
+              (neoment-events-handle
+               room (neoment-test-event "org.matrix.msc3401.call.member"
+                                        :state-key "_@alice:s_DEV"
+                                        :ts (neoment--now-ms) :content nil))
+              (should (equal (neoment-room--header-line) "dev - Daily chat"))))
+        (kill-buffer buffer)))))
+
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

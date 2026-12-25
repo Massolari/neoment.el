@@ -220,6 +220,8 @@ data, and EVENT's version as its `original', and keeps EVENT's timestamp."
   (let ((message (neoment-events-event-to-message room-id event))
         (replacement (neoment-events--get event 'unsigned 'm.relations 'm.replace)))
     (when (and replacement
+               ;; Polls are never edited.
+               (not (member (alist-get 'type event) neoment-events-poll-start-types))
                (neoment-events--replacement-content (alist-get 'content replacement))
                (not (neoment-events--redacted-p event))
                (neoment-events--same-sender-p (alist-get 'sender replacement)
@@ -644,9 +646,338 @@ REASON is a non-empty string."
                (concat ": " reason))
           "]"))
 
+;;;; Polls
+
+(defconst neoment-events-poll-start-types
+  '("m.poll.start" "org.matrix.msc3381.poll.start")
+  "Event types of a poll start, stable and unstable.")
+
+(defconst neoment-events-poll-response-types
+  '("m.poll.response" "org.matrix.msc3381.poll.response")
+  "Event types of a poll response, stable and unstable.")
+
+(defconst neoment-events-poll-end-types
+  '("m.poll.end" "org.matrix.msc3381.poll.end")
+  "Event types of a poll end, stable and unstable.")
+
+(defconst neoment-events--poll-max-answers 20
+  "Number of answers of a poll that are kept.")
+
+(defun neoment-events--json-object-p (value)
+  "Return non-nil when VALUE is a parsed non-empty JSON object."
+  (and (consp value) (consp (car value)) (symbolp (caar value))))
+
+(defun neoment-events--poll-text (value)
+  "Return the plain text of the extensible text VALUE, or nil.
+VALUE is an `m.text' list, whose first entry without a `mimetype' or
+with `text/plain' and a string `body' gives the text, or an
+`org.matrix.msc1767.text' string, or an object holding either (the
+`m.text' list first)."
+  (cond
+   ((stringp value) value)
+   ((neoment-events--json-object-p value)
+    (or (neoment-events--poll-text-list (alist-get 'm.text value))
+        (neoment-events--string (alist-get 'org.matrix.msc1767.text value))))
+   (t (neoment-events--poll-text-list value))))
+
+(defun neoment-events--poll-text-list (entries)
+  "Return the body of the first plain text entry of the `m.text' ENTRIES."
+  (and (proper-list-p entries)
+       (seq-some (lambda (entry)
+                   (and (neoment-events--json-object-p entry)
+                        (member (alist-get 'mimetype entry) '(nil "text/plain"))
+                        (neoment-events--string (alist-get 'body entry))))
+                 entries)))
+
+(defun neoment-events--non-blank (value)
+  "Return VALUE when it is a string that is not blank, else nil."
+  (and (stringp value) (not (string-blank-p value)) value))
+
+(defun neoment-events--poll-answers (answers)
+  "Return the valid ANSWERS of a poll as ((ID . TEXT) ...), in poll order.
+An answer needs a non-empty string id (`m.id' or `id') and a non-blank
+text; a repeated id keeps its first answer, and only the first
+`neoment-events--poll-max-answers' valid answers are kept.  An answer
+is shown on one line: each run of whitespace in its text, newlines
+included, becomes one space, and the text is trimmed."
+  (let ((result nil))
+    (when (proper-list-p answers)
+      (dolist (answer answers)
+        (when (neoment-events--json-object-p answer)
+          (let ((id (neoment-events--non-empty-string
+                     (or (alist-get 'm.id answer) (alist-get 'id answer))))
+                (text (neoment-events--non-blank (neoment-events--poll-text answer))))
+            (when text
+              (setq text (string-trim (replace-regexp-in-string
+                                       "[[:space:]\t\n\r\f\v]+" " " text))))
+            (when (and id text (not (assoc id result))
+                       (< (length result) neoment-events--poll-max-answers))
+              (push (cons id text) result))))))
+    (nreverse result)))
+
+(defun neoment-events--poll-from-content (content)
+  "Return the poll of the poll start CONTENT, or nil when it has none.
+The poll is read from `m.poll' or `org.matrix.msc3381.poll.start'.  The
+result is a plist (:question TEXT :kind KIND :max-selections N
+:answers ANSWERS :responses nil :ends nil :relations nil): the
+`:question' is the message content, the rest is its poll data.  A poll
+needs a non-blank question and at least one valid answer, see
+`neoment-events--poll-answers'.  `max_selections' defaults to 1 and is
+limited to 1..number of answers.  The kind is `disclosed' for
+`m.disclosed' and its unstable name, and `undisclosed' otherwise, as
+MSC3381 asks of kinds a client does not know."
+  (let ((poll (and (consp content)
+                   (or (alist-get 'm.poll content)
+                       (alist-get 'org.matrix.msc3381.poll.start content)))))
+    (when (neoment-events--json-object-p poll)
+      (let ((question (neoment-events--non-blank
+                       (neoment-events--poll-text (alist-get 'question poll))))
+            (answers (neoment-events--poll-answers (alist-get 'answers poll)))
+            (max (alist-get 'max_selections poll)))
+        (when (and question answers)
+          (list :question question
+                :kind (if (member (alist-get 'kind poll)
+                                  '("m.disclosed" "org.matrix.msc3381.poll.disclosed"))
+                          'disclosed
+                        'undisclosed)
+                :max-selections (if (integerp max)
+                                    (max 1 (min max (length answers)))
+                                  1)
+                :answers answers
+                :responses nil
+                :ends nil
+                :relations nil))))))
+
+(defun neoment-events--poll-start-text (content)
+  "Return the text shown for the poll start CONTENT, or nil.
+That is the question of its poll, else its text fallback: the top-level
+`m.text', else `org.matrix.msc1767.text', else a string `body'."
+  (or (plist-get (neoment-events--poll-from-content content) :question)
+      (and (consp content)
+           (or (neoment-events--poll-text content)
+               (neoment-events--string (alist-get 'body content))))))
+
+(defun neoment-events--poll-selections (content)
+  "Return the selections of the poll response CONTENT.
+They are `m.selections', else the `answers' of
+`org.matrix.msc3381.poll.response'.  A value that is not a list, or a
+response with neither, gives the symbol `invalid'."
+  (let ((value (cond
+                ((assq 'm.selections content) (alist-get 'm.selections content))
+                ((assq 'org.matrix.msc3381.poll.response content)
+                 (neoment-events--get content 'org.matrix.msc3381.poll.response
+                                      'answers))
+                (t 'invalid))))
+    (if (and (listp value) (proper-list-p value)) value 'invalid)))
+
+(defun neoment-events--poll-record-key (records id)
+  "Return the key of `neoment-message-poll' holding the record ID, or nil.
+RECORDS is the poll data."
+  (seq-find (lambda (key)
+              (seq-find (lambda (r) (equal (plist-get r :event-id) id))
+                        (plist-get records key)))
+            '(:responses :ends)))
+
+(defun neoment-events--record-poll-relation (message key record &optional txn-id)
+  "Record RECORD under KEY (`:responses' or `:ends') of MESSAGE's poll.
+Return non-nil when the poll changed.  A record made locally carries
+`:local' t, and its `:ts' is the local clock's: it is not recorded when
+its event id is listed already, so it never replaces the server's time.
+A record from the server replaces a local record listed under its event
+id or under TXN-ID, the transaction id of the server copy of a vote
+sent from here; a server record listed already is kept."
+  (let* ((poll (neoment-message-poll message))
+         (records (plist-get poll key))
+         (id (plist-get record :event-id))
+         (same (lambda (r) (equal (plist-get r :event-id) id))))
+    (if (plist-get record :local)
+        (unless (seq-find same records)
+          (setf (neoment-message-poll message)
+                (plist-put poll key (append records (list record))))
+          t)
+      (let* ((local (lambda (r)
+                      (and (plist-get r :local)
+                           (or (funcall same r)
+                               (and txn-id (equal (plist-get r :event-id) txn-id))))))
+             (kept (seq-remove local records)))
+        (unless (and (= (length kept) (length records)) (seq-find same records))
+          (setf (neoment-message-poll message)
+                (plist-put poll key (append (seq-remove same kept) (list record))))
+          t)))))
+
+(defun neoment-events-record-poll-response (message id sender ts selections
+                                                    &optional local txn-id)
+  "Record on MESSAGE's poll the response ID of SENDER at TS with SELECTIONS.
+LOCAL is non-nil for a response recorded locally, whose TS is the local
+clock's; TXN-ID is the transaction id of a server response.  See
+`neoment-events--record-poll-relation'.  Return non-nil when the poll
+changed."
+  (neoment-events--record-poll-relation
+   message :responses (append (list :event-id id :sender sender :ts ts
+                                    :selections selections)
+                              (and local (list :local t)))
+   txn-id))
+
+(defun neoment-events-record-poll-end (message id sender ts &optional local txn-id)
+  "Record on MESSAGE's poll the end ID of SENDER at TS.
+LOCAL and TXN-ID are as for `neoment-events-record-poll-response'.
+Return non-nil when the poll changed."
+  (neoment-events--record-poll-relation
+   message :ends (append (list :event-id id :sender sender :ts ts)
+                         (and local (list :local t)))
+   txn-id))
+
+(defun neoment-events-confirm-poll-record (message txn-id id)
+  "Give the local record TXN-ID of MESSAGE's poll its event id ID.
+For a vote recorded locally under its transaction id once the server
+answered with ID.  When ID is listed already (the server copy came
+first), the local record is removed instead.  It stays local, so the
+server copy still replaces its time.  Return non-nil when the poll
+changed."
+  (let* ((poll (neoment-message-poll message))
+         (key (and poll (neoment-events--poll-record-key poll txn-id))))
+    (when key
+      (if (neoment-events--poll-record-key poll id)
+          (neoment-events--remove-poll-record message txn-id)
+        (setf (neoment-message-poll message)
+              (plist-put poll key
+                         (mapcar (lambda (r)
+                                   (if (equal (plist-get r :event-id) txn-id)
+                                       (plist-put (copy-sequence r) :event-id id)
+                                     r))
+                                 (plist-get poll key))))
+        t))))
+
+(defun neoment-events--handle-poll-relation (room event)
+  "Handle the poll response or end EVENT of ROOM.
+It needs an `m.reference' relation to a valid event id.  When the poll
+is not loaded, EVENT is kept pending (in a tracked room only); when the
+target has no poll, EVENT is dropped.  Return non-nil when something
+was recorded."
+  (let* ((content (alist-get 'content event))
+         (relates (and (consp content) (alist-get 'm.relates_to content)))
+         (target-id (and (consp relates) (alist-get 'event_id relates)))
+         (id (alist-get 'event_id event))
+         (txn-id (neoment-events--get event 'unsigned 'transaction_id))
+         (message (and (neoment-events--event-id-p target-id)
+                       (neoment-room-get-message room target-id))))
+    (cond
+     ((not (equal (alist-get 'rel_type relates) "m.reference")) nil)
+     ((not (neoment-events--event-id-p target-id)) nil)
+     ((not (neoment-events--event-id-p id)) nil)
+     ((null message)
+      (neoment-events--add-pending room target-id event)
+      nil)
+     ((null (neoment-message-poll message)) nil)
+     ((member (alist-get 'type event) neoment-events-poll-end-types)
+      (neoment-events-record-poll-end
+       message id (alist-get 'sender event) (neoment-events--timestamp event)
+       nil txn-id))
+     (t
+      (neoment-events-record-poll-response
+       message id (alist-get 'sender event) (neoment-events--timestamp event)
+       (neoment-events--poll-selections content) nil txn-id)))))
+
+(defun neoment-events--remove-poll-record (message id)
+  "Remove the poll response or end ID from MESSAGE's poll.
+Return non-nil when it was removed."
+  (let ((poll (neoment-message-poll message))
+        (removed nil))
+    (when poll
+      (dolist (key '(:responses :ends))
+        (let ((records (plist-get poll key)))
+          (when (seq-find (lambda (r) (equal (plist-get r :event-id) id)) records)
+            (setq removed t
+                  poll (plist-put poll key
+                                  (seq-remove (lambda (r)
+                                                (equal (plist-get r :event-id) id))
+                                              records))))))
+      (setf (neoment-message-poll message) poll))
+    removed))
+
+(defun neoment-events--poll-later-p (a b)
+  "Return non-nil when the poll record A is later than B.
+Records are ordered by `:ts', then by `:event-id'."
+  (let ((ta (or (plist-get a :ts) 0))
+        (tb (or (plist-get b :ts) 0)))
+    (if (= ta tb)
+        (string< (or (plist-get b :event-id) "") (or (plist-get a :event-id) ""))
+      (> ta tb))))
+
+(defun neoment-events--poll-normalize (selections answers max)
+  "Return SELECTIONS made valid for a poll with ANSWERS and MAX selections.
+SELECTIONS are cut to MAX entries first, then non-strings, unknown ids
+and repeats are dropped.  Return nil for a spoiled vote: invalid
+SELECTIONS, or none left."
+  (when (and (listp selections) (proper-list-p selections))
+    (let ((result nil))
+      (dolist (id (seq-take selections max))
+        (when (and (stringp id) (assoc id answers) (not (member id result)))
+          (push id result)))
+      (nreverse result))))
+
+(defun neoment-events-poll-tally (poll &optional end-valid-p user-id)
+  "Return the tally of POLL, the poll data of a message.
+END-VALID-P, when non-nil, is called with an end's sender and says
+whether that end counts; nil counts every end.  USER-ID, by default
+the user's, is the user whose own selection is reported.
+
+The result is a plist (:closed :end-ts :voters :counts :own :winners
+:visible).  The first counting end by timestamp, then event id,
+closes the poll at its `:end-ts'; responses after it are ignored (one
+at the same timestamp counts).  Of each sender's remaining responses,
+the latest by timestamp, then event id, is their vote; see
+`neoment-events--poll-normalize' for a spoiled vote.  `:voters' is the
+number of non-spoiled votes, `:own' USER-ID's selection, `:counts'
+the alist (ANSWER-ID . N) in poll order, only when `:visible' (a
+disclosed poll, or any closed poll), and `:winners' the answer ids at
+the highest count of a closed poll with votes."
+  (let* ((user-id (or user-id (neoment-user-id)))
+         (answers (plist-get poll :answers))
+         (max (or (plist-get poll :max-selections) 1))
+         (end (car (sort (seq-filter (lambda (e)
+                                       (or (null end-valid-p)
+                                           (funcall end-valid-p (plist-get e :sender))))
+                                     (plist-get poll :ends))
+                         (lambda (a b) (neoment-events--poll-later-p b a)))))
+         (end-ts (and end (or (plist-get end :ts) 0)))
+         (latest (make-hash-table :test 'equal))
+         (counts (mapcar (lambda (answer) (cons (car answer) 0)) answers))
+         (voters 0)
+         (own nil))
+    (dolist (response (plist-get poll :responses))
+      (let ((sender (plist-get response :sender)))
+        (when (and (stringp sender)
+                   (or (null end-ts) (<= (or (plist-get response :ts) 0) end-ts)))
+          (let ((current (gethash sender latest)))
+            (when (or (null current) (neoment-events--poll-later-p response current))
+              (puthash sender response latest))))))
+    (maphash (lambda (sender response)
+               (let ((ids (neoment-events--poll-normalize
+                           (plist-get response :selections) answers max)))
+                 (when ids
+                   (cl-incf voters)
+                   (dolist (id ids)
+                     (cl-incf (alist-get id counts nil nil #'equal)))
+                   (when (equal sender user-id)
+                     (setq own ids)))))
+             latest)
+    (let* ((closed (and end t))
+           (visible (or closed (eq (plist-get poll :kind) 'disclosed)))
+           (top (and closed (> voters 0) (apply #'max (mapcar #'cdr counts)))))
+      (list :closed closed
+            :end-ts end-ts
+            :voters voters
+            :counts (and visible counts)
+            :own own
+            :winners (and top (mapcar #'car (seq-filter (lambda (c) (= (cdr c) top))
+                                                        counts)))
+            :visible visible))))
+
 (defun neoment-events-event-to-message (room-id event)
   "Convert the message EVENT of ROOM-ID into a `neoment-message'.
-Replies are not resolved here."
+A poll start gets its poll data and the question as content, or its
+text fallback when it holds no poll.  Replies are not resolved here."
   (let* ((content (alist-get 'content event))
          (relates (alist-get 'm.relates_to content))
          ;; An edit's `m.new_content' replaces the text entirely; the outer
@@ -662,7 +993,17 @@ Replies are not resolved here."
                                neoment-events-attachment-types))
                    (and (equal (alist-get 'type event) "m.sticker") 'image)))
          (thread-count (neoment-events--get event 'unsigned 'm.relations
-                                            'm.thread 'count)))
+                                            'm.thread 'count))
+         (poll-start (member (alist-get 'type event) neoment-events-poll-start-types))
+         (poll (and poll-start (not redacted)
+                    (neoment-events--poll-from-content content))))
+    (when poll-start
+      (setq body (and (not redacted) (neoment-events--poll-start-text content))
+            formatted nil
+            type nil
+            new-content nil)
+      (when poll
+        (setq poll (cddr poll))))
     (when redacted
       (setq body (neoment-events--redaction-text
                   room-id
@@ -689,12 +1030,14 @@ Replies are not resolved here."
                                             neoment-events-attachment-types))))
                           (neoment-events--content-attachment content type)))
      :is-sticker (equal (alist-get 'type event) "m.sticker")
-     :msgtype (neoment-events--string (alist-get 'msgtype source))
+     :msgtype (and (not poll-start)
+                   (neoment-events--string (alist-get 'msgtype source)))
      :thread-root-id (and (equal (alist-get 'rel_type relates) "m.thread")
                           (alist-get 'event_id relates))
      :thread-replies-count (and (neoment-events--get event 'unsigned 'm.relations
                                                      'm.thread)
-                                (or thread-count 0)))))
+                                (or thread-count 0))
+     :poll poll)))
 
 (defun neoment-events--state-message (event content)
   "Return a state message for EVENT with CONTENT."
@@ -1093,11 +1436,19 @@ stored as thread-only, and the room's last activity and unread
 activity do not change."
   (let* ((content (alist-get 'content event))
          (relates (alist-get 'm.relates_to content))
-         (event-ts (or (alist-get 'origin_server_ts event) 0)))
+         (event-ts (or (alist-get 'origin_server_ts event) 0))
+         (poll-start (member (alist-get 'type event) neoment-events-poll-start-types)))
     (cond
-     ;; A server-redacted event has empty content but is still shown.
+     ;; Polls are never edited: a poll start replacing another adds nothing.
+     ((and poll-start (equal (alist-get 'rel_type relates) "m.replace"))
+      nil)
+     ;; A server-redacted event has empty content but is still shown.  A
+     ;; poll start has its question, or its text fallback, instead of a
+     ;; `body'.
      ((not (or (neoment-events--redacted-p event)
-               (stringp (alist-get 'body content))))
+               (if poll-start
+                   (neoment-events--poll-start-text content)
+                 (stringp (alist-get 'body content)))))
       nil)
      ;; Edit
      ((equal (alist-get 'rel_type relates) "m.replace")
@@ -1110,6 +1461,8 @@ activity do not change."
           (neoment-events--add-pending room target-id event)
           (neoment-events--refresh-reply room target-id event)
           nil)
+         ;; Polls are never edited.
+         ((neoment-message-poll target) nil)
          ;; Only the original sender may edit, and state is never edited.
          ((or (neoment-message-is-state target)
               (not (neoment-events--same-sender-p
@@ -1191,6 +1544,7 @@ activity do not change."
           ;; shown as edited and keeps its original id.
           (neoment-message-edit-data message) nil
           (neoment-message-edits message) nil
+          (neoment-message-poll message) nil
           (neoment-message-id message) redacts)))
 
 (defun neoment-events--redact-message (room redacts event)
@@ -1297,6 +1651,12 @@ The target is the first valid id among the top-level `redacts' and
       (let* ((message (neoment-room-find-message room redacts))
              (changed
               (cond
+               ;; REDACTS may be a response to or the end of the kept poll.
+               ((and (null message)
+                     (seq-some (lambda (kept)
+                                 (neoment-events--remove-poll-record kept redacts))
+                               (hash-table-values (neoment-room-messages room))))
+                t)
                ;; REDACTS may be a reaction on the kept message.
                ((and (null message)
                      (seq-some (lambda (kept)
@@ -1323,7 +1683,8 @@ The target is the first valid id among the top-level `redacts' and
       ;; The target event is now empty, so it is not redacted twice.
       (setf (alist-get 'content target) nil)
       (and (neoment-events--redact-message room redacts event) t))
-     ((member (alist-get 'type target) '("m.room.message" "m.sticker"))
+     ((member (alist-get 'type target)
+              (append '("m.room.message" "m.sticker") neoment-events-poll-start-types))
       (let ((relates (neoment-events--get target 'content 'm.relates_to))
             (changed t))
         (cond
@@ -1355,6 +1716,13 @@ The target is the first valid id among the top-level `redacts' and
         ;; The target event is now empty, so it is not redacted twice.
         (setf (alist-get 'content target) nil)
         changed))
+     ((member (alist-get 'type target)
+              (append neoment-events-poll-response-types neoment-events-poll-end-types))
+      (let* ((poll-id (neoment-events--get target 'content 'm.relates_to 'event_id))
+             (message (and (neoment-events--event-id-p poll-id)
+                           (neoment-room-get-message room poll-id))))
+        (setf (alist-get 'content target) nil)
+        (and message (neoment-events--remove-poll-record message redacts))))
      ((equal (alist-get 'type target) "m.reaction")
       (let* ((relates (neoment-events--get target 'content 'm.relates_to))
              (key (alist-get 'key relates))
@@ -1943,8 +2311,12 @@ when the room changed in a way that needs a re-render."
                  (and (assq 'm.lowpriority tags) t)))
          t)
         ("m.receipt" (neoment-events--handle-receipt room event))
-        ((or "m.room.message" "m.sticker")
+        ((or "m.room.message" "m.sticker"
+             "m.poll.start" "org.matrix.msc3381.poll.start")
          (neoment-events--handle-message room event is-history))
+        ((or "m.poll.response" "org.matrix.msc3381.poll.response"
+             "m.poll.end" "org.matrix.msc3381.poll.end")
+         (neoment-events--handle-poll-relation room event))
         ((or "m.room.name" "m.room.topic" "m.room.avatar" "m.room.tombstone")
          (unless is-history
            (pcase type

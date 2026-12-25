@@ -234,15 +234,20 @@ Nothing happens when ROOM was left or closed, or GAP was dropped."
 
 (defun neoment-room--relation-target (event)
   "Return the id of the event EVENT applies to, or nil.
-That is the target of a reaction, of an edit or of a redaction."
+That is the target of a reaction, of an edit, of a redaction, or of a
+poll response or end (an `m.reference' to the poll)."
   (let* ((content (alist-get 'content event))
-         (relates (and (consp content) (alist-get 'm.relates_to content))))
+         (relates (and (consp content) (alist-get 'm.relates_to content)))
+         (rel-type (and (consp relates) (alist-get 'rel_type relates))))
     (cond
      ((equal (alist-get 'type event) "m.room.redaction")
       (or (alist-get 'redacts event)
           (and (consp content) (alist-get 'redacts content))))
-     ((and (consp relates)
-           (member (alist-get 'rel_type relates) '("m.annotation" "m.replace")))
+     ((or (member rel-type '("m.annotation" "m.replace"))
+          (and (equal rel-type "m.reference")
+               (member (alist-get 'type event)
+                       (append neoment-events-poll-response-types
+                               neoment-events-poll-end-types))))
       (alist-get 'event_id relates)))))
 
 (defun neoment-room--thread-only-p (room id)

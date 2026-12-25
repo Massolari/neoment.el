@@ -759,6 +759,11 @@ since every render restyles every message."
   "RET" #'neoment-room-toggle-reaction-at-point
   "<mouse-1>" #'neoment-room-toggle-reaction-at-point)
 
+(defvar-keymap neoment-room-poll-answer-map
+  :doc "Keymap on the answer lines of polls in room buffers."
+  "RET" #'neoment-room-poll-vote
+  "<mouse-1>" #'neoment-room-poll-vote)
+
 (defvar-keymap neoment-room-upgrade-map
   :doc "Keymap on the tombstone notice and the predecessor line of room buffers."
   "RET" #'neoment-room-follow-upgrade-at-point)
@@ -1271,6 +1276,210 @@ and `neoment-url-preview'."
                     block)))))
       (nreverse block))))
 
+(defconst neoment-room--poll-answer-width 40
+  "Columns an answer text of a poll with visible results is cut to.")
+
+(defconst neoment-room--poll-bar-cells 10
+  "Cells of the result bar of a poll answer.")
+
+(defconst neoment-room--poll-relations-max-pages 20
+  "Pages of a poll's relations loaded at most.")
+
+(defun neoment-room--poll-end-valid-p (room message)
+  "Return a function telling whether an end of the poll MESSAGE counts.
+It is called with the end's sender: an end counts when it comes from
+the poll's sender or from a member allowed to redact the poll in
+ROOM, see `neoment-room-member-may-redact-p'."
+  (let ((poll-sender (neoment-message-sender message)))
+    (lambda (sender)
+      (or (and (stringp sender) (equal sender poll-sender))
+          (and room (neoment-room-member-may-redact-p room sender poll-sender))))))
+
+(defun neoment-room--poll-tally (room message)
+  "Return the tally of the poll MESSAGE of ROOM.
+See `neoment-events-poll-tally'; ends count as
+`neoment-room--poll-end-valid-p' says."
+  (neoment-events-poll-tally (neoment-message-poll message)
+                             (neoment-room--poll-end-valid-p room message)))
+
+(defun neoment-room--half-up (numerator denominator)
+  "Return NUMERATOR / DENOMINATOR rounded half up, 0 for a zero DENOMINATOR."
+  (if (zerop denominator)
+      0
+    (/ (+ (* 2 numerator) denominator) (* 2 denominator))))
+
+(defun neoment-room--poll-status (poll tally)
+  "Return the status line text of POLL with TALLY."
+  (let ((voters (plist-get tally :voters))
+        (closed (plist-get tally :closed)))
+    (concat (if closed "Ended · " "")
+            (format "%d %s" voters (if (= voters 1) "vote" "votes"))
+            (cond (closed " · Final results")
+                  ((not (plist-get tally :visible)) " · Results when the poll ends"))
+            (unless neoment-room--read-only-render
+              (pcase (plist-get poll :relations)
+                ('loaded "")
+                ('failed " · Could not load all votes")
+                (_ " · Results may be incomplete"))))))
+
+(defun neoment-room--poll-lines (room message props)
+  "Return the answer lines and the status line of the poll MESSAGE of ROOM.
+Each is a (TEXT . PROPERTIES) pair with PROPS, the message's
+properties.  An answer line's text carries `neoment-poll-answer', its
+answer id, and, unless `neoment-room--read-only-render' is set,
+`neoment-room-poll-answer-map'."
+  (let* ((poll (neoment-message-poll message))
+         (tally (neoment-room--poll-tally room message))
+         (answers (plist-get poll :answers))
+         (multiple (> (or (plist-get poll :max-selections) 1) 1))
+         (visible (plist-get tally :visible))
+         (voters (plist-get tally :voters))
+         (width (and visible
+                     (min neoment-room--poll-answer-width
+                          (apply #'max (mapcar (lambda (a) (string-width (cdr a)))
+                                               answers)))))
+         (lines nil))
+    (dolist (answer answers)
+      (let* ((id (car answer))
+             (own (member id (plist-get tally :own)))
+             (marker (if multiple
+                         (if own "[x]" "[ ]")
+                       (if own "(•)" "( )")))
+             (text (if width
+                       (string-pad (truncate-string-to-width (cdr answer) width
+                                                             nil nil "…")
+                                   width)
+                     (cdr answer)))
+             (text-end (length (string-trim-right text)))
+             (line (concat "  " marker " " text)))
+        (let ((start (- (length line) (length text))))
+          (when own
+            (add-face-text-property start (+ start text-end) 'neoment-poll-selected
+                                    nil line))
+          (when (member id (plist-get tally :winners))
+            (add-face-text-property start (+ start text-end) 'neoment-poll-winner
+                                    nil line)))
+        (when visible
+          (let* ((count (or (cdr (assoc id (plist-get tally :counts))) 0))
+                 (cells (neoment-room--half-up
+                         (* neoment-room--poll-bar-cells count) voters)))
+            (setq line
+                  (concat line
+                          (propertize
+                           (concat "  "
+                                   (propertize
+                                    (concat (make-string cells ?█)
+                                            (make-string (- neoment-room--poll-bar-cells
+                                                            cells)
+                                                         ?░))
+                                    'face 'neoment-poll-bar)
+                                   (format " %d (%d%%)" count
+                                           (neoment-room--half-up (* 100 count) voters)))
+                           'neoment-decoration t)))))
+        (setq line (propertize line 'neoment-poll-answer id))
+        ;; As on reaction bubbles: front-sticky so RET works on the
+        ;; first character, rear-nonsticky so it does not leak past
+        ;; the line's text.
+        (unless neoment-room--read-only-render
+          (setq line (propertize line 'keymap neoment-room-poll-answer-map
+                                 'front-sticky '(keymap)
+                                 'rear-nonsticky '(keymap))))
+        (push (cons line props) lines)))
+    (push (cons (propertize (neoment-room--poll-status poll tally)
+                            'face 'neoment-poll-status)
+                (append (list 'neoment-decoration t) props))
+          lines)
+    (nreverse lines)))
+
+(defun neoment-room--poll-relation-event-p (event)
+  "Return non-nil when EVENT is a poll response or end."
+  (and (consp event)
+       (member (alist-get 'type event)
+               (append neoment-events-poll-response-types
+                       neoment-events-poll-end-types))))
+
+(defun neoment-room--set-poll-relations (message state)
+  "Set the relations load state of the poll MESSAGE to STATE."
+  (setf (neoment-message-poll message)
+        (plist-put (neoment-message-poll message) :relations state)))
+
+(defun neoment-room--ensure-poll-relations (room message)
+  "Start loading the relations of the poll MESSAGE of ROOM, once.
+Only for a writable render of a tracked room, and only while the load
+state is nil: it becomes `loading', and the first page is requested
+from the command loop, see `neoment-room--poll-relations-page'."
+  (when-let* ((poll (neoment-message-poll message))
+              ((not neoment-room--read-only-render))
+              ((neoment-room-is-tracked room))
+              ((null (plist-get poll :relations))))
+    (neoment-room--set-poll-relations message 'loading)
+    (neoment--defer #'neoment-room--poll-relations-page
+                    neoment--client room message
+                    (neoment-room-history-generation room) nil 1)))
+
+(defun neoment-room--poll-relations-current-p (client room message generation)
+  "Return non-nil when a relations load of the poll MESSAGE may go on.
+CLIENT and GENERATION are the client and ROOM's history generation
+when the load started.  The load stops when the client changed, ROOM
+is gone or untracked, its history was reset, or it no longer stores
+MESSAGE."
+  (and (eq client neoment--client)
+       (eq (neoment-has-room (neoment-room-id room)) room)
+       (neoment-room-is-tracked room)
+       (eql generation (neoment-room-history-generation room))
+       (eq (neoment-room-get-message room (neoment-message-effective-id message))
+           message)))
+
+(defun neoment-room--apply-poll-relations (room message events)
+  "Apply the poll relation EVENTS of the poll MESSAGE of ROOM as history.
+When MESSAGE belongs to the detached window of ROOM, the events this
+handles for the first time join the window's ids: they are held for the
+window, not live, so a window page holding them does not make the
+window join the live timeline (see `neoment-room--live-ids')."
+  (let* ((segment (neoment-room-detached room))
+         (new (and segment
+                   (gethash (neoment-message-id message) (neoment-segment-ids segment))
+                   (seq-remove (lambda (id) (or (not (stringp id))
+                                                (neoment-events-known-p room id)))
+                               (mapcar (lambda (event) (alist-get 'event_id event))
+                                       events)))))
+    (neoment-events-handle-multiple room events t)
+    (dolist (id new)
+      (when (gethash id (neoment-room-events room))
+        (puthash id t (neoment-segment-ids segment))))))
+
+(defun neoment-room--poll-relations-page (client room message generation from page)
+  "Request page PAGE of the relations of the poll MESSAGE of ROOM.
+FROM is the `next_batch' token of the previous page, nil for the
+first.  CLIENT and GENERATION guard the load, see
+`neoment-room--poll-relations-current-p'.  The poll responses and ends
+of each page are applied as history; other events are skipped.  The
+load ends `loaded', `partial' after
+`neoment-room--poll-relations-max-pages' pages, or `failed', keeping
+what was recorded, and the buffers of ROOM re-render."
+  (when (neoment-room--poll-relations-current-p client room message generation)
+    (let ((room-id (neoment-room-id room)))
+      (neoment-api-relations
+       room-id (neoment-message-effective-id message) "m.reference" from
+       (lambda (result)
+         (when (neoment-room--poll-relations-current-p client room message generation)
+           (if (plist-get result :error)
+               (neoment-room--set-poll-relations message 'failed)
+             (let* ((data (plist-get result :ok))
+                    (chunk (alist-get 'chunk data))
+                    (token (alist-get 'next_batch data))
+                    (more (and (stringp token) (not (string-empty-p token)))))
+               (neoment-room--apply-poll-relations
+                room message (seq-filter #'neoment-room--poll-relation-event-p
+                                         (and (proper-list-p chunk) chunk)))
+               (cond
+                ((and more (< page neoment-room--poll-relations-max-pages))
+                 (neoment-room--poll-relations-page client room message generation
+                                                    token (1+ page)))
+                (more (neoment-room--set-poll-relations message 'partial))
+                (t (neoment-room--set-poll-relations message 'loaded)))))
+           (neoment-room-refresh room-id)))))))
+
 (defun neoment-room--message-lines (room message thread-root-id &optional readers)
   "Return the lines of MESSAGE in ROOM as (TEXT . PROPERTIES) pairs.
 THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
@@ -1338,6 +1547,10 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
       (dolist (line (split-string (neoment-room--style-body body) "\n"))
         (push line body-lines)))
     (setq body-lines (nreverse body-lines))
+    (when (neoment-message-poll message)
+      (setcar body-lines (concat (propertize (concat (neoment-icon 'poll) " ")
+                                             'neoment-decoration t)
+                                 (car body-lines))))
     (unless attachment
       (pcase (neoment-message-msgtype message)
         ("m.emote"
@@ -1397,9 +1610,13 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
             (setcar last (concat (car last)
                                  (propertize " (pinned)" 'face 'neoment-comment
                                              'neoment-decoration t))))))
-      ;; Link previews, under the body
-      (setq lines (append lines (neoment-room--url-preview-lines
-                                 room message lines props)))
+      ;; Link previews, under the body (and under a poll's answers),
+      ;; from the body only
+      (let ((previews (neoment-room--url-preview-lines room message lines props)))
+        (when (neoment-message-poll message)
+          (neoment-room--ensure-poll-relations room message)
+          (setq lines (append lines (neoment-room--poll-lines room message props))))
+        (setq lines (append lines previews)))
       ;; Reactions
       (let ((reactions (neoment-room--reaction-line message)))
         (when reactions
@@ -1693,6 +1910,7 @@ opens whether or not a call is active, so a call can be started there."
   "TAB" #'neoment-room-toggle-reply-quote
   "x" #'neoment-room-toggle-pin
   "v" #'neoment-room-list-pinned
+  "Q" #'neoment-room-poll-vote
   "M-t" #'neoment-room-list-threads
   "y" #'neoment-room-send-again
   "k" #'neoment-room-discard-unsent
@@ -1770,7 +1988,10 @@ opens whether or not a call is active, so a call can be started there."
     ("k" "Discard unsent" neoment-room-discard-unsent
      :inapt-if-not neoment-room--menu-unsent-p)
     ("!" "Report message" neoment-room-report)
-    ("b" "Preview link" neoment-room-preview-link)]
+    ("b" "Preview link" neoment-room-preview-link)
+    ("Q" "Vote in poll" neoment-room-poll-vote)
+    ("M-q" "End poll" neoment-room-poll-end
+     :inapt-if-not neoment-room--may-end-poll-p)]
    ["Navigate"
     ("n" "Next message" neoment-room-next-message)
     ("p" "Previous message" neoment-room-previous-message)
@@ -2054,6 +2275,31 @@ POS must be on link preview text."
       (or (previous-single-property-change pos 'neoment-url-preview) (point-min))
     pos))
 
+(defun neoment-room--poll-answer-on-line (pos)
+  "Return the poll answer id of the line holding POS, or nil.
+The `neoment-poll-answer' property covers the line's text, not its
+newline, so POS at the end of the line counts too."
+  (save-excursion
+    (goto-char pos)
+    (when-let* ((at (text-property-not-all (line-beginning-position) (line-end-position)
+                                           'neoment-poll-answer nil)))
+      (get-text-property at 'neoment-poll-answer))))
+
+(defun neoment-room--poll-answer-position (start end answer column)
+  "Return the position of COLUMN on the line of the poll ANSWER, or nil.
+The line is searched between START and END, the bounds of the poll
+message; COLUMN is limited to the end of the line."
+  (let ((pos start)
+        (found nil))
+    (while (and (not found) pos (< pos end))
+      (if (equal (get-text-property pos 'neoment-poll-answer) answer)
+          (setq found pos)
+        (setq pos (next-single-property-change pos 'neoment-poll-answer nil end))))
+    (when found
+      (save-excursion
+        (goto-char found)
+        (min (+ (line-beginning-position) column) (line-end-position))))))
+
 (defun neoment-room--position-anchor (pos)
   "Return (KEY OFFSET FLAG LINE . COLUMN) locating POS by its message.
 LINE leaves out uncounted lines, see `neoment-room--text-line-number',
@@ -2061,8 +2307,10 @@ and COLUMN counts the characters of the line before POS.
 OFFSET counts the characters of the message before POS, leaving out
 inline image and link preview text.  FLAG is t when POS is on an image
 line, (url-preview . BLOCK-OFFSET) when POS is on a link preview block,
-BLOCK-OFFSET counting the characters of the block before POS, and nil
-otherwise.
+BLOCK-OFFSET counting the characters of the block before POS,
+\(poll-answer ANSWER-ID . COLUMN) when POS is on the line of a poll
+answer, whose length changes with the results, COLUMN counting the
+characters of the line before POS, and nil otherwise.
 
 For a POS off any message, return (nil GAP ABOVE DISTANCE LINE . COLUMN).
 GAP is the gap whose line POS is on.  ABOVE is the key of the nearest
@@ -2087,6 +2335,8 @@ DISTANCE counts from the lowest of those."
                    ((get-text-property pos 'neoment-url-preview)
                     (cons 'url-preview
                           (- pos (neoment-room--url-preview-block-start pos))))
+                   ((when-let* ((answer (neoment-room--poll-answer-on-line pos)))
+                      `(poll-answer ,answer . ,(cdr line))))
                    ((save-excursion
                       (goto-char pos)
                       (get-text-property (line-beginning-position) 'neoment-image))
@@ -2171,9 +2421,10 @@ the line of GAP is gone, the message above counts.  LINE is the
 
 (defun neoment-room--anchor-position (anchor)
   "Return the buffer position of ANCHOR, see `neoment-room--position-anchor'.
-An anchor on an image line resolves to that image when it is shown, and
+An anchor on an image line resolves to that image when it is shown,
 one on a link preview block to the same place in the block when the
-message still shows one.  Otherwise the counted offset is used; when it
+message still shows one, and one on a poll answer line to the same
+column of that answer's line.  Otherwise the counted offset is used; when it
 runs out at a link preview block, the position after the block is used,
 since the block's text was not counted.  An anchor on a local echo that
 is gone resolves to the message replacing it.  An anchor on a message
@@ -2190,6 +2441,8 @@ that is not shown anymore resolves to its line."
        (cond
         ((null pos) (neoment-room--line-anchor-position nil nil nil line))
         ((and (eq flag t) (neoment-room--image-position key)))
+        ((and (eq (car-safe flag) 'poll-answer)
+              (neoment-room--poll-answer-position pos end (cadr flag) (cddr flag))))
         (block
          (let ((block-end (or (next-single-property-change block 'neoment-url-preview nil end)
                               end)))
@@ -3524,6 +3777,9 @@ displayed, else only LABEL."
        ;; compose only sends `m.room.message'.
        ((neoment-message-is-sticker message)
         (neoment-notify--error "Stickers cannot be edited"))
+       ;; Compose would send the question as a plain message.
+       ((neoment-message-poll message)
+        (neoment-notify--error "Polls cannot be edited"))
        ((neoment-room--ensure-can-post neoment--room-id)
         (require 'neoment-compose)
         (neoment-compose-open neoment--room-id
@@ -3731,6 +3987,218 @@ With a mouse EVENT, act on the bubble that was clicked."
                                            (neoment-http-error-message
                                             (plist-get result :error))))
                                 (neoment-room-refresh room-id))))))))
+
+;;;; Polls
+
+(defun neoment-room--poll-at-point ()
+  "Return the poll message under the cursor, or nil after saying why."
+  (let ((message (neoment-room-message-at-point)))
+    (cond
+     ((null message) nil)
+     ((null (neoment-message-poll message))
+      (neoment-notify--message "No poll under the cursor")
+      nil)
+     (t message))))
+
+(defun neoment-room--poll-label (index answer)
+  "Return the completion label of the poll ANSWER at INDEX, from 0."
+  (format "%d. %s" (1+ index) (cdr answer)))
+
+(defun neoment-room--poll-chosen-ids (chosen labels answers)
+  "Return the answer ids of the CHOSEN completion entries, without repeats.
+LABELS is the alist (LABEL . ID) offered and ANSWERS the poll's
+answers.  An entry is matched by its whole label, else by its number
+`N.'.  An answer text holding the separator is split by
+`completing-read-multiple', so an entry that is part of the label
+matched just before it is skipped.  Any other entry signals a
+`user-error' naming it, rather than being dropped from the vote."
+  (let ((ids nil)
+        (previous nil))
+    (dolist (entry chosen)
+      (let ((id (or (cdr (assoc entry labels))
+                    (and (string-match "\\`[ \t]*\\([0-9]+\\)\\." entry)
+                         (let ((n (string-to-number (match-string 1 entry))))
+                           (and (> n 0) (car (nth (1- n) answers))))))))
+        (cond
+         (id (setq previous (car (rassoc id labels)))
+             (unless (member id ids) (push id ids)))
+         ((and previous (string-search (string-trim entry) previous)))
+         (t (user-error "No answer matches \"%s\"" entry)))))
+    (nreverse ids)))
+
+(defun neoment-room--poll-read-selections (poll own)
+  "Read the new selection of POLL with completion, OWN being the current one.
+Return a list of answer ids, the symbol `cancel' when nothing is to be
+sent, or a refusal message string.  An entered answer that matches no
+label signals a `user-error' naming it."
+  (let* ((answers (plist-get poll :answers))
+         (max (or (plist-get poll :max-selections) 1))
+         (labels (seq-map-indexed (lambda (answer index)
+                                    (cons (neoment-room--poll-label index answer)
+                                          (car answer)))
+                                  answers))
+         (chosen
+          (if (> max 1)
+              (completing-read-multiple
+               (format "Vote (up to %d, comma-separated): " max)
+               labels nil nil
+               (and own
+                    (mapconcat (lambda (id) (car (rassoc id labels))) own ",")))
+            (let ((choice (completing-read "Vote: " labels nil t)))
+              (and (not (string-empty-p choice)) (list choice)))))
+         (ids (neoment-room--poll-chosen-ids chosen labels answers)))
+    (cond
+     ((> (length ids) max) (format "You can choose at most %d answers" max))
+     (ids ids)
+     ((and own (y-or-n-p "Remove your vote? ")) nil)
+     (t 'cancel))))
+
+(defun neoment-room--poll-toggle (poll own id)
+  "Return the selection of POLL after toggling the answer ID in OWN.
+A single-choice poll selects ID alone, or clears it when it is OWN.
+Return a refusal message string when that would select too many."
+  (let ((max (or (plist-get poll :max-selections) 1)))
+    (cond
+     ((member id own) (remove id own))
+     ((= max 1) (list id))
+     ((>= (length own) max) (format "You can choose at most %d answers" max))
+     (t (append own (list id))))))
+
+(defun neoment-room-poll-vote (&optional event)
+  "Vote in the poll under the cursor.
+On an answer line, toggle that answer: in a single-choice poll it
+becomes the only choice, or the vote is removed when it was chosen.
+Elsewhere on the poll, read the choice with completion.  The whole new
+selection is sent as an `m.poll.response'.  With a mouse EVENT, act
+on the answer that was clicked."
+  (interactive (list last-nonmenu-event))
+  (neoment-room--ensure-room-buffer)
+  (when (mouse-event-p event)
+    (mouse-set-point event))
+  (when-let* ((message (neoment-room--poll-at-point)))
+    (let* ((room-id neoment--room-id)
+           (room (neoment-has-room room-id))
+           (poll (neoment-message-poll message))
+           (tally (neoment-room--poll-tally room message))
+           (own (plist-get tally :own))
+           (answer (get-text-property (point) 'neoment-poll-answer)))
+      (cond
+       ((plist-get tally :closed)
+        (neoment-notify--error "This poll has ended"))
+       ((not (neoment-room-can-send-p room "m.poll.response"))
+        (neoment-notify--error "You do not have permission to vote in this room"))
+       (t
+        (let ((selections (if answer
+                              (neoment-room--poll-toggle poll own answer)
+                            (neoment-room--poll-read-selections poll own))))
+          (cond
+           ((stringp selections) (neoment-notify--error selections))
+           ((eq selections 'cancel) nil)
+           (t (neoment-room--send-poll-response room-id message selections)))))))))
+
+(defun neoment-room--poll-local-ts (message)
+  "Return the time of a vote recorded now on the poll MESSAGE.
+That is the local clock, but later than every response of the user
+already recorded, so the new vote is their latest even when the server
+clock runs ahead of the local one."
+  (let ((me (neoment-user-id))
+        (ts (neoment--now-ms)))
+    (dolist (response (plist-get (neoment-message-poll message) :responses))
+      (when (equal (plist-get response :sender) me)
+        (setq ts (max ts (1+ (or (plist-get response :ts) 0))))))
+    ts))
+
+(defun neoment-room--send-poll-response (room-id message selections)
+  "Send the vote SELECTIONS for the poll MESSAGE of ROOM-ID.
+The vote is recorded on the poll at once, as a local record under its
+transaction id, so the next toggle builds on it.  On success the
+record takes the event id, unless the server copy came first, see
+`neoment-events-confirm-poll-record'; on failure it is removed."
+  (let ((txn-id (neoment-api-txn-id)))
+    (neoment-events-record-poll-response message txn-id (neoment-user-id)
+                                         (neoment-room--poll-local-ts message)
+                                         selections t)
+    (neoment-room-refresh room-id)
+    (neoment-api-send-event
+     room-id "m.poll.response"
+     `((m.relates_to . ((rel_type . "m.reference")
+                        (event_id . ,(neoment-message-effective-id message))))
+       (m.selections . ,(vconcat selections)))
+     (lambda (result)
+       (if-let* ((err (plist-get result :error)))
+           (progn
+             (neoment-events--remove-poll-record message txn-id)
+             (neoment-notify--error
+              (concat "Error sending vote: " (neoment-http-error-message err))))
+         (neoment-events-confirm-poll-record message txn-id (plist-get result :ok)))
+       (neoment-room-refresh room-id))
+     txn-id)))
+
+(defun neoment-room--poll-end-refusal (room message)
+  "Return why the user may not end the poll MESSAGE of ROOM, or nil."
+  (let ((sender (neoment-message-sender message)))
+    (cond
+     ((plist-get (neoment-room--poll-tally room message) :closed)
+      "This poll has already ended")
+     ((not (or (equal sender (neoment-user-id))
+               (neoment-room-member-may-redact-p room (neoment-user-id) sender)))
+      "Only the poll's creator or a moderator can end this poll")
+     ((not (neoment-room-can-send-p room "m.poll.end"))
+      "You do not have permission to end polls in this room"))))
+
+(defun neoment-room--poll-end-text (room message)
+  "Return the text fallback of an end of the poll MESSAGE of ROOM.
+It names the answers that would win if the poll ended now."
+  (let* ((poll (neoment-message-poll message))
+         (closing (list :event-id "" :sender (neoment-message-sender message)
+                        :ts (neoment--now-ms)))
+         (tally (neoment-events-poll-tally
+                 (plist-put (copy-sequence poll) :ends
+                            (append (plist-get poll :ends) (list closing)))
+                 (neoment-room--poll-end-valid-p room message)))
+         (winners (mapcar (lambda (id) (cdr (assoc id (plist-get poll :answers))))
+                          (plist-get tally :winners))))
+    (concat "The poll has ended. "
+            (pcase (length winners)
+              (0 "No votes were cast.")
+              (1 (concat "Top answer: " (car winners)))
+              (_ (concat "Top answers: " (string-join winners ", ")))))))
+
+(defun neoment-room-poll-end ()
+  "End the poll under the cursor, after confirmation.
+Only the poll's sender or a member who may redact it can end it."
+  (interactive)
+  (neoment-room--ensure-room-buffer)
+  (when-let* ((message (neoment-room--poll-at-point)))
+    (let* ((room-id neoment--room-id)
+           (room (neoment-has-room room-id))
+           (refusal (neoment-room--poll-end-refusal room message)))
+      (cond
+       (refusal (neoment-notify--error refusal))
+       ((y-or-n-p "End this poll? ")
+        (neoment-api-send-event
+         room-id "m.poll.end"
+         `((m.relates_to . ((rel_type . "m.reference")
+                            (event_id . ,(neoment-message-effective-id message))))
+           (m.text . [((body . ,(neoment-room--poll-end-text room message)))]))
+         (lambda (result)
+           (if-let* ((err (plist-get result :error)))
+               (neoment-notify--error
+                (concat "Error ending poll: " (neoment-http-error-message err)))
+             (neoment-events-record-poll-end message (plist-get result :ok)
+                                             (neoment-user-id) (neoment--now-ms) t)
+             (neoment-room-refresh room-id)))))))))
+
+(defun neoment-room--may-end-poll-p ()
+  "Return non-nil when the menu was opened on an open poll the user may end."
+  (when-let* ((room (neoment-room--menu-room)))
+    (with-current-buffer (if (buffer-live-p transient--original-buffer)
+                             transient--original-buffer
+                           (current-buffer))
+      (let ((message (neoment-room-message-at-point t)))
+        (and message
+             (neoment-message-poll message)
+             (null (neoment-room--poll-end-refusal room message)))))))
 
 ;;;; Reports
 
@@ -4203,7 +4671,12 @@ a non-empty string and BODY looks like a file name for the mimetype
   "Forward the message under the cursor to another room."
   (interactive)
   (let ((message (neoment-room-message-at-point)))
-    (when message
+    (cond
+     ((null message) nil)
+     ;; Compose would send the question as a plain message.
+     ((neoment-message-poll message)
+      (neoment-notify--error "Polls cannot be forwarded"))
+     (t
       (require 'neoment-compose)
       (neoment-rooms-pick
        (mapcar #'neoment-room-id
@@ -4225,7 +4698,7 @@ a non-empty string and BODY looks like a file name for the mimetype
             :attachment attachment))
          (neoment-notify--message
           (format "Message forwarded to %s" (neoment-room-display-name target)))
-         (neoment-room-open target))))))
+         (neoment-room-open target)))))))
 
 (defun neoment-room--show-event-json (id event)
   "Show the JSON of the raw EVENT, whose id is ID, in a pop-up buffer."

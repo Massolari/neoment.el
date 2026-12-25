@@ -118,7 +118,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 
 | Key | Command |
 | --- | --- |
-| `RET` | `neoment-room-compose`; on a reaction bubble, `neoment-room-toggle-reaction-at-point` (add or remove your reaction with that key, also with `mouse-1`); on the new-room notice of an upgraded room, go to the new room; on the old-room line at the top of an upgraded room, go to the old room; on a pin notice that names one message (`Bob pinned a message`), go to that message; on a missing messages line, `neoment-room-load-gap-at-point` (load them) |
+| `RET` | `neoment-room-compose`; on a reaction bubble, `neoment-room-toggle-reaction-at-point` (add or remove your reaction with that key, also with `mouse-1`); on the new-room notice of an upgraded room, go to the new room; on the old-room line at the top of an upgraded room, go to the old room; on a pin notice that names one message (`Bob pinned a message`), go to that message; on a missing messages line, `neoment-room-load-gap-at-point` (load them); on a poll answer, `neoment-room-poll-vote` for that answer (also with `mouse-1`, see [Polls](#polls)) |
 | `r` | `neoment-room-reply` |
 | `e` | `neoment-room-edit` |
 | `t` | `neoment-room-open-thread` |
@@ -133,6 +133,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `TAB` | `neoment-room-toggle-reply-quote` (expand or cut the reply quote of the message at point, from any line of it; lasts until the buffer is killed) |
 | `x` | `neoment-room-toggle-pin` (pin the message at point, or unpin it when it is pinned) |
 | `v` | `neoment-room-list-pinned` (choose one of the room's pinned messages with completion and go to it) |
+| `Q` | `neoment-room-poll-vote` (vote in the poll at point: on an answer line, choose or unchoose that answer; elsewhere on the poll, choose with completion; see [Polls](#polls)) |
 | `M-t` | `neoment-room-list-threads`: choose one of the room's threads with completion, newest activity first, and open it, also when its first message is older than the loaded messages; with `C-u`, only the threads you took part in. See [Threads](#threads) |
 | `!` | `neoment-room-report` (report the message at point to your homeserver admins, after a confirmation that previews it and an optional reason; the report names the original message, not an edit; your own messages cannot be reported) |
 | `y` / `k` | `neoment-room-send-again` / `neoment-room-discard-unsent`: send the message at point again after it failed, or discard it, with its text put in the kill ring (see [Compose buffer](#compose-buffer-neoment-compose-mode-map)) |
@@ -159,7 +160,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `Z` | `neoment-room-open-call` (open the room's call in a browser, from anywhere in the buffer and whether or not a call is running; see [Calls](#calls)) |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages), `y` and `k` (send again or discard, greyed out unless point is on a message that was not sent), `!` (report the message, as the room key), `b` (preview a link, as the room key), its *Attachments* group `S` (send a sticker, as the room key) and its *Navigate* group `v` (pinned messages), `M-t` (list threads, as the room key), `/` (search messages), `>` (load newer messages, greyed out unless older messages are shown) and `.` (go to the latest messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+`, `X` (`neoment-room-unban`, choosing among the banned users), `h` (`neoment-room-ignore-user`, as the room key), `Y` (`neoment-unignore-user`, choosing among the users you ignore) and `&` (`neoment-room-report-menu`, reporting to your homeserver admins: `m` `neoment-room-report` the message at point, `r` `neoment-room-report-room` the room, `u` `neoment-room-report-user` the sender of the message at point, or with `C-u` or off a message a member read with completion; a room or user report needs a reason, and an old homeserver may not support them; never greyed out, since any member may report), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `=` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking; it was `S` before `S` sent stickers), `%` (`neoment-room-toggle-read-only`, whether only moderators can send messages; it was `!` before `!` reported messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none), `Z` (open the room's call in a browser, as the room key) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages), `y` and `k` (send again or discard, greyed out unless point is on a message that was not sent), `!` (report the message, as the room key), `b` (preview a link, as the room key), `Q` (vote in the poll at point, as the room key), `M-q` (`neoment-room-poll-end`, end the poll at point after a confirmation, greyed out unless point is on an open poll you may end), its *Attachments* group `S` (send a sticker, as the room key) and its *Navigate* group `v` (pinned messages), `M-t` (list threads, as the room key), `/` (search messages), `>` (load newer messages, greyed out unless older messages are shown) and `.` (go to the latest messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+`, `X` (`neoment-room-unban`, choosing among the banned users), `h` (`neoment-room-ignore-user`, as the room key), `Y` (`neoment-unignore-user`, choosing among the users you ignore) and `&` (`neoment-room-report-menu`, reporting to your homeserver admins: `m` `neoment-room-report` the message at point, `r` `neoment-room-report-room` the room, `u` `neoment-room-report-user` the sender of the message at point, or with `C-u` or off a message a member read with completion; a room or user report needs a reason, and an old homeserver may not support them; never greyed out, since any member may report), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `=` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking; it was `S` before `S` sent stickers), `%` (`neoment-room-toggle-read-only`, whether only moderators can send messages; it was `!` before `!` reported messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none), `Z` (open the room's call in a browser, as the room key) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
 
 #### Stickers
 
@@ -368,6 +369,36 @@ still shown after a restart, until the call ends or its members expire.
 start a call there. It works whether or not a call is running, in room and thread buffers, from
 the room command menu (`M Z`) and on a room line of the room list. Calls in encrypted rooms are
 not shown, since Neoment cannot read their events; the group call marker still works there.
+
+#### Polls
+
+A poll (`m.poll.start`, from Element, FluffyChat and others) shows its question after the
+`poll` icon, then one line per answer and a status line:
+
+```
+▥ Lunch?
+  (•) Pizza  ████████░░ 3 (75%)
+  ( ) Sushi  ███░░░░░░░ 1 (25%)
+4 votes
+```
+
+The marker is `( )`/`(•)` when one answer may be chosen and `[ ]`/`[x]` when several may; the
+filled markers (in bold) are your own vote. Each user's latest vote counts. The bars, counts and
+percentages show only for a poll whose results are disclosed, or once the poll has ended; an
+undisclosed poll says `Results when the poll ends` until then. An ended poll starts its status
+line with `Ended ·`, ends it with `Final results`, and shows its winning answers in the winner
+face. When a poll is first shown, all its votes are loaded from the server; until then, or when
+there are too many to load, the status line adds `Results may be incomplete`, and `Could not
+load all votes` after a failed load.
+
+`RET` on an answer line votes for it: in a poll with one choice it becomes your vote, or your
+vote is removed when it already was; in a poll with several choices it is added or removed
+(`You can choose at most N answers` past the limit). `Q` does the same on an answer line, and
+elsewhere on the poll reads your choice with completion (`1. Pizza`, `2. Sushi`, several
+separated by commas when allowed); empty input asks to remove your vote. Your vote shows at once.
+`M M-q` ends the poll at point after a confirmation: only the poll's creator or a member who
+may redact their messages can end it. Polls cannot be edited (`e`) or forwarded (`w`).
+Redacting a vote brings back the voter's previous one. Polls in encrypted rooms are not shown.
 
 #### Link previews
 
@@ -968,7 +999,8 @@ the option to `nil` to disable this.
 Bubble edges use U+E0B6/U+E0B4; in GUI frames where no font has them, Neoment uses `▐`/`▌`
 instead. Default icons that still cannot be displayed fall back to their plain counterparts;
 icons you set yourself are never replaced. The `call` icon (a phone, `☎` among the plain
-icons) marks the rooms with a running group call in the room list. To use plain icons
+icons) marks the rooms with a running group call in the room list, and the `poll` icon (`▥`
+among the plain icons) starts the question of a poll. To use plain icons
 everywhere:
 
 ```elisp
@@ -999,8 +1031,8 @@ everywhere:
 
 Like the original, Neoment does not support end-to-end encryption (encrypted rooms are not
 readable), taking part in voice and video calls (they are only shown, and `Z` opens them in a
-browser, see [Calls](#calls)), or server-wide moderation (policy lists, server
-ACLs). Upgrading a room does not add other creators (`additional_creators` of room
+browser, see [Calls](#calls)), creating and editing polls (they can be read, voted in and
+ended, see [Polls](#polls)), or server-wide moderation (policy lists, server ACLs). Upgrading a room does not add other creators (`additional_creators` of room
 version 12) nor invite the old room's members; they follow the tombstone to the new room.
 
 ## Development

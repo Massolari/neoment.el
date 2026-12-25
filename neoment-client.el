@@ -220,7 +220,18 @@ See the `detached' slot of `neoment-room'."
   ;; it.  Not persisted.
   thread-only
   placeholder
-  pinned-id)                            ; event id a pin notice refers to, not persisted
+  pinned-id                             ; event id a pin notice refers to, not persisted
+  ;; Poll data of a poll start, or nil: a plist
+  ;; (:kind disclosed|undisclosed :max-selections N
+  ;;  :answers ((ID . TEXT) ...)               ; poll order
+  ;;  :responses ((:event-id :sender :ts :selections LIST-or-`invalid') ...)
+  ;;  :ends ((:event-id :sender :ts) ...)
+  ;;  :relations nil|loading|loaded|partial|failed)
+  ;; A record made locally also has `:local' t (see
+  ;; `neoment-events--record-poll-relation'); it is never saved.
+  ;; `:relations' is the load state of the poll's relations; it is never
+  ;; saved.  The tally is computed by `neoment-events-poll-tally'.
+  poll)
 
 ;;;; The current client
 
@@ -1690,6 +1701,23 @@ counts as someone else.  Unknown power levels allow both."
      ((neoment--level< own redact)
       (format "You need power level %d to redact other people's messages" redact))
      (t t))))
+
+(defun neoment-room-member-may-redact-p (room user sender)
+  "Return non-nil when USER may redact a message of SENDER in ROOM.
+This is `neoment-room-can-redact-p' for any member, as a boolean: USER
+needs the level of `m.room.redaction' and, for a message of another
+SENDER, the `redact' level too.  Unknown power levels allow it, and a
+creator of ROOM always may."
+  (let* ((levels (neoment-room-power-levels room))
+         (level (neoment--levels-member-level levels (neoment-room-creators room)
+                                              user)))
+    (or (null levels)
+        (eq level 'creator)
+        (and (not (neoment--level< level (neoment--levels-event-level
+                                          levels "m.room.redaction")))
+             (or (and user (equal user sender))
+                 (not (neoment--level< level (neoment--levels-or-default
+                                              levels :redact 50))))))))
 
 (defun neoment-room-can-set-level-p (room target level &optional levels)
   "Return t when the user may set the power level of TARGET to LEVEL.

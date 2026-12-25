@@ -171,6 +171,18 @@ See `neoment-room-hide-markup'.")
   "Face for the link preview blocks under messages.
 See `neoment-url-previews'.")
 
+(defface neoment-poll-selected '((t :inherit bold))
+  "Face for the answers of a poll the user chose.")
+
+(defface neoment-poll-winner '((t :inherit (bold success)))
+  "Face for the winning answers of an ended poll.")
+
+(defface neoment-poll-bar '((t :inherit shadow))
+  "Face for the result bars of poll answers.")
+
+(defface neoment-poll-status '((t :inherit neoment-comment))
+  "Face for the status line under a poll.")
+
 (defface neoment-search-match '((t :inherit match))
   "Face for the matches of a message search in its results.")
 

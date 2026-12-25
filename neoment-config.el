@@ -267,7 +267,8 @@ literal % included, is used as is."
     (audio . "")
     (location . "\U000F034E")
     (video . "")
-    (call . "\U000F03F2"))
+    (call . "\U000F03F2")
+    (poll . "\U000F0128"))
   "Default icons (Nerd Font glyphs).")
 
 (defcustom neoment-icons neoment-default-icons
@@ -282,7 +283,7 @@ Keys missing from this alist use the value in `neoment-default-icons'."
     (bell . "!") (dot . "•") (dot_circle . "◉") (vertical_bar . "│")
     (vertical_bar_thick . "┃") (image . "▧")
     (file . "▤") (audio . "♪") (location . "⌖") (video . "▶")
-    (call . "☎"))
+    (call . "☎") (poll . "▥"))
   "Plain single-column Unicode icons, usable without a Nerd Font.
 Set `neoment-icons' to this to use them everywhere.")
 

@@ -214,6 +214,95 @@ Each alist maps a name (string) to non-nil when folded."
                             (neoment-storage--alist-to-plist v)
                           v))))
 
+(defun neoment-storage--server-records (poll key)
+  "Return the records under KEY of POLL that were not made locally."
+  (seq-remove (lambda (record) (plist-get record :local)) (plist-get poll key)))
+
+(defun neoment-storage--poll-to-json (poll)
+  "Return the poll data POLL as a JSON value, `:null' when nil.
+The relations load state is not written, nor are the records made
+locally (see `neoment-events--record-poll-relation'): their time is
+the local clock's, and a vote still being sent has no event id yet.
+The relations load brings them back from the server."
+  (if (null poll)
+      :null
+    `((kind . ,(symbol-name (plist-get poll :kind)))
+      (max_selections . ,(plist-get poll :max-selections))
+      (answers . ,(vconcat (mapcar (lambda (answer)
+                                     `((id . ,(car answer)) (text . ,(cdr answer))))
+                                   (plist-get poll :answers))))
+      (responses . ,(vconcat
+                     (mapcar (lambda (r)
+                               (let ((selections (plist-get r :selections)))
+                                 `((event_id . ,(plist-get r :event-id))
+                                   (sender . ,(or (plist-get r :sender) :null))
+                                   (ts . ,(or (plist-get r :ts) 0))
+                                   (selections . ,(if (listp selections)
+                                                      (vconcat selections)
+                                                    :null)))))
+                             (neoment-storage--server-records poll :responses))))
+      (ends . ,(vconcat
+                (mapcar (lambda (e)
+                          `((event_id . ,(plist-get e :event-id))
+                            (sender . ,(or (plist-get e :sender) :null))
+                            (ts . ,(or (plist-get e :ts) 0))))
+                        (neoment-storage--server-records poll :ends)))))))
+
+(defun neoment-storage--poll-records (value fields)
+  "Return the poll records of the parsed JSON list VALUE, or `invalid'.
+FIELDS are the keys read into each record: always the event id, sender
+and timestamp, and the selections when FIELDS has `selections'.  A
+record that is malformed gives `invalid'."
+  (if (not (proper-list-p value))
+      'invalid
+    (catch 'invalid
+      (mapcar (lambda (record)
+                (let ((id (and (consp record) (alist-get 'event_id record)))
+                      (sender (and (consp record) (alist-get 'sender record)))
+                      (ts (and (consp record) (alist-get 'ts record)))
+                      (selections (and (consp record) (alist-get 'selections record))))
+                  (unless (and (stringp id) (or (null sender) (stringp sender))
+                               (integerp ts)
+                               (proper-list-p selections))
+                    (throw 'invalid 'invalid))
+                  (append (list :event-id id :sender sender :ts ts)
+                          (and (memq 'selections fields)
+                               (list :selections selections)))))
+              value))))
+
+(defun neoment-storage--poll-from-json (data)
+  "Return the poll data described by the parsed JSON DATA, or nil.
+Anything malformed gives nil.  Saved invalid selections (null) load as
+an empty list, which the tally also counts as a spoiled vote."
+  (when (and (consp data) (consp (car data)))
+    (let* ((kind (alist-get 'kind data))
+           (max (alist-get 'max_selections data))
+           (answers (alist-get 'answers data))
+           (answers (and (proper-list-p answers)
+                         (catch 'invalid
+                           (mapcar (lambda (answer)
+                                     (let ((id (and (consp answer) (alist-get 'id answer)))
+                                           (text (and (consp answer)
+                                                      (alist-get 'text answer))))
+                                       (unless (and (stringp id) (stringp text))
+                                         (throw 'invalid nil))
+                                       (cons id text)))
+                                   answers))))
+           (responses (neoment-storage--poll-records (alist-get 'responses data)
+                                                     '(selections)))
+           (ends (neoment-storage--poll-records (alist-get 'ends data) nil)))
+      (when (and (member kind '("disclosed" "undisclosed"))
+                 (natnump max) (> max 0)
+                 answers
+                 (not (eq responses 'invalid))
+                 (not (eq ends 'invalid)))
+        (list :kind (intern kind)
+              :max-selections max
+              :answers answers
+              :responses responses
+              :ends ends
+              :relations nil)))))
+
 (defun neoment-storage--message-to-json (message)
   "Return MESSAGE as a JSON alist."
   `((id . ,(neoment-message-id message))
@@ -246,7 +335,8 @@ Each alist maps a name (string) to non-nil when folded."
     (msgtype . ,(or (neoment-message-msgtype message) :null))
     (thread_root_id . ,(or (neoment-message-thread-root-id message) :null))
     (thread_replies_count . ,(or (neoment-message-thread-replies-count message)
-                                 :null))))
+                                 :null))
+    (poll . ,(neoment-storage--poll-to-json (neoment-message-poll message)))))
 
 (defun neoment-storage--message-from-json (data)
   "Return the message described by the parsed JSON DATA."
@@ -281,7 +371,8 @@ Each alist maps a name (string) to non-nil when folded."
      :is-sticker (neoment-storage--parse-bool (alist-get 'is_sticker data))
      :msgtype (and (stringp msgtype) msgtype)
      :thread-root-id (alist-get 'thread_root_id data)
-     :thread-replies-count (alist-get 'thread_replies_count data))))
+     :thread-replies-count (alist-get 'thread_replies_count data)
+     :poll (neoment-storage--poll-from-json (alist-get 'poll data)))))
 
 (defun neoment-storage--room-to-json (room)
   "Return the compact JSON form of ROOM (only its last message)."

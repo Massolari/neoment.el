@@ -225,7 +225,8 @@ A longer description is cut and ends in `…'.  0 shows the title only."
 
 (defcustom neoment-call-url-format "https://app.element.io/#/room/%s"
   "URL a room's call opens at, see `neoment-room-open-call'.
-%s is replaced by the URL-encoded room id."
+Each %s is replaced by the URL-encoded room id.  Other text, a
+literal % included, is used as is."
   :type 'string)
 
 (defconst neoment-default-icons

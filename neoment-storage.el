@@ -366,10 +366,14 @@ Each alist maps a name (string) to non-nil when folded."
                `((image_packs . ,(neoment-storage--room-packs-to-json packs))))))))
 
 (defun neoment-storage--call-members-to-json (room)
-  "Return the JSON object of the call members of ROOM, `{}' when none."
+  "Return the JSON object of the call members of ROOM, `{}' when none.
+Members that have expired are not written."
   ;; nil is written as `{}'.
-  (let (members)
-    (maphash (lambda (key expiry) (push (cons key expiry) members))
+  (let ((now (neoment--now-ms))
+        members)
+    (maphash (lambda (key expiry)
+               (when (and (numberp expiry) (> expiry now))
+                 (push (cons key expiry) members)))
              (neoment-room-call-members room))
     (sort members (lambda (a b) (string< (car a) (car b))))))
 

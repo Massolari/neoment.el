@@ -130,6 +130,10 @@ An `m.call.invite`, `m.call.hangup` or `m.call.reject` that arrived redacted SHA
 - **WHEN** a sync's `state.events` holds an `m.rtc.member` with a session content
 - **THEN** the room has an active call
 
+#### Scenario: Member found by the room state refresh
+- **WHEN** the user presses `u` on a room in the rooms list and the room state holds an `org.matrix.msc3401.call.member` with a session content
+- **THEN** the room has an active call and `State updated for <room>` is shown
+
 #### Scenario: Refresh of the same member
 - **WHEN** a member with an active session sends a new session event for the same state key
 - **THEN** the room still has an active call and the call set is reported unchanged

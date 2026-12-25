@@ -1708,16 +1708,19 @@ other than \"m.call\" gives nil."
   "Update the group call members of ROOM from the call member EVENT.
 Nothing changes for paginated history (IS-HISTORY non-nil) or a state
 key that is not a string.  A member without a future expiry is
-removed.  Return non-nil when whether ROOM has an active call changed."
+removed, and so are the other members that have expired.  Return
+non-nil when whether ROOM has an active call changed."
   (let ((key (alist-get 'state_key event)))
     (unless (or is-history (not (stringp key)))
-      (let ((before (neoment-room-call-active-p room))
-            (expiry (neoment-events--call-member-expiry event))
-            (members (neoment-room-call-members room)))
-        (if (and expiry (> expiry (neoment--now-ms)))
+      (let* ((now (neoment--now-ms))
+             (before (neoment-room-call-active-p room now))
+             (expiry (neoment-events--call-member-expiry event))
+             (members (neoment-room-call-members room)))
+        (if (and expiry (> expiry now))
             (puthash key expiry members)
           (remhash key members))
-        (not (eq before (neoment-room-call-active-p room)))))))
+        (neoment-room-prune-call-members room now)
+        (not (eq before (neoment-room-call-active-p room now)))))))
 
 (defun neoment-events--set-room-state (room event is-history getter setter compute)
   "Set a state slot of ROOM from the state EVENT, which adds no message.

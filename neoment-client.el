@@ -448,21 +448,31 @@ The other type stays as it was, unknown until set."
             (plist-put (copy-sequence data) key
                        (neoment-client--json-object content))))))
 
-(defun neoment-room-call-active-p (room)
+(defun neoment-room-call-active-p (room &optional now-ms)
   "Return non-nil when ROOM has a group call member that has not expired.
-Expired members are dropped from ROOM's call members."
+NOW-MS is the time to judge at, in ms (default: `neoment--now-ms').
+ROOM's call members are not changed; see
+`neoment-room-prune-call-members'."
+  (let ((now (or now-ms (neoment--now-ms))))
+    (catch 'active
+      (maphash (lambda (_key expiry)
+                 (when (and (numberp expiry) (> expiry now))
+                   (throw 'active t)))
+               (neoment-room-call-members room))
+      nil)))
+
+(defun neoment-room-prune-call-members (room &optional now-ms)
+  "Drop the call members of ROOM that have expired at NOW-MS (ms).
+NOW-MS defaults to `neoment--now-ms'."
   (let ((members (neoment-room-call-members room))
-        (now (neoment--now-ms))
-        (expired nil)
-        (active nil))
+        (now (or now-ms (neoment--now-ms)))
+        (expired nil))
     (maphash (lambda (key expiry)
-               (if (and (numberp expiry) (> expiry now))
-                   (setq active t)
+               (unless (and (numberp expiry) (> expiry now))
                  (push key expired)))
              members)
     (dolist (key expired)
-      (remhash key members))
-    active))
+      (remhash key members))))
 
 (defun neoment-room-image-packs-known-p (room)
   "Return non-nil when the image packs of ROOM are known."

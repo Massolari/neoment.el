@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Call icon on room lines
-While a room has an active call (see matrix-events "Call member state"), its room line SHALL show ` <call icon>` right after the name and before the relative time, using the `call` icon in the `neoment-room-call` face. This holds in every section, including the Spaces tree. Invited rooms SHALL show no call icon.
+While a room has an active call (see matrix-events "Call member state"), its room line SHALL show ` <call icon>` right after the name and before the relative time, using the `call` icon in the `neoment-room-call` face. Whether the call is active SHALL be judged at the render's time, and rendering SHALL not change the room's call members. This holds in every section, including the Spaces tree. Invited rooms SHALL show no call icon.
 
 #### Scenario: Room with an active call
 - **WHEN** the room "dev" has an active call and activity 5 minutes ago

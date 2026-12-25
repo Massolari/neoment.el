@@ -355,7 +355,7 @@ See `neoment-rooms-show-superseded-rooms'."
                        (propertize (concat (neoment-rooms--room-icon room) "  ")
                                    'face icon-face)
                        name
-                       (if (and (not invited) (neoment-room-call-active-p room))
+                       (if (and (not invited) (neoment-room-call-active-p room now))
                            (propertize (concat " " (neoment-icon 'call))
                                        'face 'neoment-room-call)
                          "")
@@ -1036,7 +1036,7 @@ when non-nil, is called with the joined room id before the room opens."
   '("m.room.tombstone" "m.room.name" "m.room.topic" "m.room.avatar"
     "m.room.canonical_alias" "m.space.child" "m.room.power_levels" "m.room.create"
     "m.room.join_rules" "m.room.history_visibility" "m.room.guest_access"
-    "m.room.encryption")
+    "m.room.encryption" "org.matrix.msc3401.call.member" "m.rtc.member")
   "State event types applied by `neoment-rooms-refresh-room-state'.")
 
 (defun neoment-rooms--state-snapshot (room)
@@ -1050,7 +1050,8 @@ when non-nil, is called with the joined room id before the room opens."
         (neoment-room-room-version room) (neoment-room-join-rules room)
         (neoment-room-history-visibility room) (neoment-room-guest-access room)
         (neoment-room-canonical-alias room) (neoment-room-predecessor room)
-        (neoment-room-encryption room)))
+        (neoment-room-encryption room)
+        (neoment-room-call-active-p room)))
 
 (defun neoment-rooms--state-has-encryption-p (events)
   "Return non-nil when EVENTS hold an `m.room.encryption' with state key \"\"."
@@ -1112,7 +1113,8 @@ when non-nil, is called with the joined room id before the room opens."
 
 (defun neoment-rooms--browse-call (room-id)
   "Open the call of ROOM-ID in a browser, see `neoment-call-url-format'."
-  (browse-url (format neoment-call-url-format (url-hexify-string room-id))))
+  (browse-url (string-replace "%s" (url-hexify-string room-id)
+                              neoment-call-url-format)))
 
 (defun neoment-rooms-open-call ()
   "Open the call of the room at point in a browser.

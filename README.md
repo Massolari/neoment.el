@@ -303,11 +303,13 @@ receipt.
 
 #### Calls
 
-Emacs cannot take part in a call, but Neoment shows them. In a direct chat, a 1:1 call adds
-grey lines to the timeline: `Alice started a voice call` (or `a video call`), then `Call ended,
-3 min` (`42 sec` under a minute), `Missed call from Alice` when nobody answered, `Bob ended the
-call` when the call was hung up without an answer, or `Bob declined the call`. Like other state
-lines they never send desktop notifications. A call line that was redacted shows `[Redacted]`.
+Emacs cannot take part in a call, but Neoment shows them. A 1:1 call (`m.call.*` events, in
+any room) adds grey lines to the timeline: `Alice started a voice call` (or `a video call`),
+then `Call ended, 3 min` (`42 sec` under a minute) after an answered call, `Missed call from
+Alice` when the caller hung up before anyone answered or the invite timed out, `Bob ended the
+call` when Bob, the person called, hung up without answering (or the start of the call was not
+loaded), or `Bob declined the call`. Like other state lines they never send desktop
+notifications. A call line that was redacted shows `[Redacted]`.
 
 While a group call (Element Call) is running in a room, the room list shows the `call` icon
 right after the room name, and the header line of the room and thread buffers shows
@@ -898,7 +900,7 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-room-directory-servers` | `("matrix.org")` | Servers offered by `S` in the room directory, after your own |
 | `neoment-search-order` | `recent` | Order of a new message search: `recent` (newest first) or `rank` (most relevant first) |
 | `neoment-search-page-size` | `20` | Messages requested per page of a message search |
-| `neoment-call-url-format` | `"https://app.element.io/#/room/%s"` | URL `Z` opens a room's call at; `%s` is the URL-encoded room id |
+| `neoment-call-url-format` | `"https://app.element.io/#/room/%s"` | URL `Z` opens a room's call at; each `%s` is replaced by the URL-encoded room id; other text, a literal `%` included, is kept |
 | `neoment-icons` | Nerd Font glyphs | Alist of icons, see below |
 | `neoment-icon-font-family` | `"Symbols Nerd Font Mono"` | Font for icon glyphs in GUI frames, `nil` to disable |
 

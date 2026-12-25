@@ -62,11 +62,12 @@ A new slot `call-members` (hash table, state key -> absolute expiry ms) is added
 - returns nil when `is-history` or the state key is not a string;
 - computes the expiry from the content (see the matrix-events spec "Call member content formats"). The base time is `created_ts` when it is a number, else `origin_server_ts`, else `neoment--now-ms`;
 - removes the key when the content is empty, has an empty `memberships`, has a non-`m.call` `application`, or has expired; otherwise it stores the expiry;
-- returns non-nil only when `neoment-room-call-active-p` changed (compared before and after), so a device refreshing its membership causes no re-render.
+- drops the other members that have expired (`neoment-room-prune-call-members`);
+- returns non-nil only when `neoment-room-call-active-p` changed (compared before and after, at one `now`), so a device refreshing its membership causes no re-render.
 
-It runs in state blocks too, because it adds no message.
+It runs in state blocks too, because it adds no message. The rooms list `u` (`neoment-rooms-refresh-room-state`) applies `org.matrix.msc3401.call.member` and `m.rtc.member` from `GET /rooms/<r>/state` as well, and its state snapshot includes whether a call is active, so a call found by the refresh counts as new state and re-renders.
 
-`neoment-room-call-active-p (room)` lives in `neoment-client.el`. It returns non-nil when some stored expiry is greater than `(neoment--now-ms)`, and it drops expired entries as it walks.
+`neoment-room-call-active-p (room &optional now-ms)` lives in `neoment-client.el`. It returns non-nil when some stored expiry is greater than NOW-MS (default `(neoment--now-ms)`). It is read-only, so rendering never changes the room: `neoment-rooms-render` passes its own `now` (in ms) down to the room lines. Expired entries are dropped by the call member handler, are not written to the cache, and are dropped when the cache loads.
 
 `created_ts` and the relative `expires` of legacy memberships go beyond the issue. matrix-js-sdk computes expiry this way (`created_ts ?? origin_server_ts`), and Element Call sends these fields.
 
@@ -84,7 +85,7 @@ Storage writes `call_members` as an object, with state key strings as keys, the 
 
 ### URL
 
-`neoment-call-url-format` is a `defcustom` string in `neoment-config.el`. The command does `(browse-url (format neoment-call-url-format (url-hexify-string room-id)))`. The room id is taken from `neoment--room-id`, which thread buffers also set. `url-hexify-string` encodes `!` and `:`. Element Web decodes the hash route, so `#/room/%21abc%3As` opens the room.
+`neoment-call-url-format` is a `defcustom` string in `neoment-config.el`. The command does `(browse-url (string-replace "%s" (url-hexify-string room-id) neoment-call-url-format))`. Plain substitution, not `format`, keeps a literal `%` (such as `%23`) in the format working. The room id is taken from `neoment--room-id`, which thread buffers also set. `url-hexify-string` encodes `!` and `:`. Element Web decodes the hash route, so `#/room/%21abc%3As` opens the room.
 
 ## Risks / Trade-offs
 

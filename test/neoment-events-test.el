@@ -8318,10 +8318,27 @@ TYPE defaults to `org.matrix.msc3401.call.member'."
       (should-not (neoment-room-call-active-p room))
       (puthash "a" 500 (neoment-room-call-members room))
       (should-not (neoment-room-call-active-p room))
-      ;; The expired entry is dropped.
-      (should (zerop (hash-table-count (neoment-room-call-members room))))
+      ;; The check is read-only: the expired entry stays.
+      (should (= (hash-table-count (neoment-room-call-members room)) 1))
       (puthash "b" 2000 (neoment-room-call-members room))
-      (should (neoment-room-call-active-p room)))))
+      (should (neoment-room-call-active-p room))
+      ;; NOW-MS is the time judged at.
+      (should (neoment-room-call-active-p room 400))
+      (should-not (neoment-room-call-active-p room 2000))
+      (should (= (hash-table-count (neoment-room-call-members room)) 2))
+      ;; Pruning drops the expired entry only.
+      (neoment-room-prune-call-members room)
+      (should (equal (hash-table-keys (neoment-room-call-members room)) '("b"))))))
+
+(ert-deftest neoment-events-call-member-prunes-expired ()
+  (neoment-events-test
+    (neoment-events-test-at 2000
+      (puthash "old" 1500 (neoment-room-call-members room))
+      (neoment-events-handle
+       room (neoment-events-test-call-member "_@alice:s_DEV" 1000
+                                             neoment-events-test-session))
+      (should (equal (hash-table-keys (neoment-room-call-members room))
+                     '("_@alice:s_DEV"))))))
 
 (ert-deftest neoment-events-call-member-joins ()
   (neoment-events-test
@@ -8469,6 +8486,13 @@ TYPE defaults to `org.matrix.msc3401.call.member'."
       (should (string-match-p "\"call_members\":{}"
                               (neoment-json-encode
                                (neoment-storage--room-to-json room)))))))
+
+(ert-deftest neoment-storage-call-members-expired-on-save ()
+  (neoment-events-test
+    (puthash "a" (- (neoment--now-ms) 1000) (neoment-room-call-members room))
+    (puthash "b" (+ (neoment--now-ms) 100000) (neoment-room-call-members room))
+    (should (equal (mapcar #'car (neoment-storage--call-members-to-json room))
+                   '("b")))))
 
 (ert-deftest neoment-storage-call-members-expired-on-restore ()
   (neoment-events-test

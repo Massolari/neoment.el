@@ -827,6 +827,17 @@ are listed.  CALLBACK receives (:ok RESPONSE) or (:error ERR)."
              (filter . ,filter))
      :callback callback)))
 
+(cl-defun neoment-api-search-users (&key term (limit 20) callback)
+  "Search the user directory of the homeserver for TERM.
+LIMIT is the largest number of results.  CALLBACK receives
+\(:ok RESPONSE) or (:error ERR); RESPONSE has `results', a list of
+users with `user_id' and `display_name', and `limited', true when more
+users matched."
+  (neoment-api-request
+   'post "/_matrix/client/v3/user_directory/search"
+   :json `((search_term . ,term) (limit . ,limit))
+   :callback callback))
+
 (cl-defun neoment-api-search (&key term room-id order next-batch (limit 20) callback)
   "Search for messages matching TERM on the homeserver.
 The search covers the joined room ROOM-ID, or every joined room when it

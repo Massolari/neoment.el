@@ -47,8 +47,9 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-command` | Run a subcommand chosen with completion |
 | `neoment-menu` | Transient menu of the commands below; also `M` in the room list |
 | `neoment-join` | Join a room id or alias, or open/create a DM with a user id; offers a knock when the room requires one |
+| `neoment-direct-message` | Open the DM with a user, or create one: type a user id, or a name (or partial id such as `@carol`) that is searched in your homeserver's user directory, then pick the user from the results; also `direct_message` in `neoment-command` and "Direct message" (`m`) in `neoment-menu` |
 | `neoment-knock` | Knock on a room id or alias with an optional reason; a member accepts by inviting you |
-| `neoment-create-room` | Create a room: name, topic, who can join (invite only or public), an address and room directory publication for a public room, and users to invite; all from the minibuffer. Created rooms are not encrypted; also `c r` in the room list, `create_room` in `neoment-command` and "Create a room" in `neoment-menu` |
+| `neoment-create-room` | Create a room: name, topic, who can join (invite only or public), an address and room directory publication for a public room, and users to invite (user ids, or names that are looked up in the user directory, the pick replacing the name); all from the minibuffer. Created rooms are not encrypted; also `c r` in the room list, `create_room` in `neoment-command` and "Create a room" in `neoment-menu` |
 | `neoment-room-directory` | Browse and search the public room directory of your homeserver (or of another server with `S`), and join rooms from it |
 | `neoment-left-rooms` | List the rooms you left, were kicked or banned from and have not forgotten, to forget them for good or join them again; also `left_rooms` in `neoment-command` and "Left rooms" (`x`) in `neoment-menu` |
 | `neoment-create-space` | Create a private (invite only) or public space; also `C` or `c s` in the room list, `create_space` in `neoment-command` and "Create a space" in `neoment-menu` |
@@ -136,7 +137,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `j` | `neoment-room-jump-to-date`: asks for a date (typed, relative like `-2w` or `-mon` to go back, or picked in the calendar; without a year it is this year, while a bare weekday like `mon` means the next one, so use `-mon` for the last one) and moves to the first message of that day, loading older messages when needed; `C-u C-SPC` goes back |
 | `/` | `neoment-search` (search the messages of the room; with `C-u`, of all joined rooms) |
 | `L` | `neoment-room-leave` (leave the room, or leave and forget it; with `C-u`, always leave and forget; see below) |
-| `I` | `neoment-room-invite` (read a user id with completion over the users you know) |
+| `I` | `neoment-room-invite` (read a user id with completion over the users you know; a name is searched in the user directory) |
 | `K` / `B` | `neoment-room-kick` / `neoment-room-ban` the sender of the message at point, after a confirmation and an optional reason; with `C-u`, or off a message, read the member with completion |
 | `+` | `neoment-room-set-power-level` of the sender of the message at point (`C-u`, or off a message, reads the member, you included): *Admin (100)*, *Moderator (50)*, *Default* or *Custom...* |
 | `h` | `neoment-room-ignore-user`: ignore the sender of the message at point in every room, after a `yes-or-no-p` confirmation; with `C-u`, or off a message, read the user with completion over the room's members (any `@user:server` can be typed). See [Ignoring users](#ignoring-users) |

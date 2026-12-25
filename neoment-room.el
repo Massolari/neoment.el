@@ -4167,21 +4167,60 @@ With FORGET (the prefix argument), forget the room too.  Otherwise
    ((not (neoment-logged-in-p))
     (neoment-notify--error "Not logged in"))
    ((string-prefix-p "@" target)
-    (let ((existing (neoment--existing-dm target)))
-      (if existing
-          (progn (neoment-notify--message (concat "Opening existing DM with " target))
-                 (neoment-rooms-open-room existing))
-        (neoment-notify--message (format "Creating DM with %s..." target))
-        (neoment-api-create-dm
-         target
-         (lambda (result)
-           (if (plist-get result :error)
-               (neoment-notify--error
-                (concat "Failed to create DM: "
-                        (neoment-http-error-message (plist-get result :error))))
-             (neoment-notify--message (concat "Created DM with " target))
-             (neoment-rooms-open-room-when-free (plist-get result :ok) nil target)))))))
+    (neoment--open-or-create-dm target))
    (t (neoment-room--join-or-open target nil))))
+
+(defun neoment--open-or-create-dm (user-id)
+  "Open the direct message with USER-ID, or create one.
+An existing room with exactly the user and USER-ID is opened; otherwise
+a direct chat inviting USER-ID is created and opened."
+  (let ((existing (neoment--existing-dm user-id)))
+    (if existing
+        (progn (neoment-notify--message (concat "Opening existing DM with " user-id))
+               (neoment-rooms-open-room existing))
+      (neoment-notify--message (format "Creating DM with %s..." user-id))
+      (neoment-api-create-dm
+       user-id
+       (lambda (result)
+         (if (plist-get result :error)
+             (neoment-notify--error
+              (concat "Failed to create DM: "
+                      (neoment-http-error-message (plist-get result :error))))
+           (neoment-notify--message (concat "Created DM with " user-id))
+           (neoment-rooms-open-room-when-free (plist-get result :ok) nil user-id)))))))
+
+(defun neoment--direct-message-to (user)
+  "Open or create the direct message with USER, a user id.
+Show `Not a user id: USER' when USER is not one."
+  (if (neoment-moderation--user-id-p user)
+      (neoment--open-or-create-dm user)
+    (neoment-notify--error (concat "Not a user id: " user))))
+
+;;;###autoload
+(defun neoment-direct-message (&optional target)
+  "Open the direct message with TARGET, or create one.
+TARGET is a user id, or a name or partial id searched in the user
+directory, the user picked from the results being used.  Interactively,
+read it with completion over the members of the direct chats and small
+joined rooms; any text is accepted.  A blank TARGET does nothing."
+  (interactive
+   (list (and (neoment-logged-in-p)
+              (neoment-moderation--read-from
+               "Direct message (user id or name): "
+               (neoment-moderation--invite-candidates nil)))))
+  (let* ((target (and (stringp target) (string-trim target)))
+         (target (and target (not (string-empty-p target)) target)))
+    (cond
+     ((not (neoment-logged-in-p))
+      (neoment-notify--error "Not logged in"))
+     ((null target) nil)
+     ((neoment-moderation--user-id-p target)
+      (neoment--open-or-create-dm target))
+     ((neoment-moderation--search-term target)
+      (neoment-moderation-search-user
+       (neoment-moderation--search-term target) "Direct message" nil
+       #'neoment--direct-message-to))
+     (t (neoment-notify--error (concat "Not a user id: " target))))))
 
 (defun neoment-room--join-or-open (target via &optional name)
   "Open the joined room TARGET, an id or an alias, or join it.

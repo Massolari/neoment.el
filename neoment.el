@@ -155,6 +155,7 @@ start again."
 
 (defconst neoment-subcommands
   '(("join" . neoment-join)
+    ("direct_message" . neoment-direct-message)
     ("knock" . neoment-knock)
     ("logout" . neoment-logout)
     ("rooms" . neoment-pick-room)
@@ -204,6 +205,7 @@ start again."
     ("Q" "Quit Neoment" neoment-quit)]
    ["Rooms"
     ("j" "Join room, alias or user" neoment-join)
+    ("m" "Direct message" neoment-direct-message)
     ("k" "Knock on a room" neoment-knock)
     ("f" "Pick a room" neoment-pick-room)
     ("F" "Pick an open room" neoment-pick-open-room)

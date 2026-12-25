@@ -4634,6 +4634,32 @@ The room also saw the older message `$old' while it was tracked."
     (neoment-room-set-tracked room nil)
     (should-not (neoment-room-seen-event-id-p room "$b"))))
 
+;; Issue #329: tracking a room that is already tracked keeps its data.
+(ert-deftest neoment-client-set-tracked-again-keeps-data ()
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-text "hello" :id "$m" :ts 10)))
+    (puthash "$root" '(:next "t2") (neoment-room-thread-batches room))
+    (let* ((gap (neoment-gap--create :from "g1" :to "s0" :ts 5))
+           (batches (neoment-room-thread-batches room))
+           (generation (neoment-room-history-generation room))
+           (removed nil)
+           (neoment-client-messages-removing-functions
+            (list (lambda (_room messages) (setq removed (append messages removed))))))
+      (setf (neoment-room-prev-batch room) "t1"
+            (neoment-room-gaps room) (list gap))
+      (should (gethash "$m" (neoment-room-events room)))
+      (should (eq (neoment-room-set-tracked room t) room))
+      (should (neoment-room-is-tracked room))
+      (should (neoment-room-get-message room "$m"))
+      (should (gethash "$m" (neoment-room-events room)))
+      (should (eq (neoment-room-thread-batches room) batches))
+      (should (equal (gethash "$root" batches) '(:next "t2")))
+      (should (equal (neoment-room-prev-batch room) "t1"))
+      (should (equal (neoment-room-gaps room) (list gap)))
+      (should (= (neoment-room-history-generation room) generation))
+      (should-not removed))))
+
 (ert-deftest neoment-events-untracked-duplicate-reaction ()
   (neoment-events-test-untracked
     (should (neoment-events-handle-multiple
@@ -8614,7 +8640,9 @@ TYPE defaults to `org.matrix.msc3401.call.member'."
 
 (ert-deftest neoment-room-set-tracked-resets-thread-batches ()
   (neoment-events-test
-    (dolist (tracked '(t nil))
+    ;; Untracking, then tracking the untracked room; tracking a room
+    ;; already tracked keeps the table (issue #329).
+    (dolist (tracked '(nil t))
       (let ((old (neoment-room-thread-batches room)))
         (puthash "$root" '(:next "t1") old)
         (neoment-room-set-tracked room tracked)

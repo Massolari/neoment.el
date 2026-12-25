@@ -45,6 +45,7 @@
 (require 'neoment-markdown)
 (require 'neoment-rooms)
 (require 'neoment-moderation)
+(require 'neoment-image-packs)
 
 ;; The attachment commands live in neoment-media, which requires this
 ;; file.  Autoload them so their keys and `neoment-room-menu' work even
@@ -1637,6 +1638,7 @@ DELETE is passed on to `buffer-substring--filter'."
   "o" #'neoment-room-open-attachment
   "s" #'neoment-room-save-attachment
   "u" #'neoment-room-upload
+  "S" #'neoment-room-send-sticker
   "U" #'neoment-room-upload-clipboard-image
   "z" #'neoment-room-toggle-image-zoom
   "O" #'neoment-room-open-attachment-with
@@ -1714,6 +1716,7 @@ DELETE is passed on to `buffer-substring--filter'."
     ("s" "Save" neoment-room-save-attachment)
     ("u" "Upload file" neoment-room-upload)
     ("U" "Upload clipboard image" neoment-room-upload-clipboard-image)
+    ("S" "Send sticker" neoment-room-send-sticker)
     ("z" "Toggle image zoom" neoment-room-toggle-image-zoom)]]
   [["Room"
     ("i" "Info" neoment-room-show-info)
@@ -1753,7 +1756,7 @@ DELETE is passed on to `buffer-substring--filter'."
      :inapt-if-not neoment-room--may-set-history-visibility-p)
     ("G" "Set guest access" neoment-room-toggle-guest-access
      :inapt-if-not neoment-room--may-set-guest-access-p)
-    ("S" "Permissions" neoment-room-set-required-level
+    ("=" "Permissions" neoment-room-set-required-level
      :inapt-if-not neoment-room--may-set-required-level-p)
     ("%" "Toggle read-only" neoment-room-toggle-read-only
      :inapt-if-not neoment-room--may-set-required-level-p)
@@ -2643,12 +2646,26 @@ buffers are not, so commands writing to a room stop here."
   (unless (and (eq major-mode 'neoment-room-mode) neoment--room-id)
     (user-error "Not in a room buffer")))
 
-(defun neoment-room--ensure-can-post (room-id)
-  "Return non-nil when the user may send messages in ROOM-ID.
-Otherwise show an error and return nil."
-  (or (neoment-room-can-send-p (neoment-has-room room-id) "m.room.message")
-      (progn (neoment-notify--error neoment-no-post-permission-message)
-             nil)))
+(defconst neoment-room--no-sticker-permission-message
+  "You do not have permission to send stickers in this room"
+  "Error shown where the user cannot send stickers.")
+
+(defconst neoment-room--no-permission-messages
+  '(("m.sticker" . neoment-room--no-sticker-permission-message))
+  "Event type -> variable holding the error shown without permission.
+A type not listed uses `neoment-no-post-permission-message'.")
+
+(defun neoment-room--ensure-can-post (room-id &optional event-type)
+  "Return non-nil when the user may send EVENT-TYPE events in ROOM-ID.
+EVENT-TYPE defaults to `m.room.message'.  Otherwise show the error of
+EVENT-TYPE in `neoment-room--no-permission-messages' and return nil."
+  (let ((type (or event-type "m.room.message")))
+    (or (neoment-room-can-send-p (neoment-has-room room-id) type)
+        (progn (neoment-notify--error
+                (symbol-value
+                 (alist-get type neoment-room--no-permission-messages
+                            'neoment-no-post-permission-message nil #'equal)))
+               nil))))
 
 (defun neoment-room-compose ()
   "Write a new message (to the thread, in a thread buffer)."
@@ -2658,6 +2675,95 @@ Otherwise show an error and return nil."
     (require 'neoment-compose)
     (neoment-compose-open neoment--room-id
                           :thread-root-id neoment--thread-root-id)))
+
+(declare-function neoment-compose-send-sticker "neoment-compose")
+(declare-function neoment-media-image-file "neoment-media" (mxc callback))
+
+(defun neoment-room-send-sticker (&optional reply)
+  "Send a sticker from your image packs (to the thread, in a thread buffer).
+The sticker is read by its shortcode, with the pack name shown beside
+it.  With a prefix argument REPLY, the sticker replies to the message
+under the cursor.  When `neoment-sticker-preview' is non-nil, the
+sticker is shown and confirmed before it is sent."
+  (interactive "P")
+  (neoment-room--ensure-room-buffer)
+  (let ((room-id neoment--room-id)
+        (thread-root-id neoment--thread-root-id)
+        (buffer (current-buffer))
+        (client neoment--client))
+    (when (neoment-room--ensure-can-post room-id "m.sticker")
+      (let ((message (and reply (neoment-room-message-at-point))))
+        (when (or (not reply) message)
+          (neoment-image-packs-ensure-rooms
+           (neoment-image-packs-rooms-to-fetch room-id)
+           (lambda ()
+             ;; This may be an HTTP callback, which must not prompt.
+             (neoment-room--prompt-in
+              buffer client
+              (lambda ()
+                (neoment-room--choose-sticker
+                 room-id thread-root-id
+                 (and message (neoment-message-effective-id message))
+                 (and message (neoment-message-sender message))))))))))))
+
+(defun neoment-room--prompt-in (buffer client function)
+  "Call FUNCTION, which prompts, in BUFFER from the command loop.
+Nothing happens when, by then, BUFFER is dead or the client is not
+CLIENT.  See `neoment-moderation--prompt-later' for quitting and
+errors."
+  (neoment-moderation--prompt-later
+   (lambda ()
+     (when (and (buffer-live-p buffer) (eq client neoment--client))
+       (with-current-buffer buffer
+         (funcall function))))))
+
+(defun neoment-room--choose-sticker (room-id thread-root-id reply-to reply-sender)
+  "Read a sticker of ROOM-ID and send it.
+THREAD-ROOT-ID and REPLY-TO give its relation, and REPLY-SENDER is the
+sender of REPLY-TO."
+  (let ((candidates (neoment-image-packs-stickers room-id)))
+    (if (null candidates)
+        (neoment-notify--message "No stickers in your image packs")
+      (let* ((label (completing-read
+                     "Sticker: " (neoment-image-packs-completion-table candidates)
+                     nil t))
+             (sticker (cdr (assoc label candidates))))
+        (when sticker
+          (let ((send (lambda ()
+                        (require 'neoment-compose)
+                        (neoment-compose-send-sticker
+                         room-id sticker
+                         :thread-root-id thread-root-id :reply-to reply-to
+                         :reply-sender reply-sender))))
+            (if neoment-sticker-preview
+                (neoment-room--preview-sticker label sticker send)
+              (funcall send))))))))
+
+(defun neoment-room--preview-sticker (label sticker send)
+  "Show the sticker STICKER named LABEL and call SEND if confirmed.
+The image is shown in the prompt when it can be downloaded and
+displayed, else only LABEL."
+  (require 'neoment-media)
+  (let ((buffer (current-buffer))
+        (client neoment--client))
+    (neoment-media-image-file
+     (plist-get sticker :url)
+     (lambda (result)
+       ;; An HTTP callback, which must not prompt.
+       (neoment-room--prompt-in
+        buffer client
+        (lambda ()
+          (let* ((path (plist-get result :ok))
+                 (image (and path (display-images-p)
+                             (ignore-errors
+                               (create-image path nil nil :max-height 128
+                                             :max-width 256))))
+                 (prompt (if image
+                             (concat (propertize " " 'display image) "\n"
+                                     "Send sticker " label "? ")
+                           (concat "Send sticker " label "? "))))
+            (when (y-or-n-p prompt)
+              (funcall send)))))))))
 
 (defun neoment-room-reply ()
   "Reply to the message under the cursor."

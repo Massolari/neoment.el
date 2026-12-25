@@ -51,6 +51,10 @@ The client SHALL treat the user as allowed to send event type T in a room exactl
 - **WHEN** the power levels are `{events_default: 50, events: {"m.reaction": 0}}` and the user has no entry in `users`
 - **THEN** the user may send `m.reaction` but not `m.room.message`
 
+#### Scenario: Sticker level is separate from messages
+- **WHEN** the power levels are `{events_default: 0, events: {"m.sticker": 50}}` and the user has no entry in `users`
+- **THEN** the user may send `m.room.message` but not `m.sticker`
+
 #### Scenario: Users default
 - **WHEN** the power levels are `{events_default: 10, users_default: 10}` and the user has no entry in `users`
 - **THEN** the user may send `m.room.message`

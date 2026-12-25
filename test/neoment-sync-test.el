@@ -1490,5 +1490,78 @@ non-nil, is set as the sync token first so the sync is incremental."
     (neoment-sync-test-invite "@b:s")
     (should-not (neoment-has-invited-room "!i:s"))))
 
+;;;; Image packs
+
+(defun neoment-sync-test-account-data (events &optional since)
+  "Process a sync whose account data has EVENTS, a JSON array string.
+SINCE, when non-nil, is set as the sync token first."
+  (when since
+    (setf (neoment-client-sync-token neoment--client) since))
+  (neoment-sync-process
+   (neoment-json-decode (format "{\"account_data\":{\"events\":%s}}" events))))
+
+(ert-deftest neoment-sync-image-pack-account-data ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-sync-test-account-data
+     "[{\"type\":\"im.ponies.user_emotes\",\"content\":{\"images\":{\"wave\":{\"url\":\"mxc://s/w\"}}}},
+       {\"type\":\"im.ponies.emote_rooms\",\"content\":{\"rooms\":{\"!a:s\":{\"cats\":{}}}}}]")
+    (should (neoment-client-image-pack-data-known-p))
+    (should (assq 'wave (alist-get 'images (neoment-client-image-pack-data
+                                            "im.ponies.user_emotes"))))
+    (should (equal (alist-get 'rooms (neoment-client-image-pack-data
+                                      "im.ponies.emote_rooms"))
+                   '((!a:s . ((cats))))))
+    ;; A newer event replaces that type only.
+    (neoment-sync-test-account-data
+     "[{\"type\":\"im.ponies.user_emotes\",\"content\":{\"images\":{\"hi\":{\"url\":\"mxc://s/h\"}}}}]"
+     "s1")
+    (let ((images (alist-get 'images (neoment-client-image-pack-data
+                                      "im.ponies.user_emotes"))))
+      (should (assq 'hi images))
+      (should-not (assq 'wave images)))
+    (should (neoment-client-image-pack-data "im.ponies.emote_rooms"))
+    ;; An incremental sync without them leaves them unchanged.
+    (neoment-sync-test-account-data "[]" "s2")
+    (should (neoment-client-image-pack-data "im.ponies.user_emotes"))
+    (should (neoment-client-image-pack-data "im.ponies.emote_rooms"))))
+
+(ert-deftest neoment-sync-image-pack-initial-sync-without-data ()
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-sync-test-account-data "[]")
+    (should (neoment-client-image-pack-data-known-p))
+    (should-not (neoment-client-image-pack-data "im.ponies.user_emotes"))
+    (should-not (neoment-client-image-pack-data "im.ponies.emote_rooms")))
+  ;; Data known from before is cleared by an initial sync without it.
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-client-set-image-pack-data "im.ponies.user_emotes" '((images)))
+    (neoment-sync-test-account-data
+     "[{\"type\":\"im.ponies.emote_rooms\",\"content\":{\"rooms\":{}}}]")
+    (should-not (neoment-client-image-pack-data "im.ponies.user_emotes"))
+    (should (neoment-client-image-pack-data-known-p)))
+  ;; An incremental sync without them leaves them unknown.
+  (neoment-sync-test (lambda (_) 'pending)
+    (neoment-sync-test-account-data "[]" "s1")
+    (should-not (neoment-client-image-pack-data-known-p "im.ponies.user_emotes"))))
+
+(ert-deftest neoment-sync-room-packs-initial-sync-known ()
+  ;; A room loaded with unknown packs becomes known by an initial sync.
+  (neoment-sync-test (lambda (_) 'pending)
+    (setf (neoment-room-image-packs (neoment-get-room "!a:s")) 'unknown)
+    (neoment-sync-process
+     (neoment-json-decode "{\"rooms\":{\"join\":{\"!a:s\":{\"state\":{\"events\":[]}}}}}"))
+    (should (neoment-room-image-packs-known-p (neoment-has-room "!a:s")))
+    (should-not (neoment-room-image-packs (neoment-has-room "!a:s"))))
+  ;; An incremental sync keeps them unknown, even with a pack event.
+  (neoment-sync-test (lambda (_) 'pending)
+    (setf (neoment-room-image-packs (neoment-get-room "!a:s")) 'unknown)
+    (setf (neoment-client-sync-token neoment--client) "s1")
+    (neoment-sync-process
+     (neoment-json-decode
+      "{\"rooms\":{\"join\":{\"!a:s\":{\"timeline\":{\"events\":[
+         {\"type\":\"im.ponies.room_emotes\",\"state_key\":\"cats\",\"event_id\":\"$p\",
+          \"sender\":\"@a:s\",\"origin_server_ts\":1,
+          \"content\":{\"images\":{\"c\":{\"url\":\"mxc://s/c\"}}}}]}}}}}"))
+    (should-not (neoment-room-image-packs-known-p (neoment-has-room "!a:s")))))
+
 (provide 'neoment-sync-test)
 ;;; neoment-sync-test.el ends here

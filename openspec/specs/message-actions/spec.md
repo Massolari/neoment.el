@@ -39,6 +39,7 @@ Each of these keys SHALL call a named interactive command.
 - `P` load previous, `L` leave
 - `o`/`s` open/save attachment, `u`/`U` upload/upload clipboard, `z` zoom
 - `O` open the attachment at point with a chosen program
+- `S` send a sticker from the user's image packs
 - `i` info, `N` notification settings
 - `f`/`F` pickers, `l` toggle the room list
 - `q` quit, `g` revert
@@ -52,6 +53,10 @@ Each of these keys SHALL call a named interactive command.
 #### Scenario: Player menu key
 - **WHEN** the user presses `O` in a room buffer
 - **THEN** the audio player menu does not open; it is reached with `M M` or `M-x neoment-player-menu`
+
+#### Scenario: Sticker key
+- **WHEN** the user presses `S` in a room or thread buffer
+- **THEN** `neoment-room-send-sticker` runs and reads a sticker with `completing-read`
 
 ### Requirement: Message navigation
 `n`/`p` SHALL move to the header line of the next/previous message, skipping the current message's other lines and state messages. With no more messages: `No more messages in this direction`.
@@ -408,6 +413,10 @@ The room command menu SHALL have one entry for each command bound directly in `n
 - **WHEN** a command is bound to a key directly in `neoment-room-mode-map`
 - **THEN** the room command menu has an entry for that command under that key
 
+#### Scenario: Send sticker in the Attachments group
+- **WHEN** the user presses `M` in a room buffer
+- **THEN** the *Attachments* group has `S` "Send sticker", which runs `neoment-room-send-sticker` as the room key `S` does
+
 ### Requirement: Player menu from the room command menu
 The room command menu SHALL bind `M` to the audio player menu.
 
@@ -589,7 +598,7 @@ Before prompting for a reason, `d` SHALL check the Redaction permission rule (se
 - **THEN** a member is read with `completing-read` instead of using `@b:s`
 
 ### Requirement: Moderation groups in the room command menu
-The room command menu SHALL have a *Moderation* group with `I` invite, `K` kick, `B` ban, `+` set power level, `X` unban and `&` open the report menu, and a *Room settings* group with `E` set the room name, `T` set the room topic, `c` set the room avatar from a file, `C` set it from the clipboard image, `D` remove it, `J` change who can join, `H` set the history visibility, `G` set the guest access, `S` change a permission, `%` toggle read-only and `#` open the addresses menu.
+The room command menu SHALL have a *Moderation* group with `I` invite, `K` kick, `B` ban, `+` set power level, `X` unban and `&` open the report menu, and a *Room settings* group with `E` set the room name, `T` set the room topic, `c` set the room avatar from a file, `C` set it from the clipboard image, `D` remove it, `J` change who can join, `H` set the history visibility, `G` set the guest access, `=` change a permission, `%` toggle read-only and `#` open the addresses menu.
 
 #### Scenario: Unban from the menu
 - **WHEN** the user presses `M X` in a room where they may ban and kick
@@ -612,7 +621,7 @@ The room command menu SHALL have a *Moderation* group with `I` invite, `K` kick,
 - **THEN** the guest access prompt opens
 
 #### Scenario: Change a permission from the menu
-- **WHEN** the user presses `M S` in a room where they may send `m.room.power_levels`
+- **WHEN** the user presses `M =` in a room where they may send `m.room.power_levels`
 - **THEN** `Change permission: ` is read with `completing-read`
 
 #### Scenario: Toggle read-only from the menu

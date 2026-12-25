@@ -456,6 +456,27 @@ sync delivered first wins.  A failure leaves the list unknown."
            (neoment-client-set-ignored-users
             (neoment-ignored-users-from-content (plist-get result :ok)))))))))
 
+(defun neoment-auth--fetch-image-packs ()
+  "Fetch the image pack account data once for a cache that lacked it.
+Only when the restored session has a sync token: an incremental sync
+does not resend unchanged account data.  Each of `im.ponies.user_emotes'
+and `im.ponies.emote_rooms' still unknown is fetched, and its answer
+applies only while that type is still unknown, so data that sync
+delivered first wins.  A failure leaves the type unknown, silently."
+  (when (neoment-client-sync-token neoment--client)
+    (let ((client neoment--client))
+      (dolist (entry neoment-client-image-pack-data-types)
+        (let ((type (car entry)))
+          (unless (neoment-client-image-pack-data-known-p type)
+            (neoment-api-get-account-data
+             type
+             (lambda (result)
+               (when (and (eq client neoment--client)
+                          (not (plist-get result :error))
+                          (not (neoment-client-image-pack-data-known-p type)))
+                 (neoment-client-set-image-pack-data
+                  type (plist-get result :ok)))))))))))
+
 (defun neoment-login ()
   "Log in to a Matrix homeserver.
 A saved session is restored when possible."
@@ -464,6 +485,7 @@ A saved session is restored when possible."
   (let ((generation neoment--login-generation))
     (if (neoment-storage-restore-session)
         (progn (neoment-auth--fetch-ignored-users)
+               (neoment-auth--fetch-image-packs)
                (neoment-sync-start)
                (neoment-rooms-open))
       (let* ((input (read-string "Matrix ID or server: "))

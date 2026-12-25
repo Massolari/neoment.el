@@ -247,7 +247,7 @@ When `neoment-forget-on-leave` is `t` and a removal calls for that dialog (see L
 - **THEN** no forget request is sent
 
 ### Requirement: Global account data
-`m.direct` SHALL set `is_direct = true` on every listed room that already exists. `m.push_rules` SHALL replace the stored push ruleset. `m.ignored_user_list` SHALL replace the stored ignored users (see `ignored-users`); an initial sync without it SHALL leave nobody ignored.
+`m.direct` SHALL set `is_direct = true` on every listed room that already exists. `m.push_rules` SHALL replace the stored push ruleset. `m.ignored_user_list` SHALL replace the stored ignored users (see `ignored-users`); an initial sync without it SHALL leave nobody ignored. `im.ponies.user_emotes` and `im.ponies.emote_rooms` SHALL replace the stored user image pack data (see `image-packs`); an initial sync without them SHALL leave them known and empty.
 
 #### Scenario: m.direct
 - **WHEN** `m.direct` lists room `!a:s` for `@bob:s`
@@ -260,6 +260,10 @@ When `neoment-forget-on-leave` is `t` and a removal calls for that dialog (see L
 #### Scenario: Initial sync without an ignored list
 - **WHEN** an initial sync (no `since` token) has no `m.ignored_user_list` in its account data
 - **THEN** the ignored list is known and empty
+
+#### Scenario: Image pack account data
+- **WHEN** the top-level account data of a sync holds `im.ponies.user_emotes`
+- **THEN** the stored user pack holds its content
 
 ### Requirement: Presence
 `m.presence` events SHALL record `presence`, `last_active_ago`, `status_msg` and `currently_active` for each user.

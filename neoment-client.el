@@ -63,6 +63,12 @@ insertion order, oldest first."
   ;; Ignored user ids, sorted, from `m.ignored_user_list'; the symbol
   ;; `unknown' until a list is known, see `neoment-client-set-ignored-users'.
   (ignored-users 'unknown)
+  ;; MSC2545 image pack account data: the symbol `unknown' until any of
+  ;; it is known, else a plist (:user-emotes C :emote-rooms C) where
+  ;; each C is the content of `im.ponies.user_emotes' or
+  ;; `im.ponies.emote_rooms', nil for none, or the symbol `unknown'
+  ;; for a type not known yet.  See `neoment-client-set-image-pack-data'.
+  (user-image-packs 'unknown)
   (space-cache (make-hash-table :test 'equal))
   ;; Room id -> room struct of a room previewed without joining.  Never
   ;; saved and never one of the joined rooms, see `neoment-preview-room-get'.
@@ -147,6 +153,11 @@ insertion order, oldest first."
   ;; nil = unknown, `encrypted' or `unencrypted'.  Saved in the cache;
   ;; never goes back from `encrypted', see `neoment-room-set-encryption'.
   encryption
+  ;; MSC2545 room image packs: an alist (STATE-KEY . (:event-id ID
+  ;; :content CONTENT)) of the `im.ponies.room_emotes' state events,
+  ;; nil for none, or the symbol `unknown' for a room loaded from an
+  ;; older cache.  Saved in the cache; see `neoment-events--set-room-pack'.
+  image-packs
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 
@@ -377,6 +388,61 @@ no change."
         (when (member (neoment-invited-room-inviter invited) new)
           (neoment-remove-room (neoment-invited-room-id invited))))
       (run-hook-with-args 'neoment-client-ignored-users-changed-functions old new))))
+
+;;;; Image packs
+
+(defconst neoment-client-image-pack-data-types
+  '(("im.ponies.user_emotes" . :user-emotes)
+    ("im.ponies.emote_rooms" . :emote-rooms))
+  "The MSC2545 global account data types and their keys in the client.")
+
+(defun neoment-client--json-object (value)
+  "Return VALUE when it is a parsed non-empty JSON object, else nil."
+  (and (consp value) (proper-list-p value)
+       (seq-every-p (lambda (pair) (and (consp pair) (symbolp (car pair)))) value)
+       value))
+
+(defun neoment-client-image-pack-data (type)
+  "Return the stored content of the image pack account data TYPE.
+TYPE is `im.ponies.user_emotes' or `im.ponies.emote_rooms'.  Return
+nil when it is unknown or empty."
+  (let ((data (and neoment--client
+                   (neoment-client-user-image-packs neoment--client)))
+        (key (alist-get type neoment-client-image-pack-data-types nil nil #'equal)))
+    (and (consp data) key
+         (let ((content (plist-get data key)))
+           (and (listp content) content)))))
+
+(defun neoment-client-image-pack-data-known-p (&optional type)
+  "Return non-nil when the image pack account data TYPE is known.
+Without TYPE, return non-nil when both types are known."
+  (let ((data (and neoment--client
+                   (neoment-client-user-image-packs neoment--client))))
+    (and (consp data)
+         (seq-every-p (lambda (entry)
+                        (not (eq (plist-get data (cdr entry)) 'unknown)))
+                      (if type
+                          (seq-filter (lambda (entry) (equal (car entry) type))
+                                      neoment-client-image-pack-data-types)
+                        neoment-client-image-pack-data-types)))))
+
+(defun neoment-client-set-image-pack-data (type content)
+  "Store CONTENT as the image pack account data TYPE and mark it known.
+TYPE is `im.ponies.user_emotes' or `im.ponies.emote_rooms'; any other
+TYPE is ignored.  A CONTENT that is not a JSON object counts as empty.
+The other type stays as it was, unknown until set."
+  (when-let* ((key (alist-get type neoment-client-image-pack-data-types
+                              nil nil #'equal)))
+    (let ((data (neoment-client-user-image-packs neoment--client)))
+      (unless (consp data)
+        (setq data (list :user-emotes 'unknown :emote-rooms 'unknown)))
+      (setf (neoment-client-user-image-packs neoment--client)
+            (plist-put (copy-sequence data) key
+                       (neoment-client--json-object content))))))
+
+(defun neoment-room-image-packs-known-p (room)
+  "Return non-nil when the image packs of ROOM are known."
+  (not (eq (neoment-room-image-packs room) 'unknown)))
 
 ;;;; Knocked rooms
 

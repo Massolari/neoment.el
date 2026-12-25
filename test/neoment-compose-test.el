@@ -2386,5 +2386,116 @@ They are in `shown'.  The buffer of unsent texts is killed around BODY."
           (should (eq (neoment-echo-state echo) 'sent))
           (should-not neoment-test--messages))))))
 
+;;;; Stickers
+
+(defconst neoment-compose-test-sticker
+  '(:url "mxc://s/w" :body "Waving" :shortcode "wave"
+         :info ((w . 128) (h . 128) (mimetype . "image/png") (size . 4000)))
+  "A sticker plist with full info.")
+
+(ert-deftest neoment-compose-sticker-content ()
+  (neoment-compose-test
+    ;; Full info.
+    (should (equal (neoment-compose-sticker-content neoment-compose-test-sticker)
+                   '((body . "Waving") (url . "mxc://s/w")
+                     (info . ((w . 128) (h . 128) (size . 4000)
+                              (mimetype . "image/png")))
+                     (m.mentions))))
+    ;; No body or info: the shortcode and `{}'.
+    (let ((content (neoment-compose-sticker-content
+                    '(:url "mxc://s/w" :shortcode "wave" :body ""))))
+      (should (equal (alist-get 'body content) "wave"))
+      (should (assq 'info content))
+      (should (string-search "\"info\":{}" (neoment-json-encode content))))
+    ;; Invalid fields are dropped; an info that is not an object gives {}.
+    (should (equal (alist-get 'info (neoment-compose-sticker-content
+                                     '(:url "mxc://s/w" :shortcode "wave"
+                                            :info ((w . -1) (h . 2) (mimetype . 5)
+                                                   (size . 1.5)))))
+                   '((h . 2))))
+    (should (null (alist-get 'info (neoment-compose-sticker-content
+                                    '(:url "mxc://s/w" :shortcode "w" :info "x")))))
+    ;; A thread relation, falling back unless it is a reply.
+    (should (equal (alist-get 'm.relates_to
+                              (neoment-compose-sticker-content
+                               neoment-compose-test-sticker :thread-root-id "$root"))
+                   '((rel_type . "m.thread") (event_id . "$root") (is_falling_back . t))))
+    (should (equal (alist-get 'm.relates_to
+                              (neoment-compose-sticker-content
+                               neoment-compose-test-sticker :thread-root-id "$root"
+                               :reply-to "$m"))
+                   '((rel_type . "m.thread") (event_id . "$root")
+                     (m.in_reply_to . ((event_id . "$m"))))))
+    ;; A reply in the main timeline.
+    (should (equal (alist-get 'm.relates_to
+                              (neoment-compose-sticker-content
+                               neoment-compose-test-sticker :reply-to "$m"))
+                   '((m.in_reply_to . ((event_id . "$m"))))))
+    (should-not (assq 'm.relates_to (neoment-compose-sticker-content
+                                     neoment-compose-test-sticker)))))
+
+(ert-deftest neoment-compose-sticker-mentions ()
+  (neoment-compose-test
+    ;; Always present, `{}' when not a reply, so no keyword matching.
+    (should (string-search "\"m.mentions\":{}"
+                           (neoment-json-encode
+                            (neoment-compose-sticker-content
+                             neoment-compose-test-sticker))))
+    ;; A reply mentions its sender.
+    (should (equal (alist-get 'm.mentions
+                              (neoment-compose-sticker-content
+                               neoment-compose-test-sticker
+                               :reply-to "$m" :reply-sender "@bob:s"))
+                   '((user_ids . ["@bob:s"]))))
+    ;; Also in a thread.
+    (should (equal (alist-get 'm.mentions
+                              (neoment-compose-sticker-content
+                               neoment-compose-test-sticker :thread-root-id "$root"
+                               :reply-to "$m" :reply-sender "@bob:s"))
+                   '((user_ids . ["@bob:s"]))))
+    ;; A reply to oneself mentions nobody.
+    (let ((content (neoment-compose-sticker-content
+                    neoment-compose-test-sticker
+                    :reply-to "$m" :reply-sender (neoment-user-id))))
+      (should (assq 'm.mentions content))
+      (should-not (alist-get 'm.mentions content)))
+    ;; The sender is sent along.
+    (neoment-compose-send-sticker "!r:s" neoment-compose-test-sticker
+                                  :reply-to "$m" :reply-sender "@bob:s")
+    (should (equal (alist-get 'm.mentions
+                              (plist-get (car neoment-test--requests) :json))
+                   '((user_ids . ["@bob:s"]))))))
+
+(ert-deftest neoment-compose-send-sticker ()
+  (neoment-compose-test
+    (puthash "main" (cons 1 "$h") (neoment-room-read-holds room))
+    (neoment-compose-send-sticker "!r:s" neoment-compose-test-sticker)
+    ;; Sent in the main timeline: the hold ends.
+    (should-not (gethash "main" (neoment-room-read-holds room)))
+    (let ((request (car neoment-test--requests)))
+      (should (eq (plist-get request :method) 'put))
+      (should (string-match-p
+               "/_matrix/client/v3/rooms/%21r%3As/send/m\\.sticker/[^/]+\\'"
+               (plist-get request :url)))
+      (should (equal (plist-get request :json)
+                     (neoment-compose-sticker-content neoment-compose-test-sticker))))
+    (should (equal (neoment-room-fully-read room) "$sent"))
+    (should (neoment-test-message-p "Sending sticker...")))
+  ;; In a thread the hold stays.
+  (neoment-compose-test
+    (puthash "main" (cons 1 "$h") (neoment-room-read-holds room))
+    (neoment-compose-send-sticker "!r:s" neoment-compose-test-sticker
+                                  :thread-root-id "$root")
+    (should (gethash "main" (neoment-room-read-holds room)))
+    (should (equal (neoment-room-fully-read room) "$sent")))
+  ;; A failure is shown as an error.
+  (neoment-compose-test
+    (neoment-test-with-http (lambda (_) '(:error (:status 403 :error "Forbidden")))
+      (neoment-compose-send-sticker "!r:s" neoment-compose-test-sticker
+                                    :thread-root-id "$root")
+      (should (seq-find (lambda (m) (string-search "Sticker not sent: " m))
+                        neoment-test--messages))
+      (should-not (neoment-room-fully-read room)))))
+
 (provide 'neoment-compose-test)
 ;;; neoment-compose-test.el ends here

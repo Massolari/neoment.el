@@ -280,7 +280,8 @@ Return the preview buffer."
   '(neoment-room-compose neoment-room-reply neoment-room-edit neoment-room-open-thread
     neoment-room-react-emoji neoment-room-react-text neoment-room-toggle-reaction-at-point
     neoment-room-redact neoment-room-set-read-marker neoment-room-leave
-    neoment-room-upload neoment-room-upload-clipboard-image)
+    neoment-room-upload neoment-room-upload-clipboard-image
+    neoment-room-send-sticker)
   "Room commands that write to a room.")
 
 (defun neoment-preview-test-run-send-commands ()

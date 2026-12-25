@@ -2706,11 +2706,12 @@ first history page (not at all when that load fails)."
           (if (and (neoment-room-is-tracked room)
                    (neoment-room-prev-batch room))
               ;; Kept current by sync while a thread buffer tracked it.
-              (with-current-buffer buffer
-                (neoment-room-render-buffer)
-                (goto-char (point-max))
-                (when-let* ((window (get-buffer-window buffer)))
-                  (set-window-point window (point-max)))
+              (progn
+                (with-current-buffer buffer
+                  (neoment-room-render-buffer)
+                  (goto-char (point-max))
+                  (when-let* ((window (get-buffer-window buffer)))
+                    (set-window-point window (point-max))))
                 (when on-ready (funcall on-ready)))
             (neoment-room-set-tracked room t)
             (neoment-room-load-more room-id buffer on-ready)))
@@ -4095,12 +4096,13 @@ CALLBACK gets `:unavailable'."
 (defun neoment-room--show-room-buffer (room-id callback &optional what)
   "Select the room buffer of ROOM-ID, opening it when needed, then call CALLBACK.
 CALLBACK is called with the buffer, made current, once the buffer shows
-its messages: at once when it exists, after its first history page when
-it has to be opened, so that no search or second history load starts
-before that page arrives.  When the buffer opened here is killed before
-that page arrives, CALLBACK is not called, even when the room was opened
-again meanwhile.  When that page is already loading, say so and
-do nothing else.  The current buffer is kept when it is the room buffer.
+its messages, as `neoment-room-open' calls its ON-READY: at once when it
+exists or shows kept messages, else after its first history page, so
+that no search or second history load starts before that page arrives.
+When the buffer opened here is killed before that page arrives,
+CALLBACK is not called, even when the room was opened again meanwhile.
+When that page is already loading, say so and do nothing else.  The
+current buffer is kept when it is the room buffer.
 WHAT names the message to reach in the message shown when the buffer was
 killed meanwhile, and defaults to \"pinned message\"."
   (let* ((existing (neoment-room--find-buffer room-id))

@@ -19,7 +19,9 @@ Reopening a room while one of its thread buffers is still open loses the room's 
 
 ### Modified Capabilities
 
-- `room-timeline`: adds the requirement "Reopening a room next to its thread buffer": opening a room buffer while the room is still tracked by one of its thread buffers keeps the room's messages and history token and shows them, instead of loading the first history page that "Opening loads data" asks for (that requirement's text is left unchanged; the new one states the exception).
+- `room-timeline`: adds the requirement "Reopening a room next to its thread buffer": opening a room buffer while the room is still tracked by one of its thread buffers keeps the room's messages and history token and shows them. Modifies "Opening loads data": the first history page is loaded unless the room is already tracked with a history token.
+- `pinned-messages`: modifies "Jump to a pinned message": when the room buffer is reopened for a room already tracked with a history token, the message is searched at once in the kept messages instead of after a first history page.
+- `message-search`: modifies "Jump to a result": likewise, a result in a room already tracked with a history token is searched at once once its room buffer shows the kept messages.
 
 ## Impact
 

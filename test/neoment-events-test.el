@@ -8519,5 +8519,117 @@ TYPE defaults to `org.matrix.msc3401.call.member'."
         (should (equal (hash-table-keys (neoment-room-call-members restored))
                        '("b")))))))
 
+;;;; Events from thread requests (issue #319)
+
+(defun neoment-events-test-thread-page (room events)
+  "Apply EVENTS to ROOM as a thread relations page."
+  (let ((neoment-events--thread-page t))
+    (neoment-events-handle-multiple room events t)))
+
+(defun neoment-events-test-thread-only-p (room id)
+  "Return non-nil when the message ID of ROOM is thread-only."
+  (neoment-message-thread-only (neoment-room-get-message room id)))
+
+(ert-deftest neoment-events-thread-page-keeps-root-count ()
+  ;; Root count 5, then a thread page with its 5 replies (#14).
+  (neoment-events-test
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-thread-root "$r" 5 1)))
+    (neoment-events-test-thread-page
+     room (mapcar (lambda (n) (neoment-events-test-thread-reply (format "$t%d" n) "$r" (1+ n)))
+                  '(1 2 3 4 5)))
+    (should (= (neoment-events-test-thread-count room "$r") 5))
+    (should (neoment-events-test-thread-only-p room "$t1"))
+    (should-not (neoment-events-test-thread-only-p room "$r"))
+    (should (string-search (concat (neoment-icon 'reply) " 5 replies")
+                           (substring-no-properties (neoment-room-render "!r:s"))))))
+
+(ert-deftest neoment-events-history-replies-of-thread-only-root ()
+  ;; A /messages page with replies of a thread-only root keeps its count.
+  (neoment-events-test
+    (neoment-events-test-thread-page room (list (neoment-events-test-thread-root "$r" 5 1)))
+    (should (neoment-events-test-thread-only-p room "$r"))
+    (neoment-events-handle-multiple
+     room (list (neoment-events-test-thread-reply "$t1" "$r" 2)
+                (neoment-events-test-thread-reply "$t2" "$r" 3))
+     t)
+    (should (= (neoment-events-test-thread-count room "$r") 5))
+    (should-not (neoment-events-test-thread-only-p room "$t1"))
+    ;; A live reply adds one.
+    (neoment-events-handle-multiple room (list (neoment-events-test-thread-reply "$t3" "$r" 4)))
+    (should (= (neoment-events-test-thread-count room "$r") 6))))
+
+(ert-deftest neoment-events-thread-page-is-quiet-history ()
+  (neoment-events-test
+    (let ((neoment-notify--candidates (make-hash-table :test 'equal)))
+      (neoment-room-set-last-activity room 5000 "$old" 0)
+      (let ((activity (neoment-room-last-activity room))
+            (unread (neoment-room-unread-activity room)))
+        (neoment-events-test-thread-page
+         room (list (neoment-events-test-text
+                     "hi @me:s" :id "$t1" :ts 6000 :sender "@bob:s"
+                     :extra '((m.mentions . ((user_ids . ("@me:s"))))
+                              (m.relates_to . ((rel_type . "m.thread")
+                                               (event_id . "$r")))))))
+        (should (neoment-events-test-thread-only-p room "$t1"))
+        (should-not (gethash "!r:s" neoment-notify--candidates))
+        (should (equal (neoment-room-last-activity room) activity))
+        (should (equal (neoment-room-unread-activity room) unread))))))
+
+(ert-deftest neoment-events-thread-page-reply-already-loaded ()
+  ;; Sync first, then a thread page: stored once, not thread-only.
+  (neoment-events-test
+    (neoment-events-handle-multiple room (list (neoment-events-test-thread-reply "$t1" "$r" 2)))
+    (should-not (neoment-events-test-thread-page
+                 room (list (neoment-events-test-thread-reply "$t1" "$r" 2))))
+    (should (= (hash-table-count (neoment-room-messages room)) 1))
+    (should-not (neoment-events-test-thread-only-p room "$t1"))))
+
+(ert-deftest neoment-events-timeline-clears-thread-only ()
+  ;; History reaches a thread-only root.
+  (neoment-events-test
+    (neoment-events-test-thread-page room (list (neoment-events-test-thread-root "$root" 5 1)))
+    (should (neoment-events-test-thread-only-p room "$root"))
+    (should (neoment-events-handle-multiple
+             room (list (neoment-events-test-thread-root "$root" 5 1)) t))
+    (should-not (neoment-events-test-thread-only-p room "$root"))
+    (should (= (neoment-events-test-thread-count room "$root") 5)))
+  ;; Sync delivers a thread-only reply.
+  (neoment-events-test
+    (neoment-events-test-thread-page room (list (neoment-events-test-thread-reply "$r1" "$r" 2)))
+    (should (neoment-events-handle room (neoment-events-test-thread-reply "$r1" "$r" 2)))
+    (should-not (neoment-events-test-thread-only-p room "$r1")))
+  ;; A later thread page does not clear the flag.
+  (neoment-events-test
+    (neoment-events-test-thread-page room (list (neoment-events-test-thread-reply "$r1" "$r" 2)))
+    (should-not (neoment-events-test-thread-page
+                 room (list (neoment-events-test-thread-reply "$r1" "$r" 2))))
+    (should (neoment-events-test-thread-only-p room "$r1"))))
+
+(ert-deftest neoment-events-thread-only-not-last-message ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-text "main" :id "$m" :ts 1))
+    (neoment-events-test-thread-page room (list (neoment-events-test-thread-reply "$t1" "$r" 9)))
+    (should (equal (neoment-message-id (neoment-room-last-message room)) "$m"))))
+
+(ert-deftest neoment-room-set-tracked-resets-thread-batches ()
+  (neoment-events-test
+    (dolist (tracked '(t nil))
+      (let ((old (neoment-room-thread-batches room)))
+        (puthash "$root" '(:next "t1") old)
+        (neoment-room-set-tracked room tracked)
+        (should-not (eq (neoment-room-thread-batches room) old))
+        (should (hash-table-empty-p (neoment-room-thread-batches room)))))))
+
+(ert-deftest neoment-storage-thread-only-not-saved ()
+  (let* ((m (neoment-message--create :id "$i" :sender "@a:s" :content "i" :timestamp 1
+                                     :thread-only t))
+         (json (neoment-storage--message-to-json m)))
+    (should-not (assq 'thread_only json))
+    (let ((restored (neoment-storage--message-from-json
+                     (neoment-json-decode (neoment-json-encode json)))))
+      (should (equal (neoment-message-id restored) "$i"))
+      (should-not (neoment-message-thread-only restored)))))
+
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

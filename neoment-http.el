@@ -911,6 +911,33 @@ one at or before it.  CALLBACK receives (:ok (EVENT-ID . EVENT-TS)) or
                      (funcall callback
                               (list :error (list :error "No event in the answer")))))))))
 
+(defun neoment-api-room-threads (room-id include from callback)
+  "Request a page of the threads of ROOM-ID, newest activity first.
+INCLUDE is \"all\" or \"participated\".  FROM, when non-nil, is the
+`next_batch' token of the previous page.  The page has at most
+`neoment-thread-page-size' threads.  CALLBACK receives (:ok DATA),
+DATA holding `chunk' and maybe `next_batch', or (:error ERR)."
+  (neoment-api-request
+   'get (concat "/_matrix/client/v1/rooms/" (neoment-api-encode room-id) "/threads")
+   :query `((include . ,include)
+            (limit . ,(number-to-string neoment-thread-page-size))
+            ,@(and from `((from . ,from))))
+   :callback callback))
+
+(defun neoment-api-thread-replies (room-id root-id from callback)
+  "Request a page of the replies of the thread ROOT-ID of ROOM-ID.
+The page is newest first and has at most `neoment-thread-page-size'
+replies.  FROM, when non-nil, is the `next_batch' token of the
+previous page.  CALLBACK receives (:ok DATA), DATA holding `chunk' and
+maybe `next_batch', or (:error ERR)."
+  (neoment-api-request
+   'get (concat "/_matrix/client/v1/rooms/" (neoment-api-encode room-id)
+                "/relations/" (neoment-api-encode root-id) "/m.thread")
+   :query `((dir . "b")
+            (limit . ,(number-to-string neoment-thread-page-size))
+            ,@(and from `((from . ,from))))
+   :callback callback))
+
 (defun neoment-api-resolve-alias (alias callback)
   "Resolve the room ALIAS to its room id.
 CALLBACK receives (:ok (ROOM-ID . SERVERS)), SERVERS being the list of

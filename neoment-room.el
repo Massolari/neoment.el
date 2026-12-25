@@ -888,7 +888,9 @@ With THREAD-ROOT-ID, only those after the root of that thread."
 
 (defun neoment-room--visible-messages (room thread-root-id)
   "Return the messages of ROOM shown in the buffer.
-With THREAD-ROOT-ID, the root and the replies of that thread."
+With THREAD-ROOT-ID, the root and the replies of that thread, thread-only
+or not.  Without it, thread replies and thread-only messages are left
+out."
   (let* ((messages (neoment-room-sorted-messages room))
          (shown (if thread-root-id
                     (let ((root (neoment-room-get-message room thread-root-id)))
@@ -896,7 +898,9 @@ With THREAD-ROOT-ID, the root and the replies of that thread."
                               (seq-filter (lambda (m) (equal (neoment-message-thread-root-id m)
                                                              thread-root-id))
                                           messages)))
-                  (seq-remove #'neoment-message-thread-root-id messages))))
+                  (seq-remove (lambda (m) (or (neoment-message-thread-root-id m)
+                                              (neoment-message-thread-only m)))
+                              messages))))
     (if (neoment-ignored-users)
         (seq-remove (lambda (m) (neoment-user-ignored-p (neoment-message-sender m)))
                     shown)
@@ -1456,6 +1460,15 @@ line and the read-only notice, and give the reaction bubbles no keymap."
               (push (cons (neoment-room--unread-marker) '(neoment-decoration t)) lines)))))
     (dolist (gap gaps)
       (push (neoment-room--gap-line gap) lines))
+    ;; An empty thread buffer says whether its thread is still loading.
+    (when (and thread-root-id (not (or messages echoes)))
+      (let* ((entry (neoment-room--thread-entry room thread-root-id))
+             (text (cond ((or (plist-get entry :loading) (plist-get entry :root-loading))
+                          "Loading thread...")
+                         ((plist-get entry :failed) "Could not load the thread"))))
+        (when text
+          (push (cons (propertize text 'face 'neoment-comment) '(neoment-decoration t))
+                lines))))
     ;; Tombstone
     (let ((tombstone (neoment-room-tombstone room)))
       (when tombstone
@@ -1639,6 +1652,7 @@ opens whether or not a call is active, so a call can be started there."
   "TAB" #'neoment-room-toggle-reply-quote
   "x" #'neoment-room-toggle-pin
   "v" #'neoment-room-list-pinned
+  "M-t" #'neoment-room-list-threads
   "y" #'neoment-room-send-again
   "k" #'neoment-room-discard-unsent
   "!" #'neoment-room-report
@@ -1720,6 +1734,7 @@ opens whether or not a call is active, so a call can be started there."
     ("P" "Load previous messages" neoment-room-load-previous)
     ("j" "Jump to date" neoment-room-jump-to-date)
     ("v" "Pinned messages" neoment-room-list-pinned)
+    ("M-t" "List threads" neoment-room-list-threads)
     ("/" "Search messages" neoment-search)]
    ["Attachments"
     ("o" "Open" neoment-room-open-attachment)
@@ -2441,6 +2456,170 @@ or when there is no more history; not when the load fails."
                        (goto-char (point-max))))))))
            (when callback (funcall callback)))))))))
 
+;;;; Thread history
+
+(defun neoment-room--unsupported-endpoint-p (err)
+  "Return non-nil when ERR says the server does not have the endpoint.
+That is the errcode `M_UNRECOGNIZED' with any status, or the status 404
+or 405 without an errcode.  A 404 `M_NOT_FOUND' is not one: it is how a
+server reports an event it will not show."
+  (or (equal (plist-get err :errcode) "M_UNRECOGNIZED")
+      (and (memql (plist-get err :status) '(404 405))
+           (null (plist-get err :errcode)))))
+
+(defun neoment-room--thread-entry (room root-id)
+  "Return the thread history entry of ROOM's thread ROOT-ID, or nil.
+See the `thread-batches' slot of `neoment-room'."
+  (gethash root-id (neoment-room-thread-batches room)))
+
+(defun neoment-room--update-thread-entry (batches root-id &rest props)
+  "Set PROPS, a plist, in the entry of ROOT-ID in the table BATCHES."
+  (let ((entry (copy-sequence (gethash root-id batches))))
+    (while props
+      (setq entry (plist-put entry (pop props) (pop props))))
+    (puthash root-id entry batches)))
+
+(defun neoment-room--thread-request-room (client room-id batches)
+  "Return the joined room ROOM-ID when a thread response may still apply.
+CLIENT and BATCHES are the client and the room's `thread-batches' table
+when the request was sent.  Return nil when the client changed, or the
+room is gone, untracked or had its messages cleared since."
+  (when-let* (((eq client neoment--client))
+              (room (neoment-has-room room-id))
+              ((neoment-room-is-tracked room))
+              ((eq batches (neoment-room-thread-batches room))))
+    room))
+
+(defun neoment-room--thread-error (batches root-id err)
+  "Record in BATCHES that a request of the thread ROOT-ID failed with ERR.
+An endpoint the server does not have marks the thread unsupported,
+which is said once per thread; other errors mark it failed and are
+shown."
+  (if (neoment-room--unsupported-endpoint-p err)
+      (progn
+        (unless (plist-get (gethash root-id batches) :unsupported)
+          (neoment-notify--message "This server does not support thread history" 'warn))
+        (neoment-room--update-thread-entry batches root-id :unsupported t))
+    (neoment-notify--error
+     (concat "Error loading the thread: " (neoment-http-error-message err)))
+    (neoment-room--update-thread-entry batches root-id :failed t)))
+
+(defun neoment-room--apply-thread-events (room events)
+  "Apply EVENTS, loaded only for a thread, to ROOM as thread-only history."
+  (let ((neoment-events--thread-page t))
+    (neoment-events-handle-multiple room events t)))
+
+(defun neoment-room--fetch-thread (room root-id callback)
+  "Load the next page of the replies of ROOM's thread ROOT-ID.
+The first page is loaded when the thread has no `next_batch' token yet.
+The replies are stored as thread-only history, the token (or `end' when
+there is none) is remembered, and the buffers of ROOM re-render.
+CALLBACK, if non-nil, is then called with (:ok DATA) or (:error ERR);
+errors are shown here, see `neoment-room--thread-error'.  A response
+that arrives after the client changed, or after ROOM was untracked or
+its messages cleared, changes nothing, shows nothing and does not call
+CALLBACK."
+  (let* ((client neoment--client)
+         (room-id (neoment-room-id room))
+         (batches (neoment-room-thread-batches room))
+         (next (plist-get (gethash root-id batches) :next)))
+    (neoment-room--update-thread-entry batches root-id :loading t)
+    (neoment-api-thread-replies
+     room-id root-id (and (stringp next) next)
+     (lambda (result)
+       (when-let* ((room (neoment-room--thread-request-room client room-id batches)))
+         (neoment-room--update-thread-entry batches root-id :loading nil)
+         (if-let* ((err (plist-get result :error)))
+             (neoment-room--thread-error batches root-id err)
+           (let* ((data (plist-get result :ok))
+                  (token (alist-get 'next_batch data))
+                  (chunk (alist-get 'chunk data)))
+             (neoment-room--update-thread-entry
+              batches root-id :failed nil
+              :next (if (and (stringp token) (not (string-empty-p token))) token 'end))
+             (neoment-room--apply-thread-events room (and (listp chunk) chunk))))
+         (neoment-room-refresh room-id)
+         (when callback (funcall callback result)))))))
+
+(defun neoment-room--fetch-thread-root (room root-id root-event callback)
+  "Store the root ROOT-ID of a thread of ROOM as a thread-only message.
+ROOT-EVENT, the root event of a thread list entry, is stored at once
+when non-nil; otherwise the event is fetched.  CALLBACK, if non-nil, is
+called with no arguments once the root is stored or its request failed
+\(the error is shown).  A response that arrives after the client
+changed, or after ROOM was untracked or its messages cleared, changes
+nothing, shows nothing and does not call CALLBACK."
+  (if root-event
+      (progn
+        (neoment-room--apply-thread-events room (list root-event))
+        (when callback (funcall callback)))
+    (let ((client neoment--client)
+          (room-id (neoment-room-id room))
+          (batches (neoment-room-thread-batches room)))
+      (neoment-room--update-thread-entry batches root-id :root-loading t)
+      (neoment-api-request
+       'get (neoment-api-room-path room-id "event" root-id)
+       :callback
+       (lambda (result)
+         (when-let* ((room (neoment-room--thread-request-room client room-id batches)))
+           (neoment-room--update-thread-entry batches root-id :root-loading nil)
+           (let ((data (plist-get result :ok)))
+             (cond
+              ((plist-get result :error)
+               (neoment-room--thread-error batches root-id (plist-get result :error)))
+              ((consp data)
+               (neoment-room--apply-thread-events room (list data)))))
+           (neoment-room-refresh room-id)
+           (when callback (funcall callback))))))))
+
+(defun neoment-room--load-thread (room-id root-id root-event on-ready)
+  "Load what the thread buffer of ROOM-ID's thread ROOT-ID needs.
+The root is stored when it is not loaded: ROOT-EVENT when non-nil,
+else the fetched event.  The first page of replies is loaded when the
+thread has no history entry yet.  ON-READY, if non-nil, is called with
+no arguments once both have finished, or at once when neither was
+needed.  An untracked room is tracked first, as its thread buffer
+needs its messages."
+  (let ((room (neoment-get-room room-id)))
+    (unless (neoment-room-is-tracked room)
+      (neoment-room-set-tracked room t))
+    (let* ((need-root (not (neoment-room-get-message room root-id)))
+           (need-page (not (neoment-room--thread-entry room root-id)))
+           (pending (+ (if need-root 1 0) (if need-page 1 0)))
+           (done (lambda (&rest _)
+                   (when (and (zerop (cl-decf pending)) on-ready)
+                     (funcall on-ready)))))
+      (if (zerop pending)
+          (when on-ready (funcall on-ready))
+        ;; The entry exists before any answer, so that a request
+        ;; answered at once does not see the thread as unloaded.
+        (when need-page
+          (neoment-room--update-thread-entry
+           (neoment-room-thread-batches room) root-id :loading t))
+        (when need-root
+          (neoment-room--fetch-thread-root room root-id root-event done))
+        (when need-page
+          (neoment-room--fetch-thread room root-id done))))))
+
+(defun neoment-room--load-more-thread (room root-id buffer)
+  "Load the next page of ROOM's thread ROOT-ID, showing progress.
+BUFFER, the thread buffer, is rendered once the page is stored."
+  (let ((entry (neoment-room--thread-entry room root-id)))
+    (cond
+     ((plist-get entry :loading)
+      (neoment-notify--message "Already loading"))
+     ((eq (plist-get entry :next) 'end)
+      (neoment-notify--message "No more replies to load"))
+     (t
+      (neoment-notify--message "Loading more replies...")
+      (neoment-room--fetch-thread
+       room root-id
+       (lambda (result)
+         (unless (plist-get result :error)
+           (neoment-notify--message "Replies loaded"))
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer (neoment-room-render-buffer)))))))))
+
 ;;;; Opening
 
 (defun neoment-room--fetch-members (room-id)
@@ -2574,10 +2753,17 @@ buffer."
           (neoment-room-open (buffer-local-value 'neoment--room-id next)))))))
 
 (defun neoment-room-load-previous ()
-  "Load more history in the current room."
+  "Load more history in the current room.
+In a thread buffer, load the next page of the thread's replies instead,
+unless the server does not support thread history."
   (interactive)
   (neoment-room--ensure-room-buffer)
-  (neoment-room-load-more neoment--room-id))
+  (let* ((room (neoment-get-room neoment--room-id))
+         (entry (and neoment--thread-root-id
+                     (neoment-room--thread-entry room neoment--thread-root-id))))
+    (if (and neoment--thread-root-id (not (plist-get entry :unsupported)))
+        (neoment-room--load-more-thread room neoment--thread-root-id (current-buffer))
+      (neoment-room-load-more neoment--room-id))))
 
 ;;;; Message actions
 
@@ -2849,18 +3035,28 @@ Its text, as written, goes to the kill ring."
     (neoment-client-mark-room-changed neoment--room-id)
     (neoment-notify--message "Message discarded; its text is in the kill ring")))
 
-(defun neoment-room-open-thread-buffer (room-id root-id)
-  "Show the thread ROOT-ID of ROOM-ID in a window to the right."
-  (let ((existing (neoment-room--find-buffer room-id root-id)))
+(defun neoment-room-open-thread-buffer (room-id root-id &optional root-event on-ready)
+  "Show the thread ROOT-ID of ROOM-ID in a window to the right.
+Return the thread buffer.  The thread's history is loaded as by
+`neoment-room--load-thread': the root when it is not loaded (ROOT-EVENT,
+the root event of a thread list entry, when non-nil, else fetched), and
+the first page of replies when no page of the thread was loaded.
+ON-READY, if non-nil, is called with no arguments once both have
+finished, or at once when neither was needed."
+  (let ((existing (neoment-room--find-buffer room-id root-id))
+        (buffer nil))
     (if (and existing (get-buffer-window existing))
-        (select-window (get-buffer-window existing))
+        (progn (select-window (get-buffer-window existing))
+               (setq buffer existing))
       (let* ((root (neoment-room-get-message (neoment-get-room room-id) root-id))
-             (buffer (or existing
+             (sender (if root
+                         (neoment-message-sender root)
+                       (and (consp root-event) (alist-get 'sender root-event)))))
+        (setq buffer (or existing
                          (generate-new-buffer
                           (neoment-room-thread-buffer-name
                            room-id (neoment-display-name
-                                    (and root (neoment-message-sender root))
-                                    room-id))))))
+                                    (and (stringp sender) sender) room-id)))))
         (unless existing
           (neoment-room--setup-buffer
            buffer room-id root-id
@@ -2870,8 +3066,9 @@ Its text, as written, goes to the kill ring."
                                                (window-width . 50)))))
           (when window (select-window window)))
         ;; The room buffer too: it no longer shows the thread's echoes.
-        (neoment-room-refresh room-id)
-        buffer))))
+        (neoment-room-refresh room-id)))
+    (neoment-room--load-thread room-id root-id root-event on-ready)
+    buffer))
 
 (defun neoment-room-open-thread ()
   "Open the thread of the message under the cursor, or start one on it."
@@ -3570,11 +3767,14 @@ moves too."
     pos))
 
 (defun neoment-room--oldest-timestamp (room)
-  "Return the timestamp of the oldest message ROOM stores, or nil."
+  "Return the timestamp of the oldest message ROOM stores, or nil.
+Thread-only messages are not loaded room history, so they do not count."
   (let ((oldest nil))
     (maphash (lambda (_key m)
                (let ((ts (neoment-message-timestamp m)))
-                 (when (and (numberp ts) (or (null oldest) (< ts oldest)))
+                 (when (and (numberp ts)
+                            (not (neoment-message-thread-only m))
+                            (or (null oldest) (< ts oldest)))
                    (setq oldest ts))))
              (neoment-room-messages room))
     oldest))
@@ -3945,24 +4145,75 @@ WHAT names the message in messages, and defaults to \"pinned message\"."
      ((y-or-n-p (format question (neoment-room--pinned-time ts)))
       (neoment-room--load-and-find buffer id what ts found)))))
 
+(defun neoment-room--show-thread-reply (buffer id what)
+  "Move to the reply ID in the thread BUFFER, made current.
+Return non-nil when it is shown.  WHAT names the message in messages."
+  (set-buffer buffer)
+  (or (neoment-room--goto-message id what)
+      ;; A new thread buffer is only rendered later.
+      (progn (neoment-room-render-buffer)
+             (neoment-room--goto-message id what))))
+
+(defun neoment-room--thread-reply-not-found (what)
+  "Show that the message WHAT names was not found in its thread."
+  (neoment-notify--message (format "The %s was not found in its thread" what) 'warn))
+
+(defun neoment-room--page-to-thread-reply (room-id root-id id what)
+  "Load pages of ROOM-ID's thread ROOT-ID until its reply ID is shown.
+Pages are loaded without asking until the reply is shown in the thread
+buffer, the thread ends, or a request fails; then, or at once when the
+server does not support thread history, show that it was not found.
+WHAT names the message in messages."
+  (let* ((buffer (neoment-room--find-buffer room-id root-id))
+         (room (and buffer (neoment-has-room room-id)))
+         (entry (and room (neoment-room--thread-entry room root-id))))
+    (cond
+     ((null buffer) (neoment-room--thread-reply-not-found what))
+     ((neoment-room--show-thread-reply buffer id what))
+     ((or (null entry)
+          (plist-get entry :unsupported)
+          (plist-get entry :failed)
+          (plist-get entry :loading)
+          (eq (plist-get entry :next) 'end))
+      (neoment-room--thread-reply-not-found what))
+     (t
+      (neoment-notify--message "Loading more replies...")
+      (neoment-room--fetch-thread
+       room root-id
+       (lambda (_result)
+         (neoment-room--page-to-thread-reply room-id root-id id what)))))))
+
 (defun neoment-room--goto-thread-reply (room-id root-id id &optional what)
   "Open the thread ROOT-ID of ROOM-ID and move to its reply ID there.
-Show that it was not found when the thread buffer does not show it.
-WHAT names the message in messages, and defaults to \"pinned message\"."
-  (let ((minibuffer (and (window-minibuffer-p) (selected-window))))
-    (neoment-room-open-thread-buffer room-id root-id)
-    ;; The history may arrive while the user is typing there.
-    (when minibuffer (select-window minibuffer)))
+When the thread buffer does not show it at once, wait for the thread
+page that is loading, then load older pages of the thread, see
+`neoment-room--page-to-thread-reply'.  WHAT names the message in
+messages, and defaults to \"pinned message\"."
   (let ((what (or what "pinned message"))
-        (buffer (neoment-room--find-buffer room-id root-id)))
-    (when buffer (set-buffer buffer))
-    (unless (and buffer
-                 (or (neoment-room--goto-message id what)
-                     ;; A new thread buffer is only rendered later.
-                     (progn (neoment-room-render-buffer)
-                            (neoment-room--goto-message id what))))
-      (neoment-notify--message
-       (format "The %s was not found in its thread" what) 'warn))))
+        (minibuffer (and (window-minibuffer-p) (selected-window)))
+        ;; nil while opening, then `ready' when the thread's history
+        ;; arrived first, `waiting' while it is awaited, or `done'.
+        (state nil))
+    (neoment-room-open-thread-buffer
+     room-id root-id nil
+     (lambda ()
+       (pcase state
+         ('waiting (setq state 'done)
+                   (neoment-room--page-to-thread-reply room-id root-id id what))
+         ('nil (setq state 'ready)))))
+    ;; The history may arrive while the user is typing there.
+    (when minibuffer (select-window minibuffer))
+    (let ((buffer (neoment-room--find-buffer room-id root-id)))
+      (cond
+       ((null buffer)
+        (setq state 'done)
+        (neoment-room--thread-reply-not-found what))
+       ((neoment-room--show-thread-reply buffer id what)
+        (setq state 'done))
+       ((eq state 'ready)
+        (setq state 'done)
+        (neoment-room--page-to-thread-reply room-id root-id id what))
+       (t (setq state 'waiting))))))
 
 (defun neoment-room--goto-pinned-reply (room-id id message &optional what)
   "Go to the pinned thread reply MESSAGE, whose event id is ID, of ROOM-ID.
@@ -4113,6 +4364,105 @@ that are not loaded are fetched first."
                     (neoment-room--choose-pinned
                      room-id (mapcar (lambda (id) (cons id (gethash id found)))
                                      ids))))))))))))))
+
+(defconst neoment-room--more-threads-label "Load more threads..."
+  "Label of the thread list entry loading the next page of threads.")
+
+(defun neoment-room--thread-label (room-id root)
+  "Return the thread list label of ROOT, a thread root event of ROOM-ID.
+It is \"TIME  SENDER: FIRST-LINE  (N replies)\": TIME is that of the
+latest reply, else the root's, FIRST-LINE is cut to 80 columns, and N
+is the server's reply count.  A root from an ignored user shows
+neither its sender nor its text: \"TIME  Thread from an ignored user\"."
+  (let* ((message (neoment-events--event-message-fields room-id root))
+         (thread (neoment-events--get root 'unsigned 'm.relations 'm.thread))
+         (latest (and (consp thread) (alist-get 'latest_event thread)))
+         (latest-ts (and (consp latest) (alist-get 'origin_server_ts latest)))
+         (count (and (consp thread) (alist-get 'count thread)))
+         (time (neoment-room--pinned-time
+                (if (numberp latest-ts) latest-ts (neoment-message-timestamp message)))))
+    (if (neoment-user-ignored-p (neoment-message-sender message))
+        (format "%s  Thread from an ignored user" time)
+      (format "%s  %s: %s  (%s)"
+              time
+              (neoment-display-name (neoment-message-sender message) room-id)
+              (neoment-room--first-line message 80)
+              (if (eql count 1)
+                  "1 reply"
+                (format "%d replies" (if (natnump count) count 0)))))))
+
+(defun neoment-room--thread-choices (room-id roots)
+  "Return the completion choices of the thread ROOTS of ROOM-ID.
+ROOTS is a list of root events.  Each choice is (ROOT . LABEL), with
+\" (N)\" added to a label already taken."
+  (let ((seen (make-hash-table :test 'equal)))
+    (mapcar (lambda (root)
+              (let* ((label (neoment-room--thread-label room-id root))
+                     (count (1+ (gethash label seen 0))))
+                (puthash label count seen)
+                (cons root (if (= count 1) label (format "%s (%d)" label count)))))
+            roots)))
+
+(defun neoment-room--choose-thread (room-id include roots next)
+  "Ask for one of the thread ROOTS of ROOM-ID and open it.
+ROOTS is a list of root events, in the server's order.  NEXT, when
+non-nil, is the token of the next page of threads: a last entry then
+loads it, with INCLUDE as in `neoment-room--list-threads-page', and
+asks again."
+  (let* ((choices (append (neoment-room--thread-choices room-id roots)
+                          (and next (list (cons :more neoment-room--more-threads-label)))))
+         (label (completing-read "Thread: " (neoment-moderation--choice-table choices)
+                                 nil t))
+         (choice (car (rassoc label choices))))
+    (cond
+     ((eq choice :more)
+      (neoment-room--list-threads-page room-id include next roots))
+     ((consp choice)
+      (neoment-room-open-thread-buffer room-id (alist-get 'event_id choice) choice)))))
+
+(defun neoment-room--list-threads-page (room-id include from roots)
+  "Load a page of the threads of ROOM-ID and ask for one.
+INCLUDE is \"all\" or \"participated\", and FROM the token of the page,
+or nil for the first one.  ROOTS are the root events of the pages
+loaded before, offered first.  A page that arrives after the client
+changed, or after the room was untracked or its messages cleared, is
+ignored."
+  (let* ((client neoment--client)
+         (room (neoment-get-room room-id))
+         (batches (neoment-room-thread-batches room)))
+    (neoment-api-room-threads
+     room-id include from
+     (lambda (result)
+       (when (neoment-room--thread-request-room client room-id batches)
+         (if-let* ((err (plist-get result :error)))
+             (neoment-notify--error
+              (if (neoment-room--unsupported-endpoint-p err)
+                  "This server does not support thread lists"
+                (concat "Failed to load the threads: " (neoment-http-error-message err))))
+           (let* ((data (plist-get result :ok))
+                  (chunk (alist-get 'chunk data))
+                  (token (alist-get 'next_batch data))
+                  (all (append roots
+                               (seq-filter (lambda (root)
+                                             (and (consp root)
+                                                  (stringp (alist-get 'event_id root))))
+                                           (and (listp chunk) chunk)))))
+             (if (null all)
+                 (neoment-notify--message "No threads in this room")
+               (neoment-room--choose-thread
+                room-id include all
+                (and (stringp token) (not (string-empty-p token)) token))))))))))
+
+(defun neoment-room-list-threads (&optional participated)
+  "Choose one of the room's threads and open it.
+The threads are read from the server, newest activity first; with a
+prefix argument PARTICIPATED, only the threads the user took part in.
+A thread whose root is older than the loaded messages opens too."
+  (interactive "P")
+  (let ((room-id neoment--room-id))
+    (when (neoment-moderation--ensure-joined room-id)
+      (neoment-room--list-threads-page
+       room-id (if participated "participated" "all") nil nil))))
 
 (defun neoment-room-toggle-pin ()
   "Pin the message under the cursor, or unpin it when it is pinned.

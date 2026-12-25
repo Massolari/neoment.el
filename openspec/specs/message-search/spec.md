@@ -274,11 +274,11 @@ In the results buffer, `s` SHALL read a new term for the same scope and order, `
 
 #### Scenario: Room not open yet
 - **WHEN** the room of the result has no room or thread buffer
-- **THEN** the room buffer opens, one history page is requested, and point moves to the message after it arrives if it holds it
+- **THEN** the room buffer opens, one history page is requested, and point moves to the message after it arrives if it holds it, else after one context request
 
 #### Scenario: Thread reply in a room not open yet
 - **WHEN** the result is a reply in thread `$root` and its room has no room or thread buffer
-- **THEN** the room buffer opens and loads its first page, and then the thread of `$root` opens with point on the reply once `$root` is loaded
+- **THEN** the room buffer opens and loads its first page, and then the thread of `$root` opens with point on the reply, whether or not `$root` is loaded
 
 #### Scenario: Main timeline reply
 - **WHEN** the result replies to another message outside any thread
@@ -318,25 +318,6 @@ While the first history page of a room is loading, however the room was opened, 
 #### Scenario: Thread reply reached while typing in the minibuffer
 - **WHEN** the minibuffer is selected when the page that a thread reply was waiting for arrives
 - **THEN** the thread opens with its point on the reply, and the minibuffer stays selected
-
-### Requirement: Load history to reach a result
-When the message, or for a thread reply its thread's root, is older than the loaded messages, Neoment SHALL ask once, naming its date, whether to load messages until it is reached, and on yes load history as for a pinned message. Every message shown SHALL name `message` in place of `pinned message`. No failure SHALL be silent.
-
-#### Scenario: Older message
-- **WHEN** the result is older than the loaded messages
-- **THEN** `The message (2026-01-02 10:15) is older than the loaded messages. Load messages until it is reached?` is asked, and on yes history is loaded, with no further question, until point moves to it
-
-#### Scenario: Declined
-- **WHEN** the user answers no
-- **THEN** no history is loaded and the room buffer stays selected
-
-#### Scenario: Not in the timeline
-- **WHEN** loading reaches messages older than the result without finding it
-- **THEN** loading stops and `The message was not found in the room timeline` is shown
-
-#### Scenario: Pinned messages unchanged
-- **WHEN** the user jumps to a pinned message
-- **THEN** every question and message still reads `pinned message`
 
 ### Requirement: Result of a room not joined
 `RET` on a result whose room the user is not in, or no longer in, SHALL show `You are not in the room of this message`, open nothing and send nothing.
@@ -414,3 +395,14 @@ When a first page fails with status 404, with `M_UNRECOGNIZED`, or with status 4
 #### Scenario: Logout
 - **WHEN** the user logs out with results buffers open
 - **THEN** the buffers are killed
+
+### Requirement: Reach an older result
+When the message of a result is not shown in the room buffer, Neoment SHALL go to it as in room-timeline "Go to an event", with no question: one context request, then point on the message in a detached view, showing `Found message`. A thread reply whose root is not loaded SHALL open its thread at once. A failure SHALL show the message of room-timeline "Event not found".
+
+#### Scenario: Older message
+- **WHEN** the result is older than the loaded messages
+- **THEN** no question is asked, one context request and no history request is sent, and point is on the message
+
+#### Scenario: Message not visible any more
+- **WHEN** the context request fails with `M_NOT_FOUND`
+- **THEN** `The message could not be found or you cannot see it` is shown and the room buffer does not change

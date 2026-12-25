@@ -158,6 +158,14 @@ insertion order, oldest first."
   ;; nil for none, or the symbol `unknown' for a room loaded from an
   ;; older cache.  Saved in the cache; see `neoment-events--set-room-pack'.
   image-packs
+  ;; 1:1 calls seen in the timeline: call id -> plist (:caller
+  ;; :invite-ts :answer-ts).  Filled only while tracked, cleared when
+  ;; untracked.  In memory only, never written by `neoment-storage'.
+  (calls (make-hash-table :test 'equal))
+  ;; Group call members: state key of an
+  ;; `org.matrix.msc3401.call.member' or `m.rtc.member' event -> expiry
+  ;; time in ms.  Saved in the cache; see `neoment-room-call-active-p'.
+  (call-members (make-hash-table :test 'equal))
   ;; Ids handled while untracked, see `neoment-room-remember-event-id'.
   (recent-event-ids (neoment-room--make-recent-event-ids)))
 
@@ -439,6 +447,22 @@ The other type stays as it was, unknown until set."
       (setf (neoment-client-user-image-packs neoment--client)
             (plist-put (copy-sequence data) key
                        (neoment-client--json-object content))))))
+
+(defun neoment-room-call-active-p (room)
+  "Return non-nil when ROOM has a group call member that has not expired.
+Expired members are dropped from ROOM's call members."
+  (let ((members (neoment-room-call-members room))
+        (now (neoment--now-ms))
+        (expired nil)
+        (active nil))
+    (maphash (lambda (key expiry)
+               (if (and (numberp expiry) (> expiry now))
+                   (setq active t)
+                 (push key expired)))
+             members)
+    (dolist (key expired)
+      (remhash key members))
+    active))
 
 (defun neoment-room-image-packs-known-p (room)
   "Return non-nil when the image packs of ROOM are known."

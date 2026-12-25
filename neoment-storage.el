@@ -359,10 +359,33 @@ Each alist maps a name (string) to non-nil when folded."
                       ('encrypted t)
                       ('unencrypted :false)
                       (_ :null)))
+      (call_members . ,(neoment-storage--call-members-to-json room))
       ;; Unknown packs are not saved, so they stay unknown.
       ,@(let ((packs (neoment-room-image-packs room)))
           (and (listp packs)
                `((image_packs . ,(neoment-storage--room-packs-to-json packs))))))))
+
+(defun neoment-storage--call-members-to-json (room)
+  "Return the JSON object of the call members of ROOM, `{}' when none."
+  ;; nil is written as `{}'.
+  (let (members)
+    (maphash (lambda (key expiry) (push (cons key expiry) members))
+             (neoment-room-call-members room))
+    (sort members (lambda (a b) (string< (car a) (car b))))))
+
+(defun neoment-storage--call-members-from-json (value)
+  "Return a call member table from the cached VALUE.
+VALUE should be an object from state key to expiry in ms.  Entries that
+are not numbers or have expired are dropped; a VALUE that is not an
+object gives an empty table."
+  (let ((members (make-hash-table :test 'equal))
+        (now (neoment--now-ms)))
+    (when (and (consp value) (proper-list-p value))
+      (dolist (pair value)
+        (when (and (consp pair) (symbolp (car pair))
+                   (numberp (cdr pair)) (> (cdr pair) now))
+          (puthash (symbol-name (car pair)) (cdr pair) members))))
+    members))
 
 (defun neoment-storage--room-packs-to-json (packs)
   "Return the JSON object of the room image PACKS, `{}' when none."
@@ -616,6 +639,10 @@ aliases is then treated as no explicit name."
                                       (cl-remove-if-not #'stringp value)
                                       :test #'equal :from-end t)))
                :image-packs (neoment-storage--room-packs-from-json data)
+               ;; Missing in a cache from an older version: no call
+               ;; members until the next sync or state refresh.
+               :call-members (neoment-storage--call-members-from-json
+                              (alist-get 'call_members data))
                :is-tracked nil)))
     (let ((fully-read (alist-get 'fully_read data))
           (fully-read-ts (alist-get 'fully_read_ts data)))

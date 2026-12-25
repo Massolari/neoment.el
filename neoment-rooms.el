@@ -355,6 +355,10 @@ See `neoment-rooms-show-superseded-rooms'."
                        (propertize (concat (neoment-rooms--room-icon room) "  ")
                                    'face icon-face)
                        name
+                       (if (and (not invited) (neoment-room-call-active-p room))
+                           (propertize (concat " " (neoment-icon 'call))
+                                       'face 'neoment-room-call)
+                         "")
                        (if activity
                            (propertize (concat " " (neoment-rooms--relative-time
                                                     activity now))
@@ -602,6 +606,7 @@ This flips `neoment-rooms-show-superseded-rooms' for the session."
   "U" #'neoment-rooms-toggle-superseded
   "/" #'neoment-room-directory
   "C" #'neoment-create-space
+  "Z" #'neoment-rooms-open-call
   "?" #'describe-mode)
 
 (define-derived-mode neoment-rooms-mode special-mode "Neoment Rooms"
@@ -1104,6 +1109,17 @@ when non-nil, is called with the joined room id before the room opens."
                        (neoment-room-refresh room-id))
                      (when (fboundp 'neoment-room-info-refresh)
                        (neoment-room-info-refresh room-id)))))))))))))
+
+(defun neoment-rooms--browse-call (room-id)
+  "Open the call of ROOM-ID in a browser, see `neoment-call-url-format'."
+  (browse-url (format neoment-call-url-format (url-hexify-string room-id))))
+
+(defun neoment-rooms-open-call ()
+  "Open the call of the room at point in a browser.
+The URL is `neoment-call-url-format' with the URL-encoded room id."
+  (interactive)
+  (when-let* ((room-id (neoment-rooms--room-at-point)))
+    (neoment-rooms--browse-call room-id)))
 
 (defun neoment-rooms-show-room-info ()
   "Show information about the room at point."

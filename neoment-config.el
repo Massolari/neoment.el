@@ -223,6 +223,11 @@ The first links of the message are used, in order."
 A longer description is cut and ends in `…'.  0 shows the title only."
   :type 'natnum)
 
+(defcustom neoment-call-url-format "https://app.element.io/#/room/%s"
+  "URL a room's call opens at, see `neoment-room-open-call'.
+%s is replaced by the URL-encoded room id."
+  :type 'string)
+
 (defconst neoment-default-icons
   '((invite . "")
     (buffer . "\U000F0BAB")
@@ -244,7 +249,8 @@ A longer description is cut and ends in `…'.  0 shows the title only."
     (file . "\U000F0219")
     (audio . "")
     (location . "\U000F034E")
-    (video . ""))
+    (video . "")
+    (call . "\U000F03F2"))
   "Default icons (Nerd Font glyphs).")
 
 (defcustom neoment-icons neoment-default-icons
@@ -258,7 +264,8 @@ Keys missing from this alist use the value in `neoment-default-icons'."
     (right_arrow . "▶") (down_arrow . "▼") (down_arrow_circle . "↓")
     (bell . "!") (dot . "•") (dot_circle . "◉") (vertical_bar . "│")
     (vertical_bar_thick . "┃") (image . "▧")
-    (file . "▤") (audio . "♪") (location . "⌖") (video . "▶"))
+    (file . "▤") (audio . "♪") (location . "⌖") (video . "▶")
+    (call . "☎"))
   "Plain single-column Unicode icons, usable without a Nerd Font.
 Set `neoment-icons' to this to use them everywhere.")
 

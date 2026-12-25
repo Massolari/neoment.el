@@ -109,6 +109,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `/` | `neoment-room-directory` |
 | `c r` | `neoment-create-room` |
 | `C` / `c s` | `neoment-create-space` |
+| `Z` | `neoment-rooms-open-call` (open the call of the room on the current line in a browser, see [Calls](#calls)) |
 | `q` | `neoment-toggle-rooms-list` |
 | `Q` | `neoment-rooms-quit` (asks, then runs `neoment-quit`) |
 
@@ -151,9 +152,10 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `N` | `neoment-room-notification-settings` |
 | `]` | `neoment-room-goto-replacement` (go to the room that replaced this one after an upgrade) |
 | `[` | `neoment-room-goto-predecessor` (go to the room this one continues after an upgrade) |
+| `Z` | `neoment-room-open-call` (open the room's call in a browser, from anywhere in the buffer and whether or not a call is running; see [Calls](#calls)) |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages), `y` and `k` (send again or discard, greyed out unless point is on a message that was not sent), `!` (report the message, as the room key), `b` (preview a link, as the room key), its *Attachments* group `S` (send a sticker, as the room key) and its *Navigate* group `v` (pinned messages) and `/` (search messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+`, `X` (`neoment-room-unban`, choosing among the banned users), `h` (`neoment-room-ignore-user`, as the room key), `Y` (`neoment-unignore-user`, choosing among the users you ignore) and `&` (`neoment-room-report-menu`, reporting to your homeserver admins: `m` `neoment-room-report` the message at point, `r` `neoment-room-report-room` the room, `u` `neoment-room-report-user` the sender of the message at point, or with `C-u` or off a message a member read with completion; a room or user report needs a reason, and an old homeserver may not support them; never greyed out, since any member may report), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `=` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking; it was `S` before `S` sent stickers), `%` (`neoment-room-toggle-read-only`, whether only moderators can send messages; it was `!` before `!` reported messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages), `y` and `k` (send again or discard, greyed out unless point is on a message that was not sent), `!` (report the message, as the room key), `b` (preview a link, as the room key), its *Attachments* group `S` (send a sticker, as the room key) and its *Navigate* group `v` (pinned messages) and `/` (search messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+`, `X` (`neoment-room-unban`, choosing among the banned users), `h` (`neoment-room-ignore-user`, as the room key), `Y` (`neoment-unignore-user`, choosing among the users you ignore) and `&` (`neoment-room-report-menu`, reporting to your homeserver admins: `m` `neoment-room-report` the message at point, `r` `neoment-room-report-room` the room, `u` `neoment-room-report-user` the sender of the message at point, or with `C-u` or off a message a member read with completion; a room or user report needs a reason, and an old homeserver may not support them; never greyed out, since any member may report), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `=` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking; it was `S` before `S` sent stickers), `%` (`neoment-room-toggle-read-only`, whether only moderators can send messages; it was `!` before `!` reported messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none), `Z` (open the room's call in a browser, as the room key) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
 
 #### Stickers
 
@@ -298,6 +300,25 @@ leaves the room's read marker alone; on the thread root, which belongs to the ro
 it sends nothing and says so. A receipt moved back with `m` stays where it is until a reply
 newer than it arrives. The room list's `r` always marks a room read with a private
 receipt.
+
+#### Calls
+
+Emacs cannot take part in a call, but Neoment shows them. In a direct chat, a 1:1 call adds
+grey lines to the timeline: `Alice started a voice call` (or `a video call`), then `Call ended,
+3 min` (`42 sec` under a minute), `Missed call from Alice` when nobody answered, `Bob ended the
+call` when the call was hung up without an answer, or `Bob declined the call`. Like other state
+lines they never send desktop notifications. A call line that was redacted shows `[Redacted]`.
+
+While a group call (Element Call) is running in a room, the room list shows the `call` icon
+right after the room name, and the header line of the room and thread buffers shows
+` [call in progress]` after the name. The running call is saved with the room cache, so it is
+still shown after a restart, until the call ends or its members expire.
+
+`Z` opens the room's call in a browser with `browse-url`, at `neoment-call-url-format` (default
+`https://app.element.io/#/room/%s`, `%s` being the URL-encoded room id), so you can join or
+start a call there. It works whether or not a call is running, in room and thread buffers, from
+the room command menu (`M Z`) and on a room line of the room list. Calls in encrypted rooms are
+not shown, since Neoment cannot read their events; the group call marker still works there.
 
 #### Link previews
 
@@ -877,6 +898,7 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-room-directory-servers` | `("matrix.org")` | Servers offered by `S` in the room directory, after your own |
 | `neoment-search-order` | `recent` | Order of a new message search: `recent` (newest first) or `rank` (most relevant first) |
 | `neoment-search-page-size` | `20` | Messages requested per page of a message search |
+| `neoment-call-url-format` | `"https://app.element.io/#/room/%s"` | URL `Z` opens a room's call at; `%s` is the URL-encoded room id |
 | `neoment-icons` | Nerd Font glyphs | Alist of icons, see below |
 | `neoment-icon-font-family` | `"Symbols Nerd Font Mono"` | Font for icon glyphs in GUI frames, `nil` to disable |
 
@@ -894,7 +916,9 @@ the option to `nil` to disable this.
 
 Bubble edges use U+E0B6/U+E0B4; in GUI frames where no font has them, Neoment uses `▐`/`▌`
 instead. Default icons that still cannot be displayed fall back to their plain counterparts;
-icons you set yourself are never replaced. To use plain icons everywhere:
+icons you set yourself are never replaced. The `call` icon (a phone, `☎` among the plain
+icons) marks the rooms with a running group call in the room list. To use plain icons
+everywhere:
 
 ```elisp
 (setq neoment-icons neoment-plain-icons)
@@ -923,7 +947,8 @@ icons you set yourself are never replaced. To use plain icons everywhere:
 ## Not supported
 
 Like the original, Neoment does not support end-to-end encryption (encrypted rooms are not
-readable), voice and video calls, or server-wide moderation (policy lists, server
+readable), taking part in voice and video calls (they are only shown, and `Z` opens them in a
+browser, see [Calls](#calls)), or server-wide moderation (policy lists, server
 ACLs). Upgrading a room does not add other creators (`additional_creators` of room
 version 12) nor invite the old room's members; they follow the tombstone to the new room.
 

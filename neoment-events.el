@@ -167,6 +167,8 @@ return nil."
 (add-hook 'neoment-client-reset-hook #'neoment-events-reset-caches)
 (add-hook 'neoment-client-room-untracked-functions
           #'neoment-events-forget-room-replies)
+(add-hook 'neoment-client-room-untracked-functions
+          #'neoment-events--forget-room-calls)
 (add-hook 'neoment-client-messages-removing-functions
           #'neoment-events--keep-reply-versions)
 
@@ -617,10 +619,12 @@ a state message.  A VALUE that is not a string counts as blank."
         (string-trim (replace-regexp-in-string "[\n\r]+" " " value)))))
 
 (defconst neoment-events--redactable-state-types
-  '("m.room.name" "m.room.topic" "m.room.avatar")
-  "Room state event types whose state message shows a redaction.
-Redaction empties their content, so their text would otherwise read
-as a removal.")
+  '("m.room.name" "m.room.topic" "m.room.avatar"
+    "m.call.invite" "m.call.hangup" "m.call.reject")
+  "Event types whose state message shows a redaction.
+Redaction empties their content, so the text of a room state event
+would otherwise read as a removal, and a call event would lose the
+call id it needs for its text.")
 
 (defun neoment-events--redacted-state-p (event)
   "Return non-nil when the room state EVENT arrived redacted.
@@ -1550,6 +1554,171 @@ arrived redacted shows the text of a redacted message instead."
       ("m.room.tombstone"
        (format "%s upgraded the room" sender)))))
 
+;;;; Calls
+
+(defun neoment-events--forget-room-calls (room)
+  "Clear the 1:1 call table of ROOM, which stopped being tracked."
+  (clrhash (neoment-room-calls room)))
+
+(defun neoment-events--call-id (event)
+  "Return the `call_id' of the call EVENT when it is a non-empty string."
+  (let ((content (alist-get 'content event)))
+    (and (consp content)
+         (neoment-events--non-empty-string (alist-get 'call_id content)))))
+
+(defun neoment-events--call-duration (ms)
+  "Return the call duration MS, in milliseconds, as text.
+Under a minute it is whole seconds, rounded down and never negative.
+From a minute on it is minutes, with half a minute rounding up."
+  (let ((ms (max 0 (truncate ms))))
+    (if (< ms 60000)
+        (format "%d sec" (/ ms 1000))
+      (format "%d min" (/ (+ ms 30000) 60000)))))
+
+(defun neoment-events--call-video-p (content)
+  "Return non-nil when the `m.call.invite' CONTENT offers video.
+Its `offer.sdp' must be a string with a line starting with \"m=video\"."
+  (let* ((offer (and (consp content) (alist-get 'offer content)))
+         (sdp (and (consp offer) (alist-get 'sdp offer))))
+    (and (stringp sdp)
+         (string-match-p "^m=video" sdp))))
+
+(defun neoment-events--call-text (room event)
+  "Return the timeline text of the call EVENT of ROOM, or nil.
+EVENT is an `m.call.invite', `m.call.hangup' or `m.call.reject' event;
+an `m.call.answer' or an event without a valid `call_id' gives nil.
+One that arrived redacted shows the text of a redacted message.  A
+hangup reads the call table of ROOM, see `neoment-room-calls'."
+  (let* ((room-id (neoment-room-id room))
+         (sender-id (alist-get 'sender event))
+         (sender (neoment-display-name sender-id room-id))
+         (content (alist-get 'content event))
+         (call-id (neoment-events--call-id event)))
+    (cond
+     ((neoment-events--redacted-state-p event)
+      (let ((because (neoment-events--get event 'unsigned 'redacted_because)))
+        (neoment-events--redaction-text
+         room-id sender-id (alist-get 'sender because)
+         (neoment-events--get because 'content 'reason))))
+     ((not call-id) nil)
+     (t
+      (pcase (alist-get 'type event)
+        ("m.call.invite"
+         (format (if (neoment-events--call-video-p content)
+                     "%s started a video call"
+                   "%s started a voice call")
+                 sender))
+        ("m.call.hangup"
+         (let* ((call (gethash call-id (neoment-room-calls room)))
+                (caller (or (plist-get call :caller) sender-id))
+                (answer-ts (plist-get call :answer-ts)))
+           (cond
+            ((or (equal (alist-get 'reason content) "invite_timeout")
+                 (and (plist-get call :caller)
+                      (equal caller sender-id)
+                      (not answer-ts)))
+             (format "Missed call from %s"
+                     (neoment-display-name caller room-id)))
+            (answer-ts
+             (format "Call ended, %s"
+                     (neoment-events--call-duration
+                      (- (neoment-events--timestamp event) answer-ts))))
+            (t (format "%s ended the call" sender)))))
+        ("m.call.reject"
+         (format "%s declined the call" sender)))))))
+
+(defun neoment-events--record-call (room event)
+  "Update the call table of ROOM with the call EVENT.
+An invite or an answer records its call; a hangup or a reject drops
+it.  An event without a valid `call_id' changes nothing."
+  (when-let* ((call-id (neoment-events--call-id event)))
+    (let* ((calls (neoment-room-calls room))
+           (call (gethash call-id calls)))
+      (pcase (alist-get 'type event)
+        ("m.call.invite"
+         (puthash call-id
+                  (thread-first call
+                                (plist-put :caller (alist-get 'sender event))
+                                (plist-put :invite-ts
+                                           (neoment-events--timestamp event)))
+                  calls))
+        ("m.call.answer"
+         (puthash call-id
+                  (plist-put call :answer-ts (neoment-events--timestamp event))
+                  calls))
+        ((or "m.call.hangup" "m.call.reject")
+         (remhash call-id calls))))))
+
+(defun neoment-events--handle-call (room event)
+  "Handle the 1:1 call EVENT of ROOM.
+Only a tracked room records the call and keeps its message.  Return
+non-nil when a timeline message was added."
+  (when (neoment-room-is-tracked room)
+    (let ((text (neoment-events--call-text room event)))
+      (neoment-events--record-call room event)
+      (when (and text (not neoment-events--state-block))
+        (neoment-events--add-state-message room event text)
+        t))))
+
+(defconst neoment-events--call-member-default-expires (* 4 60 60 1000)
+  "Lifetime in ms of a call member session without a number `expires'.")
+
+(defun neoment-events--call-member-expiry (event)
+  "Return the expiry time in ms of the call member EVENT, or nil.
+A content with a `memberships' array is the legacy format: its expiry
+is the latest one of its memberships, each `expires_ts', or its
+`created_ts' (else the `origin_server_ts' of EVENT) plus `expires'.
+Any other non-empty object is a session: `created_ts' (else
+`origin_server_ts', else now) plus `expires', or plus
+`neoment-events--call-member-default-expires'.  An empty content, an
+empty `memberships' or a session whose `application' is a string
+other than \"m.call\" gives nil."
+  (let* ((content (alist-get 'content event))
+         (event-ts (alist-get 'origin_server_ts event))
+         (event-ts (and (numberp event-ts) event-ts)))
+    (when (and (consp content) (proper-list-p content))
+      (if (assq 'memberships content)
+          (let ((memberships (alist-get 'memberships content))
+                (latest nil))
+            (when (or (vectorp memberships) (proper-list-p memberships))
+              (seq-doseq (membership memberships)
+                (when (consp membership)
+                  (let* ((expires-ts (alist-get 'expires_ts membership))
+                         (created (alist-get 'created_ts membership))
+                         (base (if (numberp created) created event-ts))
+                         (expires (alist-get 'expires membership))
+                         (expiry (cond ((numberp expires-ts) expires-ts)
+                                       ((and base (numberp expires))
+                                        (+ base expires)))))
+                    (when (and expiry (or (null latest) (> expiry latest)))
+                      (setq latest expiry))))))
+            latest)
+        (let ((application (alist-get 'application content))
+              (created (alist-get 'created_ts content))
+              (expires (alist-get 'expires content)))
+          (unless (and (stringp application) (not (equal application "m.call")))
+            (+ (cond ((numberp created) created)
+                     (event-ts)
+                     (t (neoment--now-ms)))
+               (if (numberp expires)
+                   expires
+                 neoment-events--call-member-default-expires))))))))
+
+(defun neoment-events--handle-call-member (room event is-history)
+  "Update the group call members of ROOM from the call member EVENT.
+Nothing changes for paginated history (IS-HISTORY non-nil) or a state
+key that is not a string.  A member without a future expiry is
+removed.  Return non-nil when whether ROOM has an active call changed."
+  (let ((key (alist-get 'state_key event)))
+    (unless (or is-history (not (stringp key)))
+      (let ((before (neoment-room-call-active-p room))
+            (expiry (neoment-events--call-member-expiry event))
+            (members (neoment-room-call-members room)))
+        (if (and expiry (> expiry (neoment--now-ms)))
+            (puthash key expiry members)
+          (remhash key members))
+        (not (eq before (neoment-room-call-active-p room)))))))
+
 (defun neoment-events--set-room-state (room event is-history getter setter compute)
   "Set a state slot of ROOM from the state EVENT, which adds no message.
 GETTER and SETTER read and write the slot, and COMPUTE returns its new
@@ -1755,6 +1924,11 @@ when the room changed in a way that needs a re-render."
          (neoment-events--add-state-message
           room event (neoment-events--room-state-text (neoment-room-id room) event))
          t)
+        ((or "m.call.invite" "m.call.answer" "m.call.hangup" "m.call.reject")
+         (neoment-events--handle-call room event))
+        ((or "org.matrix.msc3401.call.member" "m.rtc.member")
+         ;; Adds no message, so state blocks count too.
+         (neoment-events--handle-call-member room event is-history))
         ("m.room.canonical_alias"
          (neoment-events--handle-canonical-alias room event is-history))
         ("m.room.pinned_events"

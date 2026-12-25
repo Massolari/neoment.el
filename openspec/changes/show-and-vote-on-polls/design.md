@@ -76,8 +76,8 @@ A single branch `(or "m.poll.response" "org.matrix.msc3381.poll.response" "m.pol
 - It requires `rel_type: m.reference` and a valid `event_id`.
 - If the target is unknown, it uses `neoment-events--add-pending`, which already drops the event in untracked rooms.
 - It drops the event when the target has no poll (including a redacted poll).
-- It appends a record unless that event id is already listed. When the id is listed, it replaces the `ts` of a locally recorded entry with the server's.
-- It returns t only when something was recorded.
+- It appends a record unless that event id is already listed. A record made locally (a vote being sent, or a vote or end the server accepted before its copy synced) carries `:local t` and the local clock's `ts`. A local record is never recorded over a listed id, so it never replaces a server `ts`. A server copy replaces a local record listed under its event id, or under the copy's `unsigned.transaction_id`, which drops the flag. A server record listed already is kept.
+- It returns t only when the poll changed.
 
 ### Redaction
 
@@ -94,6 +94,8 @@ A single branch `(or "m.poll.response" "org.matrix.msc3381.poll.response" "m.pol
 
 Filtering matters. A relations page can hold any event that references the poll, and an `m.room.message` would otherwise be inserted into the timeline outside any loaded segment.
 
+Detached windows tell live events from window events by id (`neoment-room--live-ids`). When the poll belongs to the detached window, the events a relations page handles for the first time are added to the window's ids (`neoment-room--apply-poll-relations`). Otherwise a later window page holding one of them would count it as live and join the window to the live timeline too early. Events already known from sync stay live. `neoment-room--relation-target` returns the poll of a poll response or end (an `m.reference` of one of the four types), as it does for reactions, edits and redactions. So dropping a window removes the window's own responses with its poll and keeps responses from outside the window pending on the poll, and showing the window again records them again.
+
 Thread-only poll messages (from a thread buffer) load the same way. A poll in an untracked room is never rendered in a writable buffer, so it never loads.
 
 ### Rendering
@@ -106,21 +108,25 @@ Rounding: bar cells and percentages use half-up integer arithmetic (`(/ (+ (* 2 
 
 ### Commands and keys
 
-- `neoment-room-poll-vote` is bound to `Q` and to `RET` in `neoment-room-poll-answer-map`. It reads `neoment-poll-answer` at point. If the property is present, it toggles that answer. Otherwise it reads the choice with `completing-read` (single choice) or `completing-read-multiple` (multiple choice). Labels are `N. TEXT`, so they stay unique when texts repeat. It sends with `neoment-api-send-event` and, on `:ok ID`, records `(:event-id ID :sender me :ts now)` and refreshes, so the keyboard user sees the choice at once. The sync copy then only updates the `ts`, because it is listed already.
-- `neoment-room-poll-end` is a menu-only entry, `M-q` "End poll". It is inapt unless `neoment-room--may-end-poll-p`. It confirms with `y-or-n-p`, then sends and records like the vote command. The fallback text comes from the tally's winners.
+- `neoment-room-poll-vote` is bound to `Q` and to `RET` in `neoment-room-poll-answer-map`. It reads `neoment-poll-answer` at point. If the property is present, it toggles that answer. Otherwise it reads the choice with `completing-read` (single choice) or `completing-read-multiple` (multiple choice). Labels are `N. TEXT`, so they stay unique when texts repeat. Before sending, it records the vote at once as a local record under the request's transaction id, with a `ts` later than the user's other responses, and refreshes. So the keyboard user sees the choice at once, and a second toggle before the answer builds on the first. On `:ok ID` the record takes the event id (`neoment-events-confirm-poll-record`), or is dropped when the server copy is listed already. On failure it is removed and the buffers refresh. The server copy replaces the local record, see Responses and ends.
+- `neoment-room-poll-end` is a menu-only entry, `M-q` "End poll". It is inapt unless `neoment-room--may-end-poll-p`. It confirms with `y-or-n-p`, then sends. On `:ok ID` it records a local end, which the synced copy replaces. The fallback text comes from the tally's winners.
 - **Key deviation:** the issue asked for `v` (vote) and the menu `x` (end). Both are taken by the pinned messages feature, and `b`/`h` from the issue comment are taken too. Moving `v` away from pinned messages would break a documented binding (`message-actions` "Room mode message keys" lists `v`). `Q` is the only letter free in both the mode map and the menu. `M-q` keeps the poll commands on one letter.
 - Responses are sent with the stable type `m.poll.response` even for an unstable poll, as the issue asks. Current Element and FluffyChat read both.
 - Edit and forward get a `neoment-message-poll` guard next to the existing sticker and location guards.
 
 ### Storage
 
-`poll` is written as `{kind, max_selections, answers: [{id, text}], responses: [{event_id, sender, ts, selections}], ends: [{event_id, sender, ts}]}`, with `selections` null for `invalid`, or `:null` for no poll. Reading validates each part and gives nil on anything malformed. `:relations` is not written, so a loaded poll fetches again the first time it is shown.
+`poll` is written as `{kind, max_selections, answers: [{id, text}], responses: [{event_id, sender, ts, selections}], ends: [{event_id, sender, ts}]}`, with `selections` null for `invalid`, or `:null` for no poll. Reading validates each part and gives nil on anything malformed. `:relations` is not written, so a loaded poll fetches again the first time it is shown. Local records are not written either: their `ts` is the local clock's, and a vote still being sent has only a transaction id. The relations load brings them back from the server.
+
+### Point on answer lines
+
+An answer line changes length when the results change: counts gain digits, and an undisclosed poll that ends gains padding and bars. Point is kept across renders by an offset into its message, so on an answer line `neoment-room--position-anchor` records `(poll-answer ANSWER-ID . COLUMN)` instead, as it does for link preview blocks. `neoment-room--anchor-position` puts point back at that column of the same answer's line, limited to its end.
 
 ## Risks / Trade-offs
 
 - [Rendering triggers a request] → It is deferred and guarded by the `loading` state, so each poll message sends one request per load, as URL previews do.
 - [Large polls] → 20 pages of 50 cover 1000 responses. Beyond that the notice says results may be incomplete.
 - [End validity uses current power levels] → A moderator demoted after ending a poll makes the poll open again in Neoment. This is rare, and it matches how other clients behave without state resolution at the event.
-- [Optimistic record uses the local clock] → The server `ts` replaces it when the event syncs. Until then a very skewed clock could order the user's own votes wrongly, but only between their own votes.
+- [Optimistic record uses the local clock] → The server `ts` replaces it when the event syncs. A new vote's local `ts` is later than the user's recorded responses, so a server clock ahead of the local one does not hide it. Until the sync, a very skewed clock could order the user's own votes wrongly against votes from their other devices.
 - [Votes of ignored users count] → Reactions hide ignored users, but hiding votes would make the totals wrong. The tally counts everyone. Only the answers' voter lists (out of scope) would hide them.
 - [`Q` and `M-q` are not mnemonic for "vote"] → Both are listed in the menu and in the README. Users can rebind them, since both are named commands.

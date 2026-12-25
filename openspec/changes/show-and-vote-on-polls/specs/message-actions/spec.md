@@ -56,7 +56,7 @@ Elsewhere on a poll, the vote command SHALL read the choice with completion over
 - **THEN** a response with selections `[]` is sent
 
 ### Requirement: Poll response content
-A vote SHALL be sent as `m.poll.response` with `m.relates_to` `{rel_type: m.reference, event_id: <poll id>}` and the full new selection list as `m.selections`. On success the response SHALL be recorded on the poll at once under its event id and the buffers refreshed; the synced copy SHALL not count twice. On failure `Error sending vote: <error>` SHALL be shown.
+A vote SHALL be sent as `m.poll.response` with `m.relates_to` `{rel_type: m.reference, event_id: <poll id>}` and the full new selection list as `m.selections`. The response SHALL be shown at once and the synced copy SHALL not count twice (see Local vote record). On failure `Error sending vote: <error>` SHALL be shown.
 
 #### Scenario: Own vote shown at once
 - **WHEN** a vote for `b` is sent and the server answers with event id `$v`
@@ -64,7 +64,7 @@ A vote SHALL be sent as `m.poll.response` with `m.relates_to` `{rel_type: m.refe
 
 #### Scenario: Send failure
 - **WHEN** sending the response fails with `M_FORBIDDEN`
-- **THEN** an error starting with `Error sending vote: ` is shown and the poll is unchanged
+- **THEN** an error starting with `Error sending vote: ` is shown and the poll shows the user's previous vote again
 
 ### Requirement: Voting refusals
 The vote command SHALL refuse with `This poll has ended` on a closed poll and with `You do not have permission to vote in this room` when the user may not send `m.poll.response` (see `room-permissions`). Nothing is sent in either case.
@@ -78,7 +78,7 @@ The vote command SHALL refuse with `This poll has ended` on a closed poll and wi
 - **THEN** `Q` shows `You do not have permission to vote in this room`
 
 ### Requirement: Ending a poll
-The *Message* group of the room command menu SHALL have `M-q` "End poll", running a named interactive command. On an open poll at point that the user may end, it asks `End this poll? ` and on yes sends `m.poll.end` with an `m.reference` relation to the poll and an `m.text` fallback. On success the end is recorded at once.
+The *Message* group of the room command menu SHALL have `M-q` "End poll", running a named interactive command. On an open poll at point that the user may end, it asks `End this poll? ` and on yes sends `m.poll.end` with an `m.reference` relation to the poll and an `m.text` fallback. On success the end is recorded at once as a local record; it never replaces the timestamp of a synced copy recorded already, and the synced copy replaces it.
 
 #### Scenario: End a poll
 - **WHEN** the user presses `M M-q` on their own open poll whose top answer is `Pizza` and answers yes
@@ -124,3 +124,21 @@ The `M-q` entry of the room command menu SHALL be inapt unless point, when the m
 #### Scenario: Forward a poll
 - **WHEN** the user presses `w` on a poll
 - **THEN** `Polls cannot be forwarded` is shown and no room is asked for
+
+### Requirement: Completion entries must match an answer
+In the vote completion, an entry is matched by its whole label, else by its number `<n>.`; a part of the label matched just before it (an answer text holding the separator) is skipped. Any other entry SHALL be refused with `No answer matches "<entry>"`, and nothing is sent.
+
+#### Scenario: Unmatched entry
+- **WHEN** a poll allows 2 selections and the user enters `1. Pizza,Burger`
+- **THEN** `No answer matches "Burger"` is shown and nothing is sent
+
+### Requirement: Local vote record
+When a vote is sent, the response SHALL be recorded on the poll at once as a local record under its transaction id, later than the user's other responses, and the buffers refreshed, so the next vote builds on it. On success the record SHALL take the event id, or be dropped when the synced copy is recorded already. On failure the record SHALL be removed and the buffers refreshed.
+
+#### Scenario: Quick toggles
+- **WHEN** a poll allows 3 selections, the user has no vote and presses `RET` on `b` and then on `c` before the server answers
+- **THEN** responses with `["b"]` and then `["b", "c"]` are sent
+
+#### Scenario: Synced copy first
+- **WHEN** the copy of the user's vote arrives by sync before the server answers its send
+- **THEN** the vote is recorded once, with the server's timestamp

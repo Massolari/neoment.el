@@ -697,7 +697,9 @@ with `text/plain' and a string `body' gives the text, or an
   "Return the valid ANSWERS of a poll as ((ID . TEXT) ...), in poll order.
 An answer needs a non-empty string id (`m.id' or `id') and a non-blank
 text; a repeated id keeps its first answer, and only the first
-`neoment-events--poll-max-answers' valid answers are kept."
+`neoment-events--poll-max-answers' valid answers are kept.  An answer
+is shown on one line: each run of whitespace in its text, newlines
+included, becomes one space, and the text is trimmed."
   (let ((result nil))
     (when (proper-list-p answers)
       (dolist (answer answers)
@@ -705,6 +707,9 @@ text; a repeated id keeps its first answer, and only the first
           (let ((id (neoment-events--non-empty-string
                      (or (alist-get 'm.id answer) (alist-get 'id answer))))
                 (text (neoment-events--non-blank (neoment-events--poll-text answer))))
+            (when text
+              (setq text (string-trim (replace-regexp-in-string
+                                       "[[:space:]\t\n\r\f\v]+" " " text))))
             (when (and id text (not (assoc id result))
                        (< (length result) neoment-events--poll-max-answers))
               (push (cons id text) result))))))
@@ -765,34 +770,83 @@ response with neither, gives the symbol `invalid'."
                 (t 'invalid))))
     (if (and (listp value) (proper-list-p value)) value 'invalid)))
 
-(defun neoment-events--record-poll-relation (message key record)
+(defun neoment-events--poll-record-key (records id)
+  "Return the key of `neoment-message-poll' holding the record ID, or nil.
+RECORDS is the poll data."
+  (seq-find (lambda (key)
+              (seq-find (lambda (r) (equal (plist-get r :event-id) id))
+                        (plist-get records key)))
+            '(:responses :ends)))
+
+(defun neoment-events--record-poll-relation (message key record &optional txn-id)
   "Record RECORD under KEY (`:responses' or `:ends') of MESSAGE's poll.
-Return non-nil when it was recorded.  A record whose event id is
-listed already is not recorded again: only its `:ts' takes RECORD's,
-so the server time replaces that of a record made locally."
+Return non-nil when the poll changed.  A record made locally carries
+`:local' t, and its `:ts' is the local clock's: it is not recorded when
+its event id is listed already, so it never replaces the server's time.
+A record from the server replaces a local record listed under its event
+id or under TXN-ID, the transaction id of the server copy of a vote
+sent from here; a server record listed already is kept."
   (let* ((poll (neoment-message-poll message))
          (records (plist-get poll key))
          (id (plist-get record :event-id))
-         (listed (seq-find (lambda (r) (equal (plist-get r :event-id) id)) records)))
-    (if listed
-        (progn (plist-put listed :ts (plist-get record :ts))
-               nil)
-      (setf (neoment-message-poll message)
-            (plist-put poll key (append records (list record))))
-      t)))
+         (same (lambda (r) (equal (plist-get r :event-id) id))))
+    (if (plist-get record :local)
+        (unless (seq-find same records)
+          (setf (neoment-message-poll message)
+                (plist-put poll key (append records (list record))))
+          t)
+      (let* ((local (lambda (r)
+                      (and (plist-get r :local)
+                           (or (funcall same r)
+                               (and txn-id (equal (plist-get r :event-id) txn-id))))))
+             (kept (seq-remove local records)))
+        (unless (and (= (length kept) (length records)) (seq-find same records))
+          (setf (neoment-message-poll message)
+                (plist-put poll key (append (seq-remove same kept) (list record))))
+          t)))))
 
-(defun neoment-events-record-poll-response (message id sender ts selections)
+(defun neoment-events-record-poll-response (message id sender ts selections
+                                                    &optional local txn-id)
   "Record on MESSAGE's poll the response ID of SENDER at TS with SELECTIONS.
-Return non-nil when it was recorded."
+LOCAL is non-nil for a response recorded locally, whose TS is the local
+clock's; TXN-ID is the transaction id of a server response.  See
+`neoment-events--record-poll-relation'.  Return non-nil when the poll
+changed."
   (neoment-events--record-poll-relation
-   message :responses (list :event-id id :sender sender :ts ts
-                            :selections selections)))
+   message :responses (append (list :event-id id :sender sender :ts ts
+                                    :selections selections)
+                              (and local (list :local t)))
+   txn-id))
 
-(defun neoment-events-record-poll-end (message id sender ts)
+(defun neoment-events-record-poll-end (message id sender ts &optional local txn-id)
   "Record on MESSAGE's poll the end ID of SENDER at TS.
-Return non-nil when it was recorded."
+LOCAL and TXN-ID are as for `neoment-events-record-poll-response'.
+Return non-nil when the poll changed."
   (neoment-events--record-poll-relation
-   message :ends (list :event-id id :sender sender :ts ts)))
+   message :ends (append (list :event-id id :sender sender :ts ts)
+                         (and local (list :local t)))
+   txn-id))
+
+(defun neoment-events-confirm-poll-record (message txn-id id)
+  "Give the local record TXN-ID of MESSAGE's poll its event id ID.
+For a vote recorded locally under its transaction id once the server
+answered with ID.  When ID is listed already (the server copy came
+first), the local record is removed instead.  It stays local, so the
+server copy still replaces its time.  Return non-nil when the poll
+changed."
+  (let* ((poll (neoment-message-poll message))
+         (key (and poll (neoment-events--poll-record-key poll txn-id))))
+    (when key
+      (if (neoment-events--poll-record-key poll id)
+          (neoment-events--remove-poll-record message txn-id)
+        (setf (neoment-message-poll message)
+              (plist-put poll key
+                         (mapcar (lambda (r)
+                                   (if (equal (plist-get r :event-id) txn-id)
+                                       (plist-put (copy-sequence r) :event-id id)
+                                     r))
+                                 (plist-get poll key))))
+        t))))
 
 (defun neoment-events--handle-poll-relation (room event)
   "Handle the poll response or end EVENT of ROOM.
@@ -804,6 +858,7 @@ was recorded."
          (relates (and (consp content) (alist-get 'm.relates_to content)))
          (target-id (and (consp relates) (alist-get 'event_id relates)))
          (id (alist-get 'event_id event))
+         (txn-id (neoment-events--get event 'unsigned 'transaction_id))
          (message (and (neoment-events--event-id-p target-id)
                        (neoment-room-get-message room target-id))))
     (cond
@@ -816,11 +871,12 @@ was recorded."
      ((null (neoment-message-poll message)) nil)
      ((member (alist-get 'type event) neoment-events-poll-end-types)
       (neoment-events-record-poll-end
-       message id (alist-get 'sender event) (neoment-events--timestamp event)))
+       message id (alist-get 'sender event) (neoment-events--timestamp event)
+       nil txn-id))
      (t
       (neoment-events-record-poll-response
        message id (alist-get 'sender event) (neoment-events--timestamp event)
-       (neoment-events--poll-selections content))))))
+       (neoment-events--poll-selections content) nil txn-id)))))
 
 (defun neoment-events--remove-poll-record (message id)
   "Remove the poll response or end ID from MESSAGE's poll.

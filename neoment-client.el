@@ -227,6 +227,8 @@ See the `detached' slot of `neoment-room'."
   ;;  :responses ((:event-id :sender :ts :selections LIST-or-`invalid') ...)
   ;;  :ends ((:event-id :sender :ts) ...)
   ;;  :relations nil|loading|loaded|partial|failed)
+  ;; A record made locally also has `:local' t (see
+  ;; `neoment-events--record-poll-relation'); it is never saved.
   ;; `:relations' is the load state of the poll's relations; it is never
   ;; saved.  The tally is computed by `neoment-events-poll-tally'.
   poll)

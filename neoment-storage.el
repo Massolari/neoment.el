@@ -214,9 +214,16 @@ Each alist maps a name (string) to non-nil when folded."
                             (neoment-storage--alist-to-plist v)
                           v))))
 
+(defun neoment-storage--server-records (poll key)
+  "Return the records under KEY of POLL that were not made locally."
+  (seq-remove (lambda (record) (plist-get record :local)) (plist-get poll key)))
+
 (defun neoment-storage--poll-to-json (poll)
   "Return the poll data POLL as a JSON value, `:null' when nil.
-The relations load state is not written."
+The relations load state is not written, nor are the records made
+locally (see `neoment-events--record-poll-relation'): their time is
+the local clock's, and a vote still being sent has no event id yet.
+The relations load brings them back from the server."
   (if (null poll)
       :null
     `((kind . ,(symbol-name (plist-get poll :kind)))
@@ -233,13 +240,13 @@ The relations load state is not written."
                                    (selections . ,(if (listp selections)
                                                       (vconcat selections)
                                                     :null)))))
-                             (plist-get poll :responses))))
+                             (neoment-storage--server-records poll :responses))))
       (ends . ,(vconcat
                 (mapcar (lambda (e)
                           `((event_id . ,(plist-get e :event-id))
                             (sender . ,(or (plist-get e :sender) :null))
                             (ts . ,(or (plist-get e :ts) 0))))
-                        (plist-get poll :ends)))))))
+                        (neoment-storage--server-records poll :ends)))))))
 
 (defun neoment-storage--poll-records (value fields)
   "Return the poll records of the parsed JSON list VALUE, or `invalid'.

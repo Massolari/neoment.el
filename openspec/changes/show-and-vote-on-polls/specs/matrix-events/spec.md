@@ -200,3 +200,35 @@ A poll SHALL be completed with all its `m.reference` relations from the relation
 #### Scenario: Room untracked meanwhile
 - **WHEN** the room buffer is closed before the relations response arrives
 - **THEN** the response changes nothing and requests no further page
+
+### Requirement: Poll votes survive a dropped window
+When a detached window holding a poll is dropped, the poll's responses and ends SHALL be handled as its reactions are: those of the window SHALL go with the poll, and those from outside the window SHALL be kept pending on the poll. When the poll is loaded again, its tally SHALL count them again.
+
+#### Scenario: Window shown again
+- **WHEN** a window holds the poll `$p`, a live vote `$r` for `$p` arrives, the user returns to the live timeline and then jumps to `$p` again
+- **THEN** `$p` counts `$r` again once its relations are loaded
+
+### Requirement: Poll answer text on one line
+Each run of whitespace in an answer text, newlines included, SHALL become one space, and the text SHALL be trimmed, so an answer fits on its line.
+
+#### Scenario: Answer text on one line
+- **WHEN** an answer's text is `"Pizza\n\nwith   cheese"`
+- **THEN** the answer text is `Pizza with cheese`
+
+### Requirement: Local poll records
+A response or end recorded locally (see `message-actions` Local vote record, and Ending a poll) SHALL NOT replace the timestamp of a recorded event. The server copy of a locally recorded vote or end SHALL replace the local record, matched by event id or by its `unsigned.transaction_id`, and its timestamp SHALL be the server's from then on.
+
+#### Scenario: Server timestamp kept
+- **WHEN** the user's response `$v` arrived by sync with timestamp 5000, and the answer to its send then records it locally
+- **THEN** `$v` is listed once with timestamp 5000
+
+#### Scenario: Server copy replaces the local record
+- **WHEN** the user's vote is recorded locally and its copy arrives by sync with timestamp 6000
+- **THEN** the vote is listed once, with timestamp 6000, as a server record
+
+### Requirement: Relations of a poll of a detached window
+When the poll belongs to the detached window of the room, the events its relations load handles for the first time SHALL belong to the window, not to the live timeline, so a window page holding them SHALL NOT make the window join the live timeline.
+
+#### Scenario: Relations of a poll of the window
+- **WHEN** the room shows a detached window holding the poll `$p`, the relations load records `$r1`, and a newer page of the window holds `$r1`
+- **THEN** the window stays detached

@@ -86,3 +86,14 @@ Every poll line SHALL carry the poll message's id, so message actions and messag
 #### Scenario: React from an answer line
 - **WHEN** point is on an answer line and the user presses `a` and picks 👍
 - **THEN** the reaction is sent for the poll message
+
+### Requirement: Point stays on a poll answer line
+When the buffer re-renders, point on a poll answer line SHALL stay on the line of the same answer, at the same column (limited to the line's end), even when answer lines change length.
+
+#### Scenario: Count gains a digit
+- **WHEN** point is on the `Sushi` line of a disclosed poll and `Pizza` goes from 9 to 10 votes
+- **THEN** point stays at the same column of the `Sushi` line
+
+#### Scenario: Undisclosed poll ends
+- **WHEN** point is on the `Tacos` line of an undisclosed poll and the poll ends, so the answer lines gain padding and bars
+- **THEN** point stays at the same column of the `Tacos` line

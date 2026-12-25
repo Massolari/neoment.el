@@ -127,6 +127,13 @@ When nil, quotes are shown in full; a number below 1 counts as 1.  A
 change takes effect on the next render."
   :type '(choice (const :tag "No limit" nil) integer))
 
+(defcustom neoment-sticker-preview nil
+  "Whether sending a sticker shows it and asks before sending.
+When nil, `neoment-room-send-sticker' sends the chosen sticker at once.
+When non-nil, it shows the sticker's image (its name in a terminal or
+when the image cannot be downloaded) and asks for confirmation."
+  :type 'boolean)
+
 (defcustom neoment-show-read-receipts t
   "Whether room and thread buffers show who read each message.
 When non-nil, a message is followed by a `Read by' line naming the

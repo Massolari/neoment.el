@@ -358,7 +358,41 @@ Each alist maps a name (string) to non-nil when folded."
       (encrypted . ,(pcase (neoment-room-encryption room)
                       ('encrypted t)
                       ('unencrypted :false)
-                      (_ :null))))))
+                      (_ :null)))
+      ;; Unknown packs are not saved, so they stay unknown.
+      ,@(let ((packs (neoment-room-image-packs room)))
+          (and (listp packs)
+               `((image_packs . ,(neoment-storage--room-packs-to-json packs))))))))
+
+(defun neoment-storage--room-packs-to-json (packs)
+  "Return the JSON object of the room image PACKS, `{}' when none."
+  (or (mapcar (lambda (pair)
+                (cons (car pair)
+                      `((event_id . ,(or (plist-get (cdr pair) :event-id) :null))
+                        (content . ,(plist-get (cdr pair) :content)))))
+              packs)
+      ;; nil is written as `{}'.
+      nil))
+
+(defun neoment-storage--room-packs-from-json (data)
+  "Return the room image packs of the cached room DATA.
+A cache from an older version has no `image_packs' key: the packs are
+`unknown'.  Entries without an object content are dropped."
+  (let ((entry (assq 'image_packs data)))
+    (if (not entry)
+        'unknown
+      (let (packs)
+        (dolist (pair (and (proper-list-p (cdr entry)) (cdr entry)))
+          (when (and (consp pair) (symbolp (car pair)) (listp (cdr pair)))
+            (let ((content (neoment-client--json-object
+                            (alist-get 'content (cdr pair))))
+                  (id (alist-get 'event_id (cdr pair))))
+              (when content
+                (push (cons (symbol-name (car pair))
+                            (list :event-id (and (stringp id) id)
+                                  :content content))
+                      packs)))))
+        (nreverse packs)))))
 
 (defun neoment-storage--predecessor-from-json (value)
   "Return the predecessor plist of the cached VALUE, or nil.
@@ -582,6 +616,7 @@ aliases is then treated as no explicit name."
                                      (cl-remove-duplicates
                                       (cl-remove-if-not #'stringp value)
                                       :test #'equal :from-end t)))
+               :image-packs (neoment-storage--room-packs-from-json data)
                :is-tracked nil)))
     (let ((fully-read (alist-get 'fully_read data))
           (fully-read-ts (alist-get 'fully_read_ts data)))
@@ -653,7 +688,19 @@ aliases is then treated as no explicit name."
       ;; unknown list is not saved, so it stays unknown on the next start.
       ,@(let ((ignored (neoment-client-ignored-users client)))
           (and (listp ignored)
-               `((ignored_users . ,(vconcat ignored))))))))
+               `((ignored_users . ,(vconcat ignored)))))
+      ;; Only the known types are saved, null for none, so an unknown
+      ;; type stays unknown on the next start.
+      ,@(let ((packs (neoment-client-user-image-packs client)))
+          (and (consp packs)
+               `((image_packs
+                  . ,(let (object)
+                       (dolist (entry '((user_emotes . :user-emotes)
+                                        (emote_rooms . :emote-rooms)))
+                         (let ((content (plist-get packs (cdr entry))))
+                           (unless (eq content 'unknown)
+                             (push (cons (car entry) (or content :null)) object))))
+                       (nreverse object)))))))))
 
 (defun neoment-storage-load-cache-json (data &optional client)
   "Load the parsed room cache DATA into CLIENT."
@@ -672,6 +719,16 @@ aliases is then treated as no explicit name."
       (let ((id (symbol-name (car pair))))
         (puthash id (if (stringp (cdr pair)) (cdr pair) id)
                  (neoment-client-knocked-rooms client))))
+    ;; Caches written before image packs existed have no
+    ;; `image_packs': the pack data stays unknown, as does a type it
+    ;; does not name.
+    (let ((packs (alist-get 'image_packs data)))
+      (when (consp packs)
+        (let ((neoment--client client))
+          (dolist (entry '((user_emotes . "im.ponies.user_emotes")
+                           (emote_rooms . "im.ponies.emote_rooms")))
+            (when-let* ((pair (assq (car entry) packs)))
+              (neoment-client-set-image-pack-data (cdr entry) (cdr pair)))))))
     ;; Caches written before ignoring existed have no `ignored_users':
     ;; the list stays unknown.
     (when-let* ((entry (assq 'ignored_users data)))

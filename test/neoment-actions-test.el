@@ -2318,13 +2318,15 @@ prompts read to `read', newest first.  No ignore change is in flight."
               'neoment-room-set-history-visibility))
   (should (eq (neoment-actions-test-menu-command "G")
               'neoment-room-toggle-guest-access))
-  (should (eq (neoment-actions-test-menu-command "S")
+  (should (eq (neoment-actions-test-menu-command "=")
               'neoment-room-set-required-level))
+  (should (eq (neoment-actions-test-menu-command "S")
+              'neoment-room-send-sticker))
   (should (eq (neoment-actions-test-menu-command "%")
               'neoment-room-toggle-read-only))
   (should (eq (neoment-actions-test-menu-command "!") 'neoment-room-report))
   (should (eq (neoment-actions-test-menu-command "&") 'neoment-room-report-menu))
-  (dolist (key '("S" "%"))
+  (dolist (key '("=" "%"))
     (should (memq 'neoment-room--may-set-required-level-p
                   (flatten-tree (transient-get-suffix 'neoment-room-menu key)))))
   ;; Reporting needs no power level.
@@ -2574,7 +2576,7 @@ Guest access (default Forbidden): ")))
     (let (read)
       (cl-letf (((symbol-function 'completing-read)
                  (lambda (prompt &rest _) (push prompt read) "Kick users")))
-        (call-interactively (neoment-actions-test-menu-command "S")))
+        (call-interactively (neoment-actions-test-menu-command "=")))
       (should (equal read '("Change permission: ")))
       (should (string-search "/rooms/%21r%3As/state/m.room.power_levels"
                              (plist-get (car (last neoment-test--requests)) :url))))))
@@ -3494,6 +3496,160 @@ STATE is `sending', `sent' or `failed'.  Requests are not answered."
     (let ((sends (neoment-test-requests-to "/send/")))
       (should (= (length sends) 2))
       (should (equal (plist-get (car sends) :url) (plist-get (cadr sends) :url))))))
+
+;;;; Stickers
+
+(defun neoment-actions-test-sticker-pack ()
+  "Give the user a pack with the stickers `wave' and `hi'."
+  (neoment-client-set-image-pack-data
+   "im.ponies.user_emotes"
+   '((images . ((wave . ((url . "mxc://s/w")))
+                (hi . ((url . "mxc://s/h") (body . "Hi"))))))))
+
+(defun neoment-actions-test-sticker-puts ()
+  "Return the sticker requests sent, as (URL . JSON)."
+  (mapcar (lambda (r) (cons (plist-get r :url) (plist-get r :json)))
+          (seq-filter (lambda (r) (string-search "/send/m.sticker/" (plist-get r :url)))
+                      neoment-test--requests)))
+
+(defmacro neoment-actions-test-choosing-sticker (choice &rest body)
+  "Run BODY answering `completing-read' with CHOICE.
+The prompts asked are bound to `asked', newest first."
+  (declare (indent 1))
+  `(let ((asked nil))
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (prompt collection &rest _)
+                  (push prompt asked)
+                  (should (eq (alist-get 'category
+                                         (cdr (funcall collection "" nil 'metadata)))
+                              'neoment-sticker))
+                  ,choice))
+               ((symbol-function 'y-or-n-p)
+                (lambda (prompt) (push prompt asked) nil)))
+       ,@body)))
+
+(ert-deftest neoment-actions-send-sticker ()
+  (neoment-actions-test
+    (neoment-actions-test-sticker-pack)
+    (neoment-actions-test-choosing-sticker "wave"
+      (call-interactively #'neoment-room-send-sticker)
+      (should (equal asked '("Sticker: "))))
+    (let ((put (car (neoment-actions-test-sticker-puts))))
+      (should (string-search "/rooms/%21r%3As/send/m.sticker/" (car put)))
+      (should (equal (cdr put) '((body . "wave") (url . "mxc://s/w") (info))))))
+  ;; The menu and the room key run it.
+  (should (eq (keymap-lookup neoment-room-mode-map "S") 'neoment-room-send-sticker)))
+
+(ert-deftest neoment-actions-send-sticker-reply-and-thread ()
+  ;; C-u replies to the message at point.
+  (neoment-actions-test
+    (neoment-actions-test-sticker-pack)
+    (neoment-actions-test-standard)
+    (neoment-actions-test-goto-id "$a")
+    (neoment-actions-test-choosing-sticker "hi"
+      (let ((current-prefix-arg '(4)))
+        (call-interactively #'neoment-room-send-sticker)))
+    (let ((json (cdar (neoment-actions-test-sticker-puts))))
+      (should (equal (alist-get 'body json) "Hi"))
+      (should (equal (alist-get 'm.relates_to json)
+                     '((m.in_reply_to . ((event_id . "$a"))))))))
+  ;; In a thread buffer the sticker goes to the thread.
+  (neoment-actions-test
+    (neoment-actions-test-sticker-pack)
+    (neoment-actions-test-with-other-buffers (thread _other)
+      (with-current-buffer thread
+        (neoment-actions-test-choosing-sticker "wave"
+          (call-interactively #'neoment-room-send-sticker))))
+    (should (equal (alist-get 'm.relates_to (cdar (neoment-actions-test-sticker-puts)))
+                   '((rel_type . "m.thread") (event_id . "$root")
+                     (is_falling_back . t))))))
+
+(ert-deftest neoment-actions-send-sticker-refusals ()
+  ;; No sticker permission: nothing asked or sent.
+  (neoment-actions-test
+    (neoment-actions-test-sticker-pack)
+    (setf (neoment-room-power-levels (neoment-get-room "!r:s"))
+          (neoment-power-levels-from-content
+           '((events_default . 0) (events . ((m.sticker . 50))))))
+    (should (neoment-room-can-send-p (neoment-get-room "!r:s") "m.room.message"))
+    (neoment-actions-test-choosing-sticker "wave"
+      (call-interactively #'neoment-room-send-sticker)
+      (should-not asked))
+    (should (neoment-test-message-p
+             "You do not have permission to send stickers in this room"))
+    (should-not neoment-test--requests)
+    ;; Messages keep their own check and message.
+    (should (neoment-room--ensure-can-post "!r:s")))
+  (neoment-actions-test
+    (setf (neoment-room-power-levels (neoment-get-room "!r:s"))
+          (neoment-power-levels-from-content '((events_default . 50))))
+    (should-not (neoment-room--ensure-can-post "!r:s"))
+    (should (neoment-test-message-p neoment-no-post-permission-message)))
+  ;; No candidates: nothing asked or sent.
+  (neoment-actions-test
+    (neoment-actions-test-choosing-sticker "wave"
+      (call-interactively #'neoment-room-send-sticker)
+      (should-not asked))
+    (should (neoment-test-message-p "No stickers in your image packs"))
+    (should-not neoment-test--requests))
+  ;; C-u off a message stops.
+  (neoment-actions-test
+    (neoment-actions-test-sticker-pack)
+    (goto-char (point-max))
+    (neoment-actions-test-choosing-sticker "wave"
+      (let ((current-prefix-arg '(4)))
+        (call-interactively #'neoment-room-send-sticker))
+      (should-not asked))
+    (should-not neoment-test--requests)))
+
+(ert-deftest neoment-actions-send-sticker-fetches-unknown-packs ()
+  (neoment-actions-test
+    (setf (neoment-room-image-packs (neoment-get-room "!r:s")) 'unknown)
+    (setq neoment-actions-test--http
+          (lambda (args)
+            (if (string-suffix-p "/state" (plist-get args :url))
+                '(:ok (((type . "im.ponies.room_emotes") (state_key . "") (event_id . "$p")
+                        (content . ((images . ((cat . ((url . "mxc://s/c"))))))))))
+              '(:ok ((event_id . "$new"))))))
+    (neoment-actions-test-choosing-sticker "cat"
+      (call-interactively #'neoment-room-send-sticker))
+    (should (equal (alist-get 'url (cdar (neoment-actions-test-sticker-puts)))
+                   "mxc://s/c")))
+  ;; A failed fetch leaves the other sources.
+  (neoment-actions-test
+    (neoment-actions-test-sticker-pack)
+    (setf (neoment-room-image-packs (neoment-get-room "!r:s")) 'unknown)
+    (setq neoment-actions-test--http
+          (lambda (args)
+            (if (string-suffix-p "/state" (plist-get args :url))
+                '(:error (:status 500 :error "Boom"))
+              '(:ok ((event_id . "$new"))))))
+    (neoment-actions-test-choosing-sticker "wave"
+      (call-interactively #'neoment-room-send-sticker))
+    (should (neoment-actions-test-sticker-puts))
+    (should-not (seq-find (lambda (m) (string-search "Boom" m)) neoment-test--messages))))
+
+(ert-deftest neoment-actions-send-sticker-preview ()
+  ;; Declined: nothing sent.
+  (neoment-actions-test
+    (neoment-actions-test-sticker-pack)
+    (let ((neoment-sticker-preview t))
+      (cl-letf (((symbol-function 'neoment-media-image-file)
+                 (lambda (_mxc callback) (funcall callback '(:error "no")))))
+        (neoment-actions-test-choosing-sticker "wave"
+          (call-interactively #'neoment-room-send-sticker)
+          (should (equal asked '("Send sticker wave? " "Sticker: "))))))
+    (should-not (neoment-actions-test-sticker-puts)))
+  ;; Confirmed: sent.
+  (neoment-actions-test
+    (neoment-actions-test-sticker-pack)
+    (let ((neoment-sticker-preview t))
+      (cl-letf (((symbol-function 'neoment-media-image-file)
+                 (lambda (_mxc callback) (funcall callback '(:error "no"))))
+                ((symbol-function 'completing-read) (lambda (&rest _) "wave"))
+                ((symbol-function 'y-or-n-p) (lambda (_) t)))
+        (call-interactively #'neoment-room-send-sticker)))
+    (should (neoment-actions-test-sticker-puts))))
 
 (provide 'neoment-actions-test)
 ;;; neoment-actions-test.el ends here

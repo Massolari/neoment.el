@@ -1227,7 +1227,10 @@ The target is the first valid id among the top-level `redacts' and
     ;; Never notify with a redacted message, even in an untracked room
     ;; whose raw events are not kept.
     (when redacts
-      (neoment-notify-forget-candidate room redacts))
+      (neoment-notify-forget-candidate room redacts)
+      ;; A room pack is state, never a timeline message, so this does
+      ;; not change what the rest decides.
+      (neoment-events--remove-redacted-pack room redacts))
     (cond
      ((null redacts) nil)
      ;; The target was seen only in a state block, which adds no message:
@@ -1558,6 +1561,52 @@ state key other than \"\".  Return non-nil when the slot changed."
         (funcall setter room value)
         t))))
 
+(defun neoment-events--set-room-pack (room event is-history &optional complete)
+  "Set or remove the image pack of ROOM from the `im.ponies.room_emotes' EVENT.
+Nothing changes for paginated history (IS-HISTORY non-nil) or a state
+key that is not a string.  An empty content, one that is not an object,
+or an EVENT that arrived redacted removes the pack of that state key;
+any other content becomes the pack, with the id of EVENT.  The event
+adds no message.
+While the packs of ROOM are unknown, one event cannot tell the others,
+so nothing changes unless COMPLETE is non-nil, given when EVENT comes
+with the whole room state: the packs then become known.  Return non-nil
+when the packs changed."
+  (let ((key (alist-get 'state_key event))
+        (content (neoment-client--json-object (alist-get 'content event))))
+    (unless (or is-history (not (stringp key))
+                (and (not complete)
+                     (not (neoment-room-image-packs-known-p room))))
+      (let* ((old (neoment-room-image-packs room))
+             (packs (if (listp old) old nil))
+             (entry (cons key (list :event-id (alist-get 'event_id event)
+                                    :content content)))
+             (new (cond
+                   ((or (null content) (neoment-events--redacted-p event))
+                    (seq-remove (lambda (pair) (equal (car pair) key)) packs))
+                   ;; A replaced pack keeps its place.
+                   ((assoc key packs)
+                    (mapcar (lambda (pair) (if (equal (car pair) key) entry pair))
+                            packs))
+                   (t (append packs (list entry))))))
+        (unless (equal new old)
+          (setf (neoment-room-image-packs room) new)
+          t)))))
+
+(defun neoment-events--remove-redacted-pack (room redacts)
+  "Remove the image pack of ROOM set by the event REDACTS.
+Return non-nil when a pack was removed."
+  (let ((packs (neoment-room-image-packs room)))
+    (when (and (consp packs)
+               (seq-some (lambda (pair)
+                           (equal (plist-get (cdr pair) :event-id) redacts))
+                         packs))
+      (setf (neoment-room-image-packs room)
+            (seq-remove (lambda (pair)
+                          (equal (plist-get (cdr pair) :event-id) redacts))
+                        packs))
+      t)))
+
 (defun neoment-events-apply-fetched-create (room event)
   "Apply the fetched `m.room.create' EVENT to ROOM.
 EVENT is the whole event, or an alist holding only its `content' when
@@ -1680,6 +1729,10 @@ when the room changed in a way that needs a re-render."
           room event is-history #'neoment-room-power-levels
           (lambda (r v) (setf (neoment-room-power-levels r) v))
           (lambda () (neoment-power-levels-from-content content))))
+        ("im.ponies.room_emotes"
+         ;; Not shown: the packs re-render nothing.
+         (neoment-events--set-room-pack room event is-history)
+         nil)
         ("m.room.history_visibility"
          (neoment-events--set-room-state
           room event is-history #'neoment-room-history-visibility

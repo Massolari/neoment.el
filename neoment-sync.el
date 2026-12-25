@@ -242,6 +242,11 @@ Return non-nil when the room changed."
          (counts (alist-get 'unread_notifications data)))
     (remhash room-id (neoment-client-invited-rooms neoment--client))
     (neoment-client-clear-knocked room-id)
+    ;; An initial sync carries the whole room state, so its packs are
+    ;; all there: none until its state block says otherwise.
+    (when (and (null (neoment-client-sync-token neoment--client))
+               (not (neoment-room-image-packs-known-p room)))
+      (setf (neoment-room-image-packs room) nil))
     ;; The stable marked unread type wins over the unstable one
     ;; when one batch holds both.
     (let* ((events (neoment-json-get data 'account_data 'events))
@@ -373,7 +378,9 @@ INITIAL is non-nil for the first sync.  Return the removed room ids."
                  (alist-get 'content event)))
           ("m.ignored_user_list"
            (neoment-client-set-ignored-users
-            (neoment-ignored-users-from-content (alist-get 'content event)))))))
+            (neoment-ignored-users-from-content (alist-get 'content event))))
+          ((and type (or "im.ponies.user_emotes" "im.ponies.emote_rooms"))
+           (neoment-client-set-image-pack-data type (alist-get 'content event))))))
     updated))
 
 (defun neoment-sync--process-presence (events)
@@ -431,6 +438,13 @@ in one warning.  Return the ids of the rooms that changed."
                                              "m.ignored_user_list"))
                                     (neoment-json-get data 'account_data 'events))))
             (neoment-client-set-ignored-users nil))
+          ;; Likewise no image pack data means none.
+          (when initial
+            (dolist (entry neoment-image-packs-account-data-types)
+              (unless (seq-some (lambda (event)
+                                  (equal (alist-get 'type event) (car entry)))
+                                (neoment-json-get data 'account_data 'events))
+                (neoment-client-set-image-pack-data (car entry) nil))))
           (neoment-sync--process-presence (neoment-json-get data 'presence 'events))
           (neoment-notify-clear-candidates))
       (when skipped

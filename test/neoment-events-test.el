@@ -4899,7 +4899,7 @@ The room also saw the older message `$old' while it was tracked."
                                      "power_levels" "creators" "creators_known"
                                      "room_type" "join_rules" "room_version"
                                      "history_visibility" "guest_access" "canonical_alias"
-                                     "predecessor" "pinned_events" "encrypted" "events"
+                                     "predecessor" "pinned_events" "encrypted" "image_packs" "events"
                                      "pending_events" "typing"
                                      "is_tracked")
                                #'string<)))
@@ -7887,6 +7887,132 @@ PROPS are those of `neoment-test-event'; :prev is the previous list."
                    (funcall load (assq-delete-all 'encrypted (copy-sequence json)))))
       (setf (alist-get 'encrypted json) "yes")
       (should-not (neoment-room-encryption (funcall load json))))))
+
+;;;; Room image packs
+
+(defun neoment-events-test-pack-event (key content &rest props)
+  "Return an `im.ponies.room_emotes' event with state KEY, CONTENT and PROPS."
+  (apply #'neoment-test-event "im.ponies.room_emotes" :state-key key
+         :content content props))
+
+(defconst neoment-events-test-pack-content
+  '((images . ((c . ((url . "mxc://s/c"))))))
+  "A pack content with one image.")
+
+(ert-deftest neoment-events-room-packs-state-and-timeline ()
+  (neoment-events-test
+    ;; From a state block.
+    (let ((neoment-events--state-block t))
+      (neoment-events-handle-multiple
+       room (list (neoment-events-test-pack-event "" neoment-events-test-pack-content
+                                                  :id "$e")
+                  (neoment-events-test-pack-event "cats" neoment-events-test-pack-content
+                                                  :id "$c"))))
+    (should (equal (mapcar #'car (neoment-room-image-packs room)) '("" "cats")))
+    (should (equal (plist-get (cdr (assoc "cats" (neoment-room-image-packs room)))
+                              :event-id)
+                   "$c"))
+    ;; A live event replaces the pack, keeping its place, and adds no message.
+    (let ((count (hash-table-count (neoment-room-messages room))))
+      (neoment-events-handle room (neoment-events-test-pack-event
+                                   "" '((images . ((d . ((url . "mxc://s/d"))))))
+                                   :id "$e2" :ts 2000))
+      (should (= count (hash-table-count (neoment-room-messages room)))))
+    (should (equal (mapcar #'car (neoment-room-image-packs room)) '("" "cats")))
+    (should (assq 'd (alist-get 'images (plist-get (cdr (assoc "" (neoment-room-image-packs room)))
+                                                   :content))))
+    ;; Empty content removes the pack.
+    (neoment-events-handle room (neoment-events-test-pack-event "" nil :id "$e3" :ts 3000))
+    (should (equal (mapcar #'car (neoment-room-image-packs room)) '("cats")))
+    ;; Content that is not an object removes it too.
+    (neoment-events-handle room (neoment-events-test-pack-event "cats" "x" :id "$c2" :ts 3000))
+    (should-not (neoment-room-image-packs room))
+    ;; A redacted event removes the pack.
+    (neoment-events-handle room (neoment-events-test-pack-event
+                                 "dogs" neoment-events-test-pack-content :id "$d" :ts 4000))
+    (should (assoc "dogs" (neoment-room-image-packs room)))
+    (neoment-events-handle room (neoment-events-test-pack-event
+                                 "dogs" neoment-events-test-pack-content :id "$d2" :ts 5000
+                                 :unsigned '((redacted_because . ((event_id . "$r"))))))
+    (should-not (assoc "dogs" (neoment-room-image-packs room)))
+    ;; A state key that is not a string is ignored.
+    (neoment-events-handle room (neoment-events-test-pack-event
+                                 5 neoment-events-test-pack-content :id "$n" :ts 6000))
+    (should-not (neoment-room-image-packs room))))
+
+(ert-deftest neoment-events-room-packs-history-ignored ()
+  (neoment-events-test
+    (neoment-events-handle-history-page
+     room `((chunk . (,(neoment-events-test-pack-event
+                        "dogs" neoment-events-test-pack-content :id "$h")))
+            (state . (,(neoment-events-test-pack-event
+                        "cats" neoment-events-test-pack-content :id "$s")))))
+    (should-not (neoment-room-image-packs room))))
+
+(ert-deftest neoment-events-room-packs-redaction ()
+  (neoment-events-test
+    (neoment-events-handle room (neoment-events-test-pack-event
+                                 "cats" neoment-events-test-pack-content :id "$p"))
+    (neoment-events-handle room (neoment-events-test-pack-event
+                                 "dogs" neoment-events-test-pack-content :id "$q"))
+    (neoment-events-handle room (neoment-test-event "m.room.redaction" :id "$r" :ts 2000
+                                                    :content '((redacts . "$p"))))
+    (should (equal (mapcar #'car (neoment-room-image-packs room)) '("dogs"))))
+  ;; Also when the pack event was seen only in a state block.
+  (neoment-events-test
+    (let ((neoment-events--state-block t))
+      (neoment-events-handle room (neoment-events-test-pack-event
+                                   "cats" neoment-events-test-pack-content :id "$p")))
+    (neoment-events-handle room (neoment-test-event "m.room.redaction" :id "$r" :ts 2000
+                                                    :content '((redacts . "$p"))))
+    (should-not (neoment-room-image-packs room))))
+
+(ert-deftest neoment-storage-cache-image-packs-survive-restart ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    (let ((room (neoment-get-room "!a:s")))
+      (neoment-client-set-image-pack-data
+       "im.ponies.user_emotes" '((images . ((wave . ((url . "mxc://s/w")))))))
+      (neoment-client-set-image-pack-data "im.ponies.emote_rooms" nil)
+      (neoment-events-handle room (neoment-events-test-pack-event
+                                   "cats" neoment-events-test-pack-content :id "$p"))
+      (neoment-events-handle room (neoment-events-test-pack-event
+                                   "" neoment-events-test-pack-content :id "$e"))
+      (let ((user (neoment-client-user-image-packs neoment--client))
+            (packs (neoment-room-image-packs room)))
+        (neoment-events-test-cache-round-trip)
+        (should (equal (neoment-client-user-image-packs neoment--client) user))
+        (should (neoment-image-packs-user-known-p))
+        (should (equal (neoment-room-image-packs (neoment-has-room "!a:s")) packs)))
+      ;; A room with no packs stays known and empty.
+      (neoment-test-new-client)
+      (neoment-get-room "!b:s")
+      (neoment-events-test-cache-round-trip)
+      (should (neoment-room-image-packs-known-p (neoment-has-room "!b:s")))
+      (should-not (neoment-room-image-packs (neoment-has-room "!b:s"))))))
+
+(ert-deftest neoment-storage-cache-image-packs-unknown ()
+  (let ((neoment--client nil))
+    (neoment-test-new-client)
+    ;; A cache from an older version: unknown, without error.
+    (neoment-storage-load-cache-json
+     '((sync_token . "s1") (rooms . ((!a:s . ((id . "!a:s") (name . "a")))))))
+    (should-not (neoment-image-packs-user-known-p))
+    (should-not (neoment-room-image-packs-known-p (neoment-has-room "!a:s")))
+    ;; Unknown data is not saved, so it loads as unknown again.
+    (let ((data (neoment-json-decode (neoment-json-encode (neoment-storage-cache-json)))))
+      (should-not (assq 'image_packs data))
+      (should-not (assq 'image_packs (cdr (assq '!a:s (alist-get 'rooms data)))))
+      (neoment-test-new-client)
+      (neoment-storage-load-cache-json data)
+      (should-not (neoment-image-packs-user-known-p))
+      (should-not (neoment-room-image-packs-known-p (neoment-has-room "!a:s"))))
+    ;; Only the known type is saved.
+    (neoment-client-set-image-pack-data "im.ponies.user_emotes" nil)
+    (let ((data (neoment-events-test-cache-round-trip)))
+      (should (equal (alist-get 'image_packs data) '((user_emotes))))
+      (should (neoment-image-packs-user-known-p "im.ponies.user_emotes"))
+      (should-not (neoment-image-packs-user-known-p "im.ponies.emote_rooms")))))
 
 (provide 'neoment-events-test)
 ;;; neoment-events-test.el ends here

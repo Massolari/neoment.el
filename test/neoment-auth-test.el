@@ -362,11 +362,15 @@ ANSWER is a result or `pending'.  Return the captured requests."
     (neoment-login)
     neoment-test--requests))
 
+(defconst neoment-auth-test-known-packs
+  '(image_packs . ((user_emotes . :null) (emote_rooms . :null)))
+  "Cache entry of known, empty image pack data.")
+
 (ert-deftest neoment-auth-restore-fetches-ignored-users-once ()
   ;; An old cache with a token and no list: one GET, applied.
   (neoment-auth-test-env
     (let ((requests (neoment-auth-test-restore-with-cache
-                     '((sync_token . "s1"))
+                     `((sync_token . "s1") ,neoment-auth-test-known-packs)
                      '(:ok ((ignored_users . ((@b:s)))))))
           (url "https://hs/_matrix/client/v3/user/%40me%3As/account_data/m.ignored_user_list"))
       (should (equal (mapcar (lambda (r) (list (plist-get r :method) (plist-get r :url)))
@@ -389,7 +393,9 @@ ANSWER is a result or `pending'.  Return the captured requests."
   ;; The list was in the cache: no request.
   (neoment-auth-test-env
     (should-not (neoment-auth-test-restore-with-cache
-                 '((sync_token . "s1") (ignored_users . ["@c:s"])) '(:ok nil)))
+                 `((sync_token . "s1") (ignored_users . ["@c:s"])
+                   ,neoment-auth-test-known-packs)
+                 '(:ok nil)))
     (should (equal (neoment-ignored-users) '("@c:s"))))
   ;; No sync token: the first sync is initial, so no request.
   (neoment-auth-test-env
@@ -404,6 +410,50 @@ ANSWER is a result or `pending'.  Return the captured requests."
       (funcall (plist-get request :callback)
                '(:ok ((ignored_users . ((@b:s)))))))
     (should (equal (neoment-ignored-users) '("@c:s")))))
+
+(ert-deftest neoment-auth-restore-fetches-image-packs-once ()
+  ;; An old cache with a token and no pack data: one GET per type, applied.
+  (neoment-auth-test-env
+    (let ((requests (neoment-auth-test-restore-with-cache
+                     '((sync_token . "s1") (ignored_users . []))
+                     '(:ok ((images . ((wave . ((url . "mxc://s/w"))))))))))
+      (should (equal (mapcar (lambda (r) (list (plist-get r :method) (plist-get r :url)))
+                             requests)
+                     '((get "https://hs/_matrix/client/v3/user/%40me%3As/account_data/im.ponies.user_emotes")
+                       (get "https://hs/_matrix/client/v3/user/%40me%3As/account_data/im.ponies.emote_rooms"))))
+      (should (neoment-image-packs-user-known-p))
+      (should (assq 'wave (alist-get 'images (neoment-image-packs-user-data
+                                              "im.ponies.user_emotes"))))))
+  ;; M_NOT_FOUND gives known and empty, with no error.
+  (neoment-auth-test-env
+    (neoment-auth-test-restore-with-cache
+     '((sync_token . "s1") (ignored_users . []))
+     '(:error (:status 404 :errcode "M_NOT_FOUND" :error "no")))
+    (should (neoment-image-packs-user-known-p))
+    (should-not (neoment-image-packs-user-data "im.ponies.user_emotes"))
+    (should-not (seq-find (lambda (m) (string-search "rror" m)) neoment-test--messages)))
+  ;; Another error leaves it unknown, silently.
+  (neoment-auth-test-env
+    (neoment-auth-test-restore-with-cache
+     '((sync_token . "s1") (ignored_users . [])) '(:error (:status 500 :error "Boom")))
+    (should-not (neoment-image-packs-user-known-p "im.ponies.user_emotes"))
+    (should-not (seq-find (lambda (m) (string-search "Boom" m)) neoment-test--messages)))
+  ;; Known in the cache: no request.
+  (neoment-auth-test-env
+    (should-not (neoment-auth-test-restore-with-cache
+                 `((sync_token . "s1") (ignored_users . []) ,neoment-auth-test-known-packs)
+                 '(:ok nil)))))
+
+(ert-deftest neoment-auth-restore-image-packs-sync-wins ()
+  (neoment-auth-test-env
+    (let ((request (car (neoment-auth-test-restore-with-cache
+                         '((sync_token . "s1") (ignored_users . [])) 'pending))))
+      ;; Sync delivers the user pack before the GET answers.
+      (neoment-client-set-image-pack-data "im.ponies.user_emotes" '((images)))
+      (funcall (plist-get request :callback)
+               '(:ok ((images . ((wave . ((url . "mxc://s/w")))))))))
+    (should (equal (neoment-image-packs-user-data "im.ponies.user_emotes")
+                   '((images))))))
 
 (ert-deftest neoment-auth-save-session-respects-option ()
   (neoment-auth-test-env

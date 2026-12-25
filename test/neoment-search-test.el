@@ -1044,8 +1044,10 @@ PROPS are :next, :loading, :failed, :highlights and :room (default:
         (if available
             (progn
               (neoment-search-test-press "RET")
-              (should (equal questions
-                             '("The thread of the message (2026-12-02 10:15) is older than the loaded messages. Load messages until it is reached? ")))
+              ;; The thread opens at once: no question, and only the
+              ;; first page of the room is loaded.
+              (should-not questions)
+              (should (= (length (neoment-search-test-requests "/messages")) 1))
               (should (eq (window-buffer) (neoment-room--find-buffer "!r:s" "$root")))
               (should (equal (neoment-search-test-at-point) "$reply")))
           (setq history (neoment-search-test-history (list "e1" reply)))
@@ -1189,7 +1191,7 @@ response."
           (should (neoment-test-message-p "Found message"))
           (should (equal (neoment-search-test-window-message window) "$m"))
           (should (eq (selected-window) selected))))
-      ;; An older page.
+      ;; The window of an older message.
       (neoment-search-test (list (neoment-search-test-page '("$m")))
         (neoment-search-test-room-buffer)
         (neoment-search-test-loaded "$new" (neoment-search-test-ts 23 11 0))
@@ -1200,7 +1202,9 @@ response."
         (neoment-search-test-press "RET")
         (let ((window (selected-window))
               (selected (funcall leave)))
-          (neoment-search-test-answer-history (list "e1" message))
+          (with-temp-buffer
+            (funcall (plist-get (car (neoment-search-test-requests "/context/")) :callback)
+                     `(:ok ((event . ,message) (start . "s1") (end . "e1")))))
           (should (neoment-test-message-p "Found message"))
           (should (equal (neoment-search-test-window-message window) "$m"))
           (should (eq (selected-window) selected)))))))
@@ -1289,46 +1293,49 @@ response."
         (should (equal (neoment-search-test-at-point) "$m"))
         (should-not questions)))))
 
-(defmacro neoment-search-test-older (pages &rest body)
+(defmacro neoment-search-test-older (context &rest body)
   "Run BODY after `RET' on a result older than the loaded messages.
-PAGES are the arguments of `neoment-search-test-history', evaluated
-with `event', a function returning a message event of an id and a day.
-The question is answered with yes, or no when BODY starts with
-`:declined'."
+CONTEXT answers the /context request; it is evaluated with `event', a
+function returning a message event of an id and a day."
   (declare (indent 1))
   `(let ((event (lambda (id day) (neoment-search-test-event
                                   id id :ts (neoment-search-test-ts day 10 15)))))
      (neoment-search-test (list (neoment-search-test-page
                                  (list (neoment-search-test-item (funcall event "$old" 2)))))
-       (setq answer ,(if (eq (car body) :declined) nil t)
-             other (neoment-search-test-history ,@pages))
+       (setq other (let ((context ,context))
+                     (lambda (args)
+                       (if (string-search "/context/" (plist-get args :url))
+                           context
+                         'pending))))
        (neoment-search-test-room-buffer)
        (neoment-search-test-loaded "$new" (neoment-search-test-ts 23 11 0))
        (setf (neoment-room-prev-batch (neoment-get-room "!r:s")) "e0")
        (neoment-room-render-buffer)
+       (goto-char (point-max))
        (neoment-search "x")
        (neoment-search-test-press "RET")
-       (should (equal questions
-                      '("The message (2026-12-02 10:15) is older than the loaded messages. Load messages until it is reached? ")))
+       (should-not questions)
+       (should (= (length (neoment-search-test-requests "/context/")) 1))
+       (should-not (neoment-search-test-requests "/messages"))
        (should-not (string-search "pinned" (format "%S" neoment-test--messages)))
-       ,@(remq :declined body))))
+       ,@body)))
 
 (ert-deftest neoment-search-goto-older-message ()
-  (neoment-search-test-older ((list "e1" (funcall event "$p1" 20))
-                              (list "e2" (funcall event "$p2" 10))
-                              (list "e3" (funcall event "$old" 2)))
-    (should (= (length (neoment-search-test-requests "/messages")) 3))
+  ;; One context request, then point is on the message in a window.
+  (neoment-search-test-older
+      `(:ok ((event . ,(funcall event "$old" 2))
+             (events_before . (,(funcall event "$p1" 1)))
+             (start . "s1") (end . "e1")))
+    (should (eq (window-buffer) (neoment-room--find-buffer "!r:s")))
     (should (equal (neoment-search-test-at-point) "$old"))
+    (should (neoment-room-detached (neoment-get-room "!r:s")))
     (should (neoment-test-message-p "Found message")))
-  (neoment-search-test-older ((list "e1" (funcall event "$p1" 20)))
-    :declined
-    (should-not (neoment-search-test-requests "/messages"))
-    (should (eq (window-buffer) (neoment-room--find-buffer "!r:s"))))
-  (neoment-search-test-older ((list "e1" (funcall event "$p1" 1)))
-    (should (= (length (neoment-search-test-requests "/messages")) 1))
-    (should (neoment-test-message-p "The message was not found in the room timeline")))
-  (neoment-search-test-older ((list nil (funcall event "$p1" 20)))
-    (should (neoment-test-message-p "The message was not found in the room history"))))
+  ;; Not visible any more: the room buffer does not change.
+  (neoment-search-test-older '(:error (:status 404 :errcode "M_NOT_FOUND"))
+    (should (neoment-test-message-p
+             "The message could not be found or you cannot see it"))
+    (should-not (neoment-room-detached (neoment-get-room "!r:s")))
+    (should (= (point) (point-max)))))
 
 (ert-deftest neoment-search-goto-room-not-joined ()
   (neoment-search-test (list (neoment-search-test-page '("$m")))
@@ -1351,12 +1358,16 @@ The question is answered with yes, or no when BODY starts with
     (neoment-room-render-buffer)
     (neoment-room--goto-pinned "!r:s" "$x" :unavailable "message")
     (should (neoment-test-message-p "The message is not available"))
-    ;; Within the loaded messages, but not there.
+    ;; The server does not show it.
+    (setq other (lambda (args)
+                  (if (string-search "/context/" (plist-get args :url))
+                      '(:error (:status 404 :errcode "M_NOT_FOUND"))
+                    'pending)))
     (neoment-room--goto-pinned
      "!r:s" "$x" (neoment-message--create :id "$x" :sender "@alice:s"
                                           :timestamp (neoment-search-test-ts 23 9 30))
      "message")
-    (should (neoment-test-message-p "The message was not found in the room timeline"))
+    (should (neoment-test-message-p "The message could not be found or you cannot see it"))
     ;; The thread has no more replies than those loaded.
     (setq other (lambda (args)
                   (if (string-search "/relations/" (plist-get args :url))

@@ -1036,6 +1036,21 @@ MESSAGE unchanged when neither exists.  Return non-nil when it changed."
       (neoment-events--restore-original message)
       t))))
 
+(defvar neoment-events--segment nil
+  "The run of the timeline the page being applied belongs to.
+A `neoment-segment' while a page of a room's detached window is
+applied (its context, or an older or newer page of it), `live' while a
+sync timeline, a missing messages page or a live history page is
+applied, and nil otherwise.  See `neoment-room--note-page'.")
+
+(defun neoment-events-timeline-ids (events)
+  "Return the event ids of EVENTS, the timeline events of a page."
+  (delq nil (mapcar (lambda (event)
+                      (and (consp event)
+                           (let ((id (alist-get 'event_id event)))
+                             (and (neoment-events--event-id-p id) id))))
+                    events)))
+
 (defvar neoment-events--thread-page nil
   "Non-nil while applying events loaded only for a thread.
 These are the replies of a thread relations page and a thread root

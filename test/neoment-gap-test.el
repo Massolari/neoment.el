@@ -801,5 +801,78 @@ Return its echo."
           (kill-buffer main)
           (kill-buffer thread))))))
 
+;;;; Detached windows (issue #321)
+
+(defmacro neoment-gap-test-window (&rest body)
+  "Run BODY in `neoment-gap-test' with the selected room buffer `main'.
+Room changes render it.  `shown' returns the ids and gap lines it
+shows, in order."
+  (declare (indent 0))
+  `(neoment-gap-test
+     (let ((neoment-client-room-changed-functions
+            (list (lambda (id)
+                    (dolist (buffer (neoment-room-buffers id))
+                      (with-current-buffer buffer (neoment-room-render-buffer))))))
+           (neoment-room--skip-mark-read t)
+           (main (generate-new-buffer "main")))
+       (cl-flet ((shown ()
+                   (with-current-buffer main
+                     (let ((text (buffer-substring-no-properties (point-min) (point-max)))
+                           (pos 0) (found nil))
+                       (while (string-match "\\$[a-z0-9]+\\|Loading missing\\|missing here"
+                                            text pos)
+                         (push (match-string 0 text) found)
+                         (setq pos (match-end 0)))
+                       (nreverse found)))))
+         (save-window-excursion
+           (unwind-protect
+               (progn
+                 (neoment-room--setup-buffer main "!r:s")
+                 (switch-to-buffer main)
+                 (neoment-room-render-buffer)
+                 ,@body)
+             (kill-buffer main)))))))
+
+(defun neoment-gap-test-open-window (id ts before after)
+  "Go to ID at TS of !r:s and answer its window with BEFORE and AFTER."
+  (neoment-room-goto-event "!r:s" id)
+  (funcall (plist-get (car (last (neoment-test-requests-to "/context/"))) :callback)
+           `(:ok ((event . ,(neoment-gap-test-text id ts))
+                  (events_before . ,before) (events_after . ,after)
+                  (start . "b1") (end . "f1")))))
+
+(ert-deftest neoment-gap-sync-joins-window ()
+  ;; A sync event that is in the window joins it to the live timeline,
+  ;; point staying on the same message.
+  (neoment-gap-test-window
+    (neoment-gap-test-open-window "$w" 50 nil (list (neoment-gap-test-text "$x" 60)))
+    (should (neoment-room-detached room))
+    (should (equal (shown) '("$w" "$x")))
+    (should (equal (get-text-property (point) 'neoment-message) "$w"))
+    (neoment-client-mark-room-changed "!r:s")
+    (dolist (id (neoment-gap-test-sync "s2" `("!r:s" . ((timeline . ((events . (,(neoment-gap-test-text "$x" 60)))))))))
+      (neoment-client-mark-room-changed id))
+    (should-not (neoment-room-detached room))
+    (should (equal (shown) '("$w" "$x" "$1")))
+    (should (equal (get-text-property (point) 'neoment-message) "$w"))))
+
+(ert-deftest neoment-gap-page-joins-window ()
+  ;; A missing messages page that reaches a window inside the gap joins
+  ;; it; the gap line stays above the oldest message after the gap.
+  (neoment-gap-test-window
+    (neoment-gap-test-sync "s2" `("!r:s" . ,(neoment-gap-test-limited
+                                             "p2" (neoment-gap-test-text "$6" 600))))
+    (should (= 1 (length (neoment-gap-test-requests))))
+    (neoment-gap-test-open-window "$w" 300 (list (neoment-gap-test-text "$v" 250))
+                                  (list (neoment-gap-test-text "$y" 350)))
+    (should (equal (shown) '("$v" "$w" "$y")))
+    (neoment-gap-test-answer (neoment-gap-test-page
+                              "g2" (neoment-gap-test-text "$y" 350)
+                              (neoment-gap-test-text "$z" 500)))
+    (should-not (neoment-room-detached room))
+    (should (= (neoment-gap-ts (car (neoment-room-gaps room))) 250))
+    (should (equal (shown) '("$1" "Loading missing" "$v" "$w" "$y" "$z" "$6")))
+    (should (equal (get-text-property (point) 'neoment-message) "$w"))))
+
 (provide 'neoment-gap-test)
 ;;; neoment-gap-test.el ends here

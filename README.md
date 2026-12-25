@@ -54,6 +54,7 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-left-rooms` | List the rooms you left, were kicked or banned from and have not forgotten, to forget them for good or join them again; also `left_rooms` in `neoment-command` and "Left rooms" (`x`) in `neoment-menu` |
 | `neoment-create-space` | Create a private (invite only) or public space; also `C` or `c s` in the room list, `create_space` in `neoment-command` and "Create a space" in `neoment-menu` |
 | `neoment-preview-room` | Read the recent messages of a room id or alias without joining it, and join it from there |
+| `neoment-open-permalink` | Open a matrix.to link or a `matrix:` URI to a room or a message in Neoment (the link at point by default, else a pasted one); joins the room first when you are not in it. See [Permalinks](#permalinks) |
 | `neoment-search` | Search messages with the homeserver, in the room of the current room or thread buffer, or in all joined rooms (anywhere else, or with `C-u`); also `/` in room buffers, `search` in `neoment-command` and "Search messages" (`g`) in `neoment-menu` |
 | `neoment-logout` | Log out and delete the saved session |
 | `neoment-devices` | List the account's sessions; rename them and log out the others; also `devices` in `neoment-command` and "Sessions" (`D`) in `neoment-menu` |
@@ -125,7 +126,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `a` / `A` | `neoment-room-react-emoji` / `neoment-room-react-text` |
 | `d` | `neoment-room-redact` |
 | `w` | `neoment-room-forward` |
-| `R` | `neoment-room-goto-replied` |
+| `R` | `neoment-room-goto-replied` (go to the message replied to; an older one is shown with the messages around it, see [Older messages](#older-messages)) |
 | `m` | `neoment-room-set-read-marker` (in a thread buffer, a threaded receipt for the reply at point; see below) |
 | `V` | `neoment-room-show-event` |
 | `W` | `neoment-room-show-read-receipts` (who has read the message at point, and when; the time shown is that of each member's latest receipt, which may be on a later message) |
@@ -135,15 +136,17 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `M-t` | `neoment-room-list-threads`: choose one of the room's threads with completion, newest activity first, and open it, also when its first message is older than the loaded messages; with `C-u`, only the threads you took part in. See [Threads](#threads) |
 | `!` | `neoment-room-report` (report the message at point to your homeserver admins, after a confirmation that previews it and an optional reason; the report names the original message, not an edit; your own messages cannot be reported) |
 | `y` / `k` | `neoment-room-send-again` / `neoment-room-discard-unsent`: send the message at point again after it failed, or discard it, with its text put in the kill ring (see [Compose buffer](#compose-buffer-neoment-compose-mode-map)) |
-| `P` | `neoment-room-load-previous` |
-| `j` | `neoment-room-jump-to-date`: asks for a date (typed, relative like `-2w` or `-mon` to go back, or picked in the calendar; without a year it is this year, while a bare weekday like `mon` means the next one, so use `-mon` for the last one) and moves to the first message of that day, loading older messages when needed; `C-u C-SPC` goes back |
+| `P` | `neoment-room-load-previous` (older messages; in a view of older messages, older messages of that view) |
+| `>` | `neoment-room-load-newer` (in a view of older messages, load the newer messages after it; otherwise go to the end of the buffer) |
+| `.` | `neoment-room-goto-live` (leave a view of older messages and go to the latest messages, the mark where you came from; otherwise go to the end of the buffer) |
+| `j` | `neoment-room-jump-to-date`: asks for a date (typed, relative like `-2w` or `-mon` to go back, or picked in the calendar; without a year it is this year, while a bare weekday like `mon` means the next one, so use `-mon` for the last one) and moves to the first message of that day, showing it with the messages around it when it is older than the loaded messages; `C-u C-SPC` goes back |
 | `/` | `neoment-search` (search the messages of the room; with `C-u`, of all joined rooms) |
 | `L` | `neoment-room-leave` (leave the room, or leave and forget it; with `C-u`, always leave and forget; see below) |
 | `I` | `neoment-room-invite` (read a user id with completion over the users you know; a name is searched in the user directory) |
 | `K` / `B` | `neoment-room-kick` / `neoment-room-ban` the sender of the message at point, after a confirmation and an optional reason; with `C-u`, or off a message, read the member with completion |
 | `+` | `neoment-room-set-power-level` of the sender of the message at point (`C-u`, or off a message, reads the member, you included): *Admin (100)*, *Moderator (50)*, *Default* or *Custom...* |
 | `h` | `neoment-room-ignore-user`: ignore the sender of the message at point in every room, after a `yes-or-no-p` confirmation; with `C-u`, or off a message, read the user with completion over the room's members (any `@user:server` can be typed). See [Ignoring users](#ignoring-users) |
-| `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content; elsewhere on a message without an attachment, open its only link or ask which of its links to open) / `neoment-room-save-attachment` |
+| `o` / `s` | `neoment-room-open-attachment` (open the link, attachment, emoticon or custom reaction at point; on a spoiler, show its content; elsewhere on a message without an attachment, open its only link or ask which of its links to open; a matrix.to or `matrix:` link to a room or a message opens in Neoment, see [Permalinks](#permalinks)) / `neoment-room-save-attachment` |
 | `u` / `U` | `neoment-room-upload` / `neoment-room-upload-clipboard-image` |
 | `S` | `neoment-room-send-sticker`: read a sticker from your image packs by its shortcode (the pack name is shown beside it) and send it to the room, or to the thread in a thread buffer; with `C-u`, reply with it to the message at point. See [Stickers](#stickers) |
 | `z` | `neoment-room-toggle-image-zoom` (on the header line or attachment line of a message with an inline image) |
@@ -156,7 +159,7 @@ rebind with `keymap-set`, and `?` shows the bindings of the mode.
 | `Z` | `neoment-room-open-call` (open the room's call in a browser, from anywhere in the buffer and whether or not a call is running; see [Calls](#calls)) |
 | `f` / `F` / `l` | room pickers and `neoment-toggle-rooms-list` |
 | `q` / `g` | `neoment-room-quit` (kill the room buffer and show another open room in its window) / `revert-buffer` |
-| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages), `y` and `k` (send again or discard, greyed out unless point is on a message that was not sent), `!` (report the message, as the room key), `b` (preview a link, as the room key), its *Attachments* group `S` (send a sticker, as the room key) and its *Navigate* group `v` (pinned messages), `M-t` (list threads, as the room key) and `/` (search messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+`, `X` (`neoment-room-unban`, choosing among the banned users), `h` (`neoment-room-ignore-user`, as the room key), `Y` (`neoment-unignore-user`, choosing among the users you ignore) and `&` (`neoment-room-report-menu`, reporting to your homeserver admins: `m` `neoment-room-report` the message at point, `r` `neoment-room-report-room` the room, `u` `neoment-room-report-user` the sender of the message at point, or with `C-u` or off a message a member read with completion; a room or user report needs a reason, and an old homeserver may not support them; never greyed out, since any member may report), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `=` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking; it was `S` before `S` sent stickers), `%` (`neoment-room-toggle-read-only`, whether only moderators can send messages; it was `!` before `!` reported messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none), `Z` (open the room's call in a browser, as the room key) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
+| `M` | `neoment-room-menu`: a menu of every room command under its usual key (`M e` edits, `M w` forwards, and so on); `M M` opens `neoment-player-menu`. Its *Message* group has `x` (pin or unpin, greyed out when you may not change the pinned messages), `y` and `k` (send again or discard, greyed out unless point is on a message that was not sent), `!` (report the message, as the room key), `b` (preview a link, as the room key), its *Attachments* group `S` (send a sticker, as the room key) and its *Navigate* group `v` (pinned messages), `M-t` (list threads, as the room key), `/` (search messages), `>` (load newer messages, greyed out unless older messages are shown) and `.` (go to the latest messages). The menu shows the default keys even if you rebind them. Its *Moderation* group has `I`, `K`, `B`, `+`, `X` (`neoment-room-unban`, choosing among the banned users), `h` (`neoment-room-ignore-user`, as the room key), `Y` (`neoment-unignore-user`, choosing among the users you ignore) and `&` (`neoment-room-report-menu`, reporting to your homeserver admins: `m` `neoment-room-report` the message at point, `r` `neoment-room-report-room` the room, `u` `neoment-room-report-user` the sender of the message at point, or with `C-u` or off a message a member read with completion; a room or user report needs a reason, and an old homeserver may not support them; never greyed out, since any member may report), and its *Room settings* group has `E` (`neoment-room-set-name`), `T` (`neoment-room-set-topic`), `c` (`neoment-room-set-avatar`, from an image file), `C` (`neoment-room-set-avatar-from-clipboard`), `D` (`neoment-room-remove-avatar`), `J` (`neoment-room-set-join-rule`, who can join), `H` (`neoment-room-set-history-visibility`, who can read messages sent from now on), `G` (`neoment-room-toggle-guest-access`, whether guests can join), `=` (`neoment-room-set-required-level`, the power level an action needs, such as sending messages or kicking; it was `S` before `S` sent stickers), `%` (`neoment-room-toggle-read-only`, whether only moderators can send messages; it was `!` before `!` reported messages), `#` (`neoment-room-address-menu`: `a` `neoment-room-add-address`, `D` `neoment-room-remove-address`, `m` `neoment-room-set-main-address`, `p` `neoment-room-set-alt-addresses`, `v` `neoment-room-toggle-directory`) and `^` (`neoment-room-upgrade`, upgrade the room to another room version, see below; greyed out when the room is already upgraded or you may not send `m.room.tombstone`); its *Room* group also has `]` and `[` (go to the new or the old room of an upgrade, greyed out when there is none), `Z` (open the room's call in a browser, as the room key) and `@` (`neoment-room-my-profile-menu`: `n` `neoment-set-room-display-name`, `a` `neoment-set-room-avatar`, `A` `neoment-reset-room-avatar`, your own name and avatar in this room); entries your power level does not allow are greyed out |
 
 #### Stickers
 
@@ -301,6 +304,33 @@ leaves the room's read marker alone; on the thread root, which belongs to the ro
 it sends nothing and says so. A receipt moved back with `m` stays where it is until a reply
 newer than it arrives. The room list's `r` always marks a room read with a private
 receipt.
+
+#### Older messages
+
+Going to a message older than the loaded ones (`R` on a reply, a pinned message with `v`, a
+search result, a date with `j`, or a permalink) loads only that message and the messages around
+it, with one request, and shows them in the room buffer in place of the latest messages. The
+header line then ends with `[older messages; . for the latest]`, and the last line says `Newer
+messages are not shown. Press RET here or > to load them, or . for the latest.` (both name your
+key if you rebind the commands). `P` loads older messages of this view and `>` (or `RET` on the
+last line) newer ones; when the newer messages reach the latest ones, the view becomes the
+normal timeline again. `.` goes back to the latest messages at once and leaves the mark where
+you came from, so `C-u C-SPC` returns to it. Sending a message also goes back to the latest
+messages. While older messages are shown, new messages arrive as usual but are not shown, there
+is no typing line, and the room is not marked read automatically (`m` still sets the read
+marker). Thread buffers are not affected. The older messages are forgotten when you leave the
+view.
+
+#### Permalinks
+
+`o` on a matrix.to link (`https://matrix.to/#/!room:server/$event`) or a `matrix:` URI
+(`matrix:roomid/room:server/e/event`, `matrix:r/alias:server`) to a room or a message opens it in
+Neoment instead of a browser: a room alias is resolved, a joined room opens on the message (see
+[Older messages](#older-messages)), and a room you are not in is offered to join, through the
+servers the link names (`via`); after the join, Neoment goes to the message. A link to a user
+still opens in the browser. `M-x neoment-open-permalink` opens such a link from anywhere, the
+link at point by default. Set `neoment-open-permalinks-in-emacs` to nil to open these links in
+the browser with `o`; `O` always runs a program of your choice.
 
 #### Threads
 
@@ -895,6 +925,7 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-room-picker-function` | `neoment-completing-read-picker` | Function `(items callback prompt)` |
 | `neoment-open-room-picker-function` | `neoment-completing-read-picker` | Same, for open rooms |
 | `neoment-on-open-attachment-function` | `neoment-media-default-open-handler` | Function `(path attachment)` |
+| `neoment-open-permalinks-in-emacs` | `t` | Open matrix.to and `matrix:` links to rooms and messages in Neoment with `o`, instead of the browser |
 | `neoment-player-seek-step` | `10` | Seconds the player seeks back or forward |
 | `neoment-player-speed-step` | `0.25` | Speed change of the player's faster/slower commands |
 | `neoment-player-mpv-arguments` | `nil` | Extra `mpv` arguments, e.g. `("--volume=70")` |

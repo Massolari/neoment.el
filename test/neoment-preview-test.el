@@ -222,7 +222,7 @@ Return the preview buffer."
       (neoment-room-show-event)
       (should-not (neoment-room--goto-message "$nope"))
       (neoment-room-toggle-reply-quote)
-      (neoment-room--load-and-find (current-buffer) "$nope")
+      (neoment-room-goto-replied)
       (neoment-media-add-images)
       (should-not (neoment-media--create-image "/tmp/none.png" "$x" nil))
       (should (stringp (neoment-media-popup-text

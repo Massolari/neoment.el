@@ -513,9 +513,10 @@ towards."
 
 (defun neoment-search-goto ()
   "Go to the message of the result on the current line, in its room.
-A thread reply is shown in its thread.  When the message is older than
-the loaded ones, history is loaded until it is reached, after one
-question.  On the Load more… line, load the next page."
+A thread reply is shown in its thread.  When the room does not hold the
+message, the messages around it are loaded and the room buffer shows
+them instead of the latest ones.  On the Load more… line, load the
+next page."
   (interactive)
   (if (eq (neoment-search--item-at-point) 'more)
       (neoment-search-load-more)

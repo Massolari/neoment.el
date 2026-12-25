@@ -85,6 +85,15 @@ It is called with the local PATH (or a URL for locations) and the
 ATTACHMENT plist, whose `:origin' says where it came from."
   :type 'function)
 
+(defcustom neoment-open-permalinks-in-emacs t
+  "Whether room buffers open Matrix permalinks in Neoment.
+When non-nil, `neoment-room-open-attachment' on a matrix.to link or
+on a `matrix:' URI to a room or to a message opens that room or goes
+to that message, offering to join a room the user is not in.  When
+nil, they open with `browse-url', like any other web link.
+`neoment-open-permalink' opens in Neoment either way."
+  :type 'boolean)
+
 (defcustom neoment-player-seek-step 10
   "Seconds the audio player seeks backward or forward."
   :type 'number)

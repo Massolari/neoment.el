@@ -74,6 +74,17 @@ insertion order, oldest first."
   ;; saved and never one of the joined rooms, see `neoment-preview-room-get'.
   (preview-rooms (make-hash-table :test 'equal)))
 
+(cl-defstruct (neoment-segment (:constructor neoment-segment--create)
+                               (:copier nil))
+  "A detached window of a room's timeline, loaded around one event.
+See the `detached' slot of `neoment-room'."
+  (ids (make-hash-table :test 'equal))  ; timeline event ids of the window
+  back-token                            ; dir=b token, or `end'
+  forward-token                         ; dir=f token
+  anchor                                ; event id the window was opened at
+  origin                                ; message key point was on in the live view
+  loading)                              ; `back', `forward' or nil
+
 (cl-defstruct (neoment-room (:constructor neoment-room--create)
                             (:copier nil))
   "A joined room."
@@ -110,6 +121,11 @@ insertion order, oldest first."
   ;; `neoment-storage'; see `neoment-gap'.
   gaps                                  ; list of `neoment-gap', oldest first
   timeline-end                          ; id of the newest sync timeline event
+  ;; The window the room buffer shows instead of the live timeline: a
+  ;; `neoment-segment', or nil for the live timeline.  In memory only,
+  ;; never written by `neoment-storage'; cleared whenever
+  ;; `neoment-room-set-tracked' changes the tracked state.
+  detached
   last-activity                         ; plist (:timestamp :event-id :age)
   unread-activity                       ; plist (:timestamp :event-id :age)
   is-direct is-favorite is-lowpriority
@@ -655,6 +671,7 @@ its data except its last message."
   "Set whether ROOM is TRACKED, ROOM changing between the two states.
 See `neoment-room-set-tracked'."
   (neoment-room-forget-event-ids room)
+  (setf (neoment-room-detached room) nil)
   (if tracked
       (progn
         (neoment-room--removing-messages

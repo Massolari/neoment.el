@@ -942,11 +942,23 @@ busy\") is shown and nil is returned."
            (choice (completing-read (or prompt "Open link: ") collection nil t)))
       (cdr (assoc choice candidates))))))
 
+(declare-function neoment-permalink-open "neoment-permalink" (url))
+
+(defun neoment-media--browse (url)
+  "Open URL in Neoment when it is a Matrix permalink, else in a browser.
+Permalinks open in Neoment only while `neoment-open-permalinks-in-emacs'
+is non-nil, see `neoment-permalink-open'."
+  (unless (and neoment-open-permalinks-in-emacs
+               (require 'neoment-permalink nil t)
+               (neoment-permalink-open url))
+    (browse-url url)))
+
 (defun neoment-room-open-attachment ()
   "Open the link, attachment, emoticon or reaction under the cursor.
 A spoiler link shows its content instead.  Elsewhere on a message
 without an attachment, its only link is opened, or the user chooses
-one of its links."
+one of its links.  A Matrix permalink opens in Neoment, see
+`neoment-open-permalinks-in-emacs'."
   (interactive)
   (let ((link (get-text-property (point) 'neoment-link))
         (mxc (neoment-media--mxc-at-point)))
@@ -954,7 +966,7 @@ one of its links."
      ((and link (get-text-property (point) 'neoment-spoiler))
       (neoment-notify--message link))
      ((and link (not (neoment-events-mxc-p link)))
-      (browse-url link))
+      (neoment-media--browse link))
      (mxc
       (pcase-let ((`(,url ,title ,origin) mxc))
         (neoment-media-open-image url title origin)))
@@ -964,7 +976,7 @@ one of its links."
         (cond
          ((null message))
          ((null attachment)
-          (neoment-media--with-message-link #'browse-url))
+          (neoment-media--with-message-link #'neoment-media--browse))
          ((eq (plist-get attachment :type) 'location)
           (if (plist-get attachment :url)
               (neoment-media--call-handler (plist-get attachment :url)

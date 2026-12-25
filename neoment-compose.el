@@ -44,6 +44,8 @@
 (require 'neoment-emoji)
 (require 'neoment-events)
 
+(declare-function neoment-room-show-live "neoment-room" (room-id))
+
 (defvar-local neoment-compose--thread-root-id nil
   "Thread the message goes to, if any.")
 
@@ -299,10 +301,15 @@ See `neoment-compose-sticker-content' for STICKER, THREAD-ROOT-ID,
 REPLY-TO and REPLY-SENDER.  There is no local echo: the sticker shows
 once sync delivers it.  On success the room's fully read marker moves
 to it and, unless THREAD-ROOT-ID, the room's read marker hold is
-cleared.  A failure is shown as an error."
+cleared.  Unless THREAD-ROOT-ID, a room buffer showing older messages
+shows the latest ones again, where the sticker arrives.  A failure is
+shown as an error."
   (let ((content (neoment-compose-sticker-content
                   sticker :thread-root-id thread-root-id :reply-to reply-to
                   :reply-sender reply-sender)))
+    (unless thread-root-id
+      (when (fboundp 'neoment-room-show-live)
+        (neoment-room-show-live room-id)))
     (neoment-notify--message "Sending sticker...")
     (neoment-api-send-event
      room-id "m.sticker" content
@@ -392,8 +399,10 @@ the user's own message does not show as new, and, unless THREAD-ROOT-ID
 or REPLACE is given, the room's read marker hold is cleared.  The marker
 does not move to a new message when one sent later is already confirmed.
 A new message is shown in the timeline at once as a local echo, which
-also shows a failure.  ATTEMPT and CALLBACK are for edits, which have no
-echo, and are ignored without REPLACE.
+also shows a failure; a room buffer showing older messages shows the
+latest ones again for it, unless THREAD-ROOT-ID is given.  ATTEMPT
+and CALLBACK are for edits, which have no echo, and are ignored
+without REPLACE.
 ATTEMPT, if non-nil, is a cons (CONTENT . TXN-ID) with the previous
 attempt to send this edit, or (nil . nil).  Its transaction id is used
 again when the content is the same, so the server ignores an edit it
@@ -416,6 +425,11 @@ reports the errors, which are shown here only without it."
                       :message (neoment-events-echo-message
                                 (neoment-get-room room-id) content txn-id))))
           (neoment-echo-add echo)
+          ;; The echo is shown in the live timeline: a room buffer
+          ;; showing older messages goes back there.
+          (unless thread-root-id
+            (when (fboundp 'neoment-room-show-live)
+              (neoment-room-show-live room-id)))
           (neoment-compose-send-echo echo))
       (when (and attempt (not (equal content (car attempt))))
         (setcar attempt content)

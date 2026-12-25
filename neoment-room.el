@@ -767,6 +767,10 @@ since every render restyles every message."
   :doc "Keymap on the pin notices of room buffers that name one message."
   "RET" #'neoment-room-goto-pinned-at-point)
 
+(defvar-keymap neoment-room-newer-map
+  :doc "Keymap of the newer messages line of a detached window."
+  "RET" #'neoment-room-load-newer)
+
 (defvar-keymap neoment-room-gap-map
   :doc "Keymap on the missing messages line of room buffers."
   "RET" #'neoment-room-load-gap-at-point)
@@ -886,12 +890,25 @@ With THREAD-ROOT-ID, only those after the root of that thread."
                     'face 'neoment-comment)
         (list 'neoment-decoration t 'neoment-gap gap 'keymap neoment-room-gap-map)))
 
+(defun neoment-room--newer-line ()
+  "Return the newer messages line of a detached window, as (TEXT . PROPERTIES)."
+  (cons (propertize (format (concat "Newer messages are not shown. Press RET here"
+                                    " or %s to load them, or %s for the latest.")
+                            (neoment-room--command-key 'neoment-room-load-newer)
+                            (neoment-room--command-key 'neoment-room-goto-live))
+                    'face 'neoment-comment)
+        (list 'neoment-decoration t 'neoment-newer t 'keymap neoment-room-newer-map)))
+
 (defun neoment-room--visible-messages (room thread-root-id)
   "Return the messages of ROOM shown in the buffer.
 With THREAD-ROOT-ID, the root and the replies of that thread, thread-only
 or not.  Without it, thread replies and thread-only messages are left
-out."
+out, and while ROOM has a detached window, only the messages of that
+window are kept, see `neoment-room-detached'."
   (let* ((messages (neoment-room-sorted-messages room))
+         (window (and (not thread-root-id)
+                      (neoment-room-detached room)
+                      (neoment-segment-ids (neoment-room-detached room))))
          (shown (if thread-root-id
                     (let ((root (neoment-room-get-message room thread-root-id)))
                       (append (and root (list root))
@@ -899,7 +916,10 @@ out."
                                                              thread-root-id))
                                           messages)))
                   (seq-remove (lambda (m) (or (neoment-message-thread-root-id m)
-                                              (neoment-message-thread-only m)))
+                                              (neoment-message-thread-only m)
+                                              (and window
+                                                   (not (gethash (neoment-message-effective-id m)
+                                                                 window)))))
                               messages))))
     (if (neoment-ignored-users)
         (seq-remove (lambda (m) (neoment-user-ignored-p (neoment-message-sender m)))
@@ -981,7 +1001,7 @@ the raw events, which win over the others like in
              (neoment-room-events room))
     table))
 
-(defun neoment-room--receipt-placement (room messages thread-key)
+(defun neoment-room--receipt-placement (room messages thread-key &optional window)
   "Return where the receipts of THREAD-KEY in ROOM land among MESSAGES.
 MESSAGES are the shown messages, in timeline order.  The result is a
 hash table from message to a list of (USER . RECEIPT), newest receipt
@@ -990,7 +1010,9 @@ else on the last message at or before its event's timestamp, when
 known.  An edit event is placed by its own timestamp, not on the
 message it edits.  The event timestamp recorded with the receipt is
 used first; the others are looked up once per call, only when needed.
-The receipts of the current user and of ignored users are left out."
+The receipts of the current user and of ignored users are left out.
+WINDOW, when non-nil, is the id table of the detached window shown:
+only the receipts whose event is in it are placed."
   (let ((placement (make-hash-table :test 'eq))
         (users (neoment-room-thread-receipts room thread-key))
         (me (neoment-user-id)))
@@ -1005,7 +1027,8 @@ The receipts of the current user and of ignored users are left out."
           (puthash (neoment-message-effective-id m) m by-id))
         (maphash
          (lambda (user receipt)
-           (unless (or (equal user me) (neoment-user-ignored-p user))
+           (unless (or (equal user me) (neoment-user-ignored-p user)
+                       (and window (not (gethash (plist-get receipt :event-id) window))))
              (let* ((id (plist-get receipt :event-id))
                     (target
                      (or (gethash id by-id)
@@ -1412,18 +1435,27 @@ With THREAD-ROOT-ID, render that thread instead."
 The local echoes come after the messages.  With THREAD-ROOT-ID, render
 that thread instead.  With READ-ONLY, for a room the user has not
 joined, leave out the unread marker, the read receipt lines, the typing
-line and the read-only notice, and give the reaction bubbles no keymap."
+line and the read-only notice, and give the reaction bubbles no keymap.
+While ROOM has a detached window, the room timeline shows only that
+window, without local echoes, missing messages lines or typing line,
+and ends with the newer messages line."
   (let* ((neoment-room--read-only-render read-only)
+         (segment (and (not thread-root-id) (neoment-room-detached room)))
+         (window (and segment (neoment-segment-ids segment)))
          (messages (neoment-room--visible-messages room thread-root-id))
-         (echoes (neoment-room--visible-echoes room thread-root-id))
+         (echoes (and (not segment) (neoment-room--visible-echoes room thread-root-id)))
+         (fully-read (neoment-room-fully-read room))
          (anchor (and (not read-only)
-                      (neoment-room--unread-anchor room messages
-                                                   (neoment-room-fully-read room))))
+                      ;; In a window, only an event of the window places
+                      ;; the marker.
+                      (or (not window) (and fully-read (gethash fully-read window)))
+                      (neoment-room--unread-anchor room messages fully-read)))
          (placement (and neoment-show-read-receipts
                          (not read-only)
                          (neoment-room--receipt-placement
-                          room messages (neoment-room--receipt-thread thread-root-id))))
-         (gaps (neoment-room--visible-gaps room thread-root-id))
+                          room messages (neoment-room--receipt-thread thread-root-id)
+                          window)))
+         (gaps (and (not segment) (neoment-room--visible-gaps room thread-root-id)))
          (last-date nil)
          (lines nil))
     (when (or messages echoes)
@@ -1504,7 +1536,7 @@ line and the read-only notice, and give the reaction bubbles no keymap."
                   '(neoment-decoration t))
             lines))
     ;; Typing
-    (let ((typing (and (not read-only)
+    (let ((typing (and (not read-only) (not segment)
                        (seq-remove (lambda (id)
                                      (or (equal id (neoment-user-id))
                                          (neoment-user-ignored-p id)))
@@ -1518,13 +1550,19 @@ line and the read-only notice, and give the reaction bubbles no keymap."
                                 'face 'neoment-comment)
                     '(neoment-decoration t))
               lines)))
+    ;; The last line of a detached window.
+    (when segment
+      (push (cons "" '(neoment-decoration t neoment-newer t)) lines)
+      (push (neoment-room--newer-line) lines))
     ;; Predecessor line, added last so that the first date separator
     ;; above still went to line 1 of the messages.  Its lines have the
     ;; `neoment-predecessor' property, so that re-renders leave them
     ;; out of line numbers (see `neoment-room--uncounted-line-p').  The
     ;; blank line after it is left out when the next line is already
     ;; blank, or when there is no next line.
-    (when (and (not read-only) (not thread-root-id) (neoment-room-predecessor room))
+    (when (and (not read-only) (not thread-root-id) (neoment-room-predecessor room)
+               ;; A window shows it only once it reached the room's start.
+               (or (not segment) (eq (neoment-segment-back-token segment) 'end)))
       (let ((top (car (last lines))))
         (setq lines (append lines
                             (and top (not (equal (car top) ""))
@@ -1621,9 +1659,12 @@ DELETE is passed on to `buffer-substring--filter'."
     (if neoment--thread-root-id
         (concat "🧵 Thread in " name)
       (let ((topic (neoment-room-topic room)))
-        (if (and topic (not (string-empty-p topic)))
-            (concat name " - " (replace-regexp-in-string "\n" " " topic))
-          name)))))
+        (concat (if (and topic (not (string-empty-p topic)))
+                    (concat name " - " (replace-regexp-in-string "\n" " " topic))
+                  name)
+                (and (neoment-room-detached room)
+                     (format " [older messages; %s for the latest]"
+                             (neoment-room--command-key 'neoment-room-goto-live))))))))
 
 (defun neoment-room-open-call ()
   "Open the call of the current room in a browser.
@@ -1657,6 +1698,8 @@ opens whether or not a call is active, so a call can be started there."
   "k" #'neoment-room-discard-unsent
   "!" #'neoment-room-report
   "P" #'neoment-room-load-previous
+  ">" #'neoment-room-load-newer
+  "." #'neoment-room-goto-live
   "j" #'neoment-room-jump-to-date
   "L" #'neoment-room-leave
   "o" #'neoment-room-open-attachment
@@ -1732,6 +1775,9 @@ opens whether or not a call is active, so a call can be started there."
     ("n" "Next message" neoment-room-next-message)
     ("p" "Previous message" neoment-room-previous-message)
     ("P" "Load previous messages" neoment-room-load-previous)
+    (">" "Load newer messages" neoment-room-load-newer
+     :inapt-if-not neoment-room--detached-p)
+    ("." "Go to latest messages" neoment-room-goto-live)
     ("j" "Jump to date" neoment-room-jump-to-date)
     ("v" "Pinned messages" neoment-room-list-pinned)
     ("M-t" "List threads" neoment-room-list-threads)
@@ -1837,6 +1883,16 @@ Shared by `neoment-room-mode' and `neoment-preview-mode'."
 (define-derived-mode neoment-room-mode special-mode "Neoment Room"
   "Major mode for Neoment room and thread buffers.
 
+Going to a message the room does not hold, such as the parent of a
+reply, a pinned message, a search result, a date or a permalink, loads
+the messages around it, and the room buffer shows them instead of the
+latest messages; its header line then says older messages are shown.
+\\[neoment-room-load-previous] loads older and \\[neoment-room-load-newer] newer messages
+of them, and \\[neoment-room-goto-live] shows the latest messages
+again.  Meanwhile the room is not marked as read, except with
+\\[neoment-room-set-read-marker].  Where the latest messages are shown,
+\\[neoment-room-load-newer] moves point to the end of the buffer.
+
 \\{neoment-room-mode-map}"
   (neoment-room--setup-display)
   (setq-local revert-buffer-function (lambda (&rest _) (neoment-room-render-buffer))
@@ -1907,6 +1963,7 @@ first `forward-char' from it."
 
 (defun neoment-room--on-kill ()
   "Stop tracking the room when its last room or thread buffer is killed.
+Killing the room buffer drops the window of older messages it shows.
 The room stays tracked while another room or thread buffer of it is live.
 Refresh the room list once the buffer is gone when a room buffer was
 killed, since the list shows open room buffers, or when the room was
@@ -1914,6 +1971,9 @@ untracked.  The other buffers of the room are rendered again when a
 thread buffer was killed, as the room buffer then shows its local echoes."
   (when (and neoment--room-id
              (neoment-has-room neoment--room-id))
+    ;; The window shown by the room buffer goes with it.
+    (unless neoment--thread-root-id
+      (neoment-room--drop-window (neoment-get-room neoment--room-id)))
     (let* ((buffer (current-buffer))
            (last (not (seq-some (lambda (other) (not (eq other buffer)))
                                 (neoment-room-buffers neoment--room-id)))))
@@ -2192,9 +2252,7 @@ inline images are placed through `neoment-room-image-function'."
     (let ((neoment--bubble-edges (neoment-faces-buffer-bubble-edges)))
       (when (and (eq (current-buffer) (window-buffer (selected-window)))
                  (not neoment-room--skip-mark-read))
-        (if neoment--thread-root-id
-            (neoment-room-mark-thread-read neoment--room-id neoment--thread-root-id)
-          (neoment-room-mark-read neoment--room-id)))
+        (neoment-room--mark-buffer-read))
       (neoment-room--rerender
        (neoment-room-render neoment--room-id neoment--thread-root-id)))))
 
@@ -2331,15 +2389,33 @@ change."
                         (neoment-room-display-name room-id)
                         (neoment-http-error-message (plist-get result :error))))))))))))
 
+(defun neoment-room--detached-p ()
+  "Return non-nil when the current buffer is a room buffer showing a window.
+See `neoment-room-detached'."
+  (and (eq major-mode 'neoment-room-mode)
+       neoment--room-id
+       (not neoment--thread-root-id)
+       (when-let* ((room (neoment-has-room neoment--room-id)))
+         (neoment-room-detached room))
+       t))
+
+(defun neoment-room--mark-buffer-read ()
+  "Mark the room or thread of the current buffer as read.
+A room buffer showing a detached window marks nothing: the user is not
+reading the newest messages."
+  (cond
+   (neoment--thread-root-id
+    (neoment-room-mark-thread-read neoment--room-id neoment--thread-root-id))
+   ((not (neoment-room--detached-p))
+    (neoment-room-mark-read neoment--room-id))))
+
 (defun neoment-room--on-window-change (&optional _frame)
   "Mark the room or thread of the selected window as read."
   (let ((buffer (window-buffer (selected-window))))
     (when (and (eq (buffer-local-value 'major-mode buffer) 'neoment-room-mode)
                (buffer-local-value 'neoment--room-id buffer))
       (with-current-buffer buffer
-        (if neoment--thread-root-id
-            (neoment-room-mark-thread-read neoment--room-id neoment--thread-root-id)
-          (neoment-room-mark-read neoment--room-id))))))
+        (neoment-room--mark-buffer-read)))))
 
 (add-hook 'window-selection-change-functions #'neoment-room--on-window-change)
 (add-hook 'window-buffer-change-functions #'neoment-room--on-window-change)
@@ -2404,7 +2480,9 @@ gets (:ok nil).  Errors are passed to CALLBACK unchanged."
              (let ((chunk (alist-get 'chunk data)))
                (if (and (null chunk) (alist-get 'end data))
                    (neoment-room--fetch-history room callback nil limit)
-                 (neoment-events-handle-history-page room data)
+                 (let ((neoment-events--segment 'live))
+                   (neoment-events-handle-history-page room data))
+                 (neoment-room--note-page room (neoment-events-timeline-ids chunk) 'live)
                  (neoment-gap-note-history room chunk)
                  (neoment-gap-fill)
                  (when callback (funcall callback (list :ok nil)))))))))))))
@@ -2451,6 +2529,448 @@ or when there is no more history; not when the load fails."
                        (set-window-point window (point-max))
                        (goto-char (point-max))))))))
            (when callback (funcall callback)))))))))
+
+;;;; Detached windows
+
+;; The room buffer can show a window of the timeline loaded around an
+;; event (`neoment-room-detached') instead of the live timeline.  Sync,
+;; missing messages pages and live history pages keep feeding the live
+;; timeline meanwhile; see `neoment-room--note-page' for how the two
+;; join again.
+
+(defconst neoment-room--context-limit 20
+  "Number of events asked for around the event a window is loaded at.")
+
+(defvar neoment-room--jumps (make-hash-table :test 'equal)
+  "Room id -> number of the latest window requested for that room.
+A window answer whose number is not the latest one is ignored.")
+
+(defun neoment-room--cancel-jump (room-id)
+  "Make the window requested for ROOM-ID, if any, ignored when it arrives.
+For when the user moved on: the room buffer must not switch to it.
+Return the new number of the latest window, see `neoment-room--jumps'."
+  (puthash room-id (1+ (gethash room-id neoment-room--jumps 0))
+           neoment-room--jumps))
+
+(defun neoment-room--drop-window (room)
+  "Drop the detached window of ROOM, forgetting what only the window holds.
+The messages of the window are removed, so loading them again applies
+them again; a message of a thread whose thread buffer is open stays,
+marked thread-only, so only that buffer shows it.  The raw events of
+the window go too, except the reactions, edits and redactions of a
+message that stays, so they are not applied twice.  A message of the
+window that stays is one of an open thread, so these are held only for
+a thread (see `neoment-room--thread-only-p') and do not count as live.
+A reaction, edit or redaction from outside the
+window of a removed message is kept pending, so it is applied again
+when the message is loaded again.  Nothing happens without a window."
+  (when-let* ((segment (neoment-room-detached room)))
+    (let* ((room-id (neoment-room-id room))
+           (ids (neoment-segment-ids segment))
+           (events (neoment-room-events room))
+           (removed (make-hash-table :test 'equal))
+           (dropped nil)
+           (pending nil))
+      (maphash (lambda (_key message)
+                 (let ((id (neoment-message-effective-id message)))
+                   (when (gethash id ids)
+                     (if (neoment-room--find-buffer
+                          room-id (or (neoment-message-thread-root-id message) id))
+                         (setf (neoment-message-thread-only message) t)
+                       (push message dropped)
+                       (puthash id t removed)
+                       (puthash (neoment-message-id message) t removed)))))
+               (neoment-room-messages room))
+      ;; The window's own events, unless they apply to what stays.
+      (maphash (lambda (id _)
+                 (when-let* ((event (gethash id events)))
+                   (let ((target (neoment-room--relation-target event)))
+                     (unless (or (and target (not (gethash target removed)))
+                                 (when-let* ((message (neoment-room-get-message room id)))
+                                   (not (gethash id removed))))
+                       (remhash id events)))))
+               ids)
+      ;; The events from outside the window that apply to what goes.
+      (maphash (lambda (_id event)
+                 (let ((target (neoment-room--relation-target event)))
+                   (when (and target (gethash target removed))
+                     (push (cons target event) pending))))
+               events)
+      (pcase-dolist (`(,target . ,event) pending)
+        (neoment-events--add-pending room target event))
+      (neoment-room--removing-messages room dropped)
+      (dolist (message dropped)
+        (remhash (neoment-message-effective-id message) (neoment-room-messages room)))
+      (setf (neoment-room-detached room) nil))))
+
+(defun neoment-room--origin-position (key)
+  "Return where the mark goes for the message KEY, or nil when not shown.
+That is the first character of its header line after the margin anchor."
+  (when-let* ((pos (and key (neoment-room--shown-message-position key))))
+    (save-excursion
+      (goto-char pos)
+      (neoment-room--skip-anchor)
+      (point))))
+
+(defun neoment-room--goto-end (&optional mark)
+  "Move point to the end of the current buffer, the mark at MARK if non-nil.
+The point of every window showing the buffer moves too."
+  (when mark (push-mark mark t))
+  (goto-char (point-max))
+  (dolist (window (get-buffer-window-list nil nil t))
+    (set-window-point window (point-max))))
+
+(defun neoment-room-show-live (room-id)
+  "Show the live timeline in the room buffer of ROOM-ID, point at the end.
+The detached window of ROOM-ID is dropped, and the mark is set on the
+message point was on when the window was opened, when it is shown.
+A window still loading for ROOM-ID is not shown when it arrives.
+Nothing else happens when the room has no window."
+  (neoment-room--cancel-jump room-id)
+  (when-let* ((room (neoment-has-room room-id))
+              (segment (neoment-room-detached room)))
+    (let ((origin (neoment-segment-origin segment)))
+      (neoment-room--drop-window room)
+      (if-let* ((buffer (neoment-room--find-buffer room-id)))
+          (with-current-buffer buffer
+            (neoment-room-render-buffer)
+            (neoment-room--goto-end (neoment-room--origin-position origin)))
+        (neoment-client-mark-room-changed room-id)))))
+
+(defun neoment-room--context-failed (err &optional prefix)
+  "Show that loading the window of an event failed with ERR.
+With PREFIX, every error is shown after it.  Otherwise an event the
+server will not show has its own message."
+  (neoment-notify--error
+   (cond
+    (prefix (concat prefix (neoment-http-error-message err)))
+    ((or (member (plist-get err :errcode) '("M_NOT_FOUND" "M_FORBIDDEN"))
+         (and (null (plist-get err :errcode))
+              (memql (plist-get err :status) '(403 404))))
+     "The message could not be found or you cannot see it")
+    (t (concat "Error loading the message: " (neoment-http-error-message err))))))
+
+(defun neoment-room--thread-root-of (event)
+  "Return the thread root id of EVENT when it is a thread reply, or nil."
+  (let ((relates (neoment-events--get event 'content 'm.relates_to)))
+    (and (consp relates)
+         (equal (alist-get 'rel_type relates) "m.thread")
+         (neoment-events--event-id-p (alist-get 'event_id relates))
+         (alist-get 'event_id relates))))
+
+(defun neoment-room--fetch-context (buffer event-id options)
+  "Load the window of the room of BUFFER around EVENT-ID and show it.
+OPTIONS is the plist of `neoment-room--goto-event-in'.  The answer is
+ignored when the room stopped being tracked, BUFFER was killed or a
+newer window was requested for the room meanwhile.  A failure leaves
+BUFFER unchanged."
+  (let* ((room (with-current-buffer buffer (neoment-room--buffer-room)))
+         (room-id (neoment-room-id room))
+         (generation (neoment-room-history-generation room))
+         (jump (neoment-room--cancel-jump room-id)))
+    (neoment-api-room-context
+     room-id event-id neoment-room--context-limit
+     (lambda (result)
+       (when (and (eql generation (neoment-room-history-generation room))
+                  (neoment-room-is-tracked room)
+                  (eq (neoment-has-room room-id) room)
+                  (buffer-live-p buffer)
+                  (eql jump (gethash room-id neoment-room--jumps)))
+         (with-current-buffer buffer
+           (if-let* ((err (plist-get result :error)))
+               (neoment-room--context-failed err (plist-get options :error-prefix))
+             (neoment-room--apply-context room event-id (plist-get result :ok)
+                                          options))))))))
+
+(defun neoment-room--apply-context (room event-id data options)
+  "Show DATA, the window of ROOM around EVENT-ID, in the current buffer.
+OPTIONS is the plist of `neoment-room--goto-event-in'.  A thread reply
+opens its thread instead, applying nothing, when OPTIONS allow it.
+Otherwise the events are applied as history, any older window is
+dropped and the new one is shown, unless it joined the live timeline."
+  (let* ((event (alist-get 'event data))
+         (root (and (consp event) (plist-get options :threads)
+                    (neoment-room--thread-root-of event))))
+    (cond
+     ((not (consp event))
+      (neoment-room--context-failed (list :error "No event in the answer")
+                                    (plist-get options :error-prefix)))
+     (root
+      (neoment-room--goto-thread-reply (neoment-room-id room) root event-id
+                                       (plist-get options :what)))
+     (t
+      (let* ((old (neoment-room-detached room))
+             (end (alist-get 'end data))
+             (segment (neoment-segment--create
+                       :anchor event-id
+                       :origin (if old (neoment-segment-origin old)
+                                 (plist-get options :origin))
+                       :back-token (or (alist-get 'start data) 'end)
+                       :forward-token end))
+             ;; Newest first, as a /messages page backwards.
+             (chunk (append (reverse (alist-get 'events_after data))
+                            (list event)
+                            (alist-get 'events_before data)))
+             (ids (neoment-events-timeline-ids chunk)))
+        (neoment-room--drop-window room)
+        (let ((live (neoment-room--live-ids room segment ids)))
+          (let ((neoment-events--segment segment))
+            (neoment-events-handle-history-page
+             room `((chunk . ,chunk) (state . ,(alist-get 'state data)))))
+          (unless (neoment-room--note-page room ids segment live (null end))
+            (setf (neoment-room-detached room) segment)))
+        (neoment-room--render-current)
+        (let ((changed (or old (neoment-room-detached room))))
+          (funcall (plist-get options :place) changed
+                   (and changed
+                        (neoment-room--origin-position (neoment-segment-origin segment))))))))))
+
+(defun neoment-room--paginate (room segment dir &optional callback)
+  "Load the next page of the window SEGMENT of ROOM in DIR, \"b\" or \"f\".
+A backward page is added above the window and a forward page below it;
+a forward page that reaches the live end joins the live timeline.  The
+room buffer is rendered once the page is applied, and CALLBACK, if
+non-nil, is called with no arguments then."
+  (let ((back (equal dir "b")))
+    (cond
+     ((neoment-segment-loading segment)
+      (neoment-notify--message "Already loading"))
+     ((and back (eq (neoment-segment-back-token segment) 'end))
+      (neoment-notify--message "No more messages to load"))
+     (t
+      (setf (neoment-segment-loading segment) (if back 'back 'forward))
+      (neoment-notify--message (if back "Loading more messages..."
+                                 "Loading newer messages..."))
+      (neoment-room--paginate-request room segment dir callback)))))
+
+(defun neoment-room--paginate-request (room segment dir callback)
+  "Request the next page of the window SEGMENT of ROOM in DIR.
+See `neoment-room--paginate' for CALLBACK.  A page that arrives once
+SEGMENT is not the window of ROOM any more is ignored."
+  (let* ((back (equal dir "b"))
+         (token (if back (neoment-segment-back-token segment)
+                  (neoment-segment-forward-token segment)))
+         (generation (neoment-room-history-generation room))
+         (room-id (neoment-room-id room)))
+    (neoment-api-request
+     'get (neoment-api-room-path room-id "messages")
+     :query `((limit . "20") (dir . ,dir) (from . ,token))
+     :callback
+     (lambda (result)
+       (when (and (eql generation (neoment-room-history-generation room))
+                  (eq (neoment-room-detached room) segment))
+         (let* ((err (plist-get result :error))
+                (data (plist-get result :ok))
+                (chunk (seq-filter #'consp (alist-get 'chunk data)))
+                (end (alist-get 'end data)))
+           (cond
+            (err
+             (setf (neoment-segment-loading segment) nil)
+             (neoment-notify--error
+              (concat (if back "Error loading more messages: "
+                        "Error loading newer messages: ")
+                      (neoment-http-error-message err))))
+            ;; An empty page with a new token: the next one.
+            ((and (null chunk) end (not (equal end token)))
+             (if back
+                 (setf (neoment-segment-back-token segment) end)
+               (setf (neoment-segment-forward-token segment) end))
+             (neoment-room--paginate-request room segment dir callback))
+            (t
+             (setf (neoment-segment-loading segment) nil)
+             (if back
+                 (setf (neoment-segment-back-token segment) (or end 'end))
+               (when end (setf (neoment-segment-forward-token segment) end)))
+             (let* ((ids (neoment-events-timeline-ids chunk))
+                    (live (neoment-room--live-ids room segment ids)))
+               (let ((neoment-events--segment segment))
+                 (neoment-events-handle-history-page room data))
+               (neoment-room--note-page room ids segment live
+                                        (and (not back)
+                                             (or (null end) (equal end token)))))
+             (neoment-notify--message "Messages loaded")
+             (when-let* ((buffer (neoment-room--find-buffer room-id)))
+               (with-current-buffer buffer
+                 (neoment-room-render-buffer)))
+             (when callback (funcall callback))))))))))
+
+(defun neoment-room-load-newer ()
+  "Load newer messages of the older messages the room buffer shows.
+Once they reach the latest messages, the room buffer shows the latest
+messages again.  Where the room buffer shows the latest messages, and
+in a thread buffer, move point to the end of the buffer instead."
+  (interactive nil neoment-room-mode)
+  (if (neoment-room--detached-p)
+      (let ((room (neoment-get-room neoment--room-id)))
+        (neoment-room--paginate room (neoment-room-detached room) "f"))
+    (call-interactively #'end-of-buffer)))
+
+(defun neoment-room-goto-live ()
+  "Show the latest messages in the room buffer, point at the end.
+When the room buffer shows older messages, they are forgotten and the
+mark is set on the message point was on before they were shown, so
+\\[universal-argument] \\[set-mark-command] goes back there.  Otherwise
+only move point to the end of the buffer.  Older messages still loading
+are not shown when they arrive."
+  (interactive nil neoment-room-mode)
+  (neoment-room--ensure-room-buffer)
+  (neoment-room--cancel-jump neoment--room-id)
+  (if (neoment-room--detached-p)
+      (neoment-room-show-live neoment--room-id)
+    (neoment-room--goto-end)))
+
+;;;; Going to an event
+
+(defun neoment-room--place-at-event (event-id ts what mark)
+  "Move point to the shown message EVENT-ID, else the nearest to TS.
+See `neoment-room--goto-nearest-message'; a shown state notice is
+moved to too.  The mark is set at MARK, or where point was when nil.
+Show `Found WHAT' when point moved."
+  (let ((pos (neoment-room--shown-message-position event-id)))
+    (when (if pos
+              (progn (neoment-room--move-to pos mark) t)
+            (neoment-room--goto-nearest-message event-id ts mark))
+      (neoment-notify--message (format "Found %s" what)))))
+
+(defun neoment-room--goto-event-in (buffer event-id options)
+  "Move point to EVENT-ID in the room BUFFER, made current.
+OPTIONS is a plist:
+  :what         names the event in messages.
+  :place        function called in BUFFER once the event's messages are
+                shown, with VIEW-CHANGED, non-nil when BUFFER switched
+                between the live timeline and a window, and MARK, where
+                the mark goes in that case, or nil.
+  :origin       key of the message the jump started from, kept as the
+                window's origin.
+  :threads      non-nil to go to a thread reply in its thread buffer.
+  :error-prefix see `neoment-room--context-failed'.
+A shown event is moved to at once.  An event the room holds but does
+not show here is placed in the timeline that holds it.  Either way, a
+window still loading for an earlier jump is not shown when it arrives.
+Any other event is loaded with its window, see
+`neoment-room--fetch-context'."
+  (set-buffer buffer)
+  (let* ((room (neoment-room--buffer-room))
+         (segment (neoment-room-detached room))
+         (message (neoment-room-find-message room event-id))
+         (raw (gethash event-id (neoment-room-events room)))
+         (root (and message (plist-get options :threads)
+                    (neoment-message-thread-root-id message)))
+         (place (plist-get options :place)))
+    ;; A local answer supersedes a pending one; a new request does too.
+    (neoment-room--cancel-jump (neoment-room-id room))
+    (cond
+     ((neoment-room--shown-message-position event-id)
+      (funcall place nil nil))
+     (root
+      (neoment-room--goto-thread-reply (neoment-room-id room) root event-id
+                                       (plist-get options :what)))
+     ;; Held by the room, yet not shown: a reaction, a hidden message,
+     ;; or a message of the live timeline while a window is shown.
+     ((and (or message raw)
+           (not (and message (neoment-message-thread-only message)))
+           (not (neoment-room--thread-only-p room event-id)))
+      (if (and segment (not (gethash event-id (neoment-segment-ids segment))))
+          (let ((origin (neoment-segment-origin segment)))
+            (neoment-room--drop-window room)
+            (neoment-room--render-current)
+            (funcall place t (neoment-room--origin-position origin)))
+        (funcall place nil nil)))
+     (t (neoment-room--fetch-context buffer event-id options)))))
+
+(cl-defun neoment-room--goto-event (room-id event-id &key what message)
+  "Go to the event EVENT-ID of the joined room ROOM-ID.
+WHAT names the event in messages, and defaults to \"message\".
+MESSAGE, when the caller has it, is the event's message: one from an
+ignored user is refused, and a thread reply opens in its thread buffer.
+Otherwise the room buffer is selected, opened when needed (see
+`neoment-room--show-room-buffer'), and point moves to the event, whose
+window is loaded when the room buffer does not show it (see
+`neoment-room--goto-event-in')."
+  (let ((what (or what "message")))
+    (cond
+     ((and message (neoment-user-ignored-p (neoment-message-sender message)))
+      (neoment-notify--error (format "The %s is from an ignored user" what)))
+     ((and message (neoment-message-thread-root-id message))
+      (neoment-room--goto-thread-reply
+       room-id (neoment-message-thread-root-id message) event-id what))
+     (t
+      (neoment-room--show-room-buffer
+       room-id
+       (lambda (buffer)
+         (let ((origin (and (not (neoment-room--detached-p))
+                            (get-text-property (line-beginning-position)
+                                               'neoment-message))))
+           (neoment-room--goto-event-in
+            buffer event-id
+            (list :what what :origin origin :threads t
+                  :place (lambda (_changed mark)
+                           (neoment-room--place-at-event
+                            event-id (neoment-room-event-timestamp
+                                      (neoment-room--buffer-room) event-id)
+                            what mark))))))
+       what)))))
+
+(defun neoment-room--when-room-exists (room-id function)
+  "Call FUNCTION once the joined room ROOM-ID exists in the client.
+At once when it does, else after the sync that adds it."
+  (if (neoment-has-room room-id)
+      (funcall function)
+    (let ((client neoment--client)
+          (hook nil))
+      (setq hook (lambda (_rooms)
+                   (cond
+                    ((not (eq client neoment--client))
+                     (remove-hook 'neoment-sync-after-functions hook))
+                    ((neoment-has-room room-id)
+                     (remove-hook 'neoment-sync-after-functions hook)
+                     (funcall function)))))
+      (add-hook 'neoment-sync-after-functions hook))))
+
+(defun neoment-room--open-or-goto (room-id event-id)
+  "Go to EVENT-ID of the joined room ROOM-ID, or open it without EVENT-ID.
+For callbacks of server replies: nothing opens while the minibuffer is
+busy, see `neoment-rooms-open-room-when-free'."
+  (cond
+   ((active-minibuffer-window)
+    (neoment-rooms-open-room-when-free room-id))
+   (event-id (neoment-room--goto-event room-id event-id))
+   (t (neoment-rooms-open-room room-id))))
+
+(defun neoment-room-join-and-goto (target event-id via)
+  "Offer to join the room TARGET, then go to its event EVENT-ID.
+TARGET is a room id or alias.  The join goes through the servers VIA;
+once the room exists, point moves to EVENT-ID in its buffer, or, when
+EVENT-ID is nil, the room opens.  Join errors are shown as when joining
+a room by id."
+  (when (eq (car (read-multiple-choice "Do you want to join this room?"
+                                       '((?j "Join") (?c "Cancel"))))
+            ?j)
+    (neoment-api-join
+     target via
+     (lambda (result)
+       (let ((err (plist-get result :error)))
+         (cond
+          ((null err)
+           (neoment-notify--message (concat "Successfully joined room " target))
+           (let ((room-id (or (plist-get result :ok) target)))
+             (neoment-room--when-room-exists
+              room-id (lambda () (neoment-room--open-or-goto room-id event-id)))))
+          ((equal (plist-get err :errcode) "M_FORBIDDEN")
+           (neoment-room--offer-knock target err via))
+          (t (neoment-room--join-failed target err))))))))
+
+(defun neoment-room-goto-event (room-id event-id &optional via)
+  "Go to the event EVENT-ID of the room ROOM-ID, in its room buffer.
+The room buffer is opened or selected.  An event it shows is moved to
+at once; a thread reply opens in its thread buffer; any other event is
+loaded with the messages around it, which the room buffer then shows
+instead of the latest messages (\\<neoment-room-mode-map>\\[neoment-room-goto-live] goes back).
+When the user is not in ROOM-ID, offer to join it through the servers
+VIA first."
+  (if (neoment-has-room room-id)
+      (neoment-room--goto-event room-id event-id)
+    (neoment-room-join-and-goto room-id event-id via)))
 
 ;;;; Thread history
 
@@ -2764,15 +3284,19 @@ buffer."
 (defun neoment-room-load-previous ()
   "Load more history in the current room.
 In a thread buffer, load the next page of the thread's replies instead,
-unless the server does not support thread history."
+unless the server does not support thread history.  Where the room
+buffer shows older messages, load the messages before them."
   (interactive)
   (neoment-room--ensure-room-buffer)
   (let* ((room (neoment-get-room neoment--room-id))
          (entry (and neoment--thread-root-id
                      (neoment-room--thread-entry room neoment--thread-root-id))))
-    (if (and neoment--thread-root-id (not (plist-get entry :unsupported)))
-        (neoment-room--load-more-thread room neoment--thread-root-id (current-buffer))
-      (neoment-room-load-more neoment--room-id))))
+    (cond
+     ((and neoment--thread-root-id (not (plist-get entry :unsupported)))
+      (neoment-room--load-more-thread room neoment--thread-root-id (current-buffer)))
+     ((neoment-room--detached-p)
+      (neoment-room--paginate room (neoment-room-detached room) "b"))
+     (t (neoment-room-load-more neoment--room-id)))))
 
 ;;;; Message actions
 
@@ -3775,67 +4299,10 @@ moves too."
                  (neoment-room-messages room))))
     pos))
 
-(defun neoment-room--oldest-timestamp (room)
-  "Return the timestamp of the oldest message ROOM stores, or nil.
-Thread-only messages are not loaded room history, so they do not count."
-  (let ((oldest nil))
-    (maphash (lambda (_key m)
-               (let ((ts (neoment-message-timestamp m)))
-                 (when (and (numberp ts)
-                            (not (neoment-message-thread-only m))
-                            (or (null oldest) (< ts oldest)))
-                   (setq oldest ts))))
-             (neoment-room-messages room))
-    oldest))
-
-(defun neoment-room--load-and-find (buffer id &optional what target-ts found)
-  "Load history in BUFFER until the message ID is found, asking each time.
-WHAT names the message in messages, and defaults to \"replied
-message\".  With TARGET-TS, the timestamp of the message, pages are
-loaded without asking until the message is found, history ends, the
-oldest loaded message is older than TARGET-TS, a request fails or
-BUFFER is killed.  FOUND, if non-nil, is called with no arguments in
-BUFFER after each page in place of `neoment-room--goto-message', and
-returns non-nil when it reached the message."
-  (let ((what (or what "replied message")))
-    (with-current-buffer buffer
-      (let ((room (neoment-room--buffer-room)))
-        (if (or (null room) (eq (neoment-room-prev-batch room) 'end))
-            (neoment-notify--message
-             (format "The %s was not found in the room history" what) 'warn)
-          (when target-ts
-            (neoment-notify--message "Loading more messages..."))
-          (neoment-room--fetch-history
-           room
-           (lambda (result)
-             (when (buffer-live-p buffer)
-               (with-current-buffer buffer
-                 (if (plist-get result :error)
-                     (neoment-notify--error
-                      (concat "Error loading more messages: "
-                              (neoment-http-error-message (plist-get result :error))))
-                   (neoment-room--render-current)
-                   (unless (if found
-                               (funcall found)
-                             (neoment-room--goto-message id what))
-                     (cond
-                      ((eq (neoment-room-prev-batch room) 'end)
-                       (neoment-notify--message
-                        (format "The %s was not found in the room history" what) 'warn))
-                      (target-ts
-                       (let ((oldest (neoment-room--oldest-timestamp room)))
-                         (if (and oldest (< oldest target-ts))
-                             (neoment-notify--message
-                              (format "The %s was not found in the room timeline" what)
-                              'warn)
-                           (neoment-room--load-and-find
-                            buffer id what target-ts found))))
-                      ((y-or-n-p (concat (format "The %s was not found." what)
-                                         " Load more messages? "))
-                       (neoment-room--load-and-find buffer id what))))))))))))))
-
 (defun neoment-room-goto-replied ()
-  "Jump to the message replied to by the message under the cursor."
+  "Jump to the message replied to by the message under the cursor.
+When the buffer does not show it, it is shown in the room buffer,
+loading the messages around it when the room does not hold it."
   (interactive)
   (let ((message (neoment-room-message-at-point)))
     (when message
@@ -3844,12 +4311,15 @@ returns non-nil when it reached the message."
          ((null replied)
           (neoment-notify--error "This message is not replying to another message"))
          ;; An ignored user's message is hidden, so it is never found:
-         ;; do not load history looking for it.
+         ;; do not load anything looking for it.
          ((neoment-user-ignored-p (neoment-message-sender replied))
           (neoment-notify--error "The replied message is from an ignored user"))
          ((neoment-room--goto-message (neoment-message-id replied)))
-         ((y-or-n-p (concat "The replied message is older than the loaded messages." " Load more messages? "))
-          (neoment-room--load-and-find (current-buffer) (neoment-message-id replied))))))))
+         ;; A preview buffer has no room buffer to load it in.
+         ((not (and neoment--room-id (neoment-has-room neoment--room-id)))
+          (neoment-notify--message "The replied message is not loaded" 'warn))
+         (t (neoment-room--goto-event neoment--room-id (neoment-message-id replied)
+                                      :what "replied message")))))))
 
 ;;;; Jump to date
 
@@ -3878,41 +4348,6 @@ Days are those of `neoment-room-time-zone'."
          (today (encode-time (list 0 0 0 (nth 3 now) (nth 4 now) (nth 5 now)
                                    nil -1 neoment-room-time-zone))))
     (> ms (* 1000 (truncate (float-time today))))))
-
-(defun neoment-room--load-until-event (buffer event-id ts callback &optional loading)
-  "Load older history in the room BUFFER until EVENT-ID can be reached.
-TS is the timestamp of EVENT-ID.  Pages of 100 events are loaded,
-without asking, until the event is in `neoment-room-events', the oldest
-loaded message is older than TS or history ends; BUFFER is then
-re-rendered and CALLBACK called with no arguments in it.  A failed
-page shows the error and stops.  When BUFFER is killed, nothing more
-happens.  LOADING is non-nil once `Loading more messages...' was shown.
-
-This is the only code that knows how an event that is not loaded is
-reached: when event context loading (#321) lands, its body is replaced
-by a call to `neoment-room-goto-event'."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (let* ((room (neoment-room--buffer-room))
-             (oldest (and room (neoment-room--oldest-timestamp room))))
-        (if (or (null room)
-                (gethash event-id (neoment-room-events room))
-                (and oldest ts (< oldest ts))
-                (eq (neoment-room-prev-batch room) 'end))
-            (progn (neoment-room--render-current)
-                   (funcall callback))
-          (unless loading
-            (neoment-notify--message "Loading more messages..."))
-          (neoment-room--fetch-history
-           room
-           (lambda (result)
-             (when (buffer-live-p buffer)
-               (if-let* ((err (plist-get result :error)))
-                   (neoment-notify--error
-                    (concat "Error loading more messages: "
-                            (neoment-http-error-message err)))
-                 (neoment-room--load-until-event buffer event-id ts callback t))))
-           nil 100))))))
 
 (defun neoment-room--goto-nearest-message (event-id ts &optional mark)
   "Move point to the shown message EVENT-ID, or the one nearest to TS.
@@ -3951,14 +4386,13 @@ did not move."
       (neoment-room--move-to pos mark)
       found)))
 
-(defun neoment-room--jump-to-date-place (date event-id event-ts fallback origin)
+(defun neoment-room--jump-to-date-place (date event-id event-ts fallback mark)
   "Move point to EVENT-ID at EVENT-TS, found for DATE, and say so.
 FALLBACK is non-nil when the event is the latest one before DATE.
-ORIGIN, an anchor from `neoment-room--position-anchor', is where the
-mark is set.  The time named is that of the message point lands on,
-which is not EVENT-ID when that is not shown."
-  (let* ((landed (neoment-room--goto-nearest-message
-                  event-id event-ts (neoment-room--anchor-position origin)))
+MARK is where the mark is set, or nil for where point is.  The time
+named is that of the message point lands on, which is not EVENT-ID
+when that is not shown."
+  (let* ((landed (neoment-room--goto-nearest-message event-id event-ts mark))
          (landed-ts (and landed (neoment-message-timestamp landed)))
          (ts (if (numberp landed-ts) landed-ts event-ts)))
     (neoment-notify--message
@@ -3976,10 +4410,12 @@ which is not EVENT-ID when that is not shown."
   "Ask for the event of the room BUFFER nearest to TS, midnight of DATE.
 DIR is \"f\" or \"b\", as for `neoment-api-timestamp-to-event'.  When
 no event is found after TS, ask once more before it, FALLBACK then
-being non-nil.  The found event is loaded and point moved to it, the
-mark being set at ORIGIN, the `neoment-room--position-anchor' of point
+being non-nil.  Point moves to the found event, whose window is loaded
+when the buffer does not show it (see `neoment-room--goto-event-in').
+The mark is set at ORIGIN, the `neoment-room--position-anchor' of point
 when the jump started, which stays on the same text when the buffer is
-re-rendered."
+re-rendered; when the buffer shows a window instead, the mark is set
+there when the latest messages are shown again."
   (let ((room-id (buffer-local-value 'neoment--room-id buffer)))
     (neoment-api-timestamp-to-event
      room-id ts dir
@@ -4002,20 +4438,28 @@ re-rendered."
               (t
                (let ((event-id (car (plist-get result :ok)))
                      (event-ts (or (cdr (plist-get result :ok)) ts)))
-                 (neoment-room--load-until-event
-                  buffer event-id event-ts
-                  (lambda ()
-                    (neoment-room--jump-to-date-place
-                     date event-id event-ts fallback origin)))))))))))))
+                 (neoment-room--goto-event-in
+                  buffer event-id
+                  (list :what "message of that date"
+                        :origin (car origin)
+                        :error-prefix "Error jumping to date: "
+                        :place (lambda (changed mark)
+                                 (neoment-room--jump-to-date-place
+                                  date event-id event-ts fallback
+                                  (if changed
+                                      mark
+                                    (neoment-room--anchor-position origin))))))))))))))))
 
 (defun neoment-room-jump-to-date ()
   "Move point to the first message of a date read in the minibuffer.
 The date can be typed, relative (such as -2w or -mon) or picked in
-the calendar; a date without a year is in this year.  Older history is
-loaded when needed.  The mark is set where point was when the jump
-started, even when point moved while loading, so
-\\[universal-argument] \\[set-mark-command] goes back.  In a thread
-buffer, the jump happens in the room buffer."
+the calendar; a date without a year is in this year.  The mark is set
+where point was when the jump started, even when point moved while
+loading, so \\[universal-argument] \\[set-mark-command] goes back.  In a
+thread buffer, the jump happens in the room buffer.  When the date is
+not loaded, the messages around it are loaded and shown instead of the
+latest ones, and the mark is set once the latest messages are shown
+again with \\<neoment-room-mode-map>\\[neoment-room-goto-live]."
   (interactive)
   (neoment-room--ensure-room-buffer)
   (require 'org)
@@ -4099,6 +4543,7 @@ CALLBACK is called with the buffer, made current, once the buffer shows
 its messages, as `neoment-room-open' calls its ON-READY: at once when it
 exists or shows kept messages, else after its first history page, so
 that no search or second history load starts before that page arrives.
+An existing buffer whose first page failed loads it again first.
 When the buffer opened here is killed before that page arrives,
 CALLBACK is not called, even when the room was opened again meanwhile.
 When that page is already loading, say so and do nothing else.  The
@@ -4106,18 +4551,43 @@ current buffer is kept when it is the room buffer.
 WHAT names the message to reach in the message shown when the buffer was
 killed meanwhile, and defaults to \"pinned message\"."
   (let* ((existing (neoment-room--find-buffer room-id))
-         (window (and existing (get-buffer-window existing))))
+         (window (and existing (get-buffer-window existing)))
+         (room (neoment-get-room room-id))
+         ;; Its first page failed: it shows nothing yet.
+         (empty (and existing
+                     (neoment-room-is-tracked room)
+                     (null (neoment-room-prev-batch room))
+                     (zerop (hash-table-count (neoment-room-messages room)))))
+         (ready (lambda ()
+                  (if (not empty)
+                      (funcall callback existing)
+                    (let ((generation (neoment-room-history-generation room)))
+                      (neoment-room-load-more
+                       room-id existing
+                       (lambda ()
+                         (if (and (eql generation (neoment-room-history-generation room))
+                                  (buffer-live-p existing))
+                             (progn (set-buffer existing)
+                                    (funcall callback existing))
+                           (neoment-notify--message
+                            (format "The room buffer was closed before the %s was reached"
+                                    (or what "pinned message"))
+                            'warn)))))))))
     (cond
      ((and existing (buffer-local-value 'neoment-room--first-load existing))
       (neoment-notify--message "Already loading"))
      ((and (eq major-mode 'neoment-room-mode)
            (equal neoment--room-id room-id)
            (null neoment--thread-root-id))
-      (funcall callback (current-buffer)))
+      (funcall ready))
      (window
       (select-window window)
       (set-buffer existing)
-      (funcall callback existing))
+      (funcall ready))
+     ((and existing empty)
+      (neoment-room-open room-id)
+      (set-buffer existing)
+      (funcall ready))
      (t
       ;; Opening does not advance the generation; killing the buffer
       ;; opened here does, even when the room is opened again (with
@@ -4136,24 +4606,6 @@ killed meanwhile, and defaults to \"pinned message\"."
               (format "The room buffer was closed before the %s was reached"
                       (or what "pinned message"))
               'warn)))))))))
-
-(defun neoment-room--offer-load-to-pinned (buffer id ts question &optional found what)
-  "Offer to load history in the room BUFFER until the message ID is reached.
-TS is the timestamp of the message, and QUESTION a format string that
-gets its date.  On yes, pages are loaded as by `neoment-room--load-and-find',
-which FOUND is passed to.  BUFFER is current.
-WHAT names the message in messages, and defaults to \"pinned message\"."
-  (let* ((what (or what "pinned message"))
-         (room (neoment-room--buffer-room))
-         (oldest (and room (neoment-room--oldest-timestamp room))))
-    (cond
-     ;; Within the loaded messages, yet not shown: loading more would
-     ;; not reach it.
-     ((or (null room) (not (numberp ts)) (and oldest (<= oldest ts)))
-      (neoment-notify--message
-       (format "The %s was not found in the room timeline" what) 'warn))
-     ((y-or-n-p (format question (neoment-room--pinned-time ts)))
-      (neoment-room--load-and-find buffer id what ts found)))))
 
 (defun neoment-room--show-thread-reply (buffer id what)
   "Move to the reply ID in the thread BUFFER, made current.
@@ -4227,11 +4679,10 @@ messages, and defaults to \"pinned message\"."
 
 (defun neoment-room--goto-pinned-reply (room-id id message &optional what)
   "Go to the pinned thread reply MESSAGE, whose event id is ID, of ROOM-ID.
-A reply is newer than its root and the timeline has no gaps, so the
-reply is loaded once the root is.  When the root is not loaded, history
-is loaded in the room buffer until it is, after one question, and then
-the thread opens.  WHAT names the message in messages, and defaults to
-\"pinned message\"."
+The thread buffer opens on the reply.  When the root is not loaded, it
+is fetched first, so that a thread that cannot be shown is reported;
+no room history is loaded.  WHAT names the message in messages, and
+defaults to \"pinned message\"."
   (let ((what (or what "pinned message"))
         (root-id (neoment-message-thread-root-id message)))
     (if (neoment-room--loaded-message room-id root-id)
@@ -4242,30 +4693,16 @@ the thread opens.  WHAT names the message in messages, and defaults to
          (if (not (neoment-message-p root))
              (neoment-notify--error
               (format "The thread of the %s is not available" what))
-           (neoment-room--show-room-buffer
-            room-id
-            (lambda (buffer)
-              (let ((found (lambda ()
-                             (when (neoment-room--loaded-message room-id root-id)
-                               (neoment-room--goto-thread-reply
-                                room-id root-id id what)
-                               t))))
-                (unless (funcall found)
-                  (neoment-room--offer-load-to-pinned
-                   buffer root-id (neoment-message-timestamp root)
-                   (concat "The thread of the " what " (%s) is older than"
-                           " the loaded messages. Load messages until it is reached? ")
-                   found what))))
-            what)))))))
+           (neoment-room--goto-thread-reply room-id root-id id what)))))))
 
 (defun neoment-room--goto-pinned (room-id id message &optional what)
   "Go to the pinned MESSAGE, whose event id is ID, of ROOM-ID.
 MESSAGE is a message or `:unavailable'.  A thread reply is shown in its
-thread buffer.  Any other message is shown in the room buffer; when it
-is older than the loaded messages, history is loaded until it is
-reached, after one question.  A message from an ignored user is hidden,
-so it is refused without loading anything.  WHAT names the message in
-every question and message, and defaults to \"pinned message\"."
+thread buffer.  Any other message is shown in the room buffer, loading
+the messages around it when needed, see `neoment-room--goto-event'.  A
+message from an ignored user is hidden, so it is refused without
+loading anything.  WHAT names the message in every message shown, and
+defaults to \"pinned message\"."
   (let ((what (or what "pinned message")))
     (cond
      ((not (neoment-message-p message))
@@ -4274,17 +4711,7 @@ every question and message, and defaults to \"pinned message\"."
       (neoment-notify--error (format "The %s is from an ignored user" what)))
      ((neoment-message-thread-root-id message)
       (neoment-room--goto-pinned-reply room-id id message what))
-     (t
-      (neoment-room--show-room-buffer
-       room-id
-       (lambda (buffer)
-         (unless (neoment-room--goto-message id what)
-           (neoment-room--offer-load-to-pinned
-            buffer id (neoment-message-timestamp message)
-            (concat "The " what " (%s) is older than the loaded"
-                    " messages. Load messages until it is reached? ")
-            nil what)))
-       what)))))
+     (t (neoment-room--goto-event room-id id :what what :message message)))))
 
 (defun neoment-room-goto-pinned-at-point ()
   "Go to the message named by the pin notice at point.

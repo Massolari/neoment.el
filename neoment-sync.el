@@ -269,8 +269,15 @@ Return non-nil when the room changed."
       (setq changed t))
     (let ((neoment-events--timeline-limited
            (eq (neoment-json-get data 'timeline 'limited) t)))
-      (when (neoment-events-handle-multiple
-             room (neoment-json-get data 'timeline 'events))
+      (when (let ((neoment-events--segment 'live))
+              (neoment-events-handle-multiple
+               room (neoment-json-get data 'timeline 'events)))
+        (setq changed t))
+      ;; A window of the timeline that the live timeline reached joins it.
+      (when (neoment-room--note-page
+             room (neoment-events-timeline-ids
+                   (neoment-json-get data 'timeline 'events))
+             'live)
         (setq changed t))
       ;; Before the echo requests, whose errors must not lose the gap.
       (when (neoment-gap-note-timeline room (alist-get 'timeline data))

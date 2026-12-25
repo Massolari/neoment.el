@@ -9,6 +9,8 @@
 
 (require 'test-helper)
 (require 'neoment-room)
+(require 'neoment-media)
+(require 'neoment-permalink)
 
 (defmacro neoment-room-test (&rest body)
   "Run BODY with a fresh client, tracked room `room' (!r:s) and no network."
@@ -5023,37 +5025,43 @@ counts the pages requested and `questions' collects the questions."
   `((type . "m.room.message") (event_id . ,id) (sender . "@alice:s")
     (origin_server_ts . ,ts) (content . ((msgtype . "m.text") (body . ,id)))))
 
-(ert-deftest neoment-room-load-and-find-to-timestamp ()
-  ;; Found on the third page, with no extra question.
-  (neoment-room-test
-    (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
-    (neoment-room-test-pin-history
-        (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 11 0 0)))
-              (neoment-room-test-page "t2" (neoment-room-test-page-msg "$p2" (neoment-room-test-ts 10 0 0)))
-              (neoment-room-test-page "t3" (neoment-room-test-page-msg "$pin" (neoment-room-test-ts 9 0 0))))
-      (neoment-room--load-and-find buffer "$pin" "pinned message" (neoment-room-test-ts 9 0 0))
-      (should (= served 3))
-      (should-not questions)
-      (should (equal (get-text-property (point) 'neoment-message) "$pin"))
-      (should (neoment-test-message-p "Found pinned message"))))
-  ;; Passed without finding it.
-  (neoment-room-test
-    (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
-    (neoment-room-test-pin-history
-        (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 8 0 0))))
-      (neoment-room--load-and-find buffer "$pin" "pinned message" (neoment-room-test-ts 9 0 0))
-      (should (= served 1))
-      (should (neoment-test-message-p
-               "The pinned message was not found in the room timeline"))))
-  ;; History exhausted.
-  (neoment-room-test
-    (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
-    (neoment-room-test-pin-history
-        (list `(:ok ((chunk . (,(neoment-room-test-page-msg "$p1" (neoment-room-test-ts 11 0 0)))))))
-      (neoment-room--load-and-find buffer "$pin" "pinned message" (neoment-room-test-ts 9 0 0))
-      (should (= served 1))
-      (should (neoment-test-message-p
-               "The pinned message was not found in the room history")))))
+(defun neoment-room-test-context (event &rest props)
+  "Return a /context result around EVENT.
+PROPS are :before (newest first), :after, :state, :start and :end; a
+missing :start or :end is \"s1\" or \"e1\", and an explicit nil leaves it
+out of the answer."
+  `(:ok ((event . ,event)
+         (events_before . ,(plist-get props :before))
+         (events_after . ,(plist-get props :after))
+         (state . ,(plist-get props :state))
+         ,@(let ((start (if (plist-member props :start) (plist-get props :start) "s1")))
+             (and start `((start . ,start))))
+         ,@(let ((end (if (plist-member props :end) (plist-get props :end) "e1")))
+             (and end `((end . ,end)))))))
+
+(defmacro neoment-room-test-window (contexts pages &rest body)
+  "Run BODY in the selected room buffer `buffer' of !r:s.
+/context requests are answered by CONTEXTS and history requests by
+PAGES, in order; a `pending' answer, or the end of the list, keeps a
+request unanswered.  `questions' collects the `y-or-n-p' questions."
+  (declare (indent 2))
+  `(let ((contexts ,contexts)
+         (pages ,pages)
+         (questions nil))
+     (neoment-test-with-http
+         (lambda (args)
+           (let ((url (plist-get args :url)))
+             (cond
+              ((string-search "/context/" url) (or (pop contexts) 'pending))
+              ((string-search "/messages" url) (or (pop pages) 'pending))
+              (t 'pending))))
+       (cl-letf (((symbol-function 'y-or-n-p) (lambda (q) (push q questions) t)))
+         (save-window-excursion
+           (let ((buffer (neoment-room-test-buffer)))
+             (unwind-protect
+                 (progn (switch-to-buffer buffer)
+                        (with-current-buffer buffer ,@body))
+               (when (buffer-live-p buffer) (kill-buffer buffer)))))))))
 
 (defconst neoment-room-test-pinned-path
   "/_matrix/client/v3/rooms/%21r%3As/state/m.room.pinned_events/")
@@ -5098,30 +5106,35 @@ counts the pages requested and `questions' collects the questions."
         (should (equal (get-text-property (point) 'neoment-message) "$a"))
         (should (= (mark t) from))
         (should (neoment-test-message-p "Found pinned message")))))
-  ;; Not loaded: one question with the date, then the bounded load.
+  ;; Not loaded: one context request, no question.
   (neoment-room-test
     (neoment-room-test-msg room "$b" "@bob:s" "later" (neoment-room-test-ts 9 5 0))
     (let ((old (neoment-message--create :id "$old" :sender "@alice:s" :content "old"
                                         :timestamp (neoment-room-test-ts 8 0 0))))
-      (neoment-room-test-pin-history
-          (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$p" (neoment-room-test-ts 9 0 0)))
-                (neoment-room-test-page "t2" (neoment-room-test-page-msg "$old" (neoment-room-test-ts 8 0 0))))
+      (neoment-room-test-window
+          (list (neoment-room-test-context
+                 (neoment-room-test-page-msg "$old" (neoment-room-test-ts 8 0 0))))
+          nil
         (neoment-room--goto-pinned "!r:s" "$old" old)
-        (should (equal questions
-                       '("The pinned message (2026-11-23 08:00) is older than the loaded messages. Load messages until it is reached? ")))
-        (should (= served 2))
-        (should (equal (get-text-property (point) 'neoment-message) "$old")))))
-  ;; Declined: nothing is loaded.
+        (should-not questions)
+        (should (= (length (neoment-test-requests-to "/context/")) 1))
+        (should-not (neoment-test-requests-to "/messages"))
+        (should (equal (get-text-property (point) 'neoment-message) "$old"))
+        (should (neoment-test-message-p "Found pinned message")))))
+  ;; No longer visible: nothing moves.
   (neoment-room-test
     (neoment-room-test-msg room "$b" "@bob:s" "later" (neoment-room-test-ts 9 5 0))
-    (neoment-room-test-pin-history nil
-      (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil)))
-        (let ((from (point)))
-          (neoment-room--goto-pinned
-           "!r:s" "$old" (neoment-message--create :id "$old" :sender "@alice:s"
-                                                  :timestamp (neoment-room-test-ts 8 0 0)))
-          (should (= served 0))
-          (should (= (point) from))))))
+    (neoment-room-test-window
+        (list '(:error (:status 403 :errcode "M_FORBIDDEN" :error "Not allowed")))
+        nil
+      (let ((from (point)))
+        (neoment-room--goto-pinned
+         "!r:s" "$old" (neoment-message--create :id "$old" :sender "@alice:s"
+                                                :timestamp (neoment-room-test-ts 8 0 0)))
+        (should (= (point) from))
+        (should-not (neoment-room-detached room))
+        (should (neoment-test-message-p
+                 "The message could not be found or you cannot see it")))))
   ;; From a thread buffer: the room buffer is selected.
   (neoment-room-test
     (neoment-room-test-msg room "$a" "@alice:s" "hello" (neoment-room-test-ts 9 0 0))
@@ -5200,20 +5213,11 @@ counts the pages requested and `questions' collects the questions."
                            (sender . "@alice:s")
                            (origin_server_ts . ,(neoment-room-test-ts 9 0 0))
                            (content . ((msgtype . "m.text") (body . "root")))))))
-    ;; The root is loaded after one question, then the thread opens on
-    ;; the reply.
+    ;; The root is fetched, then the thread opens on the reply at once,
+    ;; with no room history and no question.
     (neoment-room-test
       (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
-      (neoment-room-test-pin-history
-          (list (neoment-room-test-page
-                 "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 11 0 0))
-                 `((type . "m.room.message") (event_id . "$r") (sender . "@bob:s")
-                   (origin_server_ts . ,(neoment-room-test-ts 11 30 0))
-                   (content . ((msgtype . "m.text") (body . "reply")
-                               (m.relates_to . ((rel_type . "m.thread")
-                                                (event_id . "$root")))))))
-                (neoment-room-test-page "t2" (neoment-room-test-page-msg "$p2" (neoment-room-test-ts 10 0 0)))
-                (neoment-room-test-page "t3" (neoment-room-test-page-msg "$root" (neoment-room-test-ts 9 0 0))))
+      (neoment-room-test-window nil nil
         (let ((opened nil))
           (cl-letf* ((http (symbol-function 'neoment-http-request))
                      ((symbol-function 'neoment-http-request)
@@ -5224,46 +5228,30 @@ counts the pages requested and `questions' collects the questions."
                           (apply http args))))
                      ((symbol-function 'neoment-room--goto-thread-reply)
                       (lambda (room-id root-id id &optional _what)
-                        (push (list room-id root-id id
-                                    (and (neoment-room-get-message room root-id) t))
-                              opened))))
+                        (push (list room-id root-id id) opened))))
             (neoment-room--goto-pinned "!r:s" "$r" (funcall reply))
-            (should (equal questions
-                           '("The thread of the pinned message (2026-11-23 09:00) is older than the loaded messages. Load messages until it is reached? ")))
-            (should (= served 3))
-            ;; Opened once the root was loaded.
-            (should (equal (car opened) '("!r:s" "$root" "$r" t)))
-            (should (string-search "/event/%24root" (cadr opened)))))))
-    ;; The root is passed without being found.
-    (neoment-room-test
-      (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
-      (neoment-room-test-pin-history
-          (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 8 0 0))))
-        (cl-letf* ((http (symbol-function 'neoment-http-request))
-                   ((symbol-function 'neoment-http-request)
-                    (lambda (&rest args)
-                      (if (string-search "/event/" (plist-get args :url))
-                          (funcall (plist-get args :callback) root-event)
-                        (apply http args))))
-                   ((symbol-function 'neoment-room--goto-thread-reply)
-                    (lambda (&rest _) (error "Should not open the thread"))))
-          (neoment-room--goto-pinned "!r:s" "$r" (funcall reply))
-          (should (= served 1))
-          (should (neoment-test-message-p
-                   "The pinned message was not found in the room timeline")))))
+            (should-not questions)
+            (should-not (neoment-test-requests-to "/messages"))
+            (should-not (neoment-test-requests-to "/context/"))
+            (should (equal (car opened) '("!r:s" "$root" "$r")))
+            (should (string-search "/event/%24root" (cadr opened)))
+            (should-not (neoment-test-message-p
+                         "The pinned message was not found in the room timeline"))))))
     ;; The root cannot be fetched.
     (neoment-room-test
       (neoment-room-test-msg room "$new" "@alice:s" "new" (neoment-room-test-ts 12 0 0))
-      (neoment-room-test-pin-history nil
+      (neoment-room-test-window nil nil
         (cl-letf* ((http (symbol-function 'neoment-http-request))
                    ((symbol-function 'neoment-http-request)
                     (lambda (&rest args)
                       (if (string-search "/event/" (plist-get args :url))
                           (funcall (plist-get args :callback)
                                    '(:error (:status 404 :errcode "M_NOT_FOUND")))
-                        (apply http args)))))
+                        (apply http args))))
+                   ((symbol-function 'neoment-room-open-thread-buffer)
+                    (lambda (&rest _) (error "Should not open the thread"))))
           (neoment-room--goto-pinned "!r:s" "$r" (funcall reply))
-          (should (= served 0))
+          (should-not (neoment-test-requests-to "/messages"))
           (should-not questions)
           (should (neoment-test-message-p
                    "The thread of the pinned message is not available")))))))
@@ -5308,8 +5296,8 @@ counts the pages requested and `questions' collects the questions."
 
 (ert-deftest neoment-room-goto-pinned-reopened-room-buffer ()
   ;; From a thread buffer whose room buffer was killed (issue #329): the
-  ;; room buffer shows the kept messages at once, so the search asks
-  ;; right away and loads from the kept token.
+  ;; room buffer shows the kept messages at once, so the jump loads the
+  ;; window of the message right away, with no question.
   (neoment-room-test
     (neoment-room-test-msg room "$b" "@bob:s" "later" (neoment-room-test-ts 9 5 0))
     (neoment-room-test-thread-messages room)
@@ -5323,13 +5311,13 @@ counts the pages requested and `questions' collects the questions."
           (unwind-protect
               (progn
                 (neoment-room--goto-pinned "!r:s" "$old" old)
-                (should (= (length questions) 1))
-                (let ((requests (neoment-test-requests-to "/messages")))
+                (should-not questions)
+                (should-not (neoment-test-requests-to "/messages"))
+                (let ((requests (neoment-test-requests-to "/context/")))
                   (should (= (length requests) 1))
-                  (should (equal (alist-get 'from (plist-get (car requests) :query)) "t0"))
                   (funcall (plist-get (car requests) :callback)
-                           (neoment-room-test-page
-                            "t1" (neoment-room-test-page-msg "$old" (neoment-room-test-ts 8 0 0)))))
+                           (neoment-room-test-context
+                            (neoment-room-test-page-msg "$old" (neoment-room-test-ts 8 0 0)))))
                 (should (eq (current-buffer) (neoment-room--find-buffer "!r:s")))
                 (should (equal (get-text-property (point) 'neoment-message) "$old"))
                 (should (neoment-test-message-p "Found pinned message")))
@@ -5940,75 +5928,6 @@ requests by PAGES, in order; a `pending' answer is kept unanswered.
   "Handle a message $new at 12:00 on 23 November in ROOM."
   (neoment-room-test-handle-msg room "$new" "new" (neoment-room-test-ts 12 0 0)))
 
-(ert-deftest neoment-room-load-until-event-pages ()
-  ;; Three pages of 100 until the event is loaded, with no question.
-  (neoment-room-test
-    (neoment-room-test-jump-new room)
-    (setf (neoment-room-prev-batch room) "t0")
-    (neoment-room-test-jump nil
-        (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 11 0 0)))
-              (neoment-room-test-page "t2" (neoment-room-test-page-msg "$p2" (neoment-room-test-ts 10 0 0)))
-              (neoment-room-test-page "t3" (neoment-room-test-page-msg "$e" (neoment-room-test-ts 9 0 0))))
-      (let ((called 0))
-        (neoment-room--load-until-event buffer "$e" (neoment-room-test-ts 9 0 0)
-                                        (lambda () (cl-incf called)
-                                          (should (eq (current-buffer) buffer))))
-        (should (= called 1))
-        (should (= (length (neoment-test-requests-to "/messages")) 3))
-        (dolist (r (neoment-test-requests-to "/messages"))
-          (should (equal (alist-get 'limit (plist-get r :query)) "100")))
-        (should-not questions)
-        (should (equal neoment-test--messages '("[Neoment] Loading more messages..."))))))
-  ;; Already loaded: at once.
-  (neoment-room-test
-    (neoment-room-test-jump-new room)
-    (neoment-room-test-jump nil nil
-      (let ((called 0))
-        (neoment-room--load-until-event buffer "$new" (neoment-room-test-ts 12 0 0)
-                                        (lambda () (cl-incf called)))
-        (should (= called 1))
-        (should-not (neoment-test-requests-to "/messages")))))
-  ;; Start of history, and an oldest message older than the event.
-  (dolist (setup (list (lambda (room) (setf (neoment-room-prev-batch room) 'end))
-                       (lambda (room)
-                         (setf (neoment-room-prev-batch room) "t0")
-                         (neoment-room-test-handle-msg room "$old" "old"
-                                                       (neoment-room-test-ts 8 0 0)))))
-    (neoment-room-test
-      (neoment-room-test-jump-new room)
-      (funcall setup room)
-      (neoment-room-test-jump nil nil
-        (let ((called 0))
-          (neoment-room--load-until-event buffer "$e" (neoment-room-test-ts 9 0 0)
-                                          (lambda () (cl-incf called)))
-          (should (= called 1))
-          (should-not (neoment-test-requests-to "/messages"))))))
-  ;; A failed page stops with the error.
-  (neoment-room-test
-    (neoment-room-test-jump-new room)
-    (setf (neoment-room-prev-batch room) "t0")
-    (neoment-room-test-jump nil
-        (list '(:error (:status 429 :errcode "M_LIMIT_EXCEEDED" :error "Too many requests")))
-      (let ((called 0))
-        (neoment-room--load-until-event buffer "$e" (neoment-room-test-ts 9 0 0)
-                                        (lambda () (cl-incf called)))
-        (should (= called 0))
-        (should (= (length (neoment-test-requests-to "/messages")) 1))
-        (should (neoment-test-message-p "Error loading more messages: Too many requests")))))
-  ;; Nothing happens once the buffer is killed.
-  (neoment-room-test
-    (neoment-room-test-jump-new room)
-    (setf (neoment-room-prev-batch room) "t0")
-    (neoment-room-test-jump nil (list 'pending)
-      (let ((called 0))
-        (neoment-room--load-until-event buffer "$e" (neoment-room-test-ts 9 0 0)
-                                        (lambda () (cl-incf called)))
-        (kill-buffer buffer)
-        (neoment-room-test-answer-messages
-         0 "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 11 0 0)))
-        (should (= called 0))
-        (should (= (length (neoment-test-requests-to "/messages")) 1))))))
-
 (defun neoment-room-test-jump-around (room)
   "Handle messages $a at 09:58 and $b at 10:03 in ROOM, and a reaction $r at 10:00."
   (neoment-room-test-handle-msg room "$a" "before" (neoment-room-test-ts 9 58 0))
@@ -6108,6 +6027,7 @@ requests by PAGES, in order; a `pending' answer is kept unanswered.
 
 (ert-deftest neoment-room-jump-to-date-request-ts ()
   (neoment-room-test
+    (setf (neoment-room-prev-batch room) "t0")
     (neoment-room-test-jump (list 'pending) nil
       (neoment-room-test-jump-command "2026-11-03"
         (neoment-room-jump-to-date))
@@ -6186,21 +6106,49 @@ requests by PAGES, in order; a `pending' answer is kept unanswered.
           (should (= (point) from))
           (should (neoment-test-message-p text)))))))
 
-(ert-deftest neoment-room-jump-to-date-loads-history ()
+(ert-deftest neoment-room-jump-to-date-context ()
+  ;; An older event: one context request, no history request.
   (neoment-room-test
     (neoment-room-test-jump-new room)
     (setf (neoment-room-prev-batch room) "t0")
+    (let ((contexts (list (neoment-room-test-context
+                           (neoment-room-test-page-msg "$e" (neoment-room-test-ts 9 0 0))
+                           :before (list (neoment-room-test-page-msg
+                                          "$d" (neoment-room-test-ts 8 0 0)))))))
+      (neoment-room-test-jump
+          (list `(:ok ((event_id . "$e") (origin_server_ts . ,(neoment-room-test-ts 9 0 0)))))
+          nil
+        (cl-letf* ((http (symbol-function 'neoment-http-request))
+                   ((symbol-function 'neoment-http-request)
+                    (lambda (&rest args)
+                      (if (string-search "/context/" (plist-get args :url))
+                          (progn (setq neoment-test--requests
+                                       (append neoment-test--requests (list args)))
+                                 (funcall (plist-get args :callback) (pop contexts)))
+                        (apply http args)))))
+          (neoment-room-test-jump-command "2026-11-23"
+            (neoment-room-jump-to-date)))
+        (should (= (length (neoment-test-requests-to "/context/")) 1))
+        (should-not (neoment-test-requests-to "/messages"))
+        (should-not questions)
+        (should (neoment-room-detached room))
+        (should (equal (get-text-property (point) 'neoment-message) "$e"))
+        (should (equal (car (last neoment-test--messages)) "[Neoment] Jumped to 2026-11-23")))))
+  ;; A failed context request: the error, and point does not move.
+  (neoment-room-test
+    (neoment-room-test-jump-new room)
     (neoment-room-test-jump
         (list `(:ok ((event_id . "$e") (origin_server_ts . ,(neoment-room-test-ts 9 0 0)))))
-        (list (neoment-room-test-page "t1" (neoment-room-test-page-msg "$p1" (neoment-room-test-ts 11 0 0)))
-              (neoment-room-test-page "t2" (neoment-room-test-page-msg "$p2" (neoment-room-test-ts 10 0 0)))
-              (neoment-room-test-page "t3" (neoment-room-test-page-msg "$e" (neoment-room-test-ts 9 0 0))))
-      (neoment-room-test-jump-command "2026-11-23"
-        (neoment-room-jump-to-date))
-      (should (= (length (neoment-test-requests-to "/messages")) 3))
-      (should-not questions)
-      (should (equal (get-text-property (point) 'neoment-message) "$e"))
-      (should (equal (car (last neoment-test--messages)) "[Neoment] Jumped to 2026-11-23")))))
+        nil
+      (goto-char (point-max))
+      (let ((from (point)))
+        (neoment-room-test-jump-command "2026-11-23"
+          (neoment-room-jump-to-date))
+        (funcall (plist-get (car (neoment-test-requests-to "/context/")) :callback)
+                 '(:error (:status 429 :errcode "M_LIMIT_EXCEEDED" :error "Too many requests")))
+        (should (= (point) from))
+        (should-not (neoment-room-detached room))
+        (should (neoment-test-message-p "Error jumping to date: Too many requests"))))))
 
 (ert-deftest neoment-room-jump-to-date-from-thread ()
   (neoment-room-test
@@ -6268,6 +6216,7 @@ requests by PAGES, in order; a `pending' answer is kept unanswered.
 (ert-deftest neoment-room-jump-to-date-without-year ()
   (require 'org)
   (neoment-room-test
+    (setf (neoment-room-prev-batch room) "t0")
     (neoment-room-test-jump (list 'pending) nil
       (let ((now (encode-time (list 0 0 12 24 12 2026 nil nil 0)))
             (org-read-date-popup-calendar nil)
@@ -6281,26 +6230,42 @@ requests by PAGES, in order; a `pending' answer is kept unanswered.
                      '((ts . "1793664000000") (dir . "f")))))))
 
 ;; The mark goes where point was when `j' was pressed, even when point
-;; moved while the event was loading.
+;; moved while the lookup was pending.
 (ert-deftest neoment-room-jump-to-date-mark-origin ()
   (neoment-room-test
+    (neoment-room-test-jump-around room)
     (neoment-room-test-jump-new room)
-    (setf (neoment-room-prev-batch room) "t0")
-    (neoment-room-test-jump
-        (list `(:ok ((event_id . "$e") (origin_server_ts . ,(neoment-room-test-ts 9 0 0)))))
-        (list 'pending)
-      ;; Point is 3 characters into $new, which the older page moves.
-      (let ((start (lambda ()
-                     (neoment-room--shown-message-position "$new"))))
+    (neoment-room-test-jump (list 'pending) nil
+      (let ((start (lambda () (neoment-room--shown-message-position "$new"))))
         (goto-char (+ (funcall start) 3))
         (neoment-room-test-jump-command "2026-11-23"
           (neoment-room-jump-to-date))
-        (should (= (length (neoment-test-requests-to "/messages")) 1))
         (goto-char (point-max))
-        (neoment-room-test-answer-messages
-         0 "t1" (neoment-room-test-page-msg "$e" (neoment-room-test-ts 9 0 0)))
-        (should (equal (get-text-property (point) 'neoment-message) "$e"))
+        (funcall (plist-get (car (neoment-room-test-jump-lookups)) :callback)
+                 `(:ok ((event_id . "$a") (origin_server_ts . ,(neoment-room-test-ts 9 58 0)))))
+        (should (equal (get-text-property (point) 'neoment-message) "$a"))
         (should (= (mark t) (+ (funcall start) 3)))))))
+
+;; A jump that shows a window sets the mark when the latest messages are
+;; shown again.
+(ert-deftest neoment-room-jump-to-date-mark-back-from-window ()
+  (neoment-room-test
+    (neoment-room-test-jump-new room)
+    (neoment-room-test-jump
+        (list `(:ok ((event_id . "$e") (origin_server_ts . ,(neoment-room-test-ts 9 0 0)))))
+        nil
+      (goto-char (neoment-room--shown-message-position "$new"))
+      (neoment-room-test-jump-command "2026-11-23"
+        (neoment-room-jump-to-date))
+      (funcall (plist-get (car (neoment-test-requests-to "/context/")) :callback)
+               (neoment-room-test-context
+                (neoment-room-test-page-msg "$e" (neoment-room-test-ts 9 0 0))))
+      (should (neoment-room-detached room))
+      (should (equal (get-text-property (point) 'neoment-message) "$e"))
+      (neoment-room-goto-live)
+      (should (= (point) (point-max)))
+      (goto-char (mark t))
+      (should (equal (get-text-property (point) 'neoment-message) "$new")))))
 
 ;; Killing the room buffer while the lookup is pending: nothing happens.
 (ert-deftest neoment-room-jump-to-date-killed-buffer ()
@@ -6597,15 +6562,12 @@ requests by PAGES, in order; a `pending' answer is kept unanswered.
     ;; Hidden in the room buffer, at the top of the thread buffer.
     (should-not (string-search "root" (neoment-room-test-plain "!r:s")))
     (should (string-search "root" (neoment-room-test-plain "!r:s" "$root")))
-    ;; It is not loaded room history.
-    (should (= (neoment-room--oldest-timestamp room) (neoment-room-test-ts 9 0 0 20)))
     ;; Room history reaches the root.
     (neoment-events-handle-history-page
      room `((chunk . (,(neoment-room-test-root-event 2 (neoment-room-test-ts 9 0 0 1))))))
     (should-not (neoment-message-thread-only (neoment-room-get-message room "$root")))
     (let ((text (neoment-room-test-plain "!r:s")))
-      (should (neoment-room-test-ids-in text "root" "2 replies" "main")))
-    (should (= (neoment-room--oldest-timestamp room) (neoment-room-test-ts 9 0 0 1)))))
+      (should (neoment-room-test-ids-in text "root" "2 replies" "main")))))
 
 (ert-deftest neoment-room-load-previous-in-thread ()
   (neoment-room-test
@@ -6750,6 +6712,885 @@ Thread buffers are killed afterwards."
         (neoment-room--goto-pinned "!r:s" "$r1" (funcall reply))
         (should (= served 1))
         (should (neoment-test-message-p "The pinned message was not found in its thread"))))))
+
+;;;; Detached windows (issue #321)
+
+(defun neoment-room-test-old (id h m)
+  "Return a message event ID of 20 November at H:M, from Alice."
+  (neoment-room-test-page-msg id (neoment-room-test-ts h m 0 20)))
+
+(defun neoment-room-test-answer-last (path result)
+  "Answer the latest captured request whose URL holds PATH with RESULT."
+  (funcall (plist-get (car (last (neoment-test-requests-to path))) :callback) result))
+
+(defun neoment-room-test-shown-ids ()
+  "Return the keys of the messages of the current buffer, in buffer order."
+  (let ((ids nil) (pos (point-min)))
+    (while (< pos (point-max))
+      (let ((key (get-text-property pos 'neoment-message)))
+        (when (and key (not (equal key (car ids))))
+          (push key ids)))
+      (setq pos (or (next-single-property-change pos 'neoment-message) (point-max))))
+    (nreverse ids)))
+
+(defun neoment-room-test-live (room)
+  "Handle the live messages $l1 at 11:00 and $l2 at 12:00 in ROOM."
+  (neoment-room-test-handle-msg room "$l1" "live one" (neoment-room-test-ts 11 0 0))
+  (neoment-room-test-handle-msg room "$l2" "live two" (neoment-room-test-ts 12 0 0))
+  (setf (neoment-room-prev-batch room) "t0"))
+
+(defun neoment-room-test-open-window (&optional id &rest props)
+  "Go to ID (default $e) of !r:s and answer its window.
+The window holds $w1 at 08:00, ID at 08:10 and $w2 at 08:20 of
+20 November; PROPS are passed to `neoment-room-test-context'."
+  (let ((id (or id "$e")))
+    (neoment-room-goto-event "!r:s" id)
+    (neoment-room-test-answer-last
+     "/context/"
+     (apply #'neoment-room-test-context (neoment-room-test-old id 8 10)
+            (append props
+                    (list :before (list (neoment-room-test-old "$w1" 8 0))
+                          :after (list (neoment-room-test-old "$w2" 8 20))))))))
+
+(defmacro neoment-room-test-detached (&rest body)
+  "Run BODY in the selected room buffer `buffer' of !r:s with live messages.
+The room holds $l1 and $l2 (see `neoment-room-test-live'); requests stay
+pending, see `neoment-room-test-answer-last'."
+  (declare (indent 0))
+  `(neoment-room-test
+     (neoment-room-test-live room)
+     (neoment-room-test-window nil nil
+       (neoment-room-render-buffer)
+       (goto-char (point-max))
+       ,@body)))
+
+(ert-deftest neoment-room-detached-slot-lifetime ()
+  (neoment-room-test
+    (setf (neoment-room-detached room) (neoment-segment--create :anchor "$e"))
+    (neoment-room-set-tracked room nil)
+    (should-not (neoment-room-detached room))
+    (setf (neoment-room-detached room) (neoment-segment--create :anchor "$e"))
+    (neoment-room-set-tracked room t)
+    (should-not (neoment-room-detached room))
+    ;; Never saved, and not needed to load.
+    (setf (neoment-room-detached room) (neoment-segment--create :anchor "$e"))
+    (let ((json (neoment-storage--room-to-json room)))
+      (should-not (string-search "detached" (format "%S" json)))
+      (should-not (string-search "$e" (format "%S" json)))
+      (should-not (neoment-room-detached
+                   (neoment-storage--room-from-json
+                    (neoment-json-decode (neoment-json-encode json))))))))
+
+(ert-deftest neoment-room-api-context ()
+  (let (sent)
+    (cl-letf (((symbol-function 'neoment-api-request)
+               (lambda (method path &rest args) (setq sent (list method path args)))))
+      (neoment-api-room-context "!r:s" "$e:s" 20 #'ignore))
+    (should (eq (nth 0 sent) 'get))
+    (should (equal (nth 1 sent) "/_matrix/client/v3/rooms/%21r%3As/context/%24e%3As"))
+    (should (equal (plist-get (nth 2 sent) :query)
+                   '((limit . "20") (filter . "{\"lazy_load_members\":true}"))))
+    (should (eq (plist-get (nth 2 sent) :callback) #'ignore))))
+
+(ert-deftest neoment-room-note-page ()
+  ;; A window page that brings a live id joins the live timeline.
+  (neoment-room-test
+    (neoment-room-test-live room)
+    (let ((segment (neoment-segment--create)))
+      (puthash "$w" t (neoment-segment-ids segment))
+      (setf (neoment-room-detached room) segment)
+      (let ((live (neoment-room--live-ids room segment '("$l1" "$w" "$new"))))
+        (should (equal live '("$l1")))
+        (should (neoment-room--note-page room '("$l1" "$new") segment live))
+        (should-not (neoment-room-detached room))
+        (should (gethash "$new" (neoment-segment-ids segment))))))
+  ;; A message loaded only for a thread is not live.
+  (neoment-room-test
+    (neoment-room--apply-thread-events
+     room (list (neoment-room-test-root-event 2 (neoment-room-test-ts 9 0 0 1))))
+    (should (gethash "$root" (neoment-room-events room)))
+    (let ((segment (neoment-segment--create)))
+      (setf (neoment-room-detached room) segment)
+      (should-not (neoment-room--live-ids room segment '("$root")))
+      (should-not (neoment-room--note-page room '("$root") segment nil))
+      (should (eq (neoment-room-detached room) segment))))
+  ;; A newer page that reached the live end joins.
+  (neoment-room-test
+    (let ((segment (neoment-segment--create)))
+      (setf (neoment-room-detached room) segment)
+      (should (neoment-room--note-page room '("$a") segment nil t))
+      (should-not (neoment-room-detached room))))
+  ;; A live page that brings an event of the window joins.
+  (neoment-room-test
+    (let ((segment (neoment-segment--create)))
+      (puthash "$w" t (neoment-segment-ids segment))
+      (setf (neoment-room-detached room) segment)
+      (should-not (neoment-room--note-page room '("$x") 'live))
+      (should (neoment-room--note-page room '("$x" "$w") 'live))
+      (should-not (neoment-room-detached room))))
+  ;; A gap starting before the window moves its line above it.
+  (neoment-room-test
+    (neoment-room-test-handle-msg room "$s" "stop" (neoment-room-test-ts 8 0 0))
+    (neoment-room-test-handle-msg room "$w1" "w1" (neoment-room-test-ts 9 0 0))
+    (neoment-room-test-handle-msg room "$w2" "w2" (neoment-room-test-ts 10 0 0))
+    (let ((gap (neoment-gap--create :from "g" :to "s" :stop-id "$s"
+                                    :ts (neoment-room-test-ts 12 0 0)))
+          (later (neoment-gap--create :from "g" :to "s" :stop-id "$w2"
+                                      :ts (neoment-room-test-ts 12 0 0)))
+          (segment (neoment-segment--create)))
+      (setf (neoment-room-gaps room) (list gap later))
+      (puthash "$w1" t (neoment-segment-ids segment))
+      (puthash "$w2" t (neoment-segment-ids segment))
+      (setf (neoment-room-detached room) segment)
+      (neoment-room--note-page room nil segment '("$x"))
+      (should (= (neoment-gap-ts gap) (neoment-room-test-ts 9 0 0)))
+      ;; A gap after the window does not move.
+      (should (= (neoment-gap-ts later) (neoment-room-test-ts 12 0 0))))))
+
+(ert-deftest neoment-room-context-request ()
+  (neoment-room-test-detached
+    (setf (neoment-room-topic room) "")
+    (let ((activity (neoment-room-last-activity room)))
+      (neoment-room-mark-read "!r:s")
+      (setf (neoment-room-read-receipt room)
+            (list :event-id "$l2" :ts (neoment-room-test-ts 12 0 0)))
+      (should-not (neoment-room-unread-p room))
+      (neoment-room-goto-event "!r:s" "$e")
+      (let ((request (car (neoment-test-requests-to "/context/"))))
+        (should (string-suffix-p "/_matrix/client/v3/rooms/%21r%3As/context/%24e"
+                                 (plist-get request :url)))
+        (should (equal (plist-get request :query)
+                       '((limit . "20") (filter . "{\"lazy_load_members\":true}")))))
+      (neoment-room-test-answer-last
+       "/context/"
+       (neoment-room-test-context
+        (neoment-room-test-old "$e" 8 10)
+        :before (list (neoment-room-test-old "$b2" 8 5) (neoment-room-test-old "$b1" 8 0))
+        :after (list (neoment-test-event "m.room.message" :id "$a1" :sender "@zed:s"
+                                         :ts (neoment-room-test-ts 8 20 0 20)
+                                         :content '((msgtype . "m.text") (body . "a1"))))
+        :state (list (neoment-test-event "m.room.name" :id "$name" :state-key ""
+                                         :ts (neoment-room-test-ts 7 0 0 20)
+                                         :content '((name . "Old name")))
+                     (neoment-test-event "m.room.member" :id "$zed" :sender "@zed:s"
+                                         :state-key "@zed:s"
+                                         :ts (neoment-room-test-ts 7 0 0 20)
+                                         :content '((membership . "join")
+                                                    (displayname . "Zed"))))))
+      ;; Window order, from a reversed `events_before'.
+      (should (equal (neoment-room-test-shown-ids) '("$b1" "$b2" "$e" "$a1")))
+      (should (equal (get-text-property (point) 'neoment-message) "$e"))
+      ;; Tokens.
+      (let ((segment (neoment-room-detached room)))
+        (should (equal (neoment-segment-back-token segment) "s1"))
+        (should (equal (neoment-segment-forward-token segment) "e1"))
+        (should (equal (neoment-segment-anchor segment) "$e")))
+      (should (equal (neoment-room-prev-batch room) "t0"))
+      ;; Old state does not change the room; its member names a sender.
+      (should (equal (neoment-room-name room) "dev"))
+      (should (string-prefix-p "dev [older messages;" (neoment-room--header-line)))
+      (should (string-search "Zed" (neoment-test-display-current-line-of "a1")))
+      ;; No unread change.
+      (should (equal (neoment-room-last-activity room) activity))
+      (should-not (neoment-room-unread-p room)))))
+
+(defun neoment-test-display-current-line-of (text)
+  "Return the line of the current buffer holding TEXT, as a window shows it."
+  (save-excursion
+    (goto-char (point-min))
+    (search-forward text)
+    (neoment-test-display-current-line)))
+
+(ert-deftest neoment-room-context-not-found ()
+  (pcase-dolist (`(,answer . ,text)
+                 '(((:error (:status 404 :errcode "M_NOT_FOUND" :error "Event not found"))
+                    . "The message could not be found or you cannot see it")
+                   ((:error (:status 403 :errcode "M_FORBIDDEN" :error "Not allowed"))
+                    . "The message could not be found or you cannot see it")
+                   ((:error (:status 429 :errcode "M_LIMIT_EXCEEDED" :error "Too many requests"))
+                    . "Error loading the message: Too many requests")))
+    (neoment-room-test-detached
+      (let ((from (point))
+            (text-before (buffer-string)))
+        (neoment-room-goto-event "!r:s" "$e")
+        (neoment-room-test-answer-last "/context/" answer)
+        (should (neoment-test-message-p text))
+        (should (= (point) from))
+        (should (equal (buffer-string) text-before))
+        (should-not (neoment-room-detached room)))))
+  ;; Room buffer killed meanwhile: nothing is shown or kept.
+  (neoment-room-test-detached
+    (neoment-room-test-thread-messages room)
+    (let ((thread (generate-new-buffer "neoment-thread-test")))
+      (unwind-protect
+          (progn
+            (neoment-room--setup-buffer thread "!r:s" "$root")
+            (neoment-room-goto-event "!r:s" "$e")
+            (kill-buffer buffer)
+            (should (neoment-room-is-tracked room))
+            (setq neoment-test--messages nil)
+            (neoment-room-test-answer-last
+             "/context/" (neoment-room-test-context (neoment-room-test-old "$e" 8 10)))
+            (should-not neoment-test--messages)
+            (should-not (neoment-room-get-message room "$e"))
+            (should-not (gethash "$e" (neoment-room-events room)))
+            (should-not (neoment-room-detached room)))
+        (kill-buffer thread)))))
+
+(ert-deftest neoment-room-goto-event ()
+  ;; Shown: no request, point after the anchor, the mark where point was.
+  (neoment-room-test-detached
+    (let ((from (point)))
+      (neoment-room-goto-event "!r:s" "$l1")
+      (should-not (neoment-test-requests-to "/context/"))
+      (should (equal (get-text-property (point) 'neoment-message) "$l1"))
+      (should (neoment-room-test-after-anchor-p))
+      (should (= (mark t) from))))
+  ;; Not loaded: one context request, then point on it.
+  (neoment-room-test-detached
+    (neoment-room-goto-event "!r:s" "$old")
+    (should (equal (neoment-test-request-urls-to "/context/")
+                   '("https://hs.example/_matrix/client/v3/rooms/%21r%3As/context/%24old")))
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context (neoment-room-test-old "$old" 8 0)))
+    (should (equal (get-text-property (point) 'neoment-message) "$old"))
+    (should (neoment-room-test-after-anchor-p)))
+  ;; From a thread buffer: the room buffer is selected.
+  (neoment-room-test-detached
+    (neoment-room-test-thread-messages room)
+    (neoment-room-render-buffer)
+    (let ((thread (neoment-room-open-thread-buffer "!r:s" "$root")))
+      (unwind-protect
+          (progn
+            (should (eq (window-buffer) thread))
+            (neoment-room-goto-event "!r:s" "$l1")
+            (should (eq (window-buffer) buffer))
+            (should (equal (get-text-property (point) 'neoment-message) "$l1")))
+        (kill-buffer thread))))
+  ;; Not joined: the join is offered.
+  (neoment-room-test
+    (let (offered)
+      (cl-letf (((symbol-function 'neoment-room-join-and-goto)
+                 (lambda (&rest args) (setq offered args))))
+        (neoment-room-goto-event "!other:s" "$e" '("s")))
+      (should (equal offered '("!other:s" "$e" ("s")))))))
+
+(defun neoment-test-request-urls-to (path)
+  "Return the URLs of the captured requests whose URL holds PATH."
+  (mapcar (lambda (r) (plist-get r :url)) (neoment-test-requests-to path)))
+
+(ert-deftest neoment-room-goto-event-in-thread ()
+  ;; A reply learned from the window opens its thread; the room buffer
+  ;; keeps its view and nothing is applied.
+  (neoment-room-test-detached
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-room--goto-thread-reply)
+                 (lambda (room-id root id &optional _what) (setq opened (list room-id root id)))))
+        (neoment-room-goto-event "!r:s" "$t")
+        (neoment-room-test-answer-last
+         "/context/"
+         (neoment-room-test-context
+          (neoment-test-event "m.room.message" :id "$t" :ts (neoment-room-test-ts 8 0 0 20)
+                              :content '((msgtype . "m.text") (body . "t")
+                                         (m.relates_to . ((rel_type . "m.thread")
+                                                          (event_id . "$root"))))))))
+      (should (equal opened '("!r:s" "$root" "$t")))
+      (should-not (neoment-room-detached room))
+      (should-not (neoment-room-get-message room "$t"))))
+  ;; A known thread reply opens its thread with no request.
+  (neoment-room-test-detached
+    (neoment-room-test-thread-messages room)
+    (let (opened)
+      (cl-letf (((symbol-function 'neoment-room--goto-thread-reply)
+                 (lambda (room-id root id &optional _what) (setq opened (list room-id root id)))))
+        (neoment-room-goto-event "!r:s" "$r1"))
+      (should (equal opened '("!r:s" "$root" "$r1")))
+      (should-not (neoment-test-requests-to "/context/")))))
+
+(ert-deftest neoment-room-goto-event-not-shown-in-window ()
+  ;; A target only live while a window is shown returns to live.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (should (neoment-room-detached room))
+    (neoment-room-goto-event "!r:s" "$l1")
+    (should-not (neoment-room-detached room))
+    (should (= (length (neoment-test-requests-to "/context/")) 1))
+    (should (equal (get-text-property (point) 'neoment-message) "$l1")))
+  ;; A reaction lands on the next message of the window.
+  (neoment-room-test-detached
+    (neoment-room-goto-event "!r:s" "$r")
+    (neoment-room-test-answer-last
+     "/context/"
+     (neoment-room-test-context
+      (neoment-test-event "m.reaction" :id "$r" :sender "@bob:s"
+                          :ts (neoment-room-test-ts 10 0 0 20)
+                          :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                      (event_id . "$a") (key . "+")))))
+      :before (list (neoment-room-test-old "$a" 9 58))
+      :after (list (neoment-room-test-old "$b" 10 3))))
+    (should (equal (get-text-property (point) 'neoment-message) "$b"))
+    (should (neoment-test-message-p "Found message")))
+  ;; A second jump replaces the window.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window "$a")
+    (neoment-room-goto-event "!r:s" "$b")
+    (should (= (length (neoment-test-requests-to "/context/")) 2))
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context (neoment-room-test-page-msg
+                                             "$b" (neoment-room-test-ts 8 0 0 10))))
+    (should-not (neoment-room-get-message room "$a"))
+    (should-not (neoment-room-get-message room "$w1"))
+    (should (equal (neoment-room-test-shown-ids) '("$b")))
+    (should (equal (neoment-segment-anchor (neoment-room-detached room)) "$b"))))
+
+(ert-deftest neoment-room-detached-view ()
+  ;; Live messages are hidden, and sync does not move point.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (should (equal (neoment-room-test-shown-ids) '("$w1" "$e" "$w2")))
+    (let ((pos (point)))
+      (neoment-room-test-handle-msg room "$n" "new" (neoment-room-test-ts 13 0 0))
+      (neoment-room-render-buffer)
+      (should-not (member "$n" (neoment-room-test-shown-ids)))
+      (should (= (point) pos))))
+  ;; A thread buffer still shows its root and replies.
+  (neoment-room-test-detached
+    (neoment-room-test-thread-messages room)
+    (neoment-room-test-open-window)
+    (should (neoment-room-test-ids-in (neoment-room-test-plain "!r:s" "$root")
+                                      "root" "first reply" "second reply"))))
+
+(ert-deftest neoment-room-detached-header ()
+  (neoment-room-test-detached
+    (should (equal (neoment-room--header-line) "dev"))
+    (neoment-room-test-open-window)
+    (should (equal (neoment-room--header-line) "dev [older messages; . for the latest]"))
+    (setf (neoment-room-topic room) "Daily chat")
+    (should (equal (neoment-room--header-line)
+                   "dev - Daily chat [older messages; . for the latest]"))
+    ;; A rebound key.
+    (unwind-protect
+        (progn
+          (keymap-set neoment-room-mode-map "C-c l" #'neoment-room-goto-live)
+          (keymap-unset neoment-room-mode-map "." t)
+          (should (string-suffix-p "[older messages; C-c l for the latest]"
+                                   (neoment-room--header-line))))
+      (keymap-unset neoment-room-mode-map "C-c l" t)
+      (keymap-set neoment-room-mode-map "." #'neoment-room-goto-live))))
+
+(ert-deftest neoment-room-newer-messages-line ()
+  (neoment-room-test-detached
+    ;; Not in the live view.
+    (should-not (text-property-any (point-min) (point-max) 'neoment-newer t))
+    (neoment-room-test-open-window)
+    (goto-char (point-max))
+    (should (equal (neoment-test-display-current-line)
+                   (concat "Newer messages are not shown. Press RET here or > to"
+                           " load them, or . for the latest.")))
+    ;; Not copied with the messages.
+    (should-not (string-search "Newer messages"
+                               (filter-buffer-substring (point-min) (point-max))))
+    ;; Not a message for n.
+    (goto-char (neoment-room--shown-message-position "$w2"))
+    (neoment-room-next-message)
+    (should (neoment-test-message-p "No more messages in this direction"))
+    ;; RET loads the newer messages.
+    (goto-char (point-max))
+    (forward-line 0)
+    (call-interactively (key-binding (kbd "RET")))
+    (let ((request (car (neoment-test-requests-to "/messages"))))
+      (should (equal (plist-get request :query)
+                     '((limit . "20") (dir . "f") (from . "e1")))))
+    ;; A rebound key is named.
+    (unwind-protect
+        (progn
+          (keymap-set neoment-room-mode-map "C-c n" #'neoment-room-load-newer)
+          (keymap-unset neoment-room-mode-map ">" t)
+          (should (string-search "or C-c n to load them"
+                                 (car (neoment-room--newer-line)))))
+      (keymap-unset neoment-room-mode-map "C-c n" t)
+      (keymap-set neoment-room-mode-map ">" #'neoment-room-load-newer))))
+
+(ert-deftest neoment-room-detached-tail-lines ()
+  ;; No typing line in a window; it comes back in the live view.
+  (neoment-room-test-detached
+    (setf (neoment-room-typing room) '("@alice:s"))
+    (neoment-room-render-buffer)
+    (should (string-search "Typing: Alice" (buffer-string)))
+    (neoment-room-test-open-window)
+    (should-not (string-search "Typing:" (buffer-string)))
+    (neoment-room-goto-live)
+    (should (string-search "Typing: Alice" (buffer-string))))
+  ;; The predecessor line once the window reached the room's start.
+  (neoment-room-test-detached
+    (setf (neoment-room-predecessor room) '(:room-id "!old:s"))
+    (neoment-room-test-open-window)
+    (should-not (string-search "continues an older room" (buffer-string)))
+    (neoment-room-load-previous)
+    (neoment-room-test-answer-last "/messages" '(:ok ((chunk . ()))))
+    (should (eq (neoment-segment-back-token (neoment-room-detached room)) 'end))
+    (should (string-search "continues an older room" (buffer-string)))))
+
+(ert-deftest neoment-room-detached-unread-marker-and-receipts ()
+  ;; A receipt newer than the window has no line there.
+  (neoment-room-test-detached
+    (neoment-room-test-receipt room "@bob:s" "$l2" (neoment-room-test-ts 12 0 0))
+    (neoment-room-render-buffer)
+    (should (neoment-room-test-receipt-lines "!r:s"))
+    (neoment-room-test-open-window)
+    (should-not (neoment-room-test-receipt-lines "!r:s"))
+    ;; One on a window message is shown.
+    (neoment-room-test-receipt room "@bob:s" "$e" (neoment-room-test-ts 12 0 0))
+    (should (equal (neoment-room-test-receipt-lines "!r:s") '("Read by Bob"))))
+  ;; The marker right after a fully read event of the window, and none
+  ;; for a fully read event outside it.
+  (neoment-room-test-detached
+    (setf (neoment-room-fully-read room) "$l1")
+    (neoment-room-test-open-window)
+    (should-not (string-search "New messages" (neoment-room-test-plain "!r:s")))
+    (setf (neoment-room-fully-read room) "$w1")
+    (should (neoment-room-test-marker-between "!r:s" "$w1" "$e"))))
+
+(ert-deftest neoment-room-detached-history-pagination ()
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (let ((pos (point)))
+      (neoment-room-load-previous)
+      (let ((request (car (neoment-test-requests-to "/messages"))))
+        (should (equal (plist-get request :query)
+                       '((limit . "20") (dir . "b") (from . "s1")))))
+      (should (neoment-test-message-p "Loading more messages..."))
+      (neoment-room-test-answer-last
+       "/messages" `(:ok ((end . "s2") (chunk . (,(neoment-room-test-old "$o" 7 0))))))
+      (should (equal (neoment-room-test-shown-ids) '("$o" "$w1" "$e" "$w2")))
+      (ignore pos)
+      (should (equal (get-text-property (point) 'neoment-message) "$e"))
+      (should (equal (neoment-segment-back-token (neoment-room-detached room)) "s2"))
+      (should (equal (neoment-room-prev-batch room) "t0"))
+      (should (neoment-test-message-p "Messages loaded"))
+      ;; The start of the room.
+      (neoment-room-load-previous)
+      (neoment-room-test-answer-last
+       "/messages" `(:ok ((chunk . (,(neoment-room-test-old "$first" 6 0))))))
+      (should (eq (neoment-segment-back-token (neoment-room-detached room)) 'end))
+      (let ((count (length neoment-test--requests)))
+        (neoment-room-load-previous)
+        (should (neoment-test-message-p "No more messages to load"))
+        (should (= (length neoment-test--requests) count))))))
+
+(ert-deftest neoment-room-detached-forward-pagination ()
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (let ((pos (point)))
+      (call-interactively (keymap-lookup neoment-room-mode-map ">"))
+      (should (equal (plist-get (car (neoment-test-requests-to "/messages")) :query)
+                     '((limit . "20") (dir . "f") (from . "e1"))))
+      (should (neoment-test-message-p "Loading newer messages..."))
+      ;; Already loading.
+      (neoment-room-load-newer)
+      (should (neoment-test-message-p "Already loading"))
+      (should (= (length (neoment-test-requests-to "/messages")) 1))
+      (neoment-room-test-answer-last
+       "/messages" `(:ok ((end . "e2") (chunk . (,(neoment-room-test-old "$n1" 9 0))))))
+      (should (equal (neoment-room-test-shown-ids) '("$w1" "$e" "$w2" "$n1")))
+      (should (= (point) pos))
+      (should (equal (neoment-segment-forward-token (neoment-room-detached room)) "e2"))
+      ;; An empty page with a new token fetches the next one.
+      (neoment-room-load-newer)
+      (neoment-room-test-answer-last "/messages" '(:ok ((end . "e3") (chunk . ()))))
+      (should (= (length (neoment-test-requests-to "/messages")) 3))
+      (should (equal (alist-get 'from (plist-get (car (last (neoment-test-requests-to
+                                                              "/messages")))
+                                                 :query))
+                     "e3"))
+      ;; An empty page with the same token is the live end.
+      (neoment-room-test-answer-last "/messages" '(:ok ((end . "e3") (chunk . ()))))
+      (should-not (neoment-room-detached room))
+      (should (member "$l2" (neoment-room-test-shown-ids)))))
+  ;; A failure keeps the window.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (neoment-room-load-newer)
+    (neoment-room-test-answer-last
+     "/messages" '(:error (:status 429 :errcode "M_LIMIT_EXCEEDED" :error "Too many requests")))
+    (should (neoment-test-message-p "Error loading newer messages: Too many requests"))
+    (should (equal (neoment-room-test-shown-ids) '("$w1" "$e" "$w2")))
+    ;; The page can be asked for again.
+    (neoment-room-load-newer)
+    (should (= (length (neoment-test-requests-to "/messages")) 2))))
+
+(ert-deftest neoment-room-detached-joins-live ()
+  ;; A newer page without `end' reaches the live end: point stays.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (goto-char (neoment-room--shown-message-position "$w2"))
+    (neoment-room-load-newer)
+    (neoment-room-test-answer-last
+     "/messages" `(:ok ((chunk . (,(neoment-room-test-old "$m" 9 0))))))
+    (should-not (neoment-room-detached room))
+    (should (equal (neoment-room-test-shown-ids) '("$w1" "$e" "$w2" "$m" "$l1" "$l2")))
+    (should (equal (get-text-property (point) 'neoment-message) "$w2"))
+    (should (equal (neoment-room--header-line) "dev"))
+    (should-not (text-property-any (point-min) (point-max) 'neoment-newer t)))
+  ;; A window loaded next to live messages is the live timeline.
+  (neoment-room-test-detached
+    (neoment-room-goto-event "!r:s" "$e")
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context
+                  (neoment-room-test-page-msg "$e" (neoment-room-test-ts 10 0 0))
+                  :after (list (neoment-test-event
+                                "m.room.message" :id "$l1" :sender "@bob:s"
+                                :ts (neoment-room-test-ts 11 0 0)
+                                :content '((msgtype . "m.text") (body . "live one"))))))
+    (should-not (neoment-room-detached room))
+    (should (equal (neoment-room-test-shown-ids) '("$e" "$l1" "$l2")))
+    (should (equal (get-text-property (point) 'neoment-message) "$e"))
+    (should-not (text-property-any (point-min) (point-max) 'neoment-newer t))))
+
+(ert-deftest neoment-room-goto-live ()
+  ;; Back from the window of a replied message: point at the end, the
+  ;; mark on the reply.
+  (neoment-room-test-detached
+    (neoment-room-test-handle-msg room "$reply" "the reply" (neoment-room-test-ts 12 30 0))
+    (setf (neoment-message-replying-to (neoment-room-get-message room "$reply"))
+          (neoment-message--create :id "$e" :sender "@alice:s" :content "e"))
+    (neoment-room-render-buffer)
+    (goto-char (neoment-room--shown-message-position "$reply"))
+    (neoment-room-goto-replied)
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context (neoment-room-test-old "$e" 8 10)))
+    (should (equal (get-text-property (point) 'neoment-message) "$e"))
+    (call-interactively (keymap-lookup neoment-room-mode-map "."))
+    (should-not (neoment-room-detached room))
+    (should (= (point) (point-max)))
+    (should (member "$l2" (neoment-room-test-shown-ids)))
+    (goto-char (mark t))
+    (should (equal (get-text-property (point) 'neoment-message) "$reply"))
+    (should (neoment-room-test-after-anchor-p)))
+  ;; Already live: only to the end.
+  (neoment-room-test-detached
+    (goto-char (point-min))
+    (let ((count (length neoment-test--requests)))
+      (neoment-room-goto-live)
+      (should (= (point) (point-max)))
+      (should (= (length neoment-test--requests) count)))))
+
+(ert-deftest neoment-room-drop-window ()
+  ;; The window is forgotten, and going there again asks again.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window "$old")
+    (neoment-room-goto-live)
+    (should-not (neoment-room-get-message room "$old"))
+    (should-not (gethash "$old" (neoment-room-events room)))
+    (should-not (gethash "$w1" (neoment-room-events room)))
+    (neoment-room-goto-event "!r:s" "$old")
+    (should (= (length (neoment-test-requests-to "/context/")) 2))
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context (neoment-room-test-old "$old" 8 10)))
+    (should (equal (get-text-property (point) 'neoment-message) "$old")))
+  ;; A message the live timeline holds too stays.
+  (neoment-room-test-detached
+    (neoment-room-goto-event "!r:s" "$e")
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context
+                  (neoment-room-test-page-msg "$e" (neoment-room-test-ts 10 0 0))
+                  :after (list (neoment-test-event
+                                "m.room.message" :id "$l1" :sender "@bob:s"
+                                :ts (neoment-room-test-ts 11 0 0)
+                                :content '((msgtype . "m.text") (body . "live one"))))))
+    (neoment-room-goto-live)
+    (should (member "$l1" (neoment-room-test-shown-ids))))
+  ;; A live reaction on a dropped message comes back with it.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window "$old")
+    (neoment-events-handle
+     room (neoment-test-event "m.reaction" :id "$re" :sender "@bob:s"
+                              :ts (neoment-room-test-ts 13 0 0)
+                              :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                          (event_id . "$old")
+                                                          (key . "+"))))))
+    (should (neoment-message-reactions (neoment-room-get-message room "$old")))
+    (neoment-room-goto-live)
+    (should (gethash "$old" (neoment-room-pending-events room)))
+    (neoment-room-test-open-window "$old")
+    (should (equal (neoment-message-reactions (neoment-room-get-message room "$old"))
+                   '(("+" ("$re" . "@bob:s"))))))
+  ;; A reply of an open thread stays, in its thread buffer only.
+  (neoment-room-test-detached
+    (let ((thread (generate-new-buffer "neoment-thread-test")))
+      (unwind-protect
+          (progn
+            (neoment-room--setup-buffer thread "!r:s" "$root")
+            (neoment-room-goto-event "!r:s" "$root")
+            (neoment-room-test-answer-last
+             "/context/"
+             (neoment-room-test-context
+              (neoment-room-test-old "$root" 8 0)
+              :after (list (neoment-test-event
+                            "m.room.message" :id "$tr" :ts (neoment-room-test-ts 8 5 0 20)
+                            :content '((msgtype . "m.text") (body . "thread reply")
+                                       (m.relates_to . ((rel_type . "m.thread")
+                                                        (event_id . "$root"))))))))
+            (neoment-room-goto-live)
+            (should (neoment-message-thread-only (neoment-room-get-message room "$tr")))
+            (should (neoment-message-thread-only (neoment-room-get-message room "$root")))
+            (should-not (string-search "thread reply" (neoment-room-test-plain "!r:s")))
+            (should (string-search "thread reply" (neoment-room-test-plain "!r:s" "$root"))))
+        (kill-buffer thread))))
+  ;; Reply quotes of shown messages keep their text.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window "$old")
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$q" :sender "@bob:s"
+                              :ts (neoment-room-test-ts 13 0 0)
+                              :content '((msgtype . "m.text") (body . "quoting")
+                                         (m.relates_to . ((m.in_reply_to
+                                                           . ((event_id . "$old"))))))))
+    (neoment-room-goto-live)
+    (should (string-search "┃ $old" (neoment-room-test-plain "!r:s"))))
+  ;; Killing the room buffer drops the window.
+  (neoment-room-test-detached
+    (neoment-room-test-thread-messages room)
+    (let ((thread (generate-new-buffer "neoment-thread-test")))
+      (unwind-protect
+          (progn
+            (neoment-room--setup-buffer thread "!r:s" "$root")
+            (neoment-room-test-open-window "$old")
+            (cl-letf (((symbol-function 'neoment-rooms-refresh) #'ignore))
+              (kill-buffer buffer))
+            (should (neoment-room-is-tracked room))
+            (should-not (neoment-room-detached room))
+            (should-not (neoment-room-get-message room "$old")))
+        (kill-buffer thread)))))
+
+(defun neoment-room-test-old-reaction (id target h m)
+  "Return a reaction ID of Bob on TARGET, of 20 November at H:M."
+  (neoment-test-event "m.reaction" :id id :sender "@bob:s"
+                      :ts (neoment-room-test-ts h m 0 20)
+                      :content `((m.relates_to . ((rel_type . "m.annotation")
+                                                  (event_id . ,target)
+                                                  (key . "+"))))))
+
+(ert-deftest neoment-room-drop-window-kept-relations ()
+  ;; A reaction of the window on a thread root that stays is not live.
+  (neoment-room-test-detached
+    (let ((thread (generate-new-buffer "neoment-thread-test")))
+      (unwind-protect
+          (progn
+            (neoment-room--setup-buffer thread "!r:s" "$root")
+            (neoment-room-goto-event "!r:s" "$root")
+            (neoment-room-test-answer-last
+             "/context/"
+             (neoment-room-test-context
+              (neoment-room-test-old "$root" 8 0)
+              :after (list (neoment-room-test-old-reaction "$rx" "$root" 8 5)
+                           (neoment-room-test-old "$w9" 8 10))))
+            (neoment-room-goto-live)
+            (should (neoment-message-thread-only (neoment-room-get-message room "$root")))
+            (should (gethash "$rx" (neoment-room-events room)))
+            ;; Still applied once.
+            (should (equal (neoment-message-reactions (neoment-room-get-message room "$root"))
+                           '(("+" ("$rx" . "@bob:s")))))
+            ;; Going to the reaction loads its window.
+            (neoment-room-goto-event "!r:s" "$rx")
+            (should (= (length (neoment-test-requests-to "/context/")) 2))
+            ;; A window holding the reaction and the root stays detached.
+            (neoment-room-goto-event "!r:s" "$w9")
+            (should (= (length (neoment-test-requests-to "/context/")) 3))
+            (neoment-room-test-answer-last
+             "/context/"
+             (neoment-room-test-context
+              (neoment-room-test-old "$w9" 8 10)
+              :before (list (neoment-room-test-old-reaction "$rx" "$root" 8 5)
+                            (neoment-room-test-old "$root" 8 0))))
+            (should (neoment-room-detached room))
+            (should (equal (neoment-room-test-shown-ids) '("$root" "$w9")))
+            (should (equal (neoment-message-reactions (neoment-room-get-message room "$root"))
+                           '(("+" ("$rx" . "@bob:s"))))))
+        (kill-buffer thread)))))
+
+(ert-deftest neoment-room-late-window-ignored ()
+  ;; Returning to live before the window arrives.
+  (neoment-room-test-detached
+    (neoment-room-goto-event "!r:s" "$old")
+    (neoment-room-goto-live)
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context (neoment-room-test-old "$old" 8 10)))
+    (should-not (neoment-room-detached room))
+    (should-not (neoment-room-get-message room "$old"))
+    (should (equal (neoment-room-test-shown-ids) '("$l1" "$l2"))))
+  ;; Returning to live from a window before the next one arrives.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (neoment-room-goto-event "!r:s" "$old")
+    (neoment-room-goto-live)
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context (neoment-room-test-old "$old" 8 30)))
+    (should-not (neoment-room-detached room))
+    (should-not (member "$old" (neoment-room-test-shown-ids))))
+  ;; Sending a message before the window arrives.
+  (neoment-room-test-detached
+    (neoment-room-goto-event "!r:s" "$old")
+    (neoment-test-send "hello there")
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context (neoment-room-test-old "$old" 8 10)))
+    (should-not (neoment-room-detached room))
+    (should-not (neoment-room-get-message room "$old")))
+  ;; Going to a shown message before the window arrives.
+  (neoment-room-test-detached
+    (neoment-room-goto-event "!r:s" "$old")
+    (neoment-room-goto-event "!r:s" "$l1")
+    (should (= (length (neoment-test-requests-to "/context/")) 1))
+    (neoment-room-test-answer-last
+     "/context/" (neoment-room-test-context (neoment-room-test-old "$old" 8 10)))
+    (should-not (neoment-room-detached room))
+    (should (equal (get-text-property (point) 'neoment-message) "$l1"))))
+
+(ert-deftest neoment-room-detached-read-marking ()
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (setq neoment-test--requests nil)
+    ;; A new unread message by sync while a window is read.
+    (neoment-room-test-handle-msg room "$n" "new" (neoment-room-test-ts 13 0 0))
+    (setf (neoment-room-unread room) t)
+    (neoment-room-render-buffer)
+    (neoment-room--on-window-change)
+    (should-not (neoment-room-test-read-markers-requests))
+    (should-not (neoment-test-requests-to "m.marked_unread"))
+    (should (neoment-room-unread-p room))
+    ;; Back to live: read markers are sent.
+    (neoment-room-goto-live)
+    (should (neoment-room-test-read-markers-requests))
+    (should (neoment-test-requests-to "m.marked_unread")))
+  ;; m still sets the marker in a window.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (setq neoment-test--requests nil)
+    (goto-char (neoment-room--shown-message-position "$e"))
+    (neoment-room-set-read-marker)
+    (should (= (length (neoment-room-test-read-markers-requests)) 1)))
+  ;; A thread buffer still sends its threaded receipt.
+  (neoment-room-test-detached
+    (neoment-room-test-thread-messages room)
+    (neoment-room-test-open-window)
+    (neoment-room-test-thread
+      (neoment-room-render-buffer)
+      (should (neoment-room-test-receipt-requests)))))
+
+(ert-deftest neoment-room-detached-sending ()
+  ;; A message sent returns to the live view, its echo at the end.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (neoment-test-send "hello there")
+    (should-not (neoment-room-detached room))
+    (should (string-search "hello there" (buffer-string)))
+    (should (= (point) (point-max))))
+  ;; A thread message keeps the window.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (neoment-test-send "in thread" :thread-root-id "$root")
+    (should (neoment-room-detached room)))
+  ;; A reaction keeps the window.
+  (neoment-room-test-detached
+    (neoment-room-test-open-window)
+    (neoment-room-react (neoment-room-get-message room "$e") "+")
+    (should (neoment-room-detached room)))
+  ;; A sticker returns to the live view, unless in a thread.
+  (neoment-room-test-detached
+    (require 'neoment-compose)
+    (neoment-room-test-open-window)
+    (neoment-compose-send-sticker "!r:s" '(:url "mxc://s/st" :body "cat")
+                                  :thread-root-id "$root")
+    (should (neoment-room-detached room))
+    (neoment-compose-send-sticker "!r:s" '(:url "mxc://s/st" :body "cat"))
+    (should-not (neoment-room-detached room))
+    (should (= (point) (point-max)))
+    (should (= (length (neoment-test-requests-to "m.sticker")) 2))))
+
+(ert-deftest neoment-room-detached-keys ()
+  ;; > in the live view moves to the end and sends nothing.
+  (neoment-room-test-detached
+    (goto-char (point-min))
+    (let ((count (length neoment-test--requests)))
+      (call-interactively (keymap-lookup neoment-room-mode-map ">"))
+      (should (= (point) (point-max)))
+      (should (= (length neoment-test--requests) count))))
+  (should (eq (keymap-lookup neoment-room-mode-map ">") 'neoment-room-load-newer))
+  (should (eq (keymap-lookup neoment-room-mode-map ".") 'neoment-room-goto-live))
+  (should (memq 'neoment-room-load-newer
+                (flatten-tree (transient-get-suffix 'neoment-room-menu ">"))))
+  (should (memq 'neoment-room--detached-p
+                (flatten-tree (transient-get-suffix 'neoment-room-menu ">"))))
+  (should (memq 'neoment-room-goto-live
+                (flatten-tree (transient-get-suffix 'neoment-room-menu "."))))
+  ;; The inapt predicate follows the view.
+  (neoment-room-test-detached
+    (should-not (neoment-room--detached-p))
+    (neoment-room-test-open-window)
+    (should (neoment-room--detached-p))))
+
+;; Keyboard-only walkthrough: R on a reply with an old parent, P, > until
+;; the window joins the live timeline, ., and o on a permalink.
+(ert-deftest neoment-room-detached-walkthrough ()
+  (neoment-room-test-detached
+    (neoment-room-test-handle-msg room "$reply" "the reply" (neoment-room-test-ts 12 30 0))
+    (setf (neoment-message-replying-to (neoment-room-get-message room "$reply"))
+          (neoment-message--create :id "$e" :sender "@alice:s" :content "e"))
+    (neoment-room-render-buffer)
+    (goto-char (neoment-room--shown-message-position "$reply"))
+    (cl-flet ((press (key) (call-interactively (keymap-lookup neoment-room-mode-map key))))
+      (press "R")
+      (neoment-room-test-answer-last
+       "/context/" (neoment-room-test-context (neoment-room-test-old "$e" 8 10)))
+      (should (neoment-room-detached room))
+      (press "P")
+      (neoment-room-test-answer-last
+       "/messages" `(:ok ((end . "s2") (chunk . (,(neoment-room-test-old "$o" 7 0))))))
+      (press ">")
+      (neoment-room-test-answer-last
+       "/messages" `(:ok ((end . "e2") (chunk . (,(neoment-room-test-old "$n1" 9 0))))))
+      (should (neoment-room-detached room))
+      (press ">")
+      (neoment-room-test-answer-last
+       "/messages" `(:ok ((chunk . (,(neoment-room-test-old "$n2" 10 0))))))
+      (should-not (neoment-room-detached room))
+      (should (equal (get-text-property (point) 'neoment-message) "$e"))
+      ;; Joined: . only goes to the end.
+      (press ".")
+      (should (= (point) (point-max)))
+      ;; R again, then . sets the mark on the reply.
+      (goto-char (neoment-room--shown-message-position "$reply"))
+      (neoment-room-test-handle-msg room "$r2" "second" (neoment-room-test-ts 12 40 0))
+      (setf (neoment-message-replying-to (neoment-room-get-message room "$r2"))
+            (neoment-message--create :id "$far" :sender "@alice:s" :content "far"))
+      (neoment-room-render-buffer)
+      (goto-char (neoment-room--shown-message-position "$r2"))
+      (press "R")
+      (neoment-room-test-answer-last
+       "/context/" (neoment-room-test-context (neoment-room-test-old "$far" 1 0)))
+      (should (neoment-room-detached room))
+      (press ".")
+      (should-not (neoment-room-detached room))
+      (should (= (point) (point-max)))
+      (goto-char (mark t))
+      (should (equal (get-text-property (point) 'neoment-message) "$r2"))
+      ;; o on a permalink to the old parent.
+      (require 'neoment-permalink)
+      (let ((inhibit-read-only t))
+        (goto-char (point-max))
+        (insert (propertize "link" 'neoment-link
+                            "https://matrix.to/#/!r:s/%24far?via=s")))
+      (backward-char 2)
+      (cl-letf (((symbol-function 'browse-url) (lambda (&rest _) (error "Browser opened"))))
+        (press "o"))
+      (neoment-room-test-answer-last
+       "/context/" (neoment-room-test-context (neoment-room-test-old "$far" 1 0)))
+      (should (neoment-room-detached room))
+      (should (equal (get-text-property (point) 'neoment-message) "$far"))
+      (press ".")
+      (should-not (neoment-room-detached room))
+      (goto-char (mark t))
+      (should (equal (get-text-property (point) 'neoment-message) "$r2")))))
 
 (provide 'neoment-room-test)
 ;;; neoment-room-test.el ends here

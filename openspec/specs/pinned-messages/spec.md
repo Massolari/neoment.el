@@ -87,7 +87,7 @@ Choosing a pinned message SHALL move point to it in the room buffer (selected or
 - **THEN** the room buffer opens showing its kept messages, no history page is requested, and the message is searched at once
 
 ### Requirement: Jump to a pinned thread reply
-A pinned thread reply SHALL open its thread buffer and move to the reply there. A reply is loaded once its thread root is: when the root is not loaded, the root SHALL be fetched and the room buffer SHALL load history until the root is loaded, as for an old message, with one question naming the root's date (`The thread of the pinned message (DATE) is older than the loaded messages. Load messages until it is reached?`), then open the thread on the reply. No failure SHALL be silent.
+A pinned thread reply SHALL open its thread buffer and move to the reply there. When the root is not loaded, the root SHALL be fetched and the thread buffer SHALL open on it at once, with no room history loaded and no question. No failure SHALL be silent.
 
 #### Scenario: Thread reply
 - **WHEN** the chosen pinned message is a reply in thread `$root`, which is loaded
@@ -98,35 +98,16 @@ A pinned thread reply SHALL open its thread buffer and move to the reply there. 
 - **THEN** `The pinned message was not found in its thread` is shown
 
 #### Scenario: Thread root not loaded
-- **WHEN** the chosen pinned reply's root `$root` is older than the loaded messages and the user confirms
-- **THEN** history is loaded in the room buffer until `$root` is loaded, with no further question, and the thread buffer of `$root` opens on the reply
+- **WHEN** the chosen pinned reply's root `$root` is older than the loaded messages
+- **THEN** no question is asked, no room history request is sent, and the thread buffer of `$root` opens on the reply
 
 #### Scenario: Thread root passed without finding it
-- **WHEN** loading reaches messages older than `$root` without loading it
-- **THEN** loading stops and `The pinned message was not found in the room timeline` is shown
+- **WHEN** the chosen pinned reply's root `$root` is not loaded
+- **THEN** no room history is loaded looking for `$root`, so `The pinned message was not found in the room timeline` is never shown for it
 
 #### Scenario: Thread root unavailable
 - **WHEN** the root of the chosen pinned reply is not loaded and fetching it fails
-- **THEN** `The thread of the pinned message is not available` is shown and no history is loaded
-
-### Requirement: Load history to reach a pinned message
-When the chosen message is older than the loaded timeline, the command SHALL ask once `The pinned message (DATE) is older than the loaded messages. Load messages until it is reached?`. On yes it SHALL load history pages without asking again until the message is shown, history ends, the oldest loaded message is older than the pinned one, a request fails, or the buffer is killed.
-
-#### Scenario: Reached after loading
-- **WHEN** the user confirms and the message arrives in the third page
-- **THEN** three pages are loaded, with no further question, and point moves to the message
-
-#### Scenario: Declined
-- **WHEN** the user answers no
-- **THEN** no history is loaded and point does not move
-
-#### Scenario: Passed without finding it
-- **WHEN** a loaded page holds messages older than the pinned message but not the message itself
-- **THEN** loading stops and `The pinned message was not found in the room timeline` is shown
-
-#### Scenario: History exhausted
-- **WHEN** history ends without the message
-- **THEN** `The pinned message was not found in the room history` is shown
+- **THEN** `The thread of the pinned message is not available` is shown and no thread buffer opens
 
 ### Requirement: Toggle the pin of the message at point
 `neoment-room-toggle-pin` SHALL act on the message at point in a joined room. It SHALL read the current pin state from the server. When the message's original event id or the id of its shown edit is present, it SHALL remove every one present; otherwise it SHALL add the original event id at the end. It SHALL send the new list as `m.room.pinned_events` with state key `""`. On success it SHALL show `Message pinned` or `Message unpinned`.
@@ -211,3 +192,14 @@ Before reading or sending anything, `neoment-room-toggle-pin` SHALL check that t
 #### Scenario: Greyed out without permission
 - **WHEN** the user may not send `m.room.pinned_events` and opens the menu
 - **THEN** the `x` entry is greyed out and `v` is not
+
+### Requirement: Reach an older pinned message
+When the chosen pinned message is not shown in the room buffer, Neoment SHALL go to it as in room-timeline "Go to an event", with no question: one context request, then point on the message in a detached view, showing `Found pinned message`. A failure SHALL show the message of room-timeline "Event not found".
+
+#### Scenario: Pinned message from last year
+- **WHEN** the user chooses a pinned message older than the loaded messages
+- **THEN** no question is asked, one context request and no history request is sent, and point is on the message
+
+#### Scenario: Pinned message no longer visible
+- **WHEN** the context request fails with `M_FORBIDDEN`
+- **THEN** `The message could not be found or you cannot see it` is shown and point does not move

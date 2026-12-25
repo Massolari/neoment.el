@@ -911,6 +911,17 @@ one at or before it.  CALLBACK receives (:ok (EVENT-ID . EVENT-TS)) or
                      (funcall callback
                               (list :error (list :error "No event in the answer")))))))))
 
+(defun neoment-api-room-context (room-id event-id limit callback)
+  "Request the timeline of ROOM-ID around the event EVENT-ID.
+LIMIT is the number of events asked for around it.  Members are lazy
+loaded, so the `state' of the answer names only the senders of its
+events.  CALLBACK receives (:ok DATA) or (:error ERR), unchanged."
+  (neoment-api-request
+   'get (neoment-api-room-path room-id "context" event-id)
+   :query `((limit . ,(number-to-string limit))
+            (filter . "{\"lazy_load_members\":true}"))
+   :callback callback))
+
 (defun neoment-api-room-threads (room-id include from callback)
   "Request a page of the threads of ROOM-ID, newest activity first.
 INCLUDE is \"all\" or \"participated\".  FROM, when non-nil, is the

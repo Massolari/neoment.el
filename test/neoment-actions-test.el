@@ -1161,34 +1161,71 @@ Return the sent content."
     (neoment-room-goto-replied)
     (should (equal (get-text-property (point) 'neoment-message) "$orig"))
     (should (neoment-test-message-p "Found replied message")))
-  ;; Found after one page.
+  ;; Not loaded: one context request, no question, point on the parent
+  ;; in the window.
   (neoment-actions-test
     (neoment-actions-test-msg "$b" "@bob:s" "reply" 5
                               :replying-to (neoment-message--create :id "$old" :sender "@alice:s"
                                                                     :content "old"))
     (neoment-actions-test-render)
     (setq neoment-actions-test--http
-          (lambda (_) '(:ok ((end . "e2")
-                             (chunk ((type . "m.room.message") (event_id . "$old")
-                                     (sender . "@alice:s") (origin_server_ts . 1000)
-                                     (content . ((body . "old")))))))))
+          (lambda (_) '(:ok ((start . "s1") (end . "e1")
+                             (event . ((type . "m.room.message") (event_id . "$old")
+                                       (sender . "@alice:s") (origin_server_ts . 1000)
+                                       (content . ((body . "old")))))
+                             (events_before) (events_after) (state)))))
     (let ((questions nil))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (q) (push q questions) t)))
         (neoment-actions-test-goto "reply")
         (neoment-room-goto-replied))
-      (should (equal questions
-                     '("The replied message is older than the loaded messages. Load more messages? ")))
-      (should (equal (get-text-property (point) 'neoment-message) "$old"))))
-  ;; History exhausted.
+      (should-not questions)
+      (should (equal (mapcar (lambda (r) (plist-get r :url)) neoment-test--requests)
+                     '("https://hs.example/_matrix/client/v3/rooms/%21r%3As/context/%24old")))
+      (should (equal (get-text-property (point) 'neoment-message) "$old"))
+      (should (neoment-room-detached (neoment-get-room "!r:s")))
+      (should (neoment-test-message-p "Found replied message"))))
+  ;; Not visible: the message, and the buffer does not change.
   (neoment-actions-test
     (neoment-actions-test-msg "$b" "@bob:s" "reply" 5
                               :replying-to (neoment-message--create :id "$gone" :sender "@alice:s"))
     (neoment-actions-test-render)
-    (setq neoment-actions-test--http (lambda (_) '(:ok ((chunk ((type . "m.room.message") (event_id . "$x") (sender . "@a:s") (origin_server_ts . 1) (content . ((body . "x")))))))))
-    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
-      (neoment-actions-test-goto "reply")
-      (neoment-room-goto-replied))
-    (should (neoment-test-message-p "The replied message was not found in the room history"))))
+    (setq neoment-actions-test--http
+          (lambda (_) '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Event not found"))))
+    (neoment-actions-test-goto "reply")
+    (let ((from (point))
+          (text (buffer-string)))
+      (neoment-room-goto-replied)
+      (should (neoment-test-message-p
+               "The message could not be found or you cannot see it"))
+      (should (= (point) from))
+      (should (equal (buffer-string) text))
+      (should-not (neoment-room-detached (neoment-get-room "!r:s"))))))
+
+(ert-deftest neoment-actions-goto-replied-outside-thread ()
+  ;; In a thread buffer, a parent outside the thread is shown in the
+  ;; room buffer, which is selected.
+  (neoment-actions-test
+    (neoment-actions-test-msg "$p" "@alice:s" "parent" 0)
+    (neoment-actions-test-msg "$root" "@alice:s" "root" 1 :thread-replies-count 1)
+    (neoment-actions-test-msg "$t" "@bob:s" "in thread" 2 :thread-root-id "$root"
+                              :replying-to (neoment-message--create :id "$p" :sender "@alice:s"
+                                                                    :content "parent"))
+    (neoment-actions-test-render)
+    (goto-char (point-max))
+    (let ((room-buffer (current-buffer))
+          (thread (generate-new-buffer "neoment-actions-thread")))
+      (unwind-protect
+          (progn
+            (neoment-room--setup-buffer thread "!r:s" "$root")
+            (select-window (split-window))
+            (switch-to-buffer thread)
+            (neoment-actions-test-render)
+            (neoment-actions-test-goto "in thread")
+            (neoment-room-goto-replied)
+            (should (eq (window-buffer) room-buffer))
+            (should (equal (get-text-property (point) 'neoment-message) "$p"))
+            (should-not (neoment-test-requests-to "/context/")))
+        (kill-buffer thread)))))
 
 ;;;; 7.6 Leave and join
 
@@ -1988,6 +2025,7 @@ list of questions asked, newest first, and `opened' the rooms opened."
                    ("M-t" . neoment-room-list-threads)
                    ("!" . neoment-room-report)
                    ("P" . neoment-room-load-previous)
+                   (">" . neoment-room-load-newer) ("." . neoment-room-goto-live)
                    ("L" . neoment-room-leave) ("o" . neoment-room-open-attachment)
                    ("s" . neoment-room-save-attachment) ("u" . neoment-room-upload)
                    ("U" . neoment-room-upload-clipboard-image) ("z" . neoment-room-toggle-image-zoom)

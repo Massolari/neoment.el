@@ -53,6 +53,7 @@
 (require 'neoment-room-directory)
 (require 'neoment-left-rooms)
 (require 'neoment-search)
+(require 'neoment-permalink)
 (require 'neoment-preview)
 (require 'neoment-room-info)
 (require 'neoment-moderation)

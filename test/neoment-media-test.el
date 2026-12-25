@@ -4512,5 +4512,75 @@ Point is at the start of the reaction line."
       (should (equal (neoment-media-test-preview-requests)
                      '("https://new.example" "https://old.example"))))))
 
+;;;; Permalinks (issue #321)
+
+(defmacro neoment-media-test-permalinks (&rest body)
+  "Run BODY in `neoment-media-test-browse' recording opened permalinks.
+The permalinks opened in Neoment are recorded into `opened'."
+  (declare (indent 0))
+  `(let ((opened nil))
+     (require 'neoment-permalink)
+     (neoment-media-test-browse "b — https://matrix.to/#/!abc:s/$ev1"
+       (cl-letf (((symbol-function 'neoment-permalink--open)
+                  (lambda (link) (push link opened))))
+         ,@body))))
+
+(ert-deftest neoment-media-open-permalink ()
+  (neoment-media-test
+    (save-window-excursion
+      ;; An event link at point opens in Neoment, not in a browser.
+      (neoment-media-test-permalinks
+        (neoment-media-test-on
+            (neoment-media-test-text-message
+             "$m" "see [this](https://matrix.to/#/!abc:s/$ev1?via=s) here")
+            "this"
+          (neoment-room-open-attachment))
+        (should (equal opened '((:room "!abc:s" :event "$ev1" :via ("s")))))
+        (should-not browsed))
+      ;; Chosen from several links.
+      (neoment-media-test-permalinks
+        (neoment-media-test-on
+            (neoment-media-test-text-message
+             "$m" "[a](https://a.example) or [b](https://matrix.to/#/!abc:s/$ev1)")
+            "or"
+          (neoment-room-open-attachment))
+        (should asked)
+        (should (equal opened '((:room "!abc:s" :event "$ev1" :via nil))))
+        (should-not browsed))
+      ;; A user link is no permalink.
+      (neoment-media-test-permalinks
+        (neoment-media-test-on
+            (neoment-media-test-text-message
+             "$m" "see [this](https://matrix.to/#/@alice:s) here")
+            "this"
+          (neoment-room-open-attachment))
+        (should-not opened)
+        (should (equal browsed '("https://matrix.to/#/@alice:s"))))
+      ;; O keeps running a program on it.
+      (neoment-media-test-permalinks
+        (let (ran)
+          (cl-letf (((symbol-function 'neoment-media--open-url-with)
+                     (lambda (url) (push url ran))))
+            (neoment-media-test-on
+                (neoment-media-test-text-message
+                 "$m" "see [this](https://matrix.to/#/!abc:s/$ev1) here")
+                "this"
+              (neoment-room-open-attachment-with)))
+          (should (equal ran '("https://matrix.to/#/!abc:s/$ev1")))
+          (should-not opened))))))
+
+(ert-deftest neoment-media-permalinks-in-browser-option ()
+  (neoment-media-test
+    (save-window-excursion
+      (neoment-media-test-permalinks
+        (let ((neoment-open-permalinks-in-emacs nil))
+          (neoment-media-test-on
+              (neoment-media-test-text-message
+               "$m" "see [this](https://matrix.to/#/!abc:s/$ev1) here")
+              "this"
+            (neoment-room-open-attachment)))
+        (should-not opened)
+        (should (equal browsed '("https://matrix.to/#/!abc:s/$ev1")))))))
+
 (provide 'neoment-media-test)
 ;;; neoment-media-test.el ends here

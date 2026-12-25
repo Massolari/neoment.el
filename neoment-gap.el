@@ -193,7 +193,8 @@ Nothing happens when ROOM was left or closed, or GAP was dropped."
   (let ((events (neoment-gap--objects (alist-get 'chunk data)))
         (end (alist-get 'end data))
         (stop-id (neoment-gap-stop-id gap)))
-    (neoment-events-handle-history-page room data)
+    (let ((neoment-events--segment 'live))
+      (neoment-events-handle-history-page room data))
     (cl-incf (neoment-gap-pages gap))
     (setf (neoment-gap-ts gap) (neoment-gap--oldest events (neoment-gap-ts gap)))
     (cond
@@ -208,7 +209,9 @@ Nothing happens when ROOM was left or closed, or GAP was dropped."
      (t
       (setf (neoment-gap-from gap) end)
       (when (< (neoment-gap-pages gap) neoment-gap-max-pages)
-        (neoment-gap--wait gap))))))
+        (neoment-gap--wait gap))))
+    ;; After the gap moved its line, which joining may move again.
+    (neoment-room--note-page room (neoment-events-timeline-ids events) 'live)))
 
 (defun neoment-gap-load-more (room gap)
   "Load more of GAP of ROOM, at the user's request."
@@ -219,6 +222,106 @@ Nothing happens when ROOM was left or closed, or GAP was dropped."
     (neoment-gap--wait gap)
     (neoment-gap-fill)
     (neoment-client-mark-room-changed (neoment-room-id room))))
+
+;;;; Detached windows
+
+;; The room buffer can show a detached window of the timeline instead
+;; of the live timeline (see the `detached' slot of `neoment-room').
+;; Both runs are told apart by event id: the window knows its ids, and
+;; every other event the room holds is live.  The pages of both runs
+;; are reported here, so that the window joins the live timeline as
+;; soon as the two share an event.
+
+(defun neoment-room--relation-target (event)
+  "Return the id of the event EVENT applies to, or nil.
+That is the target of a reaction, of an edit or of a redaction."
+  (let* ((content (alist-get 'content event))
+         (relates (and (consp content) (alist-get 'm.relates_to content))))
+    (cond
+     ((equal (alist-get 'type event) "m.room.redaction")
+      (or (alist-get 'redacts event)
+          (and (consp content) (alist-get 'redacts content))))
+     ((and (consp relates)
+           (member (alist-get 'rel_type relates) '("m.annotation" "m.replace")))
+      (alist-get 'event_id relates)))))
+
+(defun neoment-room--thread-only-p (room id)
+  "Return non-nil when ROOM holds the event ID only for a thread.
+That is a message loaded only for a thread, or a reaction, edit or
+redaction of one, or of such an event.  Dropping a window keeps the
+window's own reactions, edits and redactions of a message of an open
+thread (see `neoment-room--drop-window'), yet the live timeline never
+held them."
+  (let ((hops 0) (result nil))
+    (while (and id (not result) (< hops 4))
+      (if-let* ((message (neoment-room-get-message room id)))
+          (setq result (neoment-message-thread-only message)
+                id nil)
+        (setq id (neoment-room--relation-target
+                  (gethash id (neoment-room-events room)))
+              hops (1+ hops))))
+    result))
+
+(defun neoment-room--live-ids (room segment ids)
+  "Return the IDS of a page of the window SEGMENT that ROOM holds live.
+Call it before the page is applied.  An id is live when ROOM handled
+it, it is not one of SEGMENT, and ROOM does not hold it only for a
+thread (see `neoment-room--thread-only-p'): applying the page would
+make such a message room history, but the live timeline never held it."
+  (let ((window (neoment-segment-ids segment)))
+    (seq-filter (lambda (id)
+                  (and (not (gethash id window))
+                       (gethash id (neoment-room-events room))
+                       (not (neoment-room--thread-only-p room id))))
+                ids)))
+
+(defun neoment-room--window-oldest-ts (room segment)
+  "Return the smallest timestamp of the events of SEGMENT in ROOM, or nil."
+  (let ((oldest nil))
+    (maphash (lambda (id _)
+               (let ((ts (alist-get 'origin_server_ts
+                                    (gethash id (neoment-room-events room)))))
+                 (when (and (numberp ts) (or (null oldest) (< ts oldest)))
+                   (setq oldest ts))))
+             (neoment-segment-ids segment))
+    oldest))
+
+(defun neoment-room--join-live (room segment)
+  "Make the window SEGMENT of ROOM part of its live timeline.
+A gap that starts before the window and whose line is below the
+window's oldest event moves its line above that event, so it stays
+above the messages that are live from now on.  The room buffer shows
+the live timeline again when SEGMENT is the window it shows."
+  (when-let* ((oldest (neoment-room--window-oldest-ts room segment)))
+    (dolist (gap (neoment-room-gaps room))
+      (let ((stop-ts (and (neoment-gap-stop-id gap)
+                          (neoment-room-event-timestamp room (neoment-gap-stop-id gap)))))
+        (when (and (numberp stop-ts) (< stop-ts oldest)
+                   (> (neoment-gap-ts gap) oldest))
+          (setf (neoment-gap-ts gap) oldest)))))
+  (when (eq (neoment-room-detached room) segment)
+    (setf (neoment-room-detached room) nil)))
+
+(defun neoment-room--note-page (room ids source &optional live reached-end)
+  "Note that a page holding the timeline event IDS was applied to ROOM.
+SOURCE is `live' for a sync timeline, a missing messages page or a live
+history page: the window of ROOM, if any, joins the live timeline when
+it holds one of IDS.  Otherwise SOURCE is the `neoment-segment' the page
+belongs to: IDS are added to it, and it joins the live timeline when
+LIVE, what `neoment-room--live-ids' returned before the page was
+applied, is non-nil, or when REACHED-END is non-nil, for a newer page
+that reached the live end.  Return non-nil when a window joined."
+  (if (eq source 'live)
+      (when-let* ((segment (neoment-room-detached room))
+                  ((seq-some (lambda (id) (gethash id (neoment-segment-ids segment)))
+                             ids)))
+        (neoment-room--join-live room segment)
+        t)
+    (dolist (id ids)
+      (puthash id t (neoment-segment-ids source)))
+    (when (or live reached-end)
+      (neoment-room--join-live room source)
+      t)))
 
 (defun neoment-gap--forget-request ()
   "Forget the gap request in flight, whose callback will not run."

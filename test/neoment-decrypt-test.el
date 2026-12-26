@@ -1020,7 +1020,9 @@ The server answers with $e, encrypted."
 
 (ert-deftest neoment-decrypt-errors-hide-text ()
   (neoment-decrypt-test
-    (let ((logged nil)
+    (let (;; ERT on Emacs 29 binds `debug-on-error', which the event guard obeys.
+          (debug-on-error nil)
+          (logged nil)
           (fill (symbol-function 'neoment-events--fill-placeholder))
           (apply-edit (symbol-function 'neoment-events--apply-edit)))
       (cl-letf (((symbol-function 'message)

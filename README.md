@@ -460,10 +460,10 @@ server. Tested with pantalaimon 0.10.5 and Synapse 1.167.1:
 
 #### Encryption helper
 
-The encryption keys will be held by a small program written in Rust, in the `crypto/` directory. For
-now it only creates and stores the keys of your session: **no message is decrypted yet**, and
-nothing is sent to the server. It is optional, and everything else works without it. To build it you
-need Rust 1.96 or newer and a C compiler; run this in the directory of Neoment:
+The encryption keys are held by a small program written in Rust, in the `crypto/` directory. For now
+it creates and stores the keys of your session, and receives and stores the keys that others send for
+their messages: **no message is decrypted yet**. It is optional, and everything else works without
+it. To build it you need Rust 1.96 or newer and a C compiler; run this in the directory of Neoment:
 
 ```sh
 cd crypto
@@ -476,8 +476,15 @@ Then copy `crypto/target/release/neoment-crypto` to a directory of `exec-path`, 
 (setq neoment-crypto-program "~/src/neoment.el/crypto/target/release/neoment-crypto")
 ```
 
+Build it again when Neoment says `The encryption helper speaks protocol 1, but Neoment needs 2` (or
+other numbers). Until then everything but encryption works, and your keys are kept.
+
 The helper starts together with sync and ends with `neoment-quit`, on logout or when Emacs exits. It
-has no network access of its own: Neoment talks to it through a pipe.
+makes no network connection: Neoment talks to it through a pipe and sends its requests.
+
+What goes to your homeserver is the public half of your session's keys, which makes it a session that
+others can encrypt for. Other clients show it as not verified. Neoment also asks for the public keys
+of the members it knows of your encrypted rooms. The private keys never leave your computer.
 
 The keys are encrypted with a passphrase that Neoment reads with `auth-source`. The first time, a
 random one is generated, and Neoment asks whether to save it, once you have not typed for two seconds.
@@ -508,8 +515,20 @@ to delete the keys and start with new ones; anything but `yes` keeps them. The e
 logout, and is used again for the keys of the next session; remove it by hand if you want.
 
 The keys can be used by one Emacs at a time. A second one with the same session works, with
-encryption off. Whenever a message says `Encryption is off`, correct the cause and run
-`M-x neoment-sync-start` to try again.
+encryption off, but the server may give it keys that the first one then never gets. So log in
+separately in each Emacs when you use encryption, for example with another `user-emacs-directory`.
+
+Whenever a message says `Encryption is off`, correct the cause and run `M-x neoment-sync-start` to try
+again. Keys that others send while it is off are lost, and so are those that arrived while a question
+about the passphrase was open when you close Emacs: messages encrypted with them will not be readable
+in this session.
+
+`Encryption is off: the server has other encryption keys for this session, log out and log in again`
+means that the keys of this session were lost, for example because `~/.emacs.d/neoment/crypto/` was
+deleted. Other clients do not accept new keys for a session they know, so log out
+(`M-x neoment-logout`) and log in again: a login after a logout makes a new session. With
+`neoment-save-session` set to `nil`, every start of Emacs also makes a new session, with its own keys
+on disk and on the server: log out before you quit, or save the session.
 
 ### Audio player (`*neoment-player*`)
 
@@ -1111,7 +1130,7 @@ everywhere:
   one directory (mode 0700) per user and session. It is deleted when you log out or deactivate the
   account, and when the server says the session no longer exists. It is kept when you quit, and when
   the server only asks you to log in again. `neoment-save-session` does not affect it: with `nil` the
-  keys are still stored
+  keys are still stored, and stay there unless you log out before you quit
 
 ## Troubleshooting
 
@@ -1126,6 +1145,8 @@ everywhere:
 - **Encryption is off**: the rest of the message says why, see
   [Encryption helper](#encryption-helper); `M-x neoment-sync-start` tries again. After a crash of the
   helper, the buffer ` *neoment-crypto-stderr*` (its name starts with a space) says where it happened.
+- **`Encryption: ... failed: HTTP ...`**: the server refused a request for the encryption keys. Neoment
+  tries it again every five minutes and shows this once each time the helper starts.
 - **Stale room list**: `M-x neoment-clear-cache`, then restart the sync.
 - **No clipboard images on Linux**: install `xclip` (X11) or `wl-clipboard` (Wayland).
 

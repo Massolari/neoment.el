@@ -809,7 +809,13 @@ aliases is then treated as no explicit name."
              (neoment-client-invited-rooms client))
     (maphash (lambda (id name) (push (cons id name) knocked))
              (neoment-client-knocked-rooms client))
-    `((sync_token . ,(or (neoment-client-sync-token client) :null))
+    ;; While the encryption helper has not stored a response, its token
+    ;; stays the one it was requested with, so the server sends the
+    ;; response again when Emacs dies meanwhile.
+    `((sync_token . ,(or (if-let* ((batches (neoment-client-crypto-batches client)))
+                             (caar batches)
+                           (neoment-client-sync-token client))
+                         :null))
       (rooms . ,(nreverse rooms))
       (invited_rooms . ,(nreverse invited))
       (knocked_rooms . ,(nreverse knocked))
@@ -920,9 +926,9 @@ Return non-nil on success."
       (setq neoment--client nil)
       (neoment-client-reset (alist-get 'homeserver data))
       (let ((client neoment--client))
-        (when (alist-get 'device_id data)
-          (setf (neoment-client-device-id client) (alist-get 'device_id data)))
-        (setf (neoment-client-access-token client) (alist-get 'access_token data)
+        (setf (neoment-client-device-id client)
+              (or (alist-get 'device_id data) neoment-default-device-id)
+              (neoment-client-access-token client) (alist-get 'access_token data)
               (neoment-client-refresh-token client) (alist-get 'refresh_token data)
               (neoment-client-expires-at client) (alist-get 'expires_at data)
               (neoment-client-refresh client)

@@ -64,19 +64,21 @@ fn whole_session() {
         }})
     };
     let input = format!(
-        "{HELLO}{}\nnot json\n{}\n",
+        "{HELLO}{}\nnot json\n{}\n{}\n",
         init(json!(["SECRET"])),
-        init(json!("SECRET"))
+        init(json!("SECRET")),
+        json!({"id": 3, "command": "outgoing_requests", "args": {}})
     );
     let output = run(&input);
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     assert!(!String::from_utf8_lossy(&output.stdout).contains("SECRET"));
     let replies = replies(&output);
-    assert_eq!(replies.len(), 4);
+    assert_eq!(replies.len(), 5);
     assert_eq!(replies[1]["error"]["code"], "bad_request");
     assert_eq!(replies[2]["id"], Value::Null);
     assert_eq!(replies[3], json!({"id": 2, "result": {}}));
+    assert_eq!(replies[4]["result"]["requests"][0]["type"], "keys_upload");
 }
 
 #[test]

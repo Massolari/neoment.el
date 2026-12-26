@@ -497,7 +497,10 @@ BEFORE is evaluated just before the throw."
       (cl-letf (((symbol-function 'neoment-storage-save-session)
                  (lambda (&rest _) (cl-incf saves))))
         (neoment-sync-start)
-        (dotimes (_ 19) (neoment-sync--run))
+        ;; The save comes right before the next request.
+        (dotimes (_ 9) (neoment-sync--run))
+        (should (= saves 0))
+        (dotimes (_ 11) (neoment-sync--run))
         (should (= saves 2))))))
 
 ;;;; Processing

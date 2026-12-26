@@ -128,6 +128,28 @@ process."
         (should (string-search "Content-Type: application/json" raw))
         (should (string-suffix-p "{\"k\":\"v\"}" raw))))))
 
+(ert-deftest neoment-http-body-string ()
+  (dolist (backend '(url plz))
+    (neoment-url-test (lambda (_) '("200 OK" ("Content-Type: application/json")
+                                    "{\"list\":[], \"name\":\"caf\303\251\"}"))
+      (setq neoment-http-backend backend)
+      (let* ((body "{\"@bob:s\":[],\"text\":\"é漢\"}")
+             (result (neoment-url-test-request
+                      :method 'post :url (format "http://127.0.0.1:%d/a" port)
+                      :body body :as 'string))
+             (raw (car neoment-url-test--requests)))
+        ;; The answer is not parsed either.
+        (should (equal result '(:ok "{\"list\":[], \"name\":\"café\"}")))
+        (should (string-search "content-type: application/json" (downcase raw)))
+        (should (string-suffix-p (concat "\r\n\r\n" (encode-coding-string body 'utf-8)) raw))))))
+
+(ert-deftest neoment-http-invalid-json-is-not-shown ()
+  (dolist (backend '(url plz))
+    (neoment-url-test (lambda (_) '("200 OK" () "{\"SECRET\": SECRET}"))
+      (setq neoment-http-backend backend)
+      (should (equal (neoment-url-test-request :url (format "http://127.0.0.1:%d/a" port))
+                     '(:error (:status nil :error "Invalid JSON")))))))
+
 (ert-deftest neoment-http-url-form-and-empty-post ()
   (neoment-url-test (lambda (_) '("200 OK" () "{}"))
     (neoment-url-test-request :method 'post :url (format "http://127.0.0.1:%d/t" port)

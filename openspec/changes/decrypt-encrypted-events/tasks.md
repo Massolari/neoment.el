@@ -4,12 +4,12 @@ Rust is verified in GitHub Actions only (`crypto.yml`): the development machine 
 
 ## 1. Helper
 
-- [ ] 1.1 Raise the protocol version to 3 in `crypto/src/protocol.rs` and `neoment-crypto.el` and the crate to 0.3.0, add `matrix-sdk-common` `=0.21.0` as a direct dependency (`Cargo.lock` by hand), and update the fake helper, `crypto/tests/process.rs`, tests and README texts that name the version. Verify: ERT version tests pass, and `cargo build --locked` passes in GitHub Actions.
-- [ ] 1.2 Implement `decrypt` as in design decision 1. Verify with Rust tests in GitHub Actions, using a second `OlmMachine` that shares its session: the type and content come back as text without `state_key`, `sender` and other extra keys; `missing_key`; `withheld_unverified` and `withheld` after withheld events in a sync; `unknown_index`; `mismatched_sender` once the sender's device is known; an event encrypted for another room, an unknown algorithm and a list as `ciphertext` give `undecryptable`; a key given after a failure makes the same request succeed; `not_initialized`; no error text holds a value of the event.
+- [x] 1.1 Raise the protocol version to 3 in `crypto/src/protocol.rs` and `neoment-crypto.el` and the crate to 0.3.0, add `matrix-sdk-common` `=0.21.0` as a direct dependency (`Cargo.lock` by hand), and update the fake helper, `crypto/tests/process.rs`, tests and README texts that name the version. Verify: ERT version tests pass, and `cargo build --locked` passes in GitHub Actions.
+- [x] 1.2 Implement `decrypt` as in design decision 1. Verify with Rust tests in GitHub Actions, using a second `OlmMachine` that shares its session: the type and content come back as text without `state_key`, `sender` and other extra keys; `missing_key`; `withheld_unverified` and `withheld` after withheld events in a sync; `unknown_index`; `mismatched_sender` once the sender's device is known; an event encrypted for another room, an unknown algorithm and a list as `ciphertext` give `undecryptable`; a key given after a failure makes the same request succeed; `not_initialized`; no error text holds a value of the event.
 
 ## 2. Requests in Emacs
 
-- [ ] 2.1 Add `neoment-crypto-status`, `neoment-crypto-status-functions`, `neoment-crypto-room-keys-functions` and `neoment-crypto-decrypt` to `neoment-crypto.el` (design decision 2). Verify with ERT and the fake helper: the status and one run of the functions for each of not installed, start, question open, ready, crash, given up, stop; the keys of an answer are passed on; a timeout and `store_error` end in a restart; with `NEOMENT_TEST_CRYPTO_HELPER`, an event of an unknown session gives `missing_key`.
+- [x] 2.1 Add `neoment-crypto-status`, `neoment-crypto-status-functions`, `neoment-crypto-room-keys-functions` and `neoment-crypto-decrypt` to `neoment-crypto.el` (design decision 2). Verify with ERT and the fake helper: the status and one run of the functions for each of not installed, start, question open, ready, crash, given up, stop; the keys of an answer are passed on; a timeout and `store_error` end in a restart; with `NEOMENT_TEST_CRYPTO_HELPER`, an event of an unknown session gives `missing_key`.
 - [x] 2.2 Create `neoment-decrypt.el` with the request list (design decisions 2 and 5): order, at most 20 at the helper, none while a sync response waits, only string fields sent, `lost` on every way the helper can go, the event that was oldest in two crashes, cleared on client reset and shutdown before `neoment-crypto-stop` runs. Verify with ERT for each of these, including 50 events of 4 kB through the real pipe of the fake helper.
 - [x] 2.3 Add `neoment-decrypt-events` for events outside a timeline, with bundled encrypted edits. Verify with ERT: the callback runs exactly once when all, some or no events can be decrypted, when the helper is off, when it dies, and with an edit bundled.
 
@@ -39,7 +39,7 @@ Rust is verified in GitHub Actions only (`crypto.yml`): the development machine 
 ## 6. Documentation and checks
 
 - [x] 6.1 Update the README: what is readable now, the texts of undecrypted messages and what to do about them, `cache.json`, previews after a restart, text in system notifications, mentions, attachments still encrypted, calls, and the "Not supported" section. Update the commentary of the changed files. Verify by reading each README hit of `grep -n -i 'encrypt' README.md` against the specs.
-- [ ] 6.2 Add `neoment-decrypt.el` and its test to the paths of `crypto.yml`. Verify that the workflow runs on the pull request and passes.
+- [x] 6.2 Add `neoment-decrypt.el` and its test to the paths of `crypto.yml`. Verify that the workflow runs on the pull request and passes.
 - [x] 6.3 Update the Purpose of `openspec/specs/matrix-encryption/spec.md`, which says that Neoment cannot decrypt. Verify with `openspec validate matrix-encryption --type spec --strict`.
 
 ## Workflow follow-up

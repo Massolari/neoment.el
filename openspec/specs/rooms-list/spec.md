@@ -542,3 +542,14 @@ In `neoment-rooms-mode`, `Z` SHALL open the call of the room on the current line
 #### Scenario: No room on the line
 - **WHEN** the user presses `Z` on a section header line
 - **THEN** `No room found on this line. Position the cursor directly over the room name.` is shown and no browser is opened
+
+### Requirement: Encrypted message preview
+When the last message of a room is an encrypted one, its preview SHALL show `Encrypted message` as the content, in every preview style, instead of an older message or the placeholder text.
+
+#### Scenario: Newest message is encrypted
+- **WHEN** a room's last readable message is `hi` and an encrypted message follows it
+- **THEN** the preview shows `Encrypted message`
+
+#### Scenario: After a restart
+- **WHEN** the session is restored and the room's saved last message is encrypted
+- **THEN** the preview shows `Encrypted message`

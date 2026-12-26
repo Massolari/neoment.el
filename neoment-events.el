@@ -222,6 +222,10 @@ data, and EVENT's version as its `original', and keeps EVENT's timestamp."
     (when (and replacement
                ;; Polls are never edited.
                (not (member (alist-get 'type event) neoment-events-poll-start-types))
+               ;; Nor is an encrypted message edited in plaintext, and an
+               ;; encrypted edit cannot be read.
+               (not (neoment-events--encrypted-p event))
+               (not (neoment-events--encrypted-p replacement))
                (neoment-events--replacement-content (alist-get 'content replacement))
                (not (neoment-events--redacted-p event))
                (neoment-events--same-sender-p (alist-get 'sender replacement)
@@ -266,6 +270,7 @@ version and remembered edits, so that redacting that edit can revert it."
         (neoment-message-attachment target) (neoment-message-attachment source)
         (neoment-message-msgtype target) (neoment-message-msgtype source)
         (neoment-message-was-redacted target) (neoment-message-was-redacted source)
+        (neoment-message-undecryptable target) (neoment-message-undecryptable source)
         (neoment-message-placeholder target) nil))
 
 (defun neoment-events--definite-error-p (err)
@@ -420,6 +425,7 @@ its fetch, or whose fetch failed, and an invalid EVENT-ID are left alone."
               (ts (or (alist-get 'origin_server_ts source) 0)))
           (when (and new-content
                      (not (neoment-message-was-redacted quote))
+                     (not (neoment-message-undecryptable quote))
                      (neoment-events--same-sender-p
                       (alist-get 'sender source) (neoment-message-sender quote)))
             ;; Remembered even when older than the applied edit, so
@@ -603,6 +609,10 @@ unusable one."
 (defun neoment-events--redacted-p (event)
   "Return non-nil when EVENT arrived redacted (`unsigned.redacted_because')."
   (and (neoment-events--get event 'unsigned 'redacted_because) t))
+
+(defun neoment-events--encrypted-p (event)
+  "Return non-nil when EVENT is encrypted."
+  (equal (alist-get 'type event) "m.room.encrypted"))
 
 (defun neoment-events--string (value)
   "Return VALUE when it is a string, else nil."
@@ -977,9 +987,14 @@ the highest count of a closed poll with votes."
 (defun neoment-events-event-to-message (room-id event)
   "Convert the message EVENT of ROOM-ID into a `neoment-message'.
 A poll start gets its poll data and the question as content, or its
-text fallback when it holds no poll.  Replies are not resolved here."
-  (let* ((content (alist-get 'content event))
-         (relates (alist-get 'm.relates_to content))
+text fallback when it holds no poll.  An encrypted event gets a fixed
+text and is marked undecryptable; only the relation in its content is
+read.  Replies are not resolved here."
+  (let* ((encrypted (neoment-events--encrypted-p event))
+         (relates (neoment-events--get event 'content 'm.relates_to))
+         (content (if encrypted
+                      `((body . ,neoment-undecryptable-text))
+                    (alist-get 'content event)))
          ;; An edit's `m.new_content' replaces the text entirely; the outer
          ;; content only holds its "* " fallback.  A stray `m.new_content'
          ;; on an event that is not an `m.replace' is ignored.
@@ -1018,6 +1033,7 @@ text fallback when it holds no poll.  Replies are not resolved here."
      :formatted-content formatted
      :timestamp (alist-get 'origin_server_ts event)
      :was-redacted redacted
+     :undecryptable (and encrypted (not redacted))
      :age (neoment-events--get event 'unsigned 'age)
      :mentions (neoment-events--mentions source)
      ;; An unusable attachment in `m.new_content' keeps the outer one, as a
@@ -1437,15 +1453,24 @@ activity do not change."
   (let* ((content (alist-get 'content event))
          (relates (alist-get 'm.relates_to content))
          (event-ts (or (alist-get 'origin_server_ts event) 0))
+         (encrypted (neoment-events--encrypted-p event))
          (poll-start (member (alist-get 'type event) neoment-events-poll-start-types)))
     (cond
+     ;; An encrypted edit, reaction, poll response or verification step
+     ;; applies to another event, but cannot be read: it adds nothing.
+     ((and encrypted
+           (or (assq 'state_key event)
+               (member (alist-get 'rel_type relates)
+                       '("m.replace" "m.annotation" "m.reference"))))
+      nil)
      ;; Polls are never edited: a poll start replacing another adds nothing.
      ((and poll-start (equal (alist-get 'rel_type relates) "m.replace"))
       nil)
      ;; A server-redacted event has empty content but is still shown.  A
      ;; poll start has its question, or its text fallback, instead of a
-     ;; `body'.
+     ;; `body', and an encrypted event has none.
      ((not (or (neoment-events--redacted-p event)
+               encrypted
                (if poll-start
                    (neoment-events--poll-start-text content)
                  (stringp (alist-get 'body content)))))
@@ -1463,6 +1488,9 @@ activity do not change."
           nil)
          ;; Polls are never edited.
          ((neoment-message-poll target) nil)
+         ;; Nor is an encrypted message, in plaintext: the edit may come
+         ;; from the server.
+         ((neoment-message-undecryptable target) nil)
          ;; Only the original sender may edit, and state is never edited.
          ((or (neoment-message-is-state target)
               (not (neoment-events--same-sender-p
@@ -1536,6 +1564,7 @@ activity do not change."
     (setf (neoment-message-content message) text
           (neoment-message-formatted-content message) text
           (neoment-message-was-redacted message) t
+          (neoment-message-undecryptable message) nil
           (neoment-message-attachment message) nil
           ;; A message that arrives redacted has no mentions or msgtype either.
           (neoment-message-mentions message) nil
@@ -1684,12 +1713,14 @@ The target is the first valid id among the top-level `redacts' and
       (setf (alist-get 'content target) nil)
       (and (neoment-events--redact-message room redacts event) t))
      ((member (alist-get 'type target)
-              (append '("m.room.message" "m.sticker") neoment-events-poll-start-types))
+              (append '("m.room.message" "m.sticker" "m.room.encrypted")
+                      neoment-events-poll-start-types))
       (let ((relates (neoment-events--get target 'content 'm.relates_to))
             (changed t))
         (cond
          ((not (equal (alist-get 'rel_type relates) "m.replace"))
-          (neoment-events--redact-message room redacts event))
+          ;; An encrypted reaction or poll response has no message.
+          (setq changed (and (neoment-events--redact-message room redacts event) t)))
          ;; An edit without a valid target was never applied, so
          ;; redacting it changes nothing shown.
          ((not (neoment-events--event-id-p (alist-get 'event_id relates)))
@@ -2311,7 +2342,7 @@ when the room changed in a way that needs a re-render."
                  (and (assq 'm.lowpriority tags) t)))
          t)
         ("m.receipt" (neoment-events--handle-receipt room event))
-        ((or "m.room.message" "m.sticker"
+        ((or "m.room.message" "m.sticker" "m.room.encrypted"
              "m.poll.start" "org.matrix.msc3381.poll.start")
          (neoment-events--handle-message room event is-history))
         ((or "m.poll.response" "org.matrix.msc3381.poll.response"

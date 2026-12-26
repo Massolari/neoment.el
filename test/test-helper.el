@@ -81,10 +81,12 @@ unanswered.  Requests are recorded in `neoment-test--requests'."
 
 (defun neoment-test-new-client (&optional user-id)
   "Install a fresh logged-in client for USER-ID (default @me:s).
-The local echoes of earlier tests are forgotten."
+The local echoes and encryption fetches of earlier tests are forgotten."
   (require 'neoment-client)
   (require 'neoment-echo)
   (neoment-echo-drop-all)
+  (when (fboundp 'neoment-api--forget-encryption-fetches)
+    (neoment-api--forget-encryption-fetches))
   (setq neoment--client
         (neoment-client--create :homeserver "https://hs.example"
                                 :user-id (or user-id "@me:s")
@@ -113,8 +115,10 @@ PROPS keys are :id, :sender, :ts, :content, :state-key, :unsigned."
 (declare-function neoment-compose-send "neoment-compose")
 
 (defun neoment-test-send (body &rest args)
-  "Send BODY to !r:s with the `neoment-compose-send' ARGS; return its echo."
+  "Send BODY to !r:s with the `neoment-compose-send' ARGS; return its echo.
+The room counts as unencrypted when its encryption is unknown."
   (require 'neoment-compose)
+  (neoment-room-set-encryption (neoment-get-room "!r:s") 'unencrypted)
   (apply #'neoment-compose-send "!r:s" body args)
   (car (last neoment-echo--list)))
 

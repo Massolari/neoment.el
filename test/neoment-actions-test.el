@@ -31,6 +31,7 @@ HTTP requests are answered by `neoment-actions-test--http'."
          (neoment-test-new-client)
          (neoment-events-reset-caches)
          (let ((room (neoment-get-room "!r:s")))
+           (setf (neoment-room-encryption room) 'unencrypted)
            (setf (neoment-room-name room) "dev")
            (puthash "@me:s" t (neoment-room-members room))
            (neoment-room-set-tracked room t)
@@ -449,7 +450,8 @@ content character and the next `forward-char' moves it."
 (ert-deftest neoment-actions-forward ()
   (neoment-actions-test
     (let ((target (neoment-get-room "!t:s")))
-      (setf (neoment-room-name target) "target")
+      (setf (neoment-room-name target) "target"
+            (neoment-room-encryption target) 'unencrypted)
       (puthash "@me:s" t (neoment-room-members target)))
     (neoment-actions-test-msg "$i" "@alice:s" "pic" 0
                               :formatted-content "<strong>pic</strong>"
@@ -478,7 +480,8 @@ content character and the next `forward-char' moves it."
   (dolist (stale '((3 . "5") ((:a 1) . -1) (:false . 1.5)))
     (neoment-actions-test
       (let ((target (neoment-get-room "!t:s")))
-        (setf (neoment-room-name target) "target")
+        (setf (neoment-room-name target) "target"
+              (neoment-room-encryption target) 'unencrypted)
         (puthash "@me:s" t (neoment-room-members target)))
       (neoment-actions-test-msg "$i" "@alice:s" "pic.png" 0
                                 :attachment `(:type file :filename "pic.png"
@@ -503,7 +506,8 @@ content character and the next `forward-char' moves it."
   (dolist (filename '(nil 5))
     (neoment-actions-test
       (let ((target (neoment-get-room "!t:s")))
-        (setf (neoment-room-name target) "target")
+        (setf (neoment-room-name target) "target"
+              (neoment-room-encryption target) 'unencrypted)
         (puthash "@me:s" t (neoment-room-members target)))
       (neoment-actions-test-msg "$i" "@alice:s" "a picture" 0
                                 :attachment (list :type 'image :mxc-url "mxc://s/pic"))
@@ -540,7 +544,8 @@ content character and the next `forward-char' moves it."
 (ert-deftest neoment-actions-forward-parsed-sticker ()
   (neoment-actions-test
     (let ((target (neoment-get-room "!t:s")))
-      (setf (neoment-room-name target) "target")
+      (setf (neoment-room-name target) "target"
+            (neoment-room-encryption target) 'unencrypted)
       (puthash "@me:s" t (neoment-room-members target)))
     (neoment-events-handle
      (neoment-get-room "!r:s")
@@ -651,7 +656,8 @@ Return the sent content."
 (ert-deftest neoment-actions-forward-keeps-dimensions ()
   (neoment-actions-test
     (let ((target (neoment-get-room "!t:s")))
-      (setf (neoment-room-name target) "target")
+      (setf (neoment-room-name target) "target"
+            (neoment-room-encryption target) 'unencrypted)
       (puthash "@me:s" t (neoment-room-members target)))
     (neoment-events-handle
      (neoment-get-room "!r:s")
@@ -695,7 +701,8 @@ Return the sent content."
 (ert-deftest neoment-actions-forward-image-thumbnail ()
   (neoment-actions-test
     (let ((target (neoment-get-room "!t:s")))
-      (setf (neoment-room-name target) "target")
+      (setf (neoment-room-name target) "target"
+            (neoment-room-encryption target) 'unencrypted)
       (puthash "@me:s" t (neoment-room-members target)))
     (neoment-actions-test-own-event
      "$i" '((msgtype . "m.image") (body . "a view") (url . "mxc://s/a")
@@ -720,7 +727,8 @@ Return the sent content."
 (defun neoment-actions-test-forward-event (content)
   "Forward the event `$i' with CONTENT to `!t:s'; return the sent JSON."
   (let ((target (neoment-get-room "!t:s")))
-    (setf (neoment-room-name target) "target")
+    (setf (neoment-room-name target) "target"
+          (neoment-room-encryption target) 'unencrypted)
     (puthash "@me:s" t (neoment-room-members target)))
   (neoment-actions-test-own-event "$i" content)
   (neoment-actions-test-goto-id "$i")
@@ -3709,7 +3717,8 @@ STATE is `sending', `sent' or `failed'.  Requests are not answered."
   (neoment-actions-test
     (setq neoment-actions-test--http (lambda (_) 'pending))
     (let ((target (neoment-get-room "!t:s")))
-      (setf (neoment-room-name target) "target")
+      (setf (neoment-room-name target) "target"
+            (neoment-room-encryption target) 'unencrypted)
       (puthash "@me:s" t (neoment-room-members target)))
     (neoment-actions-test-standard)
     (neoment-actions-test-goto "mine")

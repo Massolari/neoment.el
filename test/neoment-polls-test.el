@@ -26,6 +26,7 @@
        (neoment-test-new-client)
        (neoment-events-reset-caches)
        (let ((room (neoment-get-room "!r:s")))
+         (setf (neoment-room-encryption room) 'unencrypted)
          (neoment-room-set-tracked room t)
          (neoment-test-with-http (lambda (_) 'pending)
            ,@body)))))

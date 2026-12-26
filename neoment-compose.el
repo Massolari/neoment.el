@@ -936,6 +936,9 @@ the message is empty and there is no attachment."
      ((not (neoment-room-can-send-p (neoment-has-room neoment--room-id)
                                     "m.room.message"))
       (neoment-notify--error neoment-no-post-permission-message))
+     ;; The room may have become encrypted since then, too.
+     ((neoment-room-encrypted-p (neoment-has-room neoment--room-id))
+      (neoment-notify--error neoment-encrypted-room-message))
      (t
       (let* ((buffer (current-buffer))
              (relation neoment-compose--relation)

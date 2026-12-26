@@ -1382,15 +1382,37 @@ the choices offered."
 ;; Issue #317: a state refresh teaches the room's encryption.
 (ert-deftest neoment-rooms-refresh-state-without-encryption ()
   (neoment-rooms-test
-    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1)))
+    (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1))
+          (create (neoment-test-event "m.room.create" :state-key ""
+                                      :content '((room_version . "10")))))
       (should-not (neoment-room-encryption room))
+      ;; Known already, so that only the encryption is learned.
+      (neoment-events-handle room create)
       (neoment-test-with-http
-          (lambda (_) '(:ok (((type . "m.room.name") (event_id . "$n") (state_key . "")
+          (lambda (_) `(:ok (,create
+                             ((type . "m.room.name") (event_id . "$n") (state_key . "")
                               (content . ((name . "dev")))))))
         (neoment-rooms-test-at "dev 1m"
           (neoment-rooms-refresh-room-state)))
       (should (eq (neoment-room-encryption room) 'unencrypted))
       (should (neoment-test-message-p "No new state for dev")))))
+
+;; Issue #352: a state without `m.room.create' is not full, so it does not
+;; show that the room is unencrypted.
+(ert-deftest neoment-rooms-refresh-state-incomplete-leaves-encryption-unknown ()
+  (dolist (state '(nil
+                   ("oops")
+                   (((type . "m.room.name") (event_id . "$n") (state_key . "")
+                     (content . ((name . "dev")))))
+                   (((type . "m.room.create") (event_id . "$c") (sender . "@a:s")
+                     (state_key . "x") (content . ((room_version . "10")))))))
+    (neoment-rooms-test
+      (let ((room (neoment-rooms-test-room "!r:s" "dev" :ago 1))
+            (debug-on-error nil))
+        (neoment-test-with-http (lambda (_) (list :ok state))
+          (neoment-rooms-test-at "dev 1m"
+            (neoment-rooms-refresh-room-state)))
+        (should-not (neoment-room-encryption room))))))
 
 (ert-deftest neoment-rooms-refresh-state-with-encryption ()
   (neoment-rooms-test

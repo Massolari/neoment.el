@@ -33,7 +33,8 @@ Downloads write \"data\" to the requested output file."
                   '(:ok ((content_uri . "mxc://s/up")))))))
          (neoment-test-new-client)
          (let ((room (neoment-get-room "!r:s")))
-           (setf (neoment-room-name room) "dev")
+           (setf (neoment-room-name room) "dev"
+                 (neoment-room-encryption room) 'unencrypted)
            (neoment-room-set-tracked room t)
            (neoment-test-with-http (lambda (args) (funcall neoment-media-test--http args))
              ,@body))))))
@@ -3390,7 +3391,7 @@ The room `room' is unencrypted.  Preview requests are answered from
   `(neoment-media-test
      (let ((neoment-media--url-previews (make-hash-table :test 'equal))
            (neoment-media--url-preview-requests (make-hash-table :test 'equal))
-           (neoment-media--encryption-requests (make-hash-table :test 'equal))
+           (neoment-api--encryption-requests (make-hash-table :test 'equal))
            (neoment-media--encryption-failures (make-hash-table :test 'equal))
            (neoment-media--url-previews-unsupported nil)
            (neoment-media--popup nil)
@@ -3401,7 +3402,6 @@ The room `room' is unencrypted.  Preview requests are answered from
            (neoment-media-test--previews nil)
            (neoment-media-test--encryption 'pending)
            (fallback neoment-media-test--http))
-       (setf (neoment-room-encryption room) 'unencrypted)
        (setq neoment-media-test--http
              (lambda (args)
                (let ((url (plist-get args :url)))
@@ -3468,14 +3468,14 @@ The room `room' is unencrypted.  Preview requests are answered from
     (setf (neoment-room-encryption room) nil
           neoment-media-test--encryption '(:ok ((algorithm . "m.megolm.v1.aes-sha2"))))
     (let ((got 'none))
-      (neoment-media--with-room-encryption room (lambda (v) (setq got v)))
+      (neoment-api-with-room-encryption room (lambda (v) (setq got v)))
       (should (eq got 'encrypted))
       (should (eq (neoment-room-encryption room) 'encrypted))
       (should (string-suffix-p "/rooms/%21r%3As/state/m.room.encryption/"
                                (plist-get (car (neoment-media-test-encryption-requests))
                                           :url)))
       ;; Known now: no new request.
-      (neoment-media--with-room-encryption room #'ignore)
+      (neoment-api-with-room-encryption room #'ignore)
       (should (= (length (neoment-media-test-encryption-requests)) 1)))))
 
 (ert-deftest neoment-media-encryption-fetch-not-found ()
@@ -3484,7 +3484,7 @@ The room `room' is unencrypted.  Preview requests are answered from
           neoment-media-test--encryption
           '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Event not found")))
     (let ((got 'none))
-      (neoment-media--with-room-encryption room (lambda (v) (setq got v)))
+      (neoment-api-with-room-encryption room (lambda (v) (setq got v)))
       (should (eq got 'unencrypted))
       (should (eq (neoment-room-encryption room) 'unencrypted)))))
 
@@ -3495,7 +3495,7 @@ The room `room' is unencrypted.  Preview requests are answered from
       (setf (neoment-room-encryption room) nil
             neoment-media-test--encryption (list :error err))
       (let ((got 'none))
-        (neoment-media--with-room-encryption room (lambda (v) (setq got v)))
+        (neoment-api-with-room-encryption room (lambda (v) (setq got v)))
         (should-not got)
         (should-not (neoment-room-encryption room))))
     ;; A failure is not remembered: the next caller fetches again.
@@ -3505,8 +3505,8 @@ The room `room' is unencrypted.  Preview requests are answered from
   (neoment-media-test-preview
     (setf (neoment-room-encryption room) nil)
     (let ((got nil))
-      (neoment-media--with-room-encryption room (lambda (v) (push (cons 1 v) got)))
-      (neoment-media--with-room-encryption room (lambda (v) (push (cons 2 v) got)))
+      (neoment-api-with-room-encryption room (lambda (v) (push (cons 1 v) got)))
+      (neoment-api-with-room-encryption room (lambda (v) (push (cons 2 v) got)))
       (should (= (length (neoment-media-test-encryption-requests)) 1))
       (funcall (plist-get (car (neoment-media-test-encryption-requests)) :callback)
                '(:error (:status 404 :errcode "M_NOT_FOUND")))
@@ -3516,7 +3516,7 @@ The room `room' is unencrypted.  Preview requests are answered from
   (neoment-media-test-preview
     (setf (neoment-room-encryption room) nil)
     (let ((got 'none))
-      (neoment-media--with-room-encryption room (lambda (v) (setq got v)))
+      (neoment-api-with-room-encryption room (lambda (v) (setq got v)))
       ;; A sync makes the room encrypted while the fetch is in flight.
       (neoment-events-handle
        room (neoment-test-event "m.room.encryption" :state-key ""
@@ -3530,10 +3530,10 @@ The room `room' is unencrypted.  Preview requests are answered from
   (neoment-media-test-preview
     (setf (neoment-room-encryption room) nil)
     (let ((got 'none))
-      (neoment-media--with-room-encryption room (lambda (v) (setq got v)))
+      (neoment-api-with-room-encryption room (lambda (v) (setq got v)))
       (let ((callback (plist-get (car (neoment-media-test-encryption-requests)) :callback)))
-        (neoment-media--forget-url-previews)
-        (should (zerop (hash-table-count neoment-media--encryption-requests)))
+        (neoment-api--forget-encryption-fetches)
+        (should (zerop (hash-table-count neoment-api--encryption-requests)))
         ;; A late answer is dropped.
         (funcall callback '(:error (:status 404 :errcode "M_NOT_FOUND")))
         (should (eq got 'none))
@@ -4329,7 +4329,7 @@ Point is at the start of the reaction line."
       (let ((buffer (current-buffer)))
         (should-not (neoment-media-test-block-lines))
         (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
-          (neoment-media--with-room-encryption room #'ignore)
+          (neoment-api-with-room-encryption room #'ignore)
           (funcall (plist-get (car (neoment-media-test-encryption-requests)) :callback)
                    '(:error (:status 404 :errcode "M_NOT_FOUND")))
           (neoment-ui-flush))
@@ -4341,11 +4341,11 @@ Point is at the start of the reaction line."
                  (lambda (room-id) (push room-id refreshed))))
         (setf (neoment-room-encryption room) nil
               neoment-media-test--encryption '(:error (:status 500 :errcode "M_UNKNOWN")))
-        (neoment-media--with-room-encryption room #'ignore)
+        (neoment-api-with-room-encryption room #'ignore)
         (should-not refreshed)
         (setq neoment-media-test--encryption
               '(:error (:status 404 :errcode "M_NOT_FOUND")))
-        (neoment-media--with-room-encryption room #'ignore)
+        (neoment-api-with-room-encryption room #'ignore)
         (should (equal refreshed '("!r:s")))))))
 
 (ert-deftest neoment-media-preview-link-fetching-after-encryption ()
@@ -4414,6 +4414,19 @@ Point is at the start of the reaction line."
       (neoment-media--request-url-previews (current-buffer))
       (should (= (length (neoment-media-test-encryption-requests)) 3))
       (should-not (neoment-media-test-preview-requests)))))
+
+;; Issue #352: a failure of a send, or of the room information, does not
+;; stop the automatic previews.
+(ert-deftest neoment-media-auto-previews-after-failed-send-check ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t
+          neoment-media-test--encryption '(:error (:status 500 :errcode "M_UNKNOWN")))
+    (setf (neoment-room-encryption room) nil)
+    (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") nil
+      (neoment-api-send-event "!r:s" "m.room.message" nil #'ignore)
+      (should (= (length (neoment-media-test-encryption-requests)) 1))
+      (neoment-media--request-url-previews (current-buffer))
+      (should (= (length (neoment-media-test-encryption-requests)) 2)))))
 
 (ert-deftest neoment-media-preview-popup-replaced-by-other-object ()
   (neoment-media-test-preview

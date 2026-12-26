@@ -145,6 +145,9 @@ Its foreground is the background of `neoment-bubble-active-content'.")
   "Face for the body of notice (`m.notice') messages, usually sent by bots.
 It is layered under the faces of markdown styling, links and mentions.")
 
+(defface neoment-undecryptable '((t :inherit (shadow italic)))
+  "Face for the text shown in place of an encrypted message.")
+
 (defface neoment-bold '((t :inherit bold))
   "Face for bold text in message bodies.")
 

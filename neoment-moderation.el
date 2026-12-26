@@ -56,7 +56,8 @@
 ;; `neoment-media' requires `neoment-room', which requires this file, so
 ;; it is loaded when an avatar command runs.
 (declare-function neoment-media--image-mimetype "neoment-media" (file))
-(declare-function neoment-media-upload "neoment-media" (file callback &optional mimetype))
+(declare-function neoment-media-upload "neoment-media"
+                  (file callback &optional mimetype send-function))
 (declare-function neoment-media-clipboard-png "neoment-media" (file))
 (declare-function neoment-rooms-open-room-when-free "neoment-rooms"
                   (room-id &optional is-space name))

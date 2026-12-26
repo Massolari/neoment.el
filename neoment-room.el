@@ -1100,7 +1100,14 @@ With an attachment, they are the lines of its caption, if any."
         (attachment (neoment-message-attachment replied)))
     (when attachment
       (setq body (or (neoment-room--attachment-caption attachment body) "")))
-    (split-string (neoment-room--style-body body) "\n" t)))
+    (split-string (neoment-room--styled-text replied body) "\n" t)))
+
+(defun neoment-room--styled-text (message text)
+  "Return TEXT, the body of MESSAGE, styled as markdown.
+The text of an encrypted message has the face `neoment-undecryptable'."
+  (if (neoment-message-undecryptable message)
+      (propertize text 'face 'neoment-undecryptable)
+    (neoment-room--style-body text)))
 
 (defun neoment-room--char-columns (string pos)
   "Return the columns the character of the styled STRING at POS takes.
@@ -1544,7 +1551,7 @@ THREAD-ROOT-ID is the thread of the buffer, if any.  READERS, a list of
           (when (cdr bubble)
             (dolist (line (split-string (neoment-room--style-body (cdr bubble)) "\n"))
               (push line body-lines))))
-      (dolist (line (split-string (neoment-room--style-body body) "\n"))
+      (dolist (line (split-string (neoment-room--styled-text message body) "\n"))
         (push line body-lines)))
     (setq body-lines (nreverse body-lines))
     (when (neoment-message-poll message)
@@ -1871,6 +1878,7 @@ DELETE is passed on to `buffer-substring--filter'."
   "Return the header line of the current room buffer."
   (let* ((room (neoment-get-room neoment--room-id))
          (name (concat (neoment-room-display-name neoment--room-id)
+                       (and (neoment-room-encrypted-p room) " [encrypted]")
                        (and (neoment-room-call-active-p room)
                             " [call in progress]"))))
     (if neoment--thread-root-id
@@ -3642,14 +3650,22 @@ A type not listed uses `neoment-no-post-permission-message'.")
 (defun neoment-room--ensure-can-post (room-id &optional event-type)
   "Return non-nil when the user may send EVENT-TYPE events in ROOM-ID.
 EVENT-TYPE defaults to `m.room.message'.  Otherwise show the error of
-EVENT-TYPE in `neoment-room--no-permission-messages' and return nil."
-  (let ((type (or event-type "m.room.message")))
-    (or (neoment-room-can-send-p (neoment-has-room room-id) type)
-        (progn (neoment-notify--error
-                (symbol-value
-                 (alist-get type neoment-room--no-permission-messages
-                            'neoment-no-post-permission-message nil #'equal)))
-               nil))))
+EVENT-TYPE in `neoment-room--no-permission-messages' and return nil.  A
+room known to be encrypted is refused too; one of unknown encryption is
+checked by `neoment-api-send-event'."
+  (let ((type (or event-type "m.room.message"))
+        (room (neoment-has-room room-id)))
+    (cond
+     ((not (neoment-room-can-send-p room type))
+      (neoment-notify--error
+       (symbol-value
+        (alist-get type neoment-room--no-permission-messages
+                   'neoment-no-post-permission-message nil #'equal)))
+      nil)
+     ((neoment-room-encrypted-p room)
+      (neoment-notify--error neoment-encrypted-room-message)
+      nil)
+     (t t))))
 
 (defun neoment-room-compose ()
   "Write a new message (to the thread, in a thread buffer)."
@@ -3780,6 +3796,9 @@ displayed, else only LABEL."
        ;; Compose would send the question as a plain message.
        ((neoment-message-poll message)
         (neoment-notify--error "Polls cannot be edited"))
+       ;; Its text is not known, and nothing can replace it in plaintext.
+       ((neoment-message-undecryptable message)
+        (neoment-notify--error "Encrypted messages cannot be edited"))
        ((neoment-room--ensure-can-post neoment--room-id)
         (require 'neoment-compose)
         (neoment-compose-open neoment--room-id
@@ -3899,6 +3918,8 @@ finished, or at once when neither was needed."
                               (neoment-room-refresh room-id)))))
      ((not (neoment-room-can-send-p (neoment-has-room room-id) "m.reaction"))
       (neoment-notify--error "You do not have permission to react in this room"))
+     ((neoment-room-encrypted-p (neoment-has-room room-id))
+      (neoment-notify--error neoment-encrypted-room-message))
      (t
       (neoment-api-send-event
        room-id "m.reaction"
@@ -3920,15 +3941,20 @@ finished, or at once when neither was needed."
 (defun neoment-room--ensure-can-react (message)
   "Return non-nil when the user may toggle a reaction on MESSAGE.
 Otherwise show an error and return nil.  The user may when the room
-allows `m.reaction', or when MESSAGE has a reaction of the user, which
-the user may want to remove."
-  (let ((user (neoment-user-id)))
-    (or (neoment-room-can-send-p (neoment-has-room neoment--room-id) "m.reaction")
+allows `m.reaction' and is not known to be encrypted, or when MESSAGE
+has a reaction of the user, which the user may want to remove."
+  (let* ((user (neoment-user-id))
+         (room (neoment-has-room neoment--room-id))
+         (allowed (neoment-room-can-send-p room "m.reaction")))
+    (or (and allowed (not (neoment-room-encrypted-p room)))
         (seq-some (lambda (entry)
                     (seq-some (lambda (pair) (equal (cdr pair) user)) (cdr entry)))
                   (neoment-message-reactions message))
         (progn
-          (neoment-notify--error "You do not have permission to react in this room")
+          (neoment-notify--error
+           (if allowed
+               neoment-encrypted-room-message
+             "You do not have permission to react in this room"))
           nil))))
 
 (defun neoment-room-toggle-reaction-at-point (&optional event)
@@ -4087,6 +4113,8 @@ on the answer that was clicked."
         (neoment-notify--error "This poll has ended"))
        ((not (neoment-room-can-send-p room "m.poll.response"))
         (neoment-notify--error "You do not have permission to vote in this room"))
+       ((neoment-room-encrypted-p room)
+        (neoment-notify--error neoment-encrypted-room-message))
        (t
         (let ((selections (if answer
                               (neoment-room--poll-toggle poll own answer)
@@ -4144,7 +4172,8 @@ record takes the event id, unless the server copy came first, see
                (neoment-room-member-may-redact-p room (neoment-user-id) sender)))
       "Only the poll's creator or a moderator can end this poll")
      ((not (neoment-room-can-send-p room "m.poll.end"))
-      "You do not have permission to end polls in this room"))))
+      "You do not have permission to end polls in this room")
+     ((neoment-room-encrypted-p room) neoment-encrypted-room-message))))
 
 (defun neoment-room--poll-end-text (room message)
   "Return the text fallback of an end of the poll MESSAGE of ROOM.
@@ -4214,8 +4243,10 @@ body gives the empty string."
 (defun neoment-room--report-preview (message)
   "Return the preview of MESSAGE shown when reporting it, or nil.
 It is the first non-blank line of the body, trimmed and cut to 40 columns; for
-an empty body, the attachment label.  A redacted message has none."
-  (unless (neoment-message-was-redacted message)
+an empty body, the attachment label.  A redacted message has none, nor
+has an encrypted one, whose body is not its own."
+  (unless (or (neoment-message-was-redacted message)
+              (neoment-message-undecryptable message))
     (let ((line (neoment-room--first-line message 40)))
       (if (string-empty-p line)
           (neoment-message-attachment-label message)
@@ -4676,6 +4707,8 @@ a non-empty string and BODY looks like a file name for the mimetype
      ;; Compose would send the question as a plain message.
      ((neoment-message-poll message)
       (neoment-notify--error "Polls cannot be forwarded"))
+     ((neoment-message-undecryptable message)
+      (neoment-notify--error "Encrypted messages cannot be forwarded"))
      (t
       (require 'neoment-compose)
       (neoment-rooms-pick
@@ -4685,20 +4718,22 @@ a non-empty string and BODY looks like a file name for the mimetype
                            (neoment-rooms--member-rooms)))
        "Forward to room: "
        (lambda (target)
-         ;; Resolve the filename like edit does, and forward a body
-         ;; that is just the filename as no caption.
-         (let* ((content (neoment-message-content message))
-                (attachment (neoment-room--compose-attachment
-                             (neoment-message-attachment message) content))
-                (filename (plist-get attachment :filename)))
-           (neoment-compose-send
-            target (if (and (stringp filename) (equal filename content))
-                       ""
-                     (neoment-room--body-text message))
-            :attachment attachment))
-         (neoment-notify--message
-          (format "Message forwarded to %s" (neoment-room-display-name target)))
-         (neoment-room-open target)))))))
+         (if (neoment-room-encrypted-p (neoment-has-room target))
+             (neoment-notify--error neoment-encrypted-room-message)
+           ;; Resolve the filename like edit does, and forward a body
+           ;; that is just the filename as no caption.
+           (let* ((content (neoment-message-content message))
+                  (attachment (neoment-room--compose-attachment
+                               (neoment-message-attachment message) content))
+                  (filename (plist-get attachment :filename)))
+             (neoment-compose-send
+              target (if (and (stringp filename) (equal filename content))
+                         ""
+                       (neoment-room--body-text message))
+              :attachment attachment))
+           (neoment-notify--message
+            (format "Message forwarded to %s" (neoment-room-display-name target)))
+           (neoment-room-open target))))))))
 
 (defun neoment-room--show-event-json (id event)
   "Show the JSON of the raw EVENT, whose id is ID, in a pop-up buffer."

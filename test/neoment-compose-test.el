@@ -17,6 +17,7 @@
      (let ((neoment--client nil))
        (neoment-test-new-client)
        (let ((room (neoment-get-room "!r:s")))
+         (setf (neoment-room-encryption room) 'unencrypted)
          (setf (neoment-room-name room) "dev")
          (dolist (u '(("@me:s" . "Me") ("@alice:s" . "Alice") ("@bob:s" . "Bob")))
            (puthash (car u) t (neoment-room-members room))

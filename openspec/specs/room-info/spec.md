@@ -18,7 +18,7 @@ The buffer SHALL be named `*neoment-room-info: <Space/Name>*`, without the room 
 - **THEN** the buffer is named `*neoment-room-info: dev*`
 
 ### Requirement: Room info layout
-The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (16×8, GUI) or `No image`, with an open hint; `Room Type: Room|Space|Direct Message`; for a joined room, the `Room version:`, `Access:`, `History:`, `Guests:` and `My name here:` lines; `Topic:` (if any); `Space: <name>` (if any); `Status:` toggles; `── Links ──` with `Room ID:`, then the addresses (joined) or `Aliases:` (invite); the Permissions section (joined); and the members header.
+The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (16×8, GUI) or `No image`, with an open hint; `Room Type: Room|Space|Direct Message`; for a joined room, the `Room version:`, `Access:`, `History:`, `Guests:`, `Encryption:` and `My name here:` lines; `Topic:` (if any); `Space: <name>` (if any); `Status:` toggles; `── Links ──` with `Room ID:`, then the addresses (joined) or `Aliases:` (invite); the Permissions section (joined); and the members header.
 
 #### Scenario: Favourite room
 - **WHEN** the room is a favourite
@@ -58,7 +58,7 @@ The buffer SHALL show, in this order: a `─`-framed centred title; the avatar (
 
 #### Scenario: My name line of a joined room
 - **WHEN** the room is joined
-- **THEN** the `My name here:` line follows the `Guests:` line
+- **THEN** the `My name here:` line follows the `Encryption:` line
 
 #### Scenario: My name line of an invite
 - **WHEN** the room is an invite
@@ -678,3 +678,29 @@ On a member, invited or banned line, `h` SHALL ignore that user, or unignore the
 #### Scenario: Ignore off a member line
 - **WHEN** point is on the `Room ID:` line and the user presses `h`
 - **THEN** a user to ignore is read with `completing-read`
+
+### Requirement: Encryption line
+The `Encryption:` line of a joined room SHALL show `Encrypted`, `Not encrypted`, or `Unknown` while the room's encryption is not known. An invite SHALL have no such line.
+
+#### Scenario: Encrypted room
+- **WHEN** the room info of an encrypted room is shown
+- **THEN** the line after the `Guests:` line reads `Encryption: Encrypted`
+
+#### Scenario: Invite
+- **WHEN** the room is an invite
+- **THEN** no `Encryption:` line is shown
+
+### Requirement: Room info fetches an unknown encryption
+Opening the room info buffer of a joined room whose encryption is unknown SHALL fetch it and re-render when it is learned. A failed fetch SHALL leave it unknown, with no error shown. An open buffer SHALL also re-render when a later send or link preview learns the encryption. A known value SHALL NOT be fetched.
+
+#### Scenario: Unencrypted room
+- **WHEN** the room info of a room of unknown encryption is opened and the fetch answers `404 M_NOT_FOUND`
+- **THEN** the line becomes `Encryption: Not encrypted`
+
+#### Scenario: Learned by a later send
+- **WHEN** the fetch of the open buffer failed and the check of a later send finds that the room is not encrypted
+- **THEN** the line becomes `Encryption: Not encrypted`
+
+#### Scenario: Known encryption
+- **WHEN** the room info of an encrypted room is opened
+- **THEN** no encryption request is sent

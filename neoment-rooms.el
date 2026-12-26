@@ -292,7 +292,9 @@ See `neoment-rooms-show-superseded-rooms'."
                                    (not (neoment-user-ignored-p
                                          (neoment-message-sender m)))))))))
     (when (and message (not (eq style 'no)))
-      (let* ((text (or (neoment-message-content message) ""))
+      (let* ((text (if (neoment-message-undecryptable message)
+                       neoment-encrypted-message-label
+                     (or (neoment-message-content message) "")))
              (attachment (neoment-message-attachment message))
              (content
               (cond
@@ -1053,11 +1055,11 @@ when non-nil, is called with the joined room id before the room opens."
         (neoment-room-encryption room)
         (neoment-room-call-active-p room)))
 
-(defun neoment-rooms--state-has-encryption-p (events)
-  "Return non-nil when EVENTS hold an `m.room.encryption' with state key \"\"."
+(defun neoment-rooms--state-has-p (events type)
+  "Return non-nil when EVENTS hold a state event of TYPE with state key \"\"."
   (seq-some (lambda (e)
               (and (consp e)
-                   (equal (alist-get 'type e) "m.room.encryption")
+                   (equal (alist-get 'type e) type)
                    (equal (alist-get 'state_key e) "")))
             events))
 
@@ -1092,18 +1094,21 @@ when non-nil, is called with the joined room id before the room opens."
                                                    neoment-rooms--refreshed-state-types)))
                                      (plist-get result :ok))))
                  ;; A full state without encryption is the evidence
-                 ;; that the room is unencrypted.  Learning it is not
-                 ;; reported as new state.
-                 (let ((unchanged (equal before (neoment-rooms--state-snapshot room)))
-                       (learned (and (not (neoment-rooms--state-has-encryption-p
-                                           (plist-get result :ok)))
-                                     (neoment-room-set-encryption room 'unencrypted))))
+                 ;; that the room is unencrypted.  Every room has an
+                 ;; `m.room.create': without it the state is not full and
+                 ;; must not allow sending in plaintext.  Learning it is
+                 ;; not reported as new state.
+                 (let* ((state (plist-get result :ok))
+                        (unchanged (equal before (neoment-rooms--state-snapshot room)))
+                        (learned (and (neoment-rooms--state-has-p state "m.room.create")
+                                      (not (neoment-rooms--state-has-p
+                                            state "m.room.encryption"))
+                                      (neoment-room-set-encryption room 'unencrypted))))
                    (if unchanged
                        (progn
                          (neoment-notify--message (format "No new state for %s" name))
                          ;; Previews may show now.
-                         (when (and learned (fboundp 'neoment-room-refresh))
-                           (neoment-room-refresh room-id)))
+                         (when learned (neoment-client-mark-room-changed room-id)))
                      (neoment-notify--message (format "State updated for %s" name))
                      (neoment-rooms-refresh)
                      (when (fboundp 'neoment-room-refresh)

@@ -368,7 +368,8 @@ still shown after a restart, until the call ends or its members expire.
 `https://app.element.io/#/room/%s`, `%s` being the URL-encoded room id), so you can join or
 start a call there. It works whether or not a call is running, in room and thread buffers, from
 the room command menu (`M Z`) and on a room line of the room list. Calls in encrypted rooms are
-not shown, since Neoment cannot read their events; the group call marker still works there.
+not shown as calls, since Neoment cannot read their events: they look like any other encrypted
+message (see [Encrypted rooms](#encrypted-rooms)). The group call marker still works there.
 
 #### Polls
 
@@ -398,7 +399,9 @@ elsewhere on the poll reads your choice with completion (`1. Pizza`, `2. Sushi`,
 separated by commas when allowed); empty input asks to remove your vote. Your vote shows at once.
 `M M-q` ends the poll at point after a confirmation: only the poll's creator or a member who
 may redact their messages can end it. Polls cannot be edited (`e`) or forwarded (`w`).
-Redacting a vote brings back the voter's previous one. Polls in encrypted rooms are not shown.
+Redacting a vote brings back the voter's previous one. A poll sent encrypted is shown as any
+other encrypted message, its votes are not shown, and voting is refused in an encrypted room (see
+[Encrypted rooms](#encrypted-rooms)).
 
 #### Link previews
 
@@ -418,6 +421,41 @@ previews are off by default. In an encrypted room, or one whose encryption is no
 encrypted rooms`, or `Could not check whether the room is encrypted` when that check failed
 (automatic previews then leave the room alone until you log in again). A homeserver with previews turned off makes `b` say `URL previews are not
 available on this homeserver`.
+
+#### Encrypted rooms
+
+Neoment does not support end-to-end encryption yet. An encrypted message is shown as `Unable to
+decrypt: encryption is not supported yet`, with its sender, time, reply quote and thread; `V` shows its raw event. Encrypted edits, reactions and poll votes are not
+shown. The room list and desktop notifications say `Encrypted message`.
+
+Nothing is sent in plaintext to an encrypted room: writing, replying, editing, attachments,
+stickers, reactions, votes, ending polls, forwarding to it and sending again say `This room is
+encrypted; Neoment cannot send encrypted messages yet`. When it is not known yet whether a room is
+encrypted, Neoment asks the server before it sends or uploads anything, and sends nothing when that
+fails (`Could not check whether the room is encrypted`). A new message that was refused this way
+stays in the timeline as not sent, for `y` or `k`. No option turns this off.
+
+What Matrix never encrypts still works: redacting messages, removing your reactions, pinning, room
+settings, members, read receipts, typing notices and reports. An encrypted message cannot be edited
+(`e`) or forwarded (`w`).
+
+The header line of the room and thread buffers shows ` [encrypted]` after the room name, and the
+room information has an `Encryption:` line.
+
+As a stopgap for reading only, [pantalaimon](https://github.com/matrix-org/pantalaimon) is a proxy
+that decrypts messages between the homeserver and the client. It is not supported by Neoment, its
+project is archived, it needs the deprecated libolm library, and Neoment cannot verify devices
+with it. Log in with a password and the proxy's address (`http://localhost:8009` by default) as the
+server. Tested with pantalaimon 0.10.5 and Synapse 1.167.1:
+
+- Password login works, and new messages and pages of older messages are decrypted, thread replies
+  that arrive live included.
+- Not decrypted: messages loaded around a permalink, thread replies loaded when a thread is opened,
+  and quotes of messages that are not loaded; they show the text above. Attachments are listed, but
+  the downloaded file is still encrypted.
+- Sending is refused, as without pantalaimon, since the room is still an encrypted one.
+- Not tested: other versions and homeservers, device verification, the thread list, pinned messages
+  and message search.
 
 ### Audio player (`*neoment-player*`)
 
@@ -588,7 +626,8 @@ a room made public is offered for the room directory. The `History:` line shows 
 room's messages, and `H` changes it, choosing one of the four settings with completion; the change
 only applies to messages sent from then on. The `Guests:` line shows whether guest accounts may
 join, and `G` switches it between `Allowed` and `Forbidden` with completion; guests only get in
-without an invite while the room is public. The `Permissions` section of a joined room lists the
+without an invite while the room is public. The `Encryption:` line shows whether the room is
+encrypted (see [Encrypted rooms](#encrypted-rooms)). The `Permissions` section of a joined room lists the
 power level each action needs (sending messages, inviting, kicking, banning, removing others'
 messages, notifying everyone with `@room`, changing the name, topic, avatar, other settings or the
 permissions themselves), shown as `Admin (100)`, `Moderator (50)`, `Default (N)` or `Custom (N)`;
@@ -1029,8 +1068,8 @@ everywhere:
 
 ## Not supported
 
-Like the original, Neoment does not support end-to-end encryption (encrypted rooms are not
-readable), taking part in voice and video calls (they are only shown, and `Z` opens them in a
+Like the original, Neoment does not support end-to-end encryption (encrypted messages cannot be
+read, and nothing can be sent to encrypted rooms, see [Encrypted rooms](#encrypted-rooms)), taking part in voice and video calls (they are only shown, and `Z` opens them in a
 browser, see [Calls](#calls)), creating and editing polls (they can be read, voted in and
 ended, see [Polls](#polls)), or server-wide moderation (policy lists, server ACLs). Upgrading a room does not add other creators (`additional_creators` of room
 version 12) nor invite the old room's members; they follow the tombstone to the new room.

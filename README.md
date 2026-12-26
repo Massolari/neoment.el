@@ -425,8 +425,9 @@ available on this homeserver`.
 #### Encrypted rooms
 
 Neoment does not support end-to-end encryption yet. An encrypted message is shown as `Unable to
-decrypt: encryption is not supported yet`, with its sender, time, reply quote and thread; `V` shows its raw event. Encrypted edits, reactions and poll votes are not
-shown. The room list and desktop notifications say `Encrypted message`.
+decrypt: encryption support is not installed`, or `Unable to decrypt: encryption is not supported
+yet` when the [encryption helper](#encryption-helper) is installed, with its sender, time, reply
+quote and thread; `V` shows its raw event. Encrypted edits, reactions and poll votes are not shown. The room list and desktop notifications say `Encrypted message`.
 
 Nothing is sent in plaintext to an encrypted room: writing, replying, editing, attachments,
 stickers, reactions, votes, ending polls, forwarding to it and sending again say `This room is
@@ -456,6 +457,59 @@ server. Tested with pantalaimon 0.10.5 and Synapse 1.167.1:
 - Sending is refused, as without pantalaimon, since the room is still an encrypted one.
 - Not tested: other versions and homeservers, device verification, the thread list, pinned messages
   and message search.
+
+#### Encryption helper
+
+The encryption keys will be held by a small program written in Rust, in the `crypto/` directory. For
+now it only creates and stores the keys of your session: **no message is decrypted yet**, and
+nothing is sent to the server. It is optional, and everything else works without it. To build it you
+need Rust 1.96 or newer and a C compiler; run this in the directory of Neoment:
+
+```sh
+cd crypto
+cargo build --release --locked
+```
+
+Then copy `crypto/target/release/neoment-crypto` to a directory of `exec-path`, or set its full name:
+
+```elisp
+(setq neoment-crypto-program "~/src/neoment.el/crypto/target/release/neoment-crypto")
+```
+
+The helper starts together with sync and ends with `neoment-quit`, on logout or when Emacs exits. It
+has no network access of its own: Neoment talks to it through a pipe.
+
+The keys are encrypted with a passphrase that Neoment reads with `auth-source`. The first time, a
+random one is generated, and Neoment asks whether to save it, once you have not typed for two seconds.
+When you decline, or it cannot be saved, no keys are created and encryption stays off. By default
+Emacs saves it in the plain text file `~/.authinfo`, and makes that file readable only by you each
+time it saves to it. To have it in a file encrypted with GnuPG instead, put that file first before
+the first login, which keeps your other sources:
+
+```elisp
+(with-eval-after-load 'auth-source
+  (setq auth-sources (cons "~/.authinfo.gpg" (remove "~/.authinfo.gpg" auth-sources))))
+```
+
+Emacs 31 and newer skip a file that does not exist when another one does, so create it first: visit
+`~/.authinfo.gpg`, write a comment line such as `# passwords` and save it.
+
+You can also write the entry yourself, with your own user ID:
+
+```
+machine neoment-crypto login @you:example.org password "a long passphrase"
+```
+
+A file you write yourself keeps its permissions, so run `chmod 600 ~/.authinfo` if others can read
+it.
+
+Keep the entry: without it the keys cannot be read. When it is missing or wrong, Neoment asks whether
+to delete the keys and start with new ones; anything but `yes` keeps them. The entry stays after a
+logout, and is used again for the keys of the next session; remove it by hand if you want.
+
+The keys can be used by one Emacs at a time. A second one with the same session works, with
+encryption off. Whenever a message says `Encryption is off`, correct the cause and run
+`M-x neoment-sync-start` to try again.
 
 ### Audio player (`*neoment-player*`)
 
@@ -989,6 +1043,7 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-save-session` | `t` | Save the session and the room cache to disk |
 | `neoment-login-method` | `nil` | `nil` (automatic), `oauth_device`, `password` or `sso` |
 | `neoment-http-backend` | `auto` | `auto` (`plz` when installed, else `url.el`), `plz` or `url` |
+| `neoment-crypto-program` | `"neoment-crypto"` | The [encryption helper](#encryption-helper), a program of `exec-path` or a full file name; `nil` disables it |
 | `neoment-notifier` | `neoment-notify-default-notifier` | Function `(msg level)` showing messages |
 | `neoment-desktop-notifications-enabled` | `t` | Send desktop notifications |
 | `neoment-desktop-notifications-handler` | `neoment-notify-default-desktop-handler` | Function `(title content)` |
@@ -1052,6 +1107,11 @@ everywhere:
 - `~/.emacs.d/neoment/ui_state.json`: fold state of the room list
 - `~/.emacs.d/neoment/oauth_clients.json`: OAuth client ids (kept on logout)
 - `~/.emacs.d/neoment/cache/cache.json` and `cache/media/`: room cache and downloads
+- `~/.emacs.d/neoment/crypto/`: encrypted key stores of the [encryption helper](#encryption-helper),
+  one directory (mode 0700) per user and session. It is deleted when you log out or deactivate the
+  account, and when the server says the session no longer exists. It is kept when you quit, and when
+  the server only asks you to log in again. `neoment-save-session` does not affect it: with `nil` the
+  keys are still stored
 
 ## Troubleshooting
 
@@ -1063,6 +1123,9 @@ everywhere:
 - **Squares instead of icons**: install `Symbols Nerd Font Mono` (or set
   `neoment-icon-font-family` to an installed Nerd Font), or use
   `(setq neoment-icons neoment-plain-icons)`.
+- **Encryption is off**: the rest of the message says why, see
+  [Encryption helper](#encryption-helper); `M-x neoment-sync-start` tries again. After a crash of the
+  helper, the buffer ` *neoment-crypto-stderr*` (its name starts with a space) says where it happened.
 - **Stale room list**: `M-x neoment-clear-cache`, then restart the sync.
 - **No clipboard images on Linux**: install `xclip` (X11) or `wl-clipboard` (Wayland).
 
@@ -1088,3 +1151,15 @@ CI runs `make test`, `make compile` and `make lint` on every push to `main` and 
 request, on Emacs 29.1, 31.1 and snapshot (lint only on 31.1; snapshot failures do not fail the
 run). It also runs `openspec validate --all --strict --no-interactive` with the OpenSpec CLI
 pinned to 2.4.1, failing the run on any error or warning in the specs or active changes.
+
+The encryption helper is checked in the `crypto/` directory, with Rust 1.96 or newer:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+cargo build --locked  # `make test` then also tests Neoment against this helper
+```
+
+CI runs these with Rust 1.101.0, and the tests of `neoment-crypto.el` against the helper, only when a
+change touches `crypto/`, `neoment-crypto.el`, its test file or the workflow `crypto.yml`.

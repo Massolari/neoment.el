@@ -37,6 +37,7 @@
 (require 'cl-lib)
 (require 'neoment-config)
 (require 'neoment-client)
+(require 'neoment-crypto)
 (require 'neoment-http)
 (require 'neoment-events)
 (require 'neoment-gap)
@@ -577,14 +578,17 @@ The delay doubles with each error, up to `neoment-sync--max-retry-delay'."
 
 ;;;###autoload
 (defun neoment-sync-start (&optional silent)
-  "Start the sync loop.
-With SILENT, do not show a message."
+  "Start the sync loop, and the encryption helper when it is installed.
+With SILENT, do not show a message nor start the helper."
   (interactive)
   (setq neoment-sync--running t
         neoment-sync--error-count 0)
   (unless silent
     (neoment-notify--message "Synchronization started"))
-  (neoment-sync--run))
+  (neoment-sync--run)
+  ;; Last, so that an error in it cannot stop sync.
+  (unless silent
+    (neoment-crypto-start)))
 
 ;;;###autoload
 (defun neoment-sync-stop (&optional silent)

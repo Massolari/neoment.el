@@ -1,3 +1,4 @@
 *.elc
 /.deps/
 *-autoloads.el
+/crypto/target/

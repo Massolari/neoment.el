@@ -343,14 +343,19 @@ an empty list, which the tally also counts as a spoiled vote."
 (defun neoment-storage--message-from-json (data)
   "Return the message described by the parsed JSON DATA."
   (let ((attachment (alist-get 'attachment data))
-        (msgtype (alist-get 'msgtype data)))
+        (msgtype (alist-get 'msgtype data))
+        (undecryptable (neoment-storage--parse-bool
+                        (alist-get 'is_undecryptable data))))
     (when attachment
       (setq attachment (neoment-storage--alist-to-plist attachment))
       (plist-put attachment :type (intern (format "%s" (plist-get attachment :type)))))
     (neoment-message--create
      :id (alist-get 'id data)
      :sender (alist-get 'sender data)
-     :content (alist-get 'content data)
+     ;; The saved text may be outdated.
+     :content (if undecryptable
+                  (neoment-undecryptable-text)
+                (alist-get 'content data))
      :formatted-content (alist-get 'formatted_content data)
      :timestamp (alist-get 'timestamp data)
      :age (alist-get 'age data)
@@ -371,7 +376,7 @@ an empty list, which the tally also counts as a spoiled vote."
      :attachment attachment
      :is-state (neoment-storage--parse-bool (alist-get 'is_state data))
      :is-sticker (neoment-storage--parse-bool (alist-get 'is_sticker data))
-     :undecryptable (neoment-storage--parse-bool (alist-get 'is_undecryptable data))
+     :undecryptable undecryptable
      :msgtype (and (stringp msgtype) msgtype)
      :thread-root-id (alist-get 'thread_root_id data)
      :thread-replies-count (alist-get 'thread_replies_count data)

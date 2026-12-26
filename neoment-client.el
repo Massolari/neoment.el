@@ -28,6 +28,7 @@
 (require 'ring)
 (require 'seq)
 (require 'subr-x)
+(require 'neoment-config)
 
 (defconst neoment-default-device-id "emacs-matrix-client"
   "Device id used when the server does not assign one.")
@@ -1256,9 +1257,11 @@ user id -> plist (:event-id :ts :event-ts)."
   "Could not check whether the room is encrypted"
   "Error shown when a room's encryption is unknown and its fetch failed.")
 
-(defconst neoment-undecryptable-text
-  "Unable to decrypt: encryption is not supported yet"
-  "Text shown in place of an encrypted message.")
+(defun neoment-undecryptable-text ()
+  "Return the text shown in place of an encrypted message."
+  (if (and neoment-crypto-program (executable-find neoment-crypto-program))
+      "Unable to decrypt: encryption is not supported yet"
+    "Unable to decrypt: encryption support is not installed"))
 
 (defconst neoment-encrypted-message-label "Encrypted message"
   "Text naming an encrypted message in the room list and notifications.")

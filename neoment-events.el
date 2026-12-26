@@ -993,7 +993,7 @@ read.  Replies are not resolved here."
   (let* ((encrypted (neoment-events--encrypted-p event))
          (relates (neoment-events--get event 'content 'm.relates_to))
          (content (if encrypted
-                      `((body . ,neoment-undecryptable-text))
+                      `((body . ,(neoment-undecryptable-text)))
                     (alist-get 'content event)))
          ;; An edit's `m.new_content' replaces the text entirely; the outer
          ;; content only holds its "* " fallback.  A stray `m.new_content'

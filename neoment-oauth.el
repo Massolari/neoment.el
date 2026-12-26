@@ -243,6 +243,8 @@ superseded."
                                                           "the token belongs to"))))))
             (t
              (setf (neoment-client-user-id client) user-id)
+             (neoment-auth-set-device-id
+              client (alist-get 'device_id (plist-get result :ok)))
              (funcall callback (list :ok nil))))))))))
 
 ;;;; Login flow

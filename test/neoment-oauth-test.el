@@ -27,6 +27,7 @@
      (neoment-test-with-messages
        (let ((neoment--client nil)
              (neoment-token--waiters nil)
+             (neoment-token--last nil)
              (neoment-auth--cancel-functions nil)
              (neoment-http-ensure-token-function #'neoment-token-ensure-fresh)
              (neoment-http-unknown-token-function #'neoment-token-handle-unknown-token))
@@ -207,6 +208,12 @@ In BODY, `delays' holds the scheduled delays and `result' the outcome."
                      '(:kind "oauth" :token-endpoint "https://auth.example/token" :client-id "cid"
                              :revocation-endpoint "https://auth.example/revoke")))
       (should (equal (neoment-client-refresh-token neoment--client) "RT")))
+    ;; The server gave no device id, then one.
+    (should (equal (neoment-client-device-id neoment--client) "emacs-matrix-client"))
+    (neoment-test-with-http (lambda (_) '(:ok ((user_id . "@me:hs") (device_id . "XYZ"))))
+      (neoment-oauth-complete '((access_token . "AT")) neoment-oauth-test-metadata "cid"
+                              #'ignore (lambda () t)))
+    (should (equal (neoment-client-device-id neoment--client) "XYZ"))
     ;; whoami fails: revoke, reset and report.
     (neoment-test-new-client)
     (let (result)
@@ -399,7 +406,8 @@ In BODY, `delays' holds the scheduled delays and `result' the outcome."
           (neoment-client-user-id neoment--client) "@me:s")
     (neoment-storage-write-json
      (neoment-storage-session-file)
-     '((user_id . "@me:s") (homeserver . "https://hs.example") (access_token . "AT2")
+     '((user_id . "@me:s") (homeserver . "https://hs.example")
+       (device_id . "emacs-matrix-client") (access_token . "AT2")
        (refresh_token . "ROTATED") (expires_at . 9999999999)))
     (let (result)
       (neoment-test-with-http (lambda (_) '(:error (:status 400 :errcode "M_UNKNOWN_TOKEN" :error "used")))
@@ -407,6 +415,42 @@ In BODY, `delays' holds the scheduled delays and `result' the outcome."
       (should (equal result '(:ok nil)))
       (should (equal (neoment-client-refresh-token neoment--client) "ROTATED"))
       (should (equal (neoment-client-access-token neoment--client) "AT2"))
+      (should (neoment-logged-in-p)))))
+
+(ert-deftest neoment-token-other-device-not-adopted ()
+  (neoment-oauth-test
+    (setf (neoment-client-refresh-token neoment--client) "OLD")
+    (neoment-storage-write-json
+     (neoment-storage-session-file)
+     '((user_id . "@me:s") (homeserver . "https://hs.example") (device_id . "OTHER")
+       (access_token . "AT2") (refresh_token . "ROTATED")))
+    (neoment-test-with-http (lambda (_) '(:error (:status 400 :error "used")))
+      (neoment-token-refresh #'ignore))
+    (should-not (neoment-logged-in-p))))
+
+(ert-deftest neoment-token-expired-is-refreshed ()
+  ;; Some servers refuse an expired token without a soft logout.
+  (neoment-oauth-test
+    (setf (neoment-client-refresh-token neoment--client) "RT")
+    (let ((now 1000.0) (valid nil) (next 0) result)
+      (cl-letf (((symbol-function 'float-time) (lambda (&rest _) now)))
+        (neoment-test-with-http
+            (lambda (args)
+              (cond
+               ((string-suffix-p "/refresh" (plist-get args :url))
+                (setq valid (format "AT%d" (cl-incf next)))
+                `(:ok ((access_token . ,valid))))
+               ((equal (cdr (assoc "Authorization" (plist-get args :headers)))
+                       (concat "Bearer " valid))
+                '(:ok ((done . t))))
+               (t neoment-token-test-unknown)))
+          ;; It expires again later.
+          (dotimes (_ 2)
+            (setq valid nil result nil)
+            (neoment-api-request 'get "/x" :callback (lambda (r) (setq result r)))
+            (should (equal result '(:ok ((done . t)))))
+            (cl-incf now 300))))
+      (should (= next 2))
       (should (neoment-logged-in-p)))))
 
 (ert-deftest neoment-token-transient-failure-keeps-session ()

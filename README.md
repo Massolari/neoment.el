@@ -481,9 +481,10 @@ has no network access of its own: Neoment talks to it through a pipe.
 
 The keys are encrypted with a passphrase that Neoment reads with `auth-source`. The first time, a
 random one is generated, and Neoment asks whether to save it, once you have not typed for two seconds.
-When you decline, or it cannot be saved, no keys are created and encryption stays off. By default Emacs saves it in the plain text file
-`~/.authinfo`, which only you can read. To have it in a file encrypted with GnuPG instead, put that
-file first before the first login, which keeps your other sources:
+When you decline, or it cannot be saved, no keys are created and encryption stays off. By default
+Emacs saves it in the plain text file `~/.authinfo`, and makes that file readable only by you each
+time it saves to it. To have it in a file encrypted with GnuPG instead, put that file first before
+the first login, which keeps your other sources:
 
 ```elisp
 (with-eval-after-load 'auth-source
@@ -498,6 +499,9 @@ You can also write the entry yourself, with your own user ID:
 ```
 machine neoment-crypto login @you:example.org password "a long passphrase"
 ```
+
+A file you write yourself keeps its permissions, so run `chmod 600 ~/.authinfo` if others can read
+it.
 
 Keep the entry: without it the keys cannot be read. When it is missing or wrong, Neoment asks whether
 to delete the keys and start with new ones; anything but `yes` keeps them. The entry stays after a

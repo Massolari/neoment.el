@@ -664,17 +664,11 @@ that sends the request and returns its process."
   "Encryption fetches in flight: room id -> (nil . CALLBACKS).
 An answer is used only while the entry it was sent for is still here.")
 
-(defvar neoment-api--encryption-failures (make-hash-table :test 'equal)
-  "Room ids whose encryption fetch failed, until the client is reset.
-Automatic URL previews do not fetch the encryption of these rooms again;
-sending an event and the preview command still do.")
-
 (defun neoment-api--forget-encryption-fetches ()
-  "Forget the encryption fetches in flight and those that failed.
+  "Forget the encryption fetches in flight.
 Run on client reset and when Neoment quits: the events waiting for an
 answer are then never sent."
-  (clrhash neoment-api--encryption-requests)
-  (clrhash neoment-api--encryption-failures))
+  (clrhash neoment-api--encryption-requests))
 
 (add-hook 'neoment-client-reset-hook #'neoment-api--forget-encryption-fetches)
 (add-hook 'neoment-http-shutdown-hook #'neoment-api--forget-encryption-fetches)
@@ -692,9 +686,7 @@ CALLBACK gets `encrypted', `unencrypted' or nil (still unknown, after a
 failed fetch).  The `m.room.encryption' state is fetched once for
 concurrent callers: found means encrypted, `404 M_NOT_FOUND' means
 unencrypted, unless the room became encrypted in the meantime.  A
-change marks ROOM as changed, so its buffers are rendered again.  A
-failed fetch is remembered in `neoment-api--encryption-failures', a
-later success forgets it."
+change marks ROOM as changed, so its buffers are rendered again."
   (if (neoment-room-encryption room)
       (funcall callback (neoment-room-encryption room))
     (let* ((id (neoment-room-id room))
@@ -717,9 +709,6 @@ later success forgets it."
                                   (equal (plist-get err :errcode) "M_NOT_FOUND"))
                              (neoment-room-set-encryption room 'unencrypted)))
                        (neoment-client-mark-room-changed id))
-                     (if (neoment-room-encryption room)
-                         (remhash id neoment-api--encryption-failures)
-                       (puthash id t neoment-api--encryption-failures))
                      (neoment-api--call-all (cdr entry)
                                             (neoment-room-encryption room)))))))
           (condition-case err
@@ -727,9 +716,23 @@ later success forgets it."
                'get (neoment-api-room-path id "state" "m.room.encryption" "")
                :timeout 60
                :callback answer)
-            ;; The request did not start: nobody may wait for it forever.
-            (error (funcall answer (list :error (list :error (error-message-string
-                                                              err)))))))))))
+            ;; The request did not start, or `C-g' was pressed meanwhile:
+            ;; nobody may wait for it forever.
+            ((error quit)
+             (funcall answer (list :error (list :error (error-message-string
+                                                        err)))))))))))
+
+(defun neoment-api-send-refusal (room-id room)
+  "Return why plaintext may not be sent to ROOM-ID now, or nil when it may.
+It may only while ROOM is still its joined room and known to be
+unencrypted."
+  (if (not (and room (eq room (neoment-has-room room-id))))
+      ;; Left, maybe joined again, or another account.
+      "You are not in this room"
+    (pcase (neoment-room-encryption room)
+      ('unencrypted nil)
+      ('encrypted neoment-encrypted-room-message)
+      (_ neoment-encryption-unknown-message))))
 
 (defun neoment-api-check-can-send (room-id callback)
   "Call CALLBACK with nil when plaintext may be sent to ROOM-ID.
@@ -738,26 +741,32 @@ known to be unencrypted passes; an unknown encryption is fetched first,
 see `neoment-api-with-room-encryption'."
   (let ((room (neoment-has-room room-id)))
     (if (null room)
-        (funcall callback "You are not in this room")
+        (funcall callback (neoment-api-send-refusal room-id nil))
       (neoment-api-with-room-encryption
        room
        (lambda (_encryption)
-         (funcall callback
-                  (cond
-                   ;; Left, or another account, while waiting.
-                   ((not (eq room (neoment-has-room room-id)))
-                    "You are not in this room")
-                   (t (pcase (neoment-room-encryption room)
-                        ('unencrypted nil)
-                        ('encrypted neoment-encrypted-room-message)
-                        (_ neoment-encryption-unknown-message))))))))))
+         (funcall callback (neoment-api-send-refusal room-id room)))))))
+
+(defun neoment-api-send-guard (room-id refuse)
+  "Return a `neoment-api-request' :send-function guarding ROOM-ID.
+A request can wait for a token refresh, and is sent again after a new
+token, so each time `neoment-api-send-refusal' is asked again, for the
+room joined now.  A refused request is not sent: REFUSE is called with
+the refusal instead of the callback of the request."
+  (let ((room (neoment-has-room room-id)))
+    (lambda (send)
+      (let ((refusal (neoment-api-send-refusal room-id room)))
+        (if refusal
+            (progn (neoment-http--safe-call refuse refusal) nil)
+          (funcall send))))))
 
 (defun neoment-api-send-event (room-id type content callback &optional txn-id)
   "Send an event of TYPE with CONTENT to ROOM-ID.
 CALLBACK receives (:ok EVENT-ID) or (:error ERR).  TXN-ID is the
 transaction id, by default a new one; the server ignores a repeated one.
 Every room event is sent by this function, in plaintext: nothing is sent
-unless `neoment-api-check-can-send' allows it, and its refusal is ERR."
+unless `neoment-api-check-can-send' allows it, and still does whenever
+the request is really sent; the refusal is then ERR."
   (neoment-api-check-can-send
    room-id
    (lambda (refusal)
@@ -769,6 +778,9 @@ unless `neoment-api-check-can-send' allows it, and its refusal is ERR."
                                         (or txn-id (neoment-api-txn-id)))
             :json content
             :timeout 60
+            :send-function (neoment-api-send-guard
+                            room-id
+                            (lambda (refusal) (funcall callback (list :error refusal))))
             :callback (lambda (result)
                         (funcall callback
                                  (if (plist-get result :error)

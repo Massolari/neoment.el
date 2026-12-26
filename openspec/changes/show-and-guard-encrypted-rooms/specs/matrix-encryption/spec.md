@@ -83,12 +83,27 @@ When a room's encryption is unknown, its `m.room.encryption` state SHALL be fetc
 - **WHEN** the user sends `one` and `two` before the fetch answers `404 M_NOT_FOUND`
 - **THEN** one fetch was made, and `one` and `two` are sent once each, in that order
 
+### Requirement: Checked again right before sending
+When a room event or an attachment upload waits for a new access token, or is sent again after its token was refused, the room SHALL be checked again right before the request is made. If it became encrypted, or the user left it, the request SHALL NOT be made, and the refusal SHALL be reported once, as for any refused send.
+
+#### Scenario: Encrypted during a token refresh
+- **WHEN** a message waits for a token refresh, a sync makes its room encrypted, and the refresh then succeeds
+- **THEN** no `/send/` request is made and the message is shown as not sent, with the refusal as the reason
+
+#### Scenario: Encrypted before a resend
+- **WHEN** the send of a message is refused with `401 M_UNKNOWN_TOKEN`, its room becomes encrypted, and the token is then refreshed
+- **THEN** the message is not sent again
+
 ### Requirement: Failed encryption check refuses the send
-When that fetch fails with any other answer, a network error or no answer within 60 seconds, the event SHALL NOT be sent and the reason SHALL be `Could not check whether the room is encrypted`. The next send SHALL fetch again.
+When that fetch fails with any other answer, a network error, `C-g` while it starts, or no answer within 60 seconds, the event SHALL NOT be sent and the reason SHALL be `Could not check whether the room is encrypted`. The next send SHALL fetch again.
 
 #### Scenario: Server error
 - **WHEN** the fetch answers 500
 - **THEN** nothing is sent, the reason is shown and the room's encryption stays unknown
+
+#### Scenario: Interrupted
+- **WHEN** the user presses `C-g` while the fetch starts
+- **THEN** every message waiting for it is shown as not sent, and sending one again makes a new fetch
 
 #### Scenario: Not found without the error code
 - **WHEN** the fetch answers 404 without `M_NOT_FOUND`

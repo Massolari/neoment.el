@@ -1168,16 +1168,18 @@ only when the user agrees, otherwise a free name is picked."
         (and out (string-match-p "/" out) out))
       "application/octet-stream"))
 
-(defun neoment-media-upload (file callback &optional mimetype)
+(defun neoment-media-upload (file callback &optional mimetype send-function)
   "Upload FILE and call CALLBACK with (:ok ATTACHMENT) or (:error ERR).
 MIMETYPE, when non-nil, is the `Content-Type' sent and the :mimetype
-of ATTACHMENT; otherwise it is guessed with `neoment-media-mimetype'."
+of ATTACHMENT; otherwise it is guessed with `neoment-media-mimetype'.
+SEND-FUNCTION is as in `neoment-api-request'."
   (let ((mimetype (or mimetype (neoment-media-mimetype file)))
         (filename (file-name-nondirectory file)))
     (neoment-api-request
      'post "/_matrix/media/v3/upload"
      :query `((filename . ,filename))
      :body-file file :content-type mimetype
+     :send-function (or send-function #'funcall)
      :callback
      (lambda (result)
        (funcall callback
@@ -1194,24 +1196,33 @@ of ATTACHMENT; otherwise it is guessed with `neoment-media-mimetype'."
 THREAD-ROOT-ID is the thread; WINDOW is the room window.  The file is
 uploaded as it is, so nothing is uploaded, and an error is shown, unless
 `neoment-api-check-can-send' allows ROOM-ID; a TEMPORARY file is then
-deleted."
-  (neoment-api-check-can-send
-   room-id
-   (lambda (refusal)
-     (if refusal
-         (progn (when temporary (ignore-errors (delete-file file)))
-                (neoment-notify--error refusal))
-       (neoment-media-upload
-        file
-        (lambda (result)
-          (if (plist-get result :error)
-              (neoment-notify--error
-               (concat "Error uploading file: "
-                       (neoment-http-error-message (plist-get result :error))))
-            (require 'neoment-compose)
-            (when (window-live-p window) (select-window window))
-            (neoment-compose-open room-id :thread-root-id thread-root-id
-                                  :attachment (plist-get result :ok)))))))))
+deleted.  The same happens when the room can no longer be sent to once
+the request is really sent, or once the file is uploaded: no compose
+buffer opens then."
+  (let ((room (neoment-has-room room-id))
+        (refuse (lambda (refusal)
+                  (when temporary (ignore-errors (delete-file file)))
+                  (neoment-notify--error refusal))))
+    (neoment-api-check-can-send
+     room-id
+     (lambda (refusal)
+       (if refusal
+           (funcall refuse refusal)
+         (neoment-media-upload
+          file
+          (lambda (result)
+            (if (plist-get result :error)
+                (neoment-notify--error
+                 (concat "Error uploading file: "
+                         (neoment-http-error-message (plist-get result :error))))
+              (if-let* ((refusal (neoment-api-send-refusal room-id room)))
+                  (funcall refuse refusal)
+                (require 'neoment-compose)
+                (when (window-live-p window) (select-window window))
+                (neoment-compose-open room-id :thread-root-id thread-root-id
+                                      :attachment (plist-get result :ok)))))
+          nil
+          (neoment-api-send-guard room-id refuse)))))))
 
 (defun neoment-room-upload ()
   "Upload a file and compose a message with it."
@@ -1505,17 +1516,23 @@ only: never written to disk.")
 (defvar neoment-media--url-previews-unsupported nil
   "Non-nil when the homeserver answered that it has no URL previews.")
 
+(defvar neoment-media--encryption-failures (make-hash-table :test 'equal)
+  "Room ids whose encryption fetch for a preview failed, until the reset.
+Automatic previews do not fetch the encryption of these rooms again; the
+preview command still does.")
+
 (defvar neoment-media--url-preview-generation 0
   "Counter bumped when the URL preview state is forgotten.
 An answer to a request sent before is dropped.")
 
 (defun neoment-media--forget-url-previews ()
   "Forget the URL previews, the requests in flight and what was learned.
-The unsupported flag is forgotten too.  Run on client reset and when
-Neoment quits, so nothing learned with one account
-reaches another, and answers to older requests are dropped."
+That is the unsupported flag and the failed encryption fetches too.
+Run on client reset and when Neoment quits, so nothing learned with one
+account reaches another, and answers to older requests are dropped."
   (clrhash neoment-media--url-previews)
   (clrhash neoment-media--url-preview-requests)
+  (clrhash neoment-media--encryption-failures)
   (setq neoment-media--url-previews-unsupported nil)
   (cl-incf neoment-media--url-preview-generation))
 
@@ -1525,11 +1542,16 @@ reaches another, and answers to older requests are dropped."
 (defun neoment-media--url-previews-allowed (room callback)
   "Call CALLBACK with non-nil when the links of ROOM may be previewed.
 See `neoment-room-url-previews-allowed-p'; an unknown encryption is
-fetched first and counts as encrypted when the fetch fails."
+fetched first and counts as encrypted when the fetch fails.  The failure
+is remembered in `neoment-media--encryption-failures'."
   (if neoment-url-previews-in-encrypted-rooms
       (funcall callback t)
     (neoment-api-with-room-encryption
-     room (lambda (_) (funcall callback (neoment-room-url-previews-allowed-p room))))))
+     room (lambda (encryption)
+            (if encryption
+                (remhash (neoment-room-id room) neoment-media--encryption-failures)
+              (puthash (neoment-room-id room) t neoment-media--encryption-failures))
+            (funcall callback (neoment-room-url-previews-allowed-p room))))))
 
 (defun neoment-media-url-previewable-p (url)
   "Return non-nil when URL may be sent to the homeserver for a preview.
@@ -1902,7 +1924,7 @@ At most `neoment-media--url-preview-max-in-flight' requests of BUFFER
 are in flight; each answer with something to show re-renders the
 buffers of the room, and each answer starts another scan.  Nothing is
 done in a room of unknown encryption whose encryption fetch failed, see
-`neoment-api--encryption-failures'."
+`neoment-media--encryption-failures'."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (setq neoment-media--url-preview-timer nil)
@@ -1915,7 +1937,7 @@ done in a room of unknown encryption whose encryption fetch failed, see
                    (or neoment-url-previews-in-encrypted-rooms
                        (neoment-room-encryption room)
                        (not (gethash (neoment-room-id room)
-                                     neoment-api--encryption-failures))))
+                                     neoment-media--encryption-failures))))
           (neoment-media--url-previews-allowed
            room
            (lambda (allowed)

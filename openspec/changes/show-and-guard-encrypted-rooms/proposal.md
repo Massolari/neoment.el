@@ -24,7 +24,7 @@ Neoment drops `m.room.encrypted` events without a trace (issue #352, phase 0 of 
 
 ### Modified Capabilities
 
-- `matrix-events`: encrypted messages count as messages for activity, unread state and thread counts; plaintext edits of them are ignored; they can be redacted.
+- `matrix-events`: encrypted messages count as messages for activity, unread state and thread counts; plaintext edits of them are ignored; they can be redacted; a state refresh shows that a room is unencrypted only when its state is complete.
 - `message-compose`: `C-c C-c` and "send again" refuse in an encrypted room and keep the text; the local echo while the encryption is being checked.
 - `message-actions`: composing, reacting, voting and forwarding refuse in an encrypted room; placeholders cannot be edited or forwarded.
 - `media-attachments`: no upload for an encrypted room.

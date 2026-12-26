@@ -34,3 +34,27 @@ Redacting an encrypted message SHALL replace its placeholder with the usual reda
 #### Scenario: Redacted before it arrived
 - **WHEN** a history page holds an `m.room.encrypted` event with `unsigned.redacted_because`
 - **THEN** the redaction text is shown
+
+## MODIFIED Requirements
+
+### Requirement: Room encryption from a state refresh
+A room-list state refresh SHALL apply `m.room.encryption` events like the other refreshed state types. When a successful refresh returns an `m.room.create` event and no `m.room.encryption` event, both with an empty state key, the room SHALL become unencrypted, unless it is already encrypted. Without `m.room.create` the state is not complete, and an unknown encryption SHALL stay unknown.
+
+#### Scenario: Refresh without encryption
+- **GIVEN** the encryption of `!r:s` is unknown
+- **WHEN** a state refresh of `!r:s` succeeds and returns an `m.room.create` event but no `m.room.encryption` event
+- **THEN** `!r:s` is unencrypted
+
+#### Scenario: Refresh with an incomplete state
+- **GIVEN** the encryption of `!r:s` is unknown
+- **WHEN** a state refresh of `!r:s` answers 200 with an empty list
+- **THEN** the encryption of `!r:s` stays unknown
+
+#### Scenario: Refresh with encryption
+- **WHEN** a state refresh of `!r:s` returns an `m.room.encryption` event with state key `""`
+- **THEN** `!r:s` is encrypted and the refresh reports `State updated` if it was not encrypted before
+
+#### Scenario: Refresh never downgrades
+- **GIVEN** `!r:s` is encrypted
+- **WHEN** a state refresh returns no `m.room.encryption` event
+- **THEN** `!r:s` stays encrypted

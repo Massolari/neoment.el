@@ -282,6 +282,100 @@ Every prompt fails the test."
       (should (eq (neoment-echo-state echo) 'failed))
       (should (equal (neoment-echo-error echo) "No curl")))))
 
+;; `C-g' while the fetch starts counts as a failed fetch.
+(ert-deftest neoment-encryption-request-quit ()
+  (neoment-encryption-test nil
+    (cl-letf (((symbol-function 'neoment-http-request)
+               (lambda (&rest _)
+                 ;; Another send joins the fetch before the quit.
+                 (neoment-compose-send "!r:s" "second")
+                 (signal 'quit nil))))
+      (neoment-compose-send "!r:s" "first"))
+    (should (zerop (hash-table-count neoment-api--encryption-requests)))
+    (should (equal (mapcar #'neoment-echo-state neoment-echo--list) '(failed failed)))
+    (should (equal (mapcar #'neoment-echo-error neoment-echo--list)
+                   (list neoment-encryption-test-unknown neoment-encryption-test-unknown)))
+    ;; Both can be sent again, with one new fetch.
+    (mapc #'neoment-compose-send-echo neoment-echo--list)
+    (should (= (length (neoment-encryption-test-fetches)) 1))
+    (neoment-encryption-test-answer neoment-encryption-test-404)
+    (should (equal (sort (neoment-encryption-test-sends) #'string<) '("first" "second")))))
+
+;; A request that waits for a token, or is sent again after a 401, is
+;; checked again.
+
+(defconst neoment-encryption-test-token
+  '(:ok ((access_token . "NEW") (refresh_token . "R2") (expires_in_ms . 3600000)))
+  "Answer of the server to a token refresh.")
+
+(defun neoment-encryption-test-changes ()
+  "Return the ways !r:s stops accepting plaintext, as (FUNCTION . REFUSAL)."
+  (list (cons (lambda ()
+                (neoment-events-handle (neoment-get-room "!r:s")
+                                       (neoment-test-event "m.room.encryption"
+                                                           :state-key "")))
+              neoment-encryption-test-refusal)
+        (cons (lambda () (neoment-remove-room "!r:s")) "You are not in this room")
+        (cons (lambda ()
+                (neoment-remove-room "!r:s")
+                (neoment-room-set-encryption (neoment-get-room "!r:s") 'unencrypted))
+              "You are not in this room")))
+
+(defmacro neoment-encryption-test-token-wait (how path start &rest body)
+  "Run START, whose request to PATH waits for a token, then BODY.
+HOW is `stale' when the token is refreshed before the request, or `401'
+when the request was refused for its token.  In BODY, (go) answers the
+refresh."
+  (declare (indent 3))
+  `(let ((neoment-http-ensure-token-function #'neoment-token-ensure-fresh)
+         (neoment-http-unknown-token-function #'neoment-token-handle-unknown-token)
+         (neoment-token--waiters nil)
+         (neoment-save-session nil))
+     (setf (neoment-client-refresh-token neoment--client) "R")
+     (when (eq ,how 'stale)
+       (setf (neoment-client-expires-at neoment--client) (truncate (float-time))))
+     ,start
+     (when (eq ,how '401)
+       (funcall (plist-get (car (neoment-test-requests-to ,path)) :callback)
+                '(:error (:status 401 :errcode "M_UNKNOWN_TOKEN" :soft-logout t))))
+     (cl-flet ((go ()
+                 (setq neoment-test--requests
+                       (neoment-test-requests-to "/v3/refresh"))
+                 (should (= (length neoment-test--requests) 1))
+                 (funcall (plist-get (car neoment-test--requests) :callback)
+                          neoment-encryption-test-token)
+                 (should-not neoment-token--waiters)))
+       ,@body)))
+
+(ert-deftest neoment-encryption-send-checked-after-token-wait ()
+  (dolist (how '(stale 401))
+    (pcase-dolist (`(,change . ,refusal) (neoment-encryption-test-changes))
+      (neoment-encryption-test 'unencrypted
+        (let (results)
+          (neoment-encryption-test-token-wait how "/send/"
+              (neoment-api-send-event "!r:s" "m.room.message" '((body . "hi"))
+                                      (lambda (r) (push r results)))
+            (funcall change)
+            (go)
+            (should-not (neoment-encryption-test-sends))
+            (should (equal results (list (list :error refusal))))))))
+    ;; Still unencrypted: sent.
+    (neoment-encryption-test 'unencrypted
+      (neoment-encryption-test-token-wait how "/send/"
+          (neoment-api-send-event "!r:s" "m.room.message" '((body . "hi")) #'ignore)
+        (go)
+        (should (equal (neoment-encryption-test-sends) '("hi")))))))
+
+(ert-deftest neoment-encryption-echo-refused-after-token-wait ()
+  (neoment-encryption-test 'unencrypted
+    (neoment-encryption-test-token-wait 'stale "/send/"
+        (neoment-compose-send "!r:s" "hello")
+      (funcall (caar (neoment-encryption-test-changes)))
+      (go)
+      (let ((echo (car neoment-echo--list)))
+        (should (eq (neoment-echo-state echo) 'failed))
+        (should (equal (neoment-echo-error echo) neoment-encryption-test-refusal))))))
+
 ;; Requests that are never encrypted.
 
 (ert-deftest neoment-encryption-exempt-redaction ()
@@ -581,6 +675,42 @@ Every prompt fails the test."
           (funcall (plist-get (car uploads) :callback)
                    '(:ok ((content_uri . "mxc://s/up"))))
           (should (= (length (neoment-encryption-test-compose-buffers)) 1)))))))
+
+(ert-deftest neoment-encryption-upload-checked-after-token-wait ()
+  (dolist (key '("u" "U"))
+    (dolist (how '(stale 401))
+      (pcase-dolist (`(,change . ,refusal) (neoment-encryption-test-changes))
+        (neoment-encryption-test 'unencrypted
+          (let (file)
+            (neoment-encryption-test-token-wait how "/upload"
+                (setq file (neoment-encryption-test-upload key))
+              (funcall change)
+              (go)
+              (should-not (neoment-test-requests-to "/upload"))
+              (should (equal neoment-test--messages
+                             (list (concat "[Neoment] " refusal))))
+              (should-not (neoment-encryption-test-compose-buffers))
+              (should (eq (file-exists-p file) (equal key "u"))))))))))
+
+(ert-deftest neoment-encryption-avatar-upload-exempt ()
+  ;; An upload without a guard, as for avatars, is sent whatever the rooms.
+  (neoment-encryption-test 'encrypted
+    (let ((file (expand-file-name "a.png" user-emacs-directory)))
+      (write-region "x" nil file nil 'silent)
+      (neoment-media-upload file #'ignore "image/png")
+      (should (= (length (neoment-test-requests-to "/upload")) 1)))))
+
+(ert-deftest neoment-encryption-changed-during-upload ()
+  (dolist (key '("u" "U"))
+    (pcase-dolist (`(,change . ,refusal) (neoment-encryption-test-changes))
+      (neoment-encryption-test 'unencrypted
+        (let ((file (neoment-encryption-test-upload key)))
+          (funcall change)
+          (funcall (plist-get (car (neoment-test-requests-to "/upload")) :callback)
+                   '(:ok ((content_uri . "mxc://s/up"))))
+          (should (equal neoment-test--messages (list (concat "[Neoment] " refusal))))
+          (should-not (neoment-encryption-test-compose-buffers))
+          (should (eq (file-exists-p file) (equal key "u"))))))))
 
 ;; Forwarding
 
@@ -1076,6 +1206,18 @@ The room of the current buffer first gets a history page and a message."
   (neoment-encryption-test 'encrypted
     (neoment-room-info-open "!r:s")
     (should-not (neoment-encryption-test-fetches))))
+
+(ert-deftest neoment-encryption-info-follows-later-check ()
+  ;; The fetch of the open buffer failed; that of a later send does not.
+  (neoment-encryption-test nil
+    (let ((neoment-client-room-changed-functions (list #'neoment--room-changed)))
+      (neoment-room-info-open "!r:s")
+      (neoment-encryption-test-answer (car neoment-encryption-test-failures))
+      (should (string-search "Encryption: Unknown\n" (buffer-string)))
+      (neoment-api-send-event "!r:s" "m.room.message" nil #'ignore)
+      (neoment-encryption-test-answer neoment-encryption-test-404)
+      (neoment-ui-flush)
+      (should (string-search "Encryption: Not encrypted\n" (buffer-string))))))
 
 (provide 'neoment-encryption-test)
 ;;; neoment-encryption-test.el ends here

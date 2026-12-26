@@ -3392,7 +3392,7 @@ The room `room' is unencrypted.  Preview requests are answered from
      (let ((neoment-media--url-previews (make-hash-table :test 'equal))
            (neoment-media--url-preview-requests (make-hash-table :test 'equal))
            (neoment-api--encryption-requests (make-hash-table :test 'equal))
-           (neoment-api--encryption-failures (make-hash-table :test 'equal))
+           (neoment-media--encryption-failures (make-hash-table :test 'equal))
            (neoment-media--url-previews-unsupported nil)
            (neoment-media--popup nil)
            (neoment-url-previews nil)
@@ -4410,10 +4410,23 @@ Point is at the start of the reaction line."
       (should (neoment-test-message-p "Could not check whether the room is encrypted"))
       (should (= (length (neoment-media-test-encryption-requests)) 2))
       ;; A client reset forgets the failure.
-      (neoment-api--forget-encryption-fetches)
+      (neoment-media--forget-url-previews)
       (neoment-media--request-url-previews (current-buffer))
       (should (= (length (neoment-media-test-encryption-requests)) 3))
       (should-not (neoment-media-test-preview-requests)))))
+
+;; Issue #352: a failure of a send, or of the room information, does not
+;; stop the automatic previews.
+(ert-deftest neoment-media-auto-previews-after-failed-send-check ()
+  (neoment-media-test-preview
+    (setq neoment-url-previews t
+          neoment-media-test--encryption '(:error (:status 500 :errcode "M_UNKNOWN")))
+    (setf (neoment-room-encryption room) nil)
+    (neoment-media-test-on (neoment-media-test-ts-message "$m" "see https://example.org") nil
+      (neoment-api-send-event "!r:s" "m.room.message" nil #'ignore)
+      (should (= (length (neoment-media-test-encryption-requests)) 1))
+      (neoment-media--request-url-previews (current-buffer))
+      (should (= (length (neoment-media-test-encryption-requests)) 2)))))
 
 (ert-deftest neoment-media-preview-popup-replaced-by-other-object ()
   (neoment-media-test-preview

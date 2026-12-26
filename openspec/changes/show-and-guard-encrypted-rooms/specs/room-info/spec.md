@@ -14,10 +14,14 @@ The `Encryption:` line of a joined room SHALL show `Encrypted`, `Not encrypted`,
 - **THEN** no `Encryption:` line is shown
 
 ### Requirement: Room info fetches an unknown encryption
-Opening the room info buffer of a joined room whose encryption is unknown SHALL fetch it and re-render when it is learned. A failed fetch SHALL leave it unknown, with no error shown. A known value SHALL NOT be fetched.
+Opening the room info buffer of a joined room whose encryption is unknown SHALL fetch it and re-render when it is learned. A failed fetch SHALL leave it unknown, with no error shown. An open buffer SHALL also re-render when a later send or link preview learns the encryption. A known value SHALL NOT be fetched.
 
 #### Scenario: Unencrypted room
 - **WHEN** the room info of a room of unknown encryption is opened and the fetch answers `404 M_NOT_FOUND`
+- **THEN** the line becomes `Encryption: Not encrypted`
+
+#### Scenario: Learned by a later send
+- **WHEN** the fetch of the open buffer failed and the check of a later send finds that the room is not encrypted
 - **THEN** the line becomes `Encryption: Not encrypted`
 
 #### Scenario: Known encryption

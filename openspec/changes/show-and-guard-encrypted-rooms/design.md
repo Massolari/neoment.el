@@ -27,6 +27,8 @@ See proposal.md for motivation. Facts that shape the approach, checked in the co
 
 It calls `neoment-api-check-can-send (room-id callback)`, whose callback gets nil or a refusal string, and sends only on nil. A refusal reaches the caller's callback as `(:error STRING)`, so every existing failure path applies: a failed echo, an edit buffer editable again, a vote rolled back. With a known encryption the check answers synchronously, so an unencrypted room behaves as today.
 
+`neoment-api-request` may still wait for a token refresh, or send the request again after a `401`. Its `:send-function` runs right before each real send, so `neoment-api-send-guard` uses it to ask again, without a fetch, whether the room is still the same joined room and unencrypted. If not, the request is dropped and the refusal goes to the callback once.
+
 *Alternative:* the issue's `neoment-room--check-can-send`, called by each command. Rejected as the only guard because a forgotten caller would leak. The commands still have an early check, for a better experience: nothing is asked, opened or uploaded in vain.
 
 **Every path that sends:**
@@ -41,25 +43,25 @@ It calls `neoment-api-check-can-send (room-id callback)`, whose callback gets ni
 | Reaction | `neoment-room-react` | yes, plus early check in `a`/`A` and on a bubble |
 | Poll vote | `neoment-room--send-poll-response` | yes, plus early check |
 | Poll end | `neoment-room-poll-end` | yes, plus early check |
-| Upload of an attachment (`u`, `U`) | `neoment-media--upload-and-compose` | yes: `neoment-api-check-can-send` runs before `neoment-media-upload`; a refused clipboard image also deletes its temporary file |
+| Upload of an attachment (`u`, `U`) | `neoment-media--upload-and-compose` | yes: `neoment-api-check-can-send` runs before `neoment-media-upload`, the guard before each real upload, and the check again before the compose buffer opens; a refused clipboard image also deletes its temporary file |
 | Redaction, removing a reaction, redacting a vote | `neoment-api-redact` | exempt: never encrypted, and the way to clean up an earlier leak |
 | State events (name, topic, pins, power levels, ...) and membership | `neoment-api-send-state` and others | exempt: never encrypted |
 | Receipts, read markers, typing, account data, reports | their own endpoints | exempt: not room events |
 | Room and profile avatar uploads | `neoment-media-upload` | exempt: used by state and profile, always public to the server |
-| Token refresh or `401` resend | inside `neoment-api-request` | covered by the check made before the request |
+| Token refresh or `401` resend | inside `neoment-api-request` | yes, for sends and attachment uploads: `neoment-api-send-guard` as `:send-function` checks again before each real send |
 
 Matrix clients normally send reactions in the clear in encrypted rooms. The issue asks to refuse them: a reaction key leaks content-related information, and the rule stays simple. Phase 2 can revisit this.
 
 ### 2. The encryption fetch moves to `neoment-http.el`
 
-`neoment-media--with-room-encryption` becomes `neoment-api-with-room-encryption`, with its two tables (requests in flight, failed rooms) and `neoment-media--call-all`. `neoment-compose.el` and `neoment-room.el` already load `neoment-http.el`; `neoment-media.el` is loaded lazily. Changes in the move:
+`neoment-media--with-room-encryption` becomes `neoment-api-with-room-encryption`, with its table of requests in flight and `neoment-media--call-all`. `neoment-compose.el` and `neoment-room.el` already load `neoment-http.el`; `neoment-media.el` is loaded lazily. Changes in the move:
 
 - It re-renders with `neoment-client-mark-room-changed` instead of `neoment-room-refresh`, which `neoment-http.el` cannot call. That hook also refreshes the room list.
-- The tables are cleared from the client reset and HTTP shutdown hooks. An answer is used only if the in-flight entry it was sent for is still in the table (compared with `eq`), which replaces the URL preview generation counter there.
+- The table is cleared from the client reset and HTTP shutdown hooks. An answer is used only if the in-flight entry it was sent for is still in the table (compared with `eq`), which replaces the URL preview generation counter there.
 - The request has a 60 second timeout, like a send, so an echo cannot stay "being sent" forever.
-- A fetch that cannot be started counts as a failed one, so nobody waits for it forever. After a wait, a send that cannot be started reaches its callback as an error, for the same reason.
+- A fetch that cannot be started, or is interrupted by `C-g` while it starts, counts as a failed one, so nobody waits for it forever. After a wait, a send that cannot be started reaches its callback as an error, for the same reason.
 - When the room was left and joined again during the fetch, the answer is stored in the new room struct.
-- The failure memory still stops automatic previews only. A send always fetches again after a failure.
+- The memory of failed rooms stays in `neoment-media.el` and holds only the failures of preview fetches, since it only stops automatic previews. A send always fetches again after a failure.
 
 Answers: 200 means encrypted, `404 M_NOT_FOUND` means unencrypted, anything else is a failure and refuses with `Could not check whether the room is encrypted`. A 404 without that errcode is a failure too, since a proxy can answer it.
 
@@ -105,7 +107,7 @@ An `m.room.encrypted` event does not mark the room as encrypted. Any member can 
 ### 6. Names and indicators
 
 - Face `neoment-undecryptable` (inherits `shadow` and `italic`). The issue wrote `neoment-undecryptable-face`, but no face here has that suffix.
-- `Encryption: Encrypted | Not encrypted | Unknown` in the room info buffer, after `Guests:`. Opening the buffer fetches an unknown value, as for the neighbouring lines, and re-renders it.
+- `Encryption: Encrypted | Not encrypted | Unknown` in the room info buffer, after `Guests:`. Opening the buffer fetches an unknown value, as for the neighbouring lines, and re-renders it. `neoment--room-changed` now also schedules the room info buffer of a single room, so a value learned by a later send or preview shows there too.
 - ` [encrypted]` in the header line right after the name, before ` [call in progress]`.
 - No room list marker. Most DMs are encrypted, so an icon on most lines would say little in a narrow window, and the preview already says `Encrypted message`.
 
@@ -131,7 +133,8 @@ The README lists these, and what was not tested as not tested.
 ## Risks / Trade-offs
 
 - [The room became encrypted while Emacs was offline and the user sends before the first sync] → Accepted: the saved value says unencrypted, and any client can only know what it last synced. The state arrives with the next sync.
-- [Encryption is turned on between the check and the request, for example during a token refresh] → Accepted: a very short window, also present on the server side.
+- [Encryption is turned on between the check and the request, for example during a token refresh] → The guard checks again right before each real send. What remains is a request already on its way when the state arrives, which no client can avoid. A file uploaded in that moment stays on the server, but no message refers to it.
+- [A room state refresh (`u` in the room list) answers 200 with an empty or partial state, which would now allow plaintext] → It shows that a room is unencrypted only when it contains `m.room.create`, which every room has.
 - [Every first send to an unknown room costs one more request] → The answer is saved in the cache, so it happens once per room.
 - [A failing encryption endpoint blocks sending to an unencrypted room] → Refusing is the safe side; the text is kept and `y` tries again.
 - [Existing tests send in rooms of unknown encryption and answer every request with success, which now reads as "encrypted"] → Their fixtures mark the room unencrypted.

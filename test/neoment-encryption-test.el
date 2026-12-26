@@ -19,7 +19,7 @@
   "Could not check whether the room is encrypted")
 
 (defconst neoment-encryption-test-text
-  "Unable to decrypt: encryption is not supported yet")
+  "Unable to decrypt: encryption support is not installed")
 
 (defconst neoment-encryption-test-404
   '(:error (:status 404 :errcode "M_NOT_FOUND" :error "Event not found"))
@@ -1033,6 +1033,27 @@ The room of the current buffer first gets a history page and a message."
       (should (gethash "$v" (neoment-room-events room)))
       (should (gethash "$out" (neoment-room-events room))))))
 
+(defmacro neoment-encryption-test-with-helper (&rest body)
+  "Run BODY with an encryption helper found in `exec-path'."
+  (declare (indent 0))
+  `(let ((exec-path (list user-emacs-directory))
+         (neoment-crypto-program "neoment-crypto")
+         (file (expand-file-name "neoment-crypto" user-emacs-directory)))
+     (write-region "#!/bin/sh\n" nil file nil 'silent)
+     (set-file-modes file #o700)
+     ,@body))
+
+(ert-deftest neoment-encryption-text-with-helper ()
+  (neoment-encryption-test 'encrypted
+    (neoment-events-handle room (neoment-encryption-test-event "$a" :ts 1000))
+    (neoment-encryption-test-with-helper
+      (neoment-events-handle room (neoment-encryption-test-event "$b" :ts 2000)))
+    (should (equal (mapcar (lambda (id) (neoment-message-content
+                                         (neoment-room-get-message room id)))
+                           '("$a" "$b"))
+                   (list neoment-encryption-test-text
+                         "Unable to decrypt: encryption is not supported yet")))))
+
 (ert-deftest neoment-encryption-storage ()
   (neoment-encryption-test 'encrypted
     (let* ((load (lambda (json)
@@ -1042,11 +1063,22 @@ The room of the current buffer first gets a history page and a message."
                      "!r:s" (neoment-encryption-test-event "$e")))
            (json (neoment-storage--message-to-json message)))
       (should (eq (neoment-message-undecryptable (funcall load json)) t))
+      (should (equal (neoment-message-content (funcall load json))
+                     neoment-encryption-test-text))
+      ;; The helper was installed after the message was saved.
+      (let ((loaded (neoment-encryption-test-with-helper (funcall load json))))
+        (should (eq (neoment-message-undecryptable loaded) t))
+        (should (equal (neoment-message-content loaded)
+                       "Unable to decrypt: encryption is not supported yet")))
       ;; An older cache.
       (let ((old (funcall load (assq-delete-all 'is_undecryptable (copy-sequence json)))))
         (should-not (neoment-message-undecryptable old))
         (should (equal (neoment-message-id old) "$e")))
-      (setf (neoment-message-undecryptable message) nil)
+      (setf (neoment-message-undecryptable message) nil
+            (neoment-message-content message) "hello")
+      (should (equal (neoment-message-content
+                      (funcall load (neoment-storage--message-to-json message)))
+                     "hello"))
       (should-not (neoment-message-undecryptable
                    (funcall load (neoment-storage--message-to-json message)))))))
 

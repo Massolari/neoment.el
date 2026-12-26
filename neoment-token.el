@@ -105,9 +105,18 @@ homeserver was adopted."
             (neoment-client-expires-at client) (alist-get 'expires_at saved))
       t)))
 
-(defun neoment-token--expire ()
-  "End the session after a permanent failure."
-  (neoment-auth-session-expired))
+(defun neoment-token--session-gone-p (err)
+  "Return non-nil when ERR says that the session no longer exists.
+After a soft logout, or an unclear answer such as that of a proxy, it
+may still exist."
+  (if (equal (plist-get err :errcode) "M_UNKNOWN_TOKEN")
+      (not (plist-get err :soft-logout))
+    (equal (alist-get 'error (plist-get err :data)) "invalid_grant")))
+
+(defun neoment-token--expire (err)
+  "End the session after the permanent failure ERR.
+The encryption keys are kept unless the session no longer exists."
+  (neoment-auth-session-expired (not (neoment-token--session-gone-p err))))
 
 (defun neoment-token-refresh (callback &optional client)
   "Refresh the token of CLIENT (default: the current one), then CALLBACK.
@@ -152,7 +161,7 @@ one refresh."
                  (t
                   (let ((err (append (list :session-expired t) (plist-get result :error))))
                     (finish (list :error err))
-                    (neoment-token--expire))))))))
+                    (neoment-token--expire err))))))))
         (run t))))))
 
 (defun neoment-token-ensure-fresh (client send fail)
@@ -181,7 +190,7 @@ and GIVE-UP reports the error."
                                (funcall retry)))
                            client))
    (t
-    (neoment-token--expire)
+    (neoment-token--expire err)
     (funcall give-up))))
 
 (defun neoment-token--forget-refresh ()

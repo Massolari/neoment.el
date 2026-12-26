@@ -293,6 +293,25 @@ STUBS is a plist with :method-choice and :password."
       (should opened)
       (should (file-exists-p (neoment-storage-session-file))))))
 
+;; The server picks the device id, for both login types; without one,
+;; or with an unusable one, the id that was asked for stays.
+(ert-deftest neoment-auth-login-device-id ()
+  (dolist (login (list #'neoment-auth-login-token
+                       (lambda (&rest args) (apply #'neoment-auth-login-password "me" args))))
+    (pcase-dolist (`(,answer . ,expected)
+                   '((((device_id . "XYZ")) . "XYZ")
+                     (nil . "emacs-matrix-client")
+                     (((device_id . 5)) . "emacs-matrix-client")))
+      (neoment-auth-test-env
+        (neoment-client-reset "https://hs")
+        (neoment-test-with-http
+            (lambda (_) `(:ok ((access_token . "AT") (user_id . "@me:hs") ,@answer)))
+          (funcall login "secret" #'neoment-auth-handle-login-result (lambda () t))
+          (should (equal (alist-get 'device_id (plist-get (car neoment-test--requests) :json))
+                         "emacs-matrix-client")))
+        (should (equal (neoment-client-device-id neoment--client) expected))
+        (should (equal (alist-get 'device_id (neoment-storage-read-session)) expected))))))
+
 (ert-deftest neoment-auth-password-login-well-known-switch ()
   (neoment-auth-test-env
     (neoment-client-reset "https://hs")

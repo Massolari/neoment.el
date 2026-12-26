@@ -9,6 +9,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'auth-source)
 (require 'neoment-config)
 
 (setq load-prefer-newer t)
@@ -16,6 +17,10 @@
 ;; Typing in a compose buffer must not add requests to the tests that
 ;; check what is sent; the typing tests turn this on.
 (setq neoment-send-typing-notifications nil)
+
+;; The user's encryption helper and passphrases must never be used.
+(setq neoment-crypto-program "neoment-crypto-not-installed")
+(setq auth-sources nil)
 
 (defvar neoment-test--messages nil
   "Messages captured by `neoment-test-with-messages'.")

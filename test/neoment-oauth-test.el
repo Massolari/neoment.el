@@ -207,6 +207,12 @@ In BODY, `delays' holds the scheduled delays and `result' the outcome."
                      '(:kind "oauth" :token-endpoint "https://auth.example/token" :client-id "cid"
                              :revocation-endpoint "https://auth.example/revoke")))
       (should (equal (neoment-client-refresh-token neoment--client) "RT")))
+    ;; The server gave no device id, then one.
+    (should (equal (neoment-client-device-id neoment--client) "emacs-matrix-client"))
+    (neoment-test-with-http (lambda (_) '(:ok ((user_id . "@me:hs") (device_id . "XYZ"))))
+      (neoment-oauth-complete '((access_token . "AT")) neoment-oauth-test-metadata "cid"
+                              #'ignore (lambda () t)))
+    (should (equal (neoment-client-device-id neoment--client) "XYZ"))
     ;; whoami fails: revoke, reset and report.
     (neoment-test-new-client)
     (let (result)

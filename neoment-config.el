@@ -51,6 +51,13 @@ built-in `url.el' otherwise.  `plz' and `url' force one of them."
                  (const :tag "plz (curl)" plz)
                  (const :tag "url.el" url)))
 
+(defcustom neoment-crypto-program "neoment-crypto"
+  "Program that holds the encryption keys, see the README to build it.
+It is looked up in the variable `exec-path' unless it is an absolute file name.
+When it is not found, Neoment works without it.  A change applies the
+next time the program is started."
+  :type 'string)
+
 (defcustom neoment-notifier 'neoment-notify-default-notifier
   "Function that shows a message to the user.
 It is called with the message (already prefixed with \"[Neoment] \")

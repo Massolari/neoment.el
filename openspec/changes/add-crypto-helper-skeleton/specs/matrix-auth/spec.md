@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Device id from the server
-After a login by any method, the client SHALL use and save the `device_id` the server returned, in the login response or, for OAuth, in the `whoami` response. When the server returns none, the client SHALL keep the id it asked for.
+After a login by any method, the client SHALL use and save the `device_id` the server returned, in the login response or, for OAuth, in the `whoami` response. When the server returns none or an empty one, the client SHALL keep the id it asked for.
 
 #### Scenario: Server picks another id
 - **WHEN** a password login asked for `emacs-matrix-client` and the server answers with `device_id` `XYZ`

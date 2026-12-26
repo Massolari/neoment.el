@@ -480,14 +480,18 @@ The helper starts together with sync and ends with `neoment-quit`, on logout or 
 has no network access of its own: Neoment talks to it through a pipe.
 
 The keys are encrypted with a passphrase that Neoment reads with `auth-source`. The first time, a
-random one is generated, and Emacs asks whether to save it. When you decline, or it cannot be saved,
-no keys are created and encryption stays off. By default Emacs saves it in the plain text file
-`~/.authinfo`, which only you can read. To have that file encrypted with GnuPG instead, set this
-before the first login:
+random one is generated, and Neoment asks whether to save it, once you have not typed for two seconds.
+When you decline, or it cannot be saved, no keys are created and encryption stays off. By default Emacs saves it in the plain text file
+`~/.authinfo`, which only you can read. To have it in a file encrypted with GnuPG instead, put that
+file first before the first login, which keeps your other sources:
 
 ```elisp
-(setq auth-sources '("~/.authinfo.gpg"))
+(with-eval-after-load 'auth-source
+  (setq auth-sources (cons "~/.authinfo.gpg" (remove "~/.authinfo.gpg" auth-sources))))
 ```
+
+Emacs 31 and newer skip a file that does not exist when another one does, so create it first: visit
+`~/.authinfo.gpg`, write a comment line such as `# passwords` and save it.
 
 You can also write the entry yourself, with your own user ID:
 
@@ -496,7 +500,8 @@ machine neoment-crypto login @you:example.org password "a long passphrase"
 ```
 
 Keep the entry: without it the keys cannot be read. When it is missing or wrong, Neoment asks whether
-to delete the keys and start with new ones; anything but `yes` keeps them.
+to delete the keys and start with new ones; anything but `yes` keeps them. The entry stays after a
+logout, and is used again for the keys of the next session; remove it by hand if you want.
 
 The keys can be used by one Emacs at a time. A second one with the same session works, with
 encryption off. Whenever a message says `Encryption is off`, correct the cause and run
@@ -1034,7 +1039,7 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-save-session` | `t` | Save the session and the room cache to disk |
 | `neoment-login-method` | `nil` | `nil` (automatic), `oauth_device`, `password` or `sso` |
 | `neoment-http-backend` | `auto` | `auto` (`plz` when installed, else `url.el`), `plz` or `url` |
-| `neoment-crypto-program` | `"neoment-crypto"` | The [encryption helper](#encryption-helper), a program of `exec-path` or a full file name |
+| `neoment-crypto-program` | `"neoment-crypto"` | The [encryption helper](#encryption-helper), a program of `exec-path` or a full file name; `nil` disables it |
 | `neoment-notifier` | `neoment-notify-default-notifier` | Function `(msg level)` showing messages |
 | `neoment-desktop-notifications-enabled` | `t` | Send desktop notifications |
 | `neoment-desktop-notifications-handler` | `neoment-notify-default-desktop-handler` | Function `(title content)` |

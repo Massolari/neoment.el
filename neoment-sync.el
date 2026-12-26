@@ -584,9 +584,11 @@ With SILENT, do not show a message nor start the helper."
   (setq neoment-sync--running t
         neoment-sync--error-count 0)
   (unless silent
-    (neoment-notify--message "Synchronization started")
-    (neoment-crypto-start))
-  (neoment-sync--run))
+    (neoment-notify--message "Synchronization started"))
+  (neoment-sync--run)
+  ;; Last, so that an error in it cannot stop sync.
+  (unless silent
+    (neoment-crypto-start)))
 
 ;;;###autoload
 (defun neoment-sync-stop (&optional silent)

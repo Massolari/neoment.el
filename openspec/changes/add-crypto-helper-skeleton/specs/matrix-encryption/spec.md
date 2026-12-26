@@ -28,7 +28,7 @@ An `m.room.encrypted` event SHALL add a timeline message with the event's id, se
 ## ADDED Requirements
 
 ### Requirement: Encryption helper start
-When sync starts for a logged-in session, at login, at session restore or by the user's command, and the helper program is found, the client SHALL start one helper for the session's user id and device id, unless one is running. When the program is not found, nothing SHALL start and no error SHALL be shown.
+When sync starts for a logged-in session, at login, at session restore or by the user's command, and the helper program is found, the client SHALL start one helper for the session's user id and device id, unless one is running. When the program is not found, nothing SHALL start and no error SHALL be shown. A failure to start it SHALL NOT stop sync.
 
 #### Scenario: Session restored
 - **WHEN** the helper is installed and the saved session is restored
@@ -135,11 +135,15 @@ A key store SHALL be used by one helper at a time. A second Emacs with the same 
 - **WHEN** two Emacs instances restore the same session
 - **THEN** the second shows that message, syncs normally, and the keys are unchanged
 
+#### Scenario: Keys used while asked
+- **WHEN** another Emacs opens the key store while the user is asked whether to replace the keys, and the answer is `yes`
+- **THEN** the keys are not deleted and the same message is shown
+
 ### Requirement: Key store passphrase
-The key store SHALL be encrypted with a passphrase read from `auth-source`, host `neoment-crypto`, user the user id. When there is no entry and no key store, a random one of at least 256 bits SHALL be generated and saved there, and the key store SHALL be created only after the entry was read back. A customization variable SHALL NOT hold the passphrase.
+The key store SHALL be encrypted with a passphrase read from `auth-source`, host `neoment-crypto`, user the user id. When there is no entry and no key store, a random one of at least 256 bits SHALL be generated and saved there, after the user agreed with a full `yes` (`auth-source-save-behavior` t needs no question, and nil saves nothing), and the key store SHALL be created only after the entry was read back. A customization variable SHALL NOT hold the passphrase.
 
 #### Scenario: First use
-- **WHEN** there is no entry, the helper starts and the user lets `auth-source` save it
+- **WHEN** there is no entry, the helper starts and the user answers `yes`
 - **THEN** the entry exists and the key store opens with it
 
 #### Scenario: Entry exists
@@ -150,8 +154,12 @@ The key store SHALL be encrypted with a passphrase read from `auth-source`, host
 - **WHEN** the user declines, or no configured source can save the entry
 - **THEN** no key store is created, `Encryption is off: could not save the passphrase of the encryption keys with auth-source` is shown, and Neoment works without encryption
 
+#### Scenario: Stray key
+- **WHEN** the question about saving appears and the user types `N`
+- **THEN** nothing is decided and `auth-source-save-behavior` is unchanged
+
 ### Requirement: Passphrase of existing keys missing
-When a key store exists and its passphrase is missing or wrong, the client SHALL ask whether to delete the keys and start with new ones, needing a full `yes`. Any other answer SHALL keep them and leave encryption off. When `auth-source` fails or is interrupted, the client SHALL ask nothing, keep the keys and leave encryption off.
+When a key store exists and its passphrase is missing or wrong, the client SHALL ask whether to delete the keys and start with new ones, needing a full `yes`. Keys that another helper uses SHALL NOT be deleted. Any other answer SHALL keep them and leave encryption off. When `auth-source` fails or is interrupted, the client SHALL ask nothing, keep the keys and leave encryption off.
 
 #### Scenario: Declined
 - **WHEN** the entry was removed and the user answers `no`
@@ -161,16 +169,36 @@ When a key store exists and its passphrase is missing or wrong, the client SHALL
 - **WHEN** the entry has a wrong passphrase and the user answers `yes`
 - **THEN** the old keys are deleted and a new key store opens
 
+#### Scenario: Entry missing and keys in use
+- **WHEN** there is no entry and another Emacs uses the key store
+- **THEN** nothing is asked, no entry is saved and `Encryption is off: another Emacs is using the encryption keys` is shown
+
+#### Scenario: Damaged keys
+- **WHEN** the key store cannot be opened for a reason other than its passphrase
+- **THEN** no deletion is offered and the key store is unchanged
+
 #### Scenario: Entry cannot be read
 - **WHEN** the user cancels the decryption of `~/.authinfo.gpg`
 - **THEN** no deletion is offered and the key store is unchanged
 
 ### Requirement: Passphrase questions do not interrupt
-Reading or saving the passphrase SHALL wait until Emacs is idle and no minibuffer is active. Sync SHALL go on while a question is open. After a failure, starting sync again SHALL try again.
+Reading or saving the passphrase and asking about the keys SHALL wait until no minibuffer is active, no command is running, no key sequence is unfinished, and nothing was typed for 2 seconds. The questions SHALL NOT be answered by a single key. Sync SHALL go on while a question is open. After a failure, starting sync again SHALL try again.
 
 #### Scenario: Minibuffer in use
 - **WHEN** a login completes while the user is answering another question
 - **THEN** the passphrase question comes after that one is answered
+
+#### Scenario: Command reading a key
+- **WHEN** the helper needs a passphrase question while `query-replace` waits for an answer
+- **THEN** the question comes after `query-replace` ended
+
+#### Scenario: Unfinished key sequence
+- **WHEN** the helper needs a passphrase question after the user typed `C-x`
+- **THEN** the question comes after the key sequence ended
+
+#### Scenario: Crash after a question
+- **WHEN** a question was answered, no key is typed afterwards and the helper crashes
+- **THEN** the new helper gets ready without waiting for a key
 
 #### Scenario: Sync meanwhile
 - **WHEN** a passphrase question is open and a sync response arrives
@@ -182,6 +210,10 @@ The passphrase, keys and message content SHALL NOT appear in the helper's argume
 #### Scenario: Malformed init
 - **WHEN** `init` has the passphrase in a field of the wrong type
 - **THEN** the error reply and standard error do not contain it
+
+#### Scenario: Internal error
+- **WHEN** the helper meets an internal error
+- **THEN** it exits without a core dump, naming only the place of the error
 
 #### Scenario: Process arguments
 - **WHEN** the helper runs

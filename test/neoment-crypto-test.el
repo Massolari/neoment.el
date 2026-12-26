@@ -44,6 +44,8 @@ question of the client fails the test."
        (let* ((neoment--client nil)
               (neoment-crypto--state nil)
               (neoment-crypto--idle-delay 0)
+              (neoment-crypto--locked-store nil)
+              (neoment-token--last nil)
               (neoment-token--waiters nil)
               (neoment-auth--cancel-functions nil)
               (neoment-crypto-program (expand-file-name "fake-crypto-helper.sh"
@@ -288,10 +290,12 @@ question of the client fails the test."
 
 (ert-deftest neoment-crypto-not-installed ()
   (neoment-crypto-test nil
-    (let ((neoment-crypto-program "neoment-crypto-not-installed"))
-      (neoment-crypto-start)
-      (should-not neoment-crypto--state)
-      (should-not neoment-test--messages))))
+    (dolist (program '("neoment-crypto-not-installed" nil))
+      (let ((neoment-crypto-program program))
+        (neoment-crypto-start)
+        (should-not neoment-crypto--state)
+        (should-not neoment-test--messages)
+        (should (string-search "not installed" (neoment-undecryptable-text)))))))
 
 (ert-deftest neoment-crypto-hand-written-entry ()
   ;; As in the README.
@@ -333,6 +337,22 @@ question of the client fails the test."
       (should-not (process-live-p process))
       (should (<= 0.3 (- (float-time) start) 1.5))))
   (should (= neoment-crypto--stop-timeout 2)))
+
+(ert-deftest neoment-crypto-stop-runs-no-timer ()
+  ;; A refresh answered while waiting must not save the session again.
+  (neoment-crypto-test "stubborn"
+    (neoment-crypto-test-add-entry "hunter2")
+    (neoment-crypto-test-start)
+    (neoment-storage-save-session)
+    (let ((neoment-crypto--stop-timeout 0.3)
+          (client neoment--client) ran timer)
+      (setq timer (run-at-time 0 nil (lambda ()
+                                       (setq ran t)
+                                       (neoment-storage-save-session client))))
+      (unwind-protect (neoment-auth-end-local-session)
+        (cancel-timer timer))
+      (should-not ran)
+      (should-not (neoment-storage-read-session)))))
 
 (ert-deftest neoment-crypto-old-events-change-nothing ()
   (neoment-crypto-test nil
@@ -458,6 +478,46 @@ question of the client fails the test."
     (neoment-crypto-test-add-entry "hunter2")
     (neoment-crypto-test-start-fails "another Emacs is using the encryption keys")))
 
+(ert-deftest neoment-crypto-locked-store-not-replaced ()
+  ;; Another Emacs opened the keys while the question was open.
+  (neoment-crypto-test "locked-replace"
+    (neoment-crypto-test-add-entry "old")
+    (neoment-crypto-test-start)
+    (neoment-crypto-stop)
+    (neoment-crypto-test-add-entry "wrong")
+    (neoment-crypto-test-answering t
+      (neoment-crypto-test-start-fails "another Emacs is using the encryption keys"))
+    (should (equal (neoment-crypto-test-store-key) "old")))
+  ;; Without an entry, nothing is asked about keys that are used.
+  (neoment-crypto-test nil
+    (neoment-crypto-test-add-entry "old")
+    (neoment-crypto-test-start)
+    (neoment-crypto-stop)
+    (neoment-crypto-test-add-entry nil)
+    (setenv "FAKE_MODE" "locked")
+    (neoment-crypto-test-start-fails "another Emacs is using the encryption keys")
+    (should-not (assq 'passphrase
+                      (alist-get 'args (car (last (neoment-crypto-test-log))))))
+    (should (equal (neoment-crypto-test-netrc-text) ""))
+    (should (equal (neoment-crypto-test-store-key) "old"))))
+
+(ert-deftest neoment-crypto-locked-store-kept-on-expiry ()
+  (dolist (end '(expiry logout expiry-after-use))
+    (neoment-crypto-test nil
+      (neoment-crypto-test-add-entry "hunter2")
+      (neoment-crypto-test-start)
+      (neoment-crypto-stop)
+      (setenv "FAKE_MODE" "locked")
+      (neoment-crypto-test-start-fails "another Emacs is using the encryption keys")
+      (when (eq end 'expiry-after-use)
+        (setenv "FAKE_MODE" nil)
+        (neoment-crypto-test-start))
+      (if (eq end 'logout)
+          (neoment-crypto-test-logout '(:ok nil))
+        (neoment-auth-session-expired))
+      (should-not (neoment-logged-in-p))
+      (should (eq (file-exists-p (neoment-crypto-test-store)) (eq end 'expiry))))))
+
 ;;;; Passphrase
 
 (defconst neoment-crypto-test-not-saved
@@ -469,17 +529,34 @@ question of the client fails the test."
 (defconst neoment-crypto-test-kept
   "the passphrase of the encryption keys is missing or wrong")
 
+(defvar neoment-crypto-test--prompts nil
+  "Questions answered by `neoment-crypto-test-answering', newest first.")
+
 (defmacro neoment-crypto-test-answering (answer &rest body)
-  "Run BODY, giving ANSWER, a character, to the questions of `auth-source'."
+  "Run BODY, giving ANSWER to the questions of the client.
+`auth-source' would save after a question of its own, which fails."
   (declare (indent 1))
-  `(let ((auth-source-save-behavior 'ask))
-     (cl-letf (((symbol-function 'auth-source-read-char-choice) (lambda (&rest _) ,answer)))
+  `(let ((auth-source-save-behavior 'ask)
+         (use-short-answers t)
+         (neoment-crypto-test--prompts nil))
+     (cl-letf (((symbol-function 'auth-source-read-char-choice)
+                (lambda (&rest _) (ert-fail "auth-source asked")))
+               ((symbol-function 'yes-or-no-p)
+                (lambda (prompt)
+                  ;; It would take a single key.
+                  (should-not use-short-answers)
+                  (push prompt neoment-crypto-test--prompts)
+                  ,answer)))
        ,@body)))
 
 (ert-deftest neoment-crypto-first-use ()
   (neoment-crypto-test nil
-    (neoment-crypto-test-answering ?y
-      (neoment-crypto-test-start))
+    (neoment-crypto-test-answering t
+      (neoment-crypto-test-start)
+      (should (equal neoment-crypto-test--prompts
+                     (list (format "Save the passphrase of the encryption keys to %s? "
+                                   (neoment-crypto-test-netrc)))))
+      (should (eq auth-source-save-behavior 'ask)))
     (should (equal (neoment-crypto-test-commands) '("hello" "generate_passphrase" "init")))
     (should (string-search (concat "machine neoment-crypto login @me:s password "
                                    neoment-crypto-test-generated)
@@ -492,19 +569,20 @@ question of the client fails the test."
 
 (ert-deftest neoment-crypto-passphrase-not-saved ()
   (neoment-crypto-test nil
-    (neoment-crypto-test-answering ?n
+    (neoment-crypto-test-answering nil
       (neoment-crypto-test-start-fails neoment-crypto-test-not-saved))
     (neoment-crypto-test-answering (signal 'quit nil)
       (neoment-crypto-test-start-fails neoment-crypto-test-not-saved))
+    ;; These can save nothing, so nothing is asked.
     (let ((auth-source-save-behavior nil))
       (neoment-crypto-test-start-fails neoment-crypto-test-not-saved))
-    (let ((auth-sources nil))
+    (let ((auth-sources nil) (auth-source-save-behavior 'ask))
       (neoment-crypto-test-start-fails neoment-crypto-test-not-saved))
     (should (equal (neoment-crypto-test-netrc-text) ""))
     (should-not (member "init" (neoment-crypto-test-commands)))
     (should-not (file-exists-p (neoment-crypto-test-store)))
     ;; It is asked again the next time.
-    (neoment-crypto-test-answering ?y
+    (neoment-crypto-test-answering t
       (neoment-crypto-test-start))))
 
 (ert-deftest neoment-crypto-creates-missing-file ()
@@ -520,7 +598,10 @@ question of the client fails the test."
   (neoment-crypto-test nil
     (let ((missing (expand-file-name "missing" user-emacs-directory)))
       (setq auth-sources (cons missing auth-sources))
-      (neoment-crypto-test-start)
+      (neoment-crypto-test-answering t
+        (neoment-crypto-test-start)
+        (should (string-search (neoment-crypto-test-netrc)
+                               (car neoment-crypto-test--prompts))))
       (should-not (file-exists-p missing))
       (should (string-search neoment-crypto-test-generated
                              (neoment-crypto-test-netrc-text))))))
@@ -573,33 +654,43 @@ question of the client fails the test."
         (setq active nil)
         (neoment-crypto-test-wait (neoment-crypto-test-ready-p))))))
 
-(ert-deftest neoment-crypto-waits-for-idle ()
-  ;; Each case is the idle time at each check, the last of which passes.
-  (dolist (times '((0.1 0.2 0.5) (nil nil nil nil) (nil nil 0.1 nil nil 2)))
+(ert-deftest neoment-crypto-waits-until-free ()
+  ;; What a terminal Emacs has while the user is busy: an unfinished key
+  ;; sequence, a command that reads a key such as `query-replace', Isearch,
+  ;; or a pause while typing.  Reading the passphrase may ask something.
+  (pcase-dolist (`(,keys ,command ,map ,idle)
+                 '(([?\C-x] nil nil 9) ([] query-replace nil 9)
+                   ([] nil (keymap) 9) ([] nil nil 1)))
     (neoment-crypto-test nil
-      (let ((left times) (calls 0)
-            (neoment-crypto--idle-delay 0.5)
-            (state (neoment-crypto--state-create))
+      (neoment-crypto-test-add-entry "hunter2")
+      (let ((neoment-crypto--idle-delay 2) (busy t) (checks 0)
             (run (symbol-function 'run-at-time)))
-        (setq neoment-crypto--state state)
-        (cl-letf (((symbol-function 'current-idle-time)
-                   (lambda () (let ((time (pop left))) (and time (seconds-to-time time)))))
+        (cl-letf (((symbol-function 'this-command-keys-vector)
+                   (lambda () (if busy keys [])))
+                  ((symbol-function 'current-idle-time)
+                   ;; None, as after a question of a timer.
+                   (lambda () (and busy (seconds-to-time idle))))
+                  ((symbol-function 'active-minibuffer-window)
+                   (lambda () (cl-incf checks) nil))
                   ((symbol-function 'run-at-time)
                    (lambda (delay &rest args)
-                     (should (equal delay 0.5))
-                     (apply run 0 args))))
-          (neoment-crypto--when-free state (lambda (_) (cl-incf calls)))
-          (neoment-crypto-test-wait (> calls 0)))
-        (should-not left)
-        (should (= calls 1))))))
+                     (apply run (if (equal delay 0.5) 0 delay) args))))
+          (let ((real-this-command command)
+                (overriding-terminal-local-map map))
+            (neoment-crypto-start)
+            (neoment-crypto-test-wait (> checks 5))
+            (should (equal (neoment-crypto-test-commands) '("hello"))))
+          (setq busy nil)
+          (neoment-crypto-test-wait (neoment-crypto-test-ready-p)))))))
 
 (ert-deftest neoment-crypto-session-ends-while-asked ()
   ;; While the question about saving is open.
   (neoment-crypto-test nil
-    (neoment-crypto-test-answering (progn (neoment-auth-end-local-session) ?y)
+    (neoment-crypto-test-answering (progn (neoment-auth-end-local-session) t)
       (neoment-crypto-start)
       (neoment-crypto-test-wait (null neoment-crypto--state))
       (accept-process-output nil 0.1))
+    (should (equal (neoment-crypto-test-netrc-text) ""))
     (should-not (file-exists-p (neoment-crypto-test-store)))
     (should-not neoment-test--messages))
   ;; While the question about deleting is open.
@@ -648,7 +739,7 @@ question of the client fails the test."
                             (list (prin1-to-string
                                    (neoment-storage-read-session)))))
         (should-not (string-search neoment-crypto-test-generated text))))
-    ;; Nor is it kept by the cache of `auth-source'.
+    ;; Nor is it kept by the search cache of `auth-source'.
     (should-not (string-search neoment-crypto-test-generated
                                (prin1-to-string (list password-data neoment-crypto--state))))))
 
@@ -689,6 +780,14 @@ question of the client fails the test."
                    "XYZ"))
     (should (equal (length (directory-files (neoment-storage-file "crypto") nil "[0-9a-f]")) 1))
     (should-not (seq-some (lambda (text) (string-search "crash" text)) neoment-test--messages))))
+
+(ert-deftest neoment-crypto-start-error-does-not-stop-sync ()
+  (neoment-crypto-test nil
+    (let (synced)
+      (cl-letf (((symbol-function 'neoment-sync--run) (lambda () (setq synced t)))
+                ((symbol-function 'neoment-crypto-start) (lambda () (error "Boom"))))
+        (should-error (neoment-sync-start)))
+      (should synced))))
 
 (ert-deftest neoment-crypto-silent-sync-start ()
   (neoment-crypto-test nil
@@ -755,6 +854,7 @@ Afterwards the store of @other:s must still exist."
   ;; A request finds that the session is gone, or needs a new login.
   (dolist (soft '(nil t))
     (neoment-crypto-test-session
+      (setf (neoment-client-refresh-token neoment--client) nil)
       (neoment-test-with-http
           (lambda (_) `(:error (:status 401 :errcode "M_UNKNOWN_TOKEN" :soft-logout ,soft)))
         (neoment-api-request 'get "/x" :callback #'ignore))
@@ -788,6 +888,28 @@ Afterwards the store of @other:s must still exist."
       (should (neoment-logged-in-p))
       (should (eq process (neoment-crypto-test-process)))
       (neoment-crypto-test-should-keep process t))))
+
+(ert-deftest neoment-crypto-expired-token ()
+  ;; (REFRESH . DELETED): what the server answers to the refresh after a
+  ;; request was refused without a soft logout.  Every request is refused.
+  (pcase-dolist (`(,refresh . ,deleted)
+                 '(((:error (:status 401 :errcode "M_UNKNOWN_TOKEN")) . t)
+                   ((:error (:status 403)) . nil)
+                   ((:ok ((access_token . "NEW"))) . nil)))
+    (neoment-crypto-test-session
+      (setf (neoment-client-refresh-token neoment--client) "R")
+      (neoment-test-with-http
+          (lambda (args)
+            (if (string-suffix-p "/refresh" (plist-get args :url))
+                refresh
+              '(:error (:status 401 :errcode "M_UNKNOWN_TOKEN"))))
+        (neoment-api-request 'get "/x" :callback #'ignore)
+        (neoment-api-request 'get "/x" :callback #'ignore)
+        (should (= (length (neoment-test-requests-to "/refresh")) 1)))
+      (should-not (neoment-logged-in-p))
+      (if deleted
+          (neoment-crypto-test-should-delete process)
+        (neoment-crypto-test-should-keep process nil)))))
 
 (ert-deftest neoment-crypto-login-after-soft-logout ()
   (neoment-crypto-test-session
@@ -850,11 +972,15 @@ Afterwards the store of @other:s must still exist."
         (neoment-crypto-request "nope" nil (lambda (r) (setq result r)))
         (neoment-crypto-test-wait result)
         (should (equal (plist-get (plist-get result :error) :code) "unknown_command")))
-      ;; A second one cannot use it.
+      ;; A second one cannot use it, nor asks about it without an entry.
       (let ((first neoment-crypto--state))
         (setq neoment-crypto--state nil)
         (unwind-protect
-            (neoment-crypto-test-start-fails "another Emacs is using the encryption keys")
+            (let ((entry (neoment-crypto-test-netrc-text)))
+              (neoment-crypto-test-start-fails "another Emacs is using the encryption keys")
+              (neoment-crypto-test-add-entry nil)
+              (neoment-crypto-test-start-fails "another Emacs is using the encryption keys")
+              (write-region entry nil (neoment-crypto-test-netrc) nil 'silent))
           (setq neoment-crypto--state first))
         (should (neoment-crypto-test-ready-p)))
       ;; It opens again, but only with its passphrase.
@@ -866,7 +992,12 @@ Afterwards the store of @other:s must still exist."
       (neoment-crypto-stop)
       (neoment-crypto-test-add-entry "wrong")
       (cl-letf (((symbol-function 'yes-or-no-p) #'ignore))
-        (neoment-crypto-test-start-fails neoment-crypto-test-kept)))))
+        (neoment-crypto-test-start-fails neoment-crypto-test-kept))
+      ;; The keys are replaced after a yes.
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t)))
+        (neoment-crypto-test-start))
+      (neoment-crypto-stop)
+      (neoment-crypto-test-start))))
 
 (provide 'neoment-crypto-test)
 ;;; neoment-crypto-test.el ends here

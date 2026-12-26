@@ -301,7 +301,8 @@ STUBS is a plist with :method-choice and :password."
     (pcase-dolist (`(,answer . ,expected)
                    '((((device_id . "XYZ")) . "XYZ")
                      (nil . "emacs-matrix-client")
-                     (((device_id . 5)) . "emacs-matrix-client")))
+                     (((device_id . 5)) . "emacs-matrix-client")
+                     (((device_id . "")) . "emacs-matrix-client")))
       (neoment-auth-test-env
         (neoment-client-reset "https://hs")
         (neoment-test-with-http

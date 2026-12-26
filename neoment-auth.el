@@ -322,7 +322,7 @@ EXPIRES-IN-MS is the token lifetime in milliseconds, or nil."
 
 (defun neoment-auth-set-device-id (client device-id)
   "Store the DEVICE-ID the server gave to CLIENT, unless it gave none."
-  (when (stringp device-id)
+  (when (and (stringp device-id) (not (string-empty-p device-id)))
     (setf (neoment-client-device-id client) device-id)))
 
 (defun neoment-auth--login-request (body callback current-p)
@@ -539,18 +539,25 @@ client, since its session already ended."
   (when (or (null client) (eq client neoment--client))
     (let ((client neoment--client))
       (neoment-sync-stop t)
-      (neoment-storage-clear-session)
-      (neoment-crypto-stop)
-      (when (and (not keep-keys) (neoment-client-user-id client))
-        (neoment-crypto-delete-store (neoment-client-user-id client)
-                                     (neoment-client-device-id client)))
-      (neoment-client-reset (neoment-client-homeserver client)))))
+      ;; The files are deleted after the reset, when nothing can save
+      ;; this session again.
+      (unwind-protect
+          (neoment-client-reset (neoment-client-homeserver client))
+        (neoment-storage-clear-session)
+        (neoment-crypto-stop)
+        (when (and (not keep-keys) (neoment-client-user-id client))
+          (neoment-crypto-delete-store (neoment-client-user-id client)
+                                       (neoment-client-device-id client)))))))
 
 (defun neoment-auth-session-expired (&optional keep-keys)
   "End the session after the server rejected it, once.
-The encryption keys are deleted unless KEEP-KEYS is non-nil."
+The encryption keys are deleted unless KEEP-KEYS is non-nil or another
+Emacs uses them, which then deletes them itself."
   (when (neoment-logged-in-p)
-    (neoment-auth-end-local-session nil keep-keys)
+    (neoment-auth-end-local-session
+     nil (or keep-keys
+             (neoment-crypto-store-locked-p
+              (neoment-user-id) (neoment-client-device-id neoment--client))))
     (neoment-notify--error "Session expired, please log in again")))
 
 (defun neoment-auth--logout-request (callback)

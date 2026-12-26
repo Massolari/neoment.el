@@ -36,7 +36,15 @@
 - [x] 6.2 Run `openspec validate --all --strict` and verify that it passes.
 - [x] 6.3 Try the real helper in `emacs -Q` with a temporary `user-emacs-directory` and `auth-sources`, and a fake or local homeserver, not a real account (locally or in GitHub Actions). Verify by checking: first login with its question, restart with the same keys, `kill -9` of the helper followed by a restart, quit leaving no process, and logout deleting the directory.
 
+## 7. Review findings
+
+- [x] 7.1 Refresh before a refused token ends the session, without repeating, and adopt only tokens of the same device. Verify with ERT tests: an expired token without `soft_logout`, a refresh refused for good, a new token refused as well, and saved tokens of another device.
+- [x] 7.2 Replace keys in the helper with `replace`, and keep keys another Emacs uses when the session expires. Verify with Rust tests (locked, replaced, no passphrase) and ERT tests (locked during the question, no question for used keys, expiry and logout).
+- [x] 7.3 Ask before saving with a full `yes`, and only when the user is free. Verify with ERT tests and in a terminal `emacs -Q -nw` with temporary directories: `query-replace`, `C-x`, `C-u`, Isearch, a blocking command, typing, `M-x`, stray keys, and a crash right after a question.
+- [x] 7.4 Run no timer while stopping, exit instead of aborting on a panic, and report `store_passphrase` only for a failed decryption. Verify with ERT and Rust tests.
+
 ## Workflow follow-up
 
 - When archiving, update the Purpose of `openspec/specs/matrix-encryption/spec.md` to mention the helper and its key store.
+- Before #358, check the device id of a restored session with `whoami`: sessions saved before this change hold the id that was asked for, which the server may have replaced.
 - Before #358 uploads keys, decide how a login with a new key store gets a new device id (see Risks in design.md).

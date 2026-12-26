@@ -5,13 +5,19 @@
 //! A request is `{"id": 1, "command": "hello", "args": {}}`.  Its reply is
 //! `{"id": 1, "result": {...}}` or
 //! `{"id": 1, "error": {"code": "...", "message": "..."}}`.
+//!
+//! `init` opens the key store.  With `"replace": true` it deletes the keys
+//! in it first.  Without `passphrase` it opens nothing, and its error is
+//! `store_locked` or `store_passphrase`.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use matrix_sdk_crypto::{OlmMachine, OlmMachineBuilder};
 use matrix_sdk_sqlite::{OpenStoreError, SqliteCryptoStore};
+use matrix_sdk_store_encryption::Error as CipherError;
 use ruma::{OwnedDeviceId, OwnedUserId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -67,7 +73,9 @@ struct InitArgs {
     user_id: OwnedUserId,
     device_id: OwnedDeviceId,
     store_path: PathBuf,
-    passphrase: String,
+    passphrase: Option<String>,
+    #[serde(default)]
+    replace: bool,
 }
 
 /// The open key store.  The lock is the last field, so it is released after
@@ -152,9 +160,42 @@ fn generate_passphrase() -> Result<Value, Error> {
     Ok(json!({ "passphrase": passphrase }))
 }
 
+fn store_error(message: impl Into<String>) -> Error {
+    Error::new("store_error", message)
+}
+
+fn wrong_passphrase() -> Error {
+    Error::new(
+        "store_passphrase",
+        "The passphrase does not open the key store",
+    )
+}
+
+fn open_error(error: OpenStoreError) -> Error {
+    match error {
+        OpenStoreError::InitCipher(CipherError::Encryption(_)) => wrong_passphrase(),
+        // A migration reads decrypted data, which its error could quote.
+        OpenStoreError::Migration(_) => store_error("Could not update the key store"),
+        error => store_error(error.to_string()),
+    }
+}
+
+/// Delete the database in DIRECTORY, but not the lock.
+fn delete_database(directory: &Path) -> io::Result<()> {
+    // The database is last: a log without its database could be applied to a
+    // new one.
+    for suffix in ["-wal", "-shm", "-journal", ""] {
+        let file = directory.join(format!("matrix-sdk-crypto.sqlite3{suffix}"));
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Lock and open the store of ARGS, creating it when missing.
 async fn open_session(args: InitArgs) -> Result<Session, Error> {
-    let store_error = |message: String| Error::new("store_error", message);
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -167,24 +208,18 @@ async fn open_session(args: InitArgs) -> Result<Session, Error> {
         }
         TryLockError::Error(error) => store_error(error.to_string()),
     })?;
-    let store = SqliteCryptoStore::open(&args.store_path, Some(&args.passphrase))
+    let passphrase = args.passphrase.ok_or_else(wrong_passphrase)?;
+    if args.replace {
+        delete_database(&args.store_path).map_err(|error| store_error(error.to_string()))?;
+    }
+    let store = SqliteCryptoStore::open(&args.store_path, Some(&passphrase))
         .await
-        .map_err(|error| match error {
-            OpenStoreError::InitCipher(_) => Error::new(
-                "store_passphrase",
-                "The passphrase does not open the key store",
-            ),
-            // A migration reads decrypted data, which its error could quote.
-            OpenStoreError::Migration(_) => {
-                store_error("Could not update the key store".to_owned())
-            }
-            error => store_error(error.to_string()),
-        })?;
+        .map_err(open_error)?;
     let machine = OlmMachineBuilder::new(&args.user_id, &args.device_id)
         .with_crypto_store(Arc::new(store))
         .build()
         .await
-        .map_err(|_| store_error("Could not load the keys of this device".to_owned()))?;
+        .map_err(|_| store_error("Could not load the keys of this device"))?;
     Ok(Session {
         machine,
         _lock: lock,
@@ -216,14 +251,20 @@ mod tests {
         dispatcher
     }
 
-    async fn init(dispatcher: &mut Dispatcher, path: &Path, passphrase: &str) -> Value {
-        let request = json!({"id": 2, "command": "init", "args": {
+    async fn init_with(dispatcher: &mut Dispatcher, path: &Path, extra: Value) -> Value {
+        let mut args = json!({
             "user_id": "@me:example.org",
             "device_id": "DEVICE",
             "store_path": path,
-            "passphrase": passphrase,
-        }});
+        });
+        let extra = extra.as_object().unwrap().clone();
+        args.as_object_mut().unwrap().extend(extra);
+        let request = json!({"id": 2, "command": "init", "args": args});
         send(dispatcher, &request.to_string()).await
+    }
+
+    async fn init(dispatcher: &mut Dispatcher, path: &Path, passphrase: &str) -> Value {
+        init_with(dispatcher, path, json!({"passphrase": passphrase})).await
     }
 
     fn identity_keys(dispatcher: &Dispatcher) -> (String, String) {
@@ -384,6 +425,69 @@ mod tests {
             assert_eq!(reply, json!({"id": 2, "result": {}}));
             assert_eq!(identity_keys(&dispatcher), keys);
         });
+    }
+
+    #[test]
+    fn replace_locked_store() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path();
+            let mut first = greeted().await;
+            init(&mut first, path, "old").await;
+            let mut second = greeted().await;
+            let args = json!({"passphrase": "new", "replace": true});
+            let reply = init_with(&mut second, path, args).await;
+            assert_eq!(reply["error"]["code"], "store_locked");
+            drop(first);
+            let reply = init(&mut second, path, "old").await;
+            assert_eq!(reply, json!({"id": 2, "result": {}}));
+        });
+    }
+
+    #[test]
+    fn delete_only_the_database() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["", "-wal", "-shm"] {
+            let name = format!("matrix-sdk-crypto.sqlite3{name}");
+            std::fs::write(directory.path().join(name), "x").unwrap();
+        }
+        std::fs::write(directory.path().join("lock"), "").unwrap();
+        delete_database(directory.path()).unwrap();
+        let names: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["lock"]);
+    }
+
+    #[test]
+    fn without_passphrase() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path();
+            let mut first = greeted().await;
+            for args in [json!({}), json!({"replace": true})] {
+                let reply = init_with(&mut first, path, args).await;
+                assert_eq!(reply["error"]["code"], "store_passphrase");
+                assert!(!path.join("matrix-sdk-crypto.sqlite3").exists());
+            }
+            init(&mut first, path, "right").await;
+            let mut second = greeted().await;
+            let reply = init_with(&mut second, path, json!({})).await;
+            assert_eq!(reply["error"]["code"], "store_locked");
+        });
+    }
+
+    #[test]
+    fn cipher_errors() {
+        // Damaged keys are not a wrong passphrase.
+        for error in [
+            CipherError::Version(1, 2),
+            CipherError::Length(1, 2),
+            CipherError::KdfMismatch,
+        ] {
+            assert_eq!(open_error(error.into()).code, "store_error");
+        }
     }
 
     #[test]

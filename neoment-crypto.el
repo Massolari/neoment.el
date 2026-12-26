@@ -59,7 +59,7 @@
 (defvar neoment-crypto--stop-timeout 2
   "Seconds the helper has to exit before it is killed.")
 
-(defvar neoment-crypto--idle-delay 0.5
+(defvar neoment-crypto--idle-delay 2
   "Seconds Emacs must be idle before the user can be asked something.")
 
 (cl-defstruct (neoment-crypto--state (:constructor neoment-crypto--state-create))
@@ -74,6 +74,9 @@
 
 (defvar neoment-crypto--state nil
   "The current `neoment-crypto--state', or nil when no helper is used.")
+
+(defvar neoment-crypto--locked-store nil
+  "Directory of the key store that another Emacs was last seen using.")
 
 (defun neoment-crypto--current-p (state)
   "Return non-nil when STATE is the current helper."
@@ -108,6 +111,12 @@ Emacs may have the store open."
         (format "Could not delete the encryption keys in %s: %s"
                 directory (error-message-string err)))
        nil))))
+
+(defun neoment-crypto-store-locked-p (user-id device-id)
+  "Return non-nil when another Emacs uses the keys of USER-ID and DEVICE-ID.
+That is what the helper said the last time it tried to open them."
+  (equal neoment-crypto--locked-store
+         (neoment-crypto-store-directory user-id device-id)))
 
 ;;;; Requests
 
@@ -230,16 +239,17 @@ With KEEP-OUTPUT the buffer with its error output stays."
            (neoment-crypto--state-pending state))
   (clrhash (neoment-crypto--state-pending state))
   (when-let* ((process (neoment-crypto--state-process state)))
-    ;; The helper exits at the end of its input.
+    ;; The helper exits at the end of its input.  No timer may run while
+    ;; waiting, since the session can be ending.
     (ignore-errors (process-send-eof process))
     (let ((deadline (+ (float-time) neoment-crypto--stop-timeout)))
       (while (and (process-live-p process) (< (float-time) deadline))
-        (accept-process-output process 0.02 nil t)))
+        (accept-process-output process 0.02 nil 0)))
     (delete-process process))
   (when-let* ((stderr (neoment-crypto--state-stderr state)))
     (setf (neoment-crypto--state-stderr state) nil)
     (when keep-output
-      (accept-process-output stderr 0.05 nil t))
+      (accept-process-output stderr 0.05 nil 0))
     (delete-process stderr)
     (unless keep-output
       (kill-buffer (process-buffer stderr)))))
@@ -304,6 +314,7 @@ Nothing happens when one is already used or the program is not
 installed."
   (when (and (neoment-logged-in-p)
              (null neoment-crypto--state)
+             neoment-crypto-program
              (executable-find neoment-crypto-program))
     (let ((user-id (neoment-user-id)))
       ;; It would break the format of ~/.authinfo.
@@ -339,32 +350,42 @@ is called with STATE.  Any other error turns encryption off."
        (format "The encryption helper speaks protocol %s, but Neoment needs %s"
                version neoment-crypto-protocol-version)))))
 
-(defun neoment-crypto--when-free (state function &optional busy)
-  "Call FUNCTION with STATE once Emacs is idle with no minibuffer active.
-FUNCTION may ask the user something, which must not happen in a process
-filter nor over another question.  BUSY counts the checks in a row that
-found no idle time."
-  ;; Not an idle timer: after a question that a timer asked, Emacs has no
-  ;; idle time until the next key.  So having none for a while is also
-  ;; accepted.
+(defun neoment-crypto--free-p ()
+  "Return non-nil when the user can be asked something.
+That is when no command runs, not even one that reads a key without the
+minibuffer, no key sequence is unfinished, no question is open, and
+nothing was typed for a while."
+  (and (not (active-minibuffer-window))
+       (not real-this-command)
+       (zerop (length (this-command-keys-vector)))
+       ;; Isearch, or a prefix argument.
+       (not overriding-terminal-local-map)
+       ;; Without a command, there is no idle time only after a question
+       ;; that a timer asked, until the next key.
+       (let ((idle (current-idle-time)))
+         (or (null idle) (>= (float-time idle) neoment-crypto--idle-delay)))))
+
+(defun neoment-crypto--when-free (state function)
+  "Call FUNCTION, which may ask something, with STATE once the user is free."
   (setf (neoment-crypto--state-timer state)
         (run-at-time
-         neoment-crypto--idle-delay nil
+         (/ neoment-crypto--idle-delay 4.0) nil
          (lambda ()
            (when (neoment-crypto--current-p state)
-             (let ((idle (current-idle-time))
-                   (busy (or busy 0)))
-               (cond
-                ((active-minibuffer-window)
-                 (neoment-crypto--when-free state function))
-                ((if idle
-                     (< (float-time idle) neoment-crypto--idle-delay)
-                   (< busy 3))
-                 (neoment-crypto--when-free state function (if idle 0 (1+ busy))))
-                (t
+             (if (neoment-crypto--free-p)
                  ;; Timers inhibit quitting.
                  (let ((inhibit-quit nil))
-                   (funcall function state))))))))))
+                   (funcall function state))
+               (neoment-crypto--when-free state function)))))))
+
+(defun neoment-crypto--ask (prompt)
+  "Ask PROMPT and return non-nil when the user answers a full \"yes\".
+A single key could be one the user was typing."
+  (let ((use-short-answers nil)
+        (use-dialog-box nil))
+    (condition-case nil
+        (yes-or-no-p prompt)
+      (quit nil))))
 
 (defun neoment-crypto--open (state)
   "Open the key store of STATE with its passphrase, creating what is missing."
@@ -375,13 +396,15 @@ found no idle time."
       (neoment-crypto--fail
        state "could not read the passphrase of the encryption keys with auth-source"))
      (passphrase (neoment-crypto--init state passphrase))
+     ;; Without a passphrase, `init' only tells whether the keys are used.
      ((file-exists-p (expand-file-name "matrix-sdk-crypto.sqlite3"
                                        (neoment-crypto--state-directory state)))
-      (neoment-crypto--offer-new-keys state nil))
+      (neoment-crypto--init state nil))
      (t (neoment-crypto--generate-passphrase state)))))
 
-(defun neoment-crypto--init (state passphrase)
-  "Open the key store of STATE with PASSPHRASE."
+(defun neoment-crypto--init (state passphrase &optional replace)
+  "Open the key store of STATE with PASSPHRASE.
+With REPLACE, delete the keys in it first."
   (let ((directory (neoment-crypto--state-directory state)))
     (condition-case err
         (neoment-storage--ensure-private-dir directory)
@@ -391,11 +414,14 @@ found no idle time."
        state "init" `((user_id . ,(neoment-crypto--state-user-id state))
                       (device_id . ,(neoment-crypto--state-device-id state))
                       (store_path . ,directory)
-                      (passphrase . ,passphrase))
+                      ,@(and passphrase `((passphrase . ,passphrase)))
+                      ,@(and replace '((replace . t))))
        (lambda (state _result)
+         (setq neoment-crypto--locked-store nil)
          (setf (neoment-crypto--state-ready-since state) (float-time)))
        `(("store_locked"
           . ,(lambda (state)
+               (setq neoment-crypto--locked-store directory)
                (neoment-crypto--fail state "another Emacs is using the encryption keys")))
          ("store_passphrase"
           . ,(lambda (state)
@@ -404,41 +430,54 @@ found no idle time."
                         (neoment-crypto--offer-new-keys state passphrase))))))))))
 
 (defun neoment-crypto--offer-new-keys (state passphrase)
-  "Ask whether to delete the keys of STATE, which cannot be read.
+  "Ask whether to replace the keys of STATE, which cannot be read.
 The new ones get PASSPHRASE, or a new passphrase when it is nil."
-  (let ((delete (condition-case nil
-                    (let ((use-short-answers nil))
-                      (yes-or-no-p
-                       (concat "The passphrase of the encryption keys is missing or wrong.  "
-                               "Delete the keys and start with new ones? ")))
-                  (quit nil))))
+  (let ((replace (neoment-crypto--ask
+                  (concat "The passphrase of the encryption keys is missing or wrong.  "
+                          "Delete the keys and start with new ones? "))))
     (cond
      ((not (neoment-crypto--current-p state)))
-     ((not delete)
+     ((not replace)
       (neoment-crypto--fail state "the passphrase of the encryption keys is missing or wrong"))
-     ((not (neoment-crypto-delete-store (neoment-crypto--state-user-id state)
-                                        (neoment-crypto--state-device-id state)))
-      (neoment-crypto-stop))
-     (passphrase (neoment-crypto--init state passphrase))
-     (t (neoment-crypto--generate-passphrase state)))))
+     (passphrase (neoment-crypto--init state passphrase t))
+     (t (neoment-crypto--generate-passphrase state t)))))
 
 ;;;; Passphrase
 
 (defun neoment-crypto--read-passphrase (state)
   "Return the passphrase of STATE from `auth-source', or nil without one.
 Return `failed' when `auth-source' fails or the user quits."
-  ;; Without the cache no copy of the passphrase stays in memory, and an
-  ;; entry that was just saved is found.
+  ;; Without the search cache an entry that was just saved is found.
+  ;; `auth-source' still keeps the netrc files it read in memory,
+  ;; obfuscated.
   (let ((auth-source-do-cache nil))
     (condition-case nil
         (auth-source-pick-first-password :host neoment-crypto--auth-host
                                          :user (neoment-crypto--state-user-id state))
       ((error quit) 'failed))))
 
+(defun neoment-crypto--may-save-p ()
+  "Return non-nil when the passphrase may be saved, asking if needed.
+Neoment asks instead of `auth-source', whose question takes one key."
+  (and auth-sources
+       (if (eq auth-source-save-behavior 'ask)
+           (neoment-crypto--ask
+            (format "Save the passphrase of the encryption keys %s? "
+                    ;; Not known when other kinds of source are used.
+                    (if (cl-every #'stringp auth-sources)
+                        (concat "to "
+                                (or (and (bound-and-true-p
+                                          auth-source-ignore-non-existing-file)
+                                         (seq-find #'file-exists-p auth-sources))
+                                    (car auth-sources)))
+                      "with auth-source")))
+         auth-source-save-behavior)))
+
 (defun neoment-crypto--save-passphrase (state passphrase)
-  "Save PASSPHRASE as that of STATE with `auth-source', which may ask.
+  "Save PASSPHRASE as that of STATE with `auth-source', without asking.
 A failure is not signalled: read the passphrase back to know."
   (let* ((auth-source-do-cache nil)
+         (auth-source-save-behavior t)
          ;; A default is used without asking, and unlike an argument of
          ;; the search it is never logged.
          (auth-source-creation-defaults `((secret . ,passphrase)))
@@ -459,8 +498,9 @@ A failure is not signalled: read the passphrase back to know."
           (setq auth-source-netrc-cache nil))
       ((error quit) nil))))
 
-(defun neoment-crypto--generate-passphrase (state)
-  "Save a new passphrase for STATE and open a new key store with it."
+(defun neoment-crypto--generate-passphrase (state &optional replace)
+  "Save a new passphrase for STATE and open a new key store with it.
+With REPLACE, the keys that are there are deleted."
   (neoment-crypto--call
    state "generate_passphrase" nil
    (lambda (state result)
@@ -468,16 +508,18 @@ A failure is not signalled: read the passphrase back to know."
        (neoment-crypto--when-free
         state
         (lambda (state)
-          (neoment-crypto--save-passphrase state passphrase)
-          (when (neoment-crypto--current-p state)
-            ;; Keys whose passphrase was not saved would be lost.
-            (if (and (stringp passphrase)
-                     (equal passphrase (neoment-crypto--read-passphrase state)))
-                (when (neoment-crypto--current-p state)
-                  (neoment-crypto--init state passphrase))
-              (neoment-crypto--fail
-               state (concat "could not save the passphrase of the encryption keys "
-                             "with auth-source"))))))))))
+          (let ((save (neoment-crypto--may-save-p)))
+            (when (neoment-crypto--current-p state)
+              (when save
+                (neoment-crypto--save-passphrase state passphrase))
+              ;; Keys whose passphrase was not saved would be lost.
+              (if (and (stringp passphrase) save
+                       (equal passphrase (neoment-crypto--read-passphrase state)))
+                  (when (neoment-crypto--current-p state)
+                    (neoment-crypto--init state passphrase replace))
+                (neoment-crypto--fail
+                 state (concat "could not save the passphrase of the encryption keys "
+                               "with auth-source")))))))))))
 
 (provide 'neoment-crypto)
 ;;; neoment-crypto.el ends here

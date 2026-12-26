@@ -23,9 +23,11 @@ while IFS= read -r line; do
             given=${line#*\"passphrase\":\"}
             given=${given%%\"*}
             file=$store/matrix-sdk-crypto.sqlite3
-            if [ "$FAKE_MODE" = locked ]; then
+            replace=
+            case $line in *'"replace":true'*) replace=1 ;; esac
+            if [ "$FAKE_MODE" = locked ] || [ "$FAKE_MODE$replace" = locked-replace1 ]; then
                 printf '{"id":%s,"error":{"code":"store_locked","message":"locked"}}\n' "$id"
-            elif [ -e "$file" ] && [ "$(cat "$file")" != "$given" ]; then
+            elif [ -z "$replace" ] && [ -e "$file" ] && [ "$(cat "$file")" != "$given" ]; then
                 printf '{"id":%s,"error":{"code":"store_passphrase","message":"wrong"}}\n' "$id"
             else
                 printf '%s' "$given" > "$file"

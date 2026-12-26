@@ -15,15 +15,15 @@ use std::io::{self, BufRead, Write};
 
 use protocol::{Dispatcher, Flow, Reply};
 
-/// Abort on any panic, saying only where it happened: the message could
-/// hold a secret.
+/// Exit on any panic, saying only where it happened: the message could
+/// hold a secret.  Aborting could write the keys to a core dump.
 fn set_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         match info.location() {
             Some(location) => eprintln!("neoment-crypto: panic at {location}"),
             None => eprintln!("neoment-crypto: panic"),
         }
-        std::process::abort();
+        std::process::exit(101);
     }));
 }
 
@@ -56,5 +56,31 @@ fn main() -> io::Result<()> {
         if flow == Flow::Exit {
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    /// Run by `panic_exits` in another process.
+    #[test]
+    #[ignore]
+    fn panicking() {
+        super::set_panic_hook();
+        panic!("SECRET");
+    }
+
+    #[test]
+    fn panic_exits() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::panicking", "--ignored", "--nocapture"])
+            .output()
+            .unwrap();
+        // None when it was aborted.
+        assert_eq!(output.status.code(), Some(101));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("neoment-crypto: panic at"), "{stderr}");
+        assert!(!stderr.contains("SECRET"), "{stderr}");
     }
 }

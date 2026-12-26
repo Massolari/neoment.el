@@ -1190,6 +1190,7 @@ dependencies = [
  "getrandom",
  "matrix-sdk-crypto",
  "matrix-sdk-sqlite",
+ "matrix-sdk-store-encryption",
  "ruma",
  "serde",
  "serde_json",

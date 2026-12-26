@@ -78,3 +78,24 @@ fn whole_session() {
     assert_eq!(replies[2]["id"], Value::Null);
     assert_eq!(replies[3], json!({"id": 2, "result": {}}));
 }
+
+#[test]
+fn replaced_store() {
+    let directory = tempfile::tempdir().unwrap();
+    let init = |passphrase: &str, replace: bool| {
+        let request = json!({"id": 2, "command": "init", "args": {
+            "user_id": "@me:example.org",
+            "device_id": "DEVICE",
+            "store_path": directory.path(),
+            "passphrase": passphrase,
+            "replace": replace,
+        }});
+        replies(&run(&format!("{HELLO}{request}\n"))).remove(1)
+    };
+    let done = json!({"id": 2, "result": {}});
+    assert_eq!(init("old", false), done);
+    assert_eq!(init("new", false)["error"]["code"], "store_passphrase");
+    assert_eq!(init("new", true), done);
+    assert_eq!(init("new", false), done);
+    assert_eq!(init("old", false)["error"]["code"], "store_passphrase");
+}

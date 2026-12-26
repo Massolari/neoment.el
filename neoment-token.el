@@ -20,8 +20,8 @@
 ;;; Commentary:
 
 ;; Refreshes the access token before it expires and when the server
-;; reports a soft logout.  Only one refresh runs at a time: requests
-;; issued meanwhile wait for it and get its result.
+;; refuses it.  Only one refresh runs at a time: requests issued
+;; meanwhile wait for it and get its result.
 
 ;;; Code:
 
@@ -40,6 +40,17 @@
 
 (defvar neoment-token--waiters nil
   "Callbacks waiting for the refresh in flight, or nil when none runs.")
+
+(defconst neoment-token-fresh-time 60
+  "Seconds in which a token just refreshed cannot have expired.")
+
+(defvar neoment-token--last nil
+  "The access token of the last refresh and its time, as (TOKEN . TIME).")
+
+(defun neoment-token--fresh-p (token)
+  "Return non-nil when TOKEN was just given by a refresh."
+  (and (equal token (car neoment-token--last))
+       (< (- (float-time) (cdr neoment-token--last)) neoment-token-fresh-time)))
 
 (defun neoment-token-stale-p (&optional client)
   "Return non-nil when the token of CLIENT must be refreshed now."
@@ -90,8 +101,8 @@ CALLBACK receives (:ok (ACCESS REFRESH EXPIRES-IN-SECONDS)) or
 
 (defun neoment-token--adopt-saved (client)
   "Adopt the tokens saved by another instance for CLIENT, if any.
-Return non-nil when a different refresh token of the same user and
-homeserver was adopted."
+Return non-nil when a different refresh token of the same user, device
+and homeserver was adopted."
   (let ((saved (neoment-storage-read-session)))
     (when (and saved
                (stringp (alist-get 'access_token saved))
@@ -99,7 +110,9 @@ homeserver was adopted."
                (not (equal (alist-get 'refresh_token saved)
                            (neoment-client-refresh-token client)))
                (equal (alist-get 'homeserver saved) (neoment-client-homeserver client))
-               (equal (alist-get 'user_id saved) (neoment-client-user-id client)))
+               (equal (alist-get 'user_id saved) (neoment-client-user-id client))
+               ;; Another device has its own encryption keys.
+               (equal (alist-get 'device_id saved) (neoment-client-device-id client)))
       (setf (neoment-client-access-token client) (alist-get 'access_token saved)
             (neoment-client-refresh-token client) (alist-get 'refresh_token saved)
             (neoment-client-expires-at client) (alist-get 'expires_at saved))
@@ -149,7 +162,8 @@ one refresh."
                           (neoment-client-refresh-token client)
                           (or refresh (neoment-client-refresh-token client))
                           (neoment-client-expires-at client)
-                          (and expires-in (+ (truncate (float-time)) (floor expires-in)))))
+                          (and expires-in (+ (truncate (float-time)) (floor expires-in)))
+                          neoment-token--last (cons access (float-time))))
                   (neoment-storage-save-session client)
                   (finish (list :ok nil)))
                  ((not (neoment-token--permanent-p (plist-get result :error)))
@@ -178,19 +192,25 @@ FAIL is called with the error when the refresh fails."
 (defun neoment-token-handle-unknown-token (client err token retry give-up)
   "Handle an M_UNKNOWN_TOKEN error ERR for a request of CLIENT.
 TOKEN is the access token the request used.  RETRY resends it once
-and GIVE-UP reports the error."
+and GIVE-UP reports the error.  An expired token can look like the end
+of the session, so with a refresh token only the answer to a refresh
+tells whether the session is gone."
   (cond
    ((not (eq client neoment--client)) (funcall give-up))
    ((not (equal token (neoment-client-access-token client)))
     (funcall retry))
-   ((and (plist-get err :soft-logout) (neoment-client-refresh-token client))
+   ((and (neoment-client-refresh-token client)
+         (not (neoment-token--fresh-p token)))
     (neoment-token-refresh (lambda (result)
                              (if (plist-get result :error)
                                  (funcall give-up)
                                (funcall retry)))
                            client))
    (t
-    (neoment-token--expire err)
+    ;; Refreshing again after a new token was refused would never end.
+    (if (neoment-client-refresh-token client)
+        (neoment-auth-session-expired t)
+      (neoment-token--expire err))
     (funcall give-up))))
 
 (defun neoment-token--forget-refresh ()

@@ -1259,7 +1259,7 @@ user id -> plist (:event-id :ts :event-ts)."
 
 (defun neoment-undecryptable-text ()
   "Return the text shown in place of an encrypted message."
-  (if (executable-find neoment-crypto-program)
+  (if (and neoment-crypto-program (executable-find neoment-crypto-program))
       "Unable to decrypt: encryption is not supported yet"
     "Unable to decrypt: encryption support is not installed"))
 

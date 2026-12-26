@@ -10,5 +10,5 @@ Logging out other sessions from the sessions buffer SHALL NOT touch this session
 - **THEN** the encryption helper keeps running and the key store is kept
 
 #### Scenario: Removed from another client
-- **WHEN** this session is removed in another client and the next request answers `M_UNKNOWN_TOKEN` without `soft_logout`
+- **WHEN** this session is removed in another client, and the next request, and the token refresh if there is a refresh token, answer `M_UNKNOWN_TOKEN` without `soft_logout`
 - **THEN** the session expires, the helper is stopped and its key store is deleted

@@ -31,7 +31,7 @@
 (require 'neoment-config)
 
 (defconst neoment-default-device-id "emacs-matrix-client"
-  "Device id used when the server does not assign one.")
+  "Device id of a saved session that has none.")
 
 (defconst neoment-room-recent-event-ids-capacity 256
   "How many recent event ids an untracked room remembers.")
@@ -54,6 +54,10 @@ insertion order, oldest first."
   user-id access-token refresh-token expires-at
   refresh                               ; plist or nil
   sync-token
+  ;; Encryption sections of the sync responses the helper did not store
+  ;; yet, oldest first: (SINCE . ARGS), SINCE being the token the
+  ;; response was requested with.  Never saved; see `neoment-crypto'.
+  crypto-batches
   (rooms (make-hash-table :test 'equal))
   (invited-rooms (make-hash-table :test 'equal))
   (knocked-rooms (make-hash-table :test 'equal)) ; room id -> name
@@ -281,15 +285,24 @@ and when an untracked room replaces its kept message with a newer one.")
   "Return the current time in milliseconds."
   (truncate (* 1000 (float-time))))
 
+(defun neoment-client-new-device-id ()
+  "Return a new random device id.
+It must be new for each session: other clients refuse new keys of a
+device whose keys they already know."
+  (let ((chars "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"))
+    (apply #'string (append "EMACS" (cl-loop repeat 10 collect
+                                             (aref chars (random (length chars))))))))
+
 (defun neoment-client-reset (homeserver)
   "Start a new client for HOMESERVER, keeping only the device id.
+Without an earlier client it gets a new device id.
 Run `neoment-client-reset-hook' and return the new client."
   (let ((device-id (and neoment--client
                         (neoment-client-device-id neoment--client))))
     (setq neoment--client (neoment-client--create
                            :homeserver homeserver
                            :device-id (or device-id
-                                          neoment-default-device-id))))
+                                          (neoment-client-new-device-id)))))
   (run-hooks 'neoment-client-reset-hook)
   neoment--client)
 

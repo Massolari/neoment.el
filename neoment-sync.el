@@ -21,7 +21,10 @@
 
 ;; A continuous /sync long-poll loop.  Each request's callback
 ;; processes the response and schedules the next request, so there is
-;; never more than one request in flight.  An event or room that fails
+;; never more than one request in flight.  The encryption sections of a
+;; response go to the encryption helper before its rooms are processed,
+;; and the next request waits until the helper stored them, see
+;; `neoment-crypto-call-when-stored'.  An event or room that fails
 ;; while it is applied is skipped and the rest of the response still
 ;; applies; the skips are reported in one warning per sync.  Any other
 ;; processing error is reported as a sync error.  Either way the sync
@@ -54,6 +57,9 @@
 (defconst neoment-sync-save-every 10
   "The session is saved after every this many successful syncs.")
 
+(defvar neoment-sync--save-due nil
+  "Non-nil when the session must be saved before the next request.")
+
 (defvar neoment-sync-after-functions nil
   "Functions called with the list of changed room ids after each sync.")
 
@@ -67,10 +73,10 @@ had, as the room itself is already removed.")
   "Non-nil while the sync loop should keep running.")
 
 (defvar neoment-sync--in-flight nil
-  "Non-nil while a sync request is in flight.")
+  "Non-nil while a sync request is in flight or waits to be sent.")
 
 (defvar neoment-sync--cancel #'ignore
-  "Function that ends the last sync request sent, if still in flight.")
+  "Function that ends the last sync request, if in flight or waiting.")
 
 (defvar neoment-sync--generation 0
   "Counter bumped when the loop stops, to drop late responses.")
@@ -413,11 +419,13 @@ INITIAL is non-nil for the first sync.  Return the removed room ids."
             (if (stringp id) (concat " " id) "")
             (error-message-string err))))
 
-(defun neoment-sync-process (data)
+(cl-defun neoment-sync-process (data)
   "Apply the sync response DATA to the current client.
 An event or room that fails is skipped, and all skips are reported
-in one warning.  Return the ids of the rooms that changed."
-  (let* ((gc-cons-threshold (max gc-cons-threshold (* 64 1024 1024)))
+in one warning.  Return the ids of the rooms that changed.
+The rest is dropped when the client is replaced meanwhile."
+  (let* ((client neoment--client)
+         (gc-cons-threshold (max gc-cons-threshold (* 64 1024 1024)))
          (initial (null (neoment-client-sync-token neoment--client)))
          (neoment-notify--initial-sync-p initial)
          (rooms (alist-get 'rooms data))
@@ -431,6 +439,10 @@ in one warning.  Return the ids of the rooms that changed."
     (unwind-protect
         (progn
           (neoment-notify-clear-candidates)
+          (neoment-crypto-add-sync data)
+          ;; Sending to the helper can run timers and sentinels.
+          (unless (eq client neoment--client)
+            (cl-return-from neoment-sync-process nil))
           (setq updated
                 (append (neoment-sync--process-knocked (alist-get 'knock rooms))
                         (neoment-sync--process-invited (alist-get 'invite rooms))
@@ -463,6 +475,9 @@ in one warning.  Return the ids of the rooms that changed."
     (let ((next (alist-get 'next_batch data)))
       (when (stringp next)
         (setf (neoment-client-sync-token neoment--client) next)))
+    (neoment-crypto-track-rooms
+     (mapcar (lambda (pair) (neoment-sync--room-key (car pair)))
+             (alist-get 'join rooms)))
     (neoment-gap-fill)
     (delete-dups updated)))
 
@@ -484,8 +499,30 @@ in one warning.  Return the ids of the rooms that changed."
       (since . ,token)
       (timeout . "30000"))))
 
+(defun neoment-sync--send (client generation)
+  "Send a sync request of CLIENT for the loop GENERATION.
+The session is saved first when that is due."
+  (when neoment-sync--save-due
+    (setq neoment-sync--save-due nil)
+    (condition-case err
+        (neoment-storage-save-session)
+      (error (neoment-notify--error
+              (concat "Could not save the session: " (error-message-string err))))))
+  (neoment-api-request
+   'get "/_matrix/client/v3/sync"
+   :query (neoment-sync--query)
+   :timeout neoment-sync-client-timeout
+   ;; A sync stopped while it waits for a token refresh is not sent.
+   :send-function (lambda (send)
+                    (when (= generation neoment-sync--generation)
+                      (setq neoment-sync--cancel
+                            (neoment-http-cancel-function (funcall send)))))
+   :callback (lambda (result)
+               (neoment-sync--handle client generation result))))
+
 (defun neoment-sync--run ()
-  "Send the next sync request, unless one is in flight."
+  "Send the next sync request, unless one is in flight.
+It is sent once the encryption helper stored the earlier responses."
   (when (timerp neoment-sync--timer)
     (cancel-timer neoment-sync--timer))
   (setq neoment-sync--timer nil)
@@ -495,17 +532,11 @@ in one warning.  Return the ids of the rooms that changed."
           (generation neoment-sync--generation))
       (setq neoment-sync--in-flight t)
       (neoment-sync--set-status :kind 'syncing)
-      (neoment-api-request
-       'get "/_matrix/client/v3/sync"
-       :query (neoment-sync--query)
-       :timeout neoment-sync-client-timeout
-       ;; A sync stopped while it waits for a token refresh is not sent.
-       :send-function (lambda (send)
-                        (when (= generation neoment-sync--generation)
-                          (setq neoment-sync--cancel
-                                (neoment-http-cancel-function (funcall send)))))
-       :callback (lambda (result)
-                   (neoment-sync--handle client generation result))))))
+      (when-let* ((cancel (neoment-crypto-call-when-stored
+                           (lambda ()
+                             (when (= generation neoment-sync--generation)
+                               (neoment-sync--send client generation))))))
+        (setq neoment-sync--cancel cancel)))))
 
 (defconst neoment-sync--retry-delay 1
   "Seconds to wait before retrying after the first sync error.")
@@ -555,20 +586,24 @@ The delay doubles with each error, up to `neoment-sync--max-retry-delay'."
                  (let ((next (ignore-errors
                                (alist-get 'next_batch (plist-get result :ok)))))
                    (when (stringp next)
-                     (setf (neoment-client-sync-token neoment--client) next)))
+                     (setf (neoment-client-sync-token client) next)))
                  (setq failure (error-message-string err))))
-              (if failure
-                  (progn (neoment-sync--error failure)
-                         (setq scheduled t))
+              (cond
+               ;; The loop of a replaced client ended with it.
+               ((not (eq client neoment--client)))
+               (failure
+                (neoment-sync--error failure)
+                (setq scheduled t))
+               (t
                 (setq neoment-sync--error-count 0)
                 (let ((count (1+ (or (plist-get neoment-sync--status :current-count) 0))))
                   (neoment-sync--set-status :last-sync (truncate (float-time))
                                             :current-count count)
                   (when (zerop (% count neoment-sync-save-every))
-                    (neoment-storage-save-session)))
+                    (setq neoment-sync--save-due t)))
                 (run-hook-with-args 'neoment-sync-after-functions updated)
                 (neoment-sync--schedule 0)
-                (setq scheduled t)))
+                (setq scheduled t))))
           (when (and (not scheduled)
                      neoment-sync--running
                      (not neoment-sync--in-flight)
@@ -602,10 +637,19 @@ With SILENT, do not show a message."
   (setq neoment-sync--timer nil)
   (funcall neoment-sync--cancel)
   (setq neoment-sync--in-flight nil
+        neoment-sync--save-due nil
         neoment-sync--error-count 0)
   (neoment-sync--set-status :kind 'stopped)
   (unless silent
     (neoment-notify--message "Synchronization stopped")))
+
+(defun neoment-sync--client-reset ()
+  "End the loop of the replaced client.
+Its answers are dropped, so its request would count as in flight forever
+and the loop of the new client would never send one."
+  (neoment-sync-stop t))
+
+(add-hook 'neoment-client-reset-hook #'neoment-sync--client-reset)
 
 (defun neoment-sync-reset ()
   "Forget the sync status of the previous session."

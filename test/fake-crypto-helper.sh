@@ -12,8 +12,8 @@ while IFS= read -r line; do
     id=${id%%,*}
     case $line in
         *'"command":"hello"'*)
-            version=1
-            [ "$FAKE_MODE" = version ] && version=2
+            version=2
+            [ "$FAKE_MODE" = version ] && version=1
             printf '{"id":%s,"result":{"protocol":%s,"version":"x"}}\n' "$id" "$version" ;;
         *'"command":"generate_passphrase"'*)
             printf '{"id":%s,"result":{"passphrase":"%s"}}\n' "$id" "$passphrase" ;;
@@ -33,6 +33,21 @@ while IFS= read -r line; do
                 printf '%s' "$given" > "$file"
                 printf '{"id":%s,"result":{}}\n' "$id"
             fi ;;
+        *'"command":"receive_sync_changes"'*)
+            # What happens to a response whose next_batch is "bad".
+            case $FAKE_MODE$line in
+                sync-hang*'"next_batch":"bad"'*) ;;
+                sync-die*'"next_batch":"bad"'*) exit 1 ;;
+                sync-error*'"next_batch":"bad"'*)
+                    printf '{"id":%s,"error":{"code":"store_error","message":"full"}}\n' "$id" ;;
+                sync-refuse*'"next_batch":"bad"'*)
+                    printf '{"id":%s,"error":{"code":"bad_request","message":"bad"}}\n' "$id" ;;
+                *) printf '{"id":%s,"result":{"room_keys":[]}}\n' "$id" ;;
+            esac ;;
+        *'"command":"outgoing_requests"'*)
+            printf '{"id":%s,"result":{"requests":[]}}\n' "$id" ;;
+        *'"command":"update_tracked_users"'*|*'"command":"mark_request_as_sent"'*)
+            printf '{"id":%s,"result":{}}\n' "$id" ;;
         *'"command":"die"'*) exit 1 ;;
         *'"command":"echo"'*) printf '{"id":%s,"result":%s}\n' "$id" "$line" ;;
         *'"command":"fail"'*)

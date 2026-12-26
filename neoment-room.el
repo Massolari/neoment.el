@@ -37,6 +37,7 @@
 (require 'neoment-config)
 (require 'neoment-faces)
 (require 'neoment-client)
+(require 'neoment-crypto)
 (require 'neoment-echo)
 (require 'neoment-http)
 (require 'neoment-events)
@@ -3419,6 +3420,7 @@ BUFFER, the thread buffer, is rendered once the page is stored."
                ;; event that arrived while the request was in flight.
                (unless (and old (> (or (cdr old) 0) started))
                  (puthash user (cons (and (stringp name) name) 0) names))))
+           (neoment-crypto-track-rooms (list room-id))
            (neoment-room-refresh room-id)))))))
 
 (defun neoment-room--fetch-power-levels (room-id)

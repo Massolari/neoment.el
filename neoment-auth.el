@@ -332,7 +332,8 @@ CURRENT-P returns nil when the login attempt was superseded."
     (neoment-http-request
      :method 'post
      :url (concat (neoment-client-homeserver client) "/_matrix/client/v3/login")
-     :json (append body `((device_id . ,(neoment-client-device-id client))))
+     :json (append body `((device_id . ,(neoment-client-device-id client))
+                          (initial_device_display_name . "Neoment (Emacs)")))
      :callback
      (lambda (result)
        (if (or (not (eq client neoment--client)) (not (funcall current-p)))
@@ -396,12 +397,32 @@ CURRENT-P returns nil when the login attempt was superseded."
 
 ;;;; Password login
 
+(defun neoment-auth--reuse-device-id (user)
+  "Ask for the device id of the saved session when it belongs to USER.
+A saved session is still there when it was too old to be restored.  It
+may exist on the server, and then its encryption keys stay in use.
+Another account gets an id of its own.  Nothing changes when USER is
+nil, so not known yet."
+  (let* ((saved (neoment-storage-read-session))
+         (id (alist-get 'device_id saved))
+         (client neoment--client)
+         (user-id (alist-get 'user_id saved)))
+    (when (and user (stringp id) (stringp user-id))
+      (cond
+       ((and (equal (alist-get 'homeserver saved) (neoment-client-homeserver client))
+             (or (equal user user-id)
+                 (string-prefix-p (concat "@" user ":") user-id)))
+        (neoment-auth-set-device-id client id))
+       ((equal id (neoment-client-device-id client))
+        (setf (neoment-client-device-id client) (neoment-client-new-device-id)))))))
+
 (defun neoment-auth--password-login (ctx)
   "Run the password login for the attempt CTX."
   (let ((user (or (plist-get ctx :user-id)
                   (string-trim (read-string "Username: ")))))
     (if (string-empty-p user)
         (neoment-notify--message "Login cancelled")
+      (neoment-auth--reuse-device-id user)
       (let ((password (read-passwd "Password: ")))
         (if (string-empty-p password)
             (neoment-notify--message "Login cancelled")
@@ -411,6 +432,7 @@ CURRENT-P returns nil when the login attempt was superseded."
 
 (defun neoment-auth--run-method (method ctx)
   "Run the login METHOD for the attempt CTX."
+  (neoment-auth--reuse-device-id (plist-get ctx :user-id))
   (pcase method
     ('password (neoment-auth--password-login ctx))
     ('sso (neoment-sso-login ctx))
@@ -529,13 +551,15 @@ A saved session is restored when possible."
 
 ;;;; Session expiry and logout
 
-(defun neoment-auth-end-local-session (&optional client keep-keys)
+(defun neoment-auth-end-local-session (&optional client may-exist keep-keys)
   "End the session of CLIENT on this machine, without asking the server.
 Sync stops, the saved session, cache and UI state are deleted, and a
 new client is started for the homeserver of CLIENT, which defaults to
-the current client.  The encryption keys are deleted too, unless
-KEEP-KEYS is non-nil.  Nothing happens when CLIENT is not the current
-client, since its session already ended."
+the current client.  With MAY-EXIST, the session may still exist on the
+server: the encryption keys and the device id are kept, so the next
+login goes on with them.  With KEEP-KEYS only the keys are kept.
+Otherwise the keys are deleted too.  Nothing happens when CLIENT is not
+the current client, since its session already ended."
   (when (or (null client) (eq client neoment--client))
     (let ((client neoment--client))
       (neoment-sync-stop t)
@@ -543,21 +567,25 @@ client, since its session already ended."
       ;; this session again.
       (unwind-protect
           (neoment-client-reset (neoment-client-homeserver client))
+        (unless may-exist
+          (setf (neoment-client-device-id neoment--client)
+                (neoment-client-new-device-id)))
         (neoment-storage-clear-session)
         (neoment-crypto-stop)
-        (when (and (not keep-keys) (neoment-client-user-id client))
+        (when (and (not may-exist) (not keep-keys) (neoment-client-user-id client))
           (neoment-crypto-delete-store (neoment-client-user-id client)
                                        (neoment-client-device-id client)))))))
 
-(defun neoment-auth-session-expired (&optional keep-keys)
+(defun neoment-auth-session-expired (&optional may-exist)
   "End the session after the server rejected it, once.
-The encryption keys are deleted unless KEEP-KEYS is non-nil or another
-Emacs uses them, which then deletes them itself."
+MAY-EXIST is as in `neoment-auth-end-local-session'.  The encryption
+keys are also kept when another Emacs uses them, which then deletes them
+itself."
   (when (neoment-logged-in-p)
     (neoment-auth-end-local-session
-     nil (or keep-keys
-             (neoment-crypto-store-locked-p
-              (neoment-user-id) (neoment-client-device-id neoment--client))))
+     nil may-exist
+     (neoment-crypto-store-locked-p
+      (neoment-user-id) (neoment-client-device-id neoment--client)))
     (neoment-notify--error "Session expired, please log in again")))
 
 (defun neoment-auth--logout-request (callback)

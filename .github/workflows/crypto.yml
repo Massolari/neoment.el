@@ -6,6 +6,11 @@ on:
     paths: &paths
       - 'crypto/**'
       - 'neoment-crypto.el'
+      - 'neoment-sync.el'
+      - 'neoment-client.el'
+      - 'neoment-http.el'
+      - 'neoment-storage.el'
+      - 'neoment-auth.el'
       - 'test/neoment-crypto-test.el'
       - '.github/workflows/crypto.yml'
   pull_request:

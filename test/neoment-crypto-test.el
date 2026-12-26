@@ -63,7 +63,9 @@ question of the client fails the test."
                     (lambda (&rest _) (ert-fail "Asked a question")))
                    ((symbol-function 'neoment-sync--run) #'ignore)
                    ((symbol-function 'neoment-rooms-open) #'ignore))
-           (unwind-protect (progn ,@body)
+           (unwind-protect
+               ;; A started helper sends key requests.
+               (neoment-test-with-http (lambda (_) 'pending) ,@body)
              (neoment-crypto-stop)
              (auth-source-forget-all-cached)))))))
 
@@ -110,8 +112,17 @@ question of the client fails the test."
         (mapcar #'neoment-json-decode (split-string (buffer-string) "\n" t))))))
 
 (defun neoment-crypto-test-commands ()
-  "Return the names of the commands the fake helper got."
-  (mapcar (lambda (request) (alist-get 'command request)) (neoment-crypto-test-log)))
+  "Return the names of the commands the fake helper got.
+`outgoing_requests' is left out: every helper that is ready gets it."
+  (remove "outgoing_requests"
+          (mapcar (lambda (request) (alist-get 'command request))
+                  (neoment-crypto-test-log))))
+
+(defun neoment-crypto-test-requests (command)
+  "Return the arguments of each COMMAND the fake helper got."
+  (mapcar (lambda (request) (alist-get 'args request))
+          (seq-filter (lambda (request) (equal (alist-get 'command request) command))
+                      (neoment-crypto-test-log))))
 
 (defun neoment-crypto-test-store ()
   "Return the key store directory of @me:s."
@@ -272,7 +283,7 @@ question of the client fails the test."
     (neoment-crypto-start)
     (neoment-crypto-test-wait (null neoment-crypto--state))
     (should (equal neoment-test--messages
-                   '("[Neoment] The encryption helper speaks protocol 2, but Neoment needs 1")))
+                   '("[Neoment] The encryption helper speaks protocol 1, but Neoment needs 2")))
     (should (equal (neoment-crypto-test-commands) '("hello")))
     (should-not (neoment-crypto-test-processes))))
 
@@ -776,7 +787,7 @@ question of the client fails the test."
     (neoment-test-with-http (lambda (_) 'pending)
       (neoment-login))
     (neoment-crypto-test-wait (neoment-crypto-test-ready-p))
-    (should (equal (neoment-json-get (car (last (neoment-crypto-test-log))) 'args 'device_id)
+    (should (equal (alist-get 'device_id (car (last (neoment-crypto-test-requests "init"))))
                    "XYZ"))
     (should (equal (length (directory-files (neoment-storage-file "crypto") nil "[0-9a-f]")) 1))
     (should-not (seq-some (lambda (text) (string-search "crash" text)) neoment-test--messages))))
@@ -945,6 +956,1136 @@ Afterwards the store of @other:s must still exist."
             (kill-buffer)))))
     (neoment-crypto-test-should-keep process t)))
 
+;;;; Sync responses, with the fake helper
+
+(defun neoment-crypto-test-sync (next &rest sections)
+  "Process a sync response with NEXT as `next_batch' and SECTIONS."
+  (neoment-sync-process `((next_batch . ,next) ,@sections)))
+
+(defun neoment-crypto-test-batches ()
+  "Return the `next_batch' of each response the fake helper got."
+  (mapcar (lambda (args) (alist-get 'next_batch args))
+          (neoment-crypto-test-requests "receive_sync_changes")))
+
+(defun neoment-crypto-test-waiting ()
+  "Return (SINCE . NEXT-BATCH) of each waiting batch."
+  (mapcar (lambda (batch) (cons (car batch) (alist-get 'next_batch (cdr batch))))
+          (neoment-client-crypto-batches neoment--client)))
+
+(defmacro neoment-crypto-test-fast (&rest body)
+  "Run BODY with quick restarts and an answer timeout of 0.3 seconds."
+  (declare (indent 0))
+  `(let ((run (symbol-function 'run-at-time)))
+     (cl-letf (((symbol-function 'run-at-time)
+                (lambda (delay repeat function &rest args)
+                  (apply run
+                         (cond ((eq function #'neoment-crypto--restart) 0)
+                               ((and (eq function #'neoment-crypto--finish)
+                                     (equal delay 30))
+                                0.3)
+                               (t delay))
+                         repeat function args))))
+       ,@body)))
+
+(ert-deftest neoment-crypto-sync-sections ()
+  (neoment-crypto-test nil
+    (neoment-crypto-test-add-entry "hunter2")
+    (neoment-crypto-test-start)
+    (let ((event '((type . "m.room.encrypted") (sender . "@bob:s")
+                   (content . ((body . "é漢")))))
+          sent)
+      (cl-letf* ((send (symbol-function 'neoment-crypto--send))
+                 ((symbol-function 'neoment-crypto--send)
+                  (lambda (&rest args) (setq sent t) (apply send args)))
+                 ((symbol-function 'neoment-sync--process-knocked)
+                  (lambda (_) (should sent) nil)))
+        (neoment-crypto-test-sync
+         "s1" `(to_device . ((events . (,event))))
+         '(device_lists . ((changed . ("@bob:s")) (left)))
+         '(device_one_time_keys_count . ((signed_curve25519 . 20)))
+         '(device_unused_fallback_key_types)))
+      (neoment-crypto-test-sync "s2")
+      (neoment-crypto-test-sync "s3")
+      (should (equal (neoment-crypto-test-waiting) '((nil . "s1") ("s1" . "s2") ("s2" . "s3"))))
+      (neoment-crypto-test-wait (null (neoment-crypto-test-waiting)))
+      (should (equal (neoment-crypto-test-batches) '("s1" "s2" "s3")))
+      (should (equal (car (neoment-crypto-test-requests "receive_sync_changes"))
+                     `((to_device ,event)
+                       (device_lists . ((changed "@bob:s") (left)))
+                       (one_time_keys_count . ((signed_curve25519 . 20)))
+                       (unused_fallback_key_types)
+                       (next_batch . "s1"))))
+      ;; Empty lists are not objects, and a missing list stays missing.
+      (with-temp-buffer
+        (insert-file-contents (expand-file-name "log" user-emacs-directory))
+        (should (search-forward "\"left\":[]" nil t))
+        (should (search-forward "\"unused_fallback_key_types\":[]" nil t))
+        (should (search-forward "\"to_device\":[],\"device_lists\":{\"changed\":[]" nil t)))
+      (should-not (assq 'unused_fallback_key_types
+                        (cadr (neoment-crypto-test-requests "receive_sync_changes"))))
+      (should-not neoment-test--messages))))
+
+(ert-deftest neoment-crypto-sync-one-at-a-time ()
+  (neoment-crypto-test "sync-hang"
+    (neoment-crypto-test-add-entry "hunter2")
+    (neoment-crypto-test-start)
+    (dolist (next '("s1" "bad" "s3")) (neoment-crypto-test-sync next))
+    (neoment-crypto-test-wait (= (length (neoment-crypto-test-batches)) 2))
+    (accept-process-output nil 0.1)
+    (should (equal (neoment-crypto-test-batches) '("s1" "bad")))
+    (should (equal (neoment-crypto-test-waiting) '(("s1" . "bad") ("bad" . "s3"))))))
+
+(ert-deftest neoment-crypto-sync-while-starting ()
+  (neoment-crypto-test nil
+    (neoment-crypto-test-add-entry "hunter2")
+    (let ((neoment-crypto--idle-delay 1000))
+      (neoment-crypto-start)
+      (neoment-crypto-test-sync "s1")
+      (neoment-crypto-test-sync "s2")
+      (neoment-crypto-test-wait (neoment-crypto--state-timer neoment-crypto--state))
+      (should (= (length (neoment-crypto-test-waiting)) 2))
+      (neoment-crypto-stop))
+    ;; Kept without a helper, and given to the next one.
+    (should (= (length (neoment-crypto-test-waiting)) 2))
+    (neoment-crypto-test-start)
+    (neoment-crypto-test-wait (equal (last (mapcar (lambda (r) (alist-get 'command r))
+                                                   (neoment-crypto-test-log)))
+                                     '("outgoing_requests")))
+    (should (equal (neoment-crypto-test-commands)
+                   '("hello" "hello" "init" "receive_sync_changes" "receive_sync_changes")))
+    (should (equal (neoment-crypto-test-batches) '("s1" "s2")))
+    (should-not (neoment-crypto-test-waiting))))
+
+(ert-deftest neoment-crypto-sync-refused ()
+  (neoment-crypto-test "sync-refuse"
+    (neoment-crypto-test-add-entry "hunter2")
+    (neoment-crypto-test-start)
+    (dolist (next '("s1" "bad" "s3")) (neoment-crypto-test-sync next))
+    (neoment-crypto-test-wait (null (neoment-crypto-test-waiting)))
+    (should (equal (neoment-crypto-test-batches) '("s1" "bad" "s3")))
+    (should (equal neoment-test--messages
+                   '("[Neoment] The encryption helper could not read a sync response, some keys may be missing")))))
+
+(defun neoment-crypto-test-nested (depth)
+  "Return an event as parsed, with DEPTH lists in each other."
+  (let ((value 1))
+    (dotimes (_ depth) (setq value (list value)))
+    `((type . "m.evil") (content . ((x . ,value))))))
+
+(ert-deftest neoment-crypto-sync-nested-event ()
+  ;; Around the limit of `json-serialize', which counts the request too.
+  (dolist (depth '(3000 47 46 45 44 43))
+    (neoment-crypto-test nil
+      (neoment-crypto-test-add-entry "hunter2")
+      (neoment-crypto-test-start)
+      (let ((good '((type . "m.room.encrypted") (sender . "@bob:s")))
+            (deep (neoment-crypto-test-nested depth)))
+        (neoment-crypto-test-sync
+         "s1" `(to_device . ((events . (,good ,deep ,good))))
+         `(device_lists . ((changed . ("@bob:s" ,deep)))))
+        (neoment-crypto-test-sync "s2")
+        (neoment-crypto-test-wait (null (neoment-crypto-test-waiting)))
+        (should (equal (neoment-crypto-test-batches) '("s1" "s2")))
+        (let ((args (car (neoment-crypto-test-requests "receive_sync_changes"))))
+          (should (= (seq-count (lambda (event) (equal event good)) (alist-get 'to_device args))
+                     2))
+          (should (member "@bob:s" (neoment-json-get args 'device_lists 'changed))))
+        (should-not neoment-test--messages)))))
+
+(ert-deftest neoment-crypto-sync-not-stored ()
+  ;; An error, no answer, or a crash: the same batch goes to the next one.
+  (dolist (mode '("sync-error" "sync-hang" "sync-die"))
+    (neoment-crypto-test mode
+      (neoment-crypto-test-add-entry "hunter2")
+      (neoment-crypto-test-start)
+      (let ((old neoment-crypto--state))
+        (neoment-crypto-test-fast
+          (neoment-crypto-test-sync "bad")
+          (neoment-crypto-test-sync "s2")
+          ;; The next one works.
+          (setenv "FAKE_MODE" nil)
+          (neoment-crypto-test-wait (null (neoment-crypto-test-waiting))))
+        (should-not (eq old neoment-crypto--state))
+        (should (equal (neoment-crypto-test-batches) '("bad" "bad" "s2")))
+        (should (equal neoment-test--messages
+                       '("[Neoment] The encryption helper crashed, starting it again")))))))
+
+(ert-deftest neoment-crypto-sync-given-up ()
+  (neoment-crypto-test "sync-hang"
+    (neoment-crypto-test-add-entry "hunter2")
+    (neoment-crypto-test-start)
+    (neoment-crypto-test-fast
+      (neoment-crypto-test-sync "bad")
+      (neoment-crypto-test-sync "s2")
+      (neoment-crypto-test-wait (null neoment-crypto--state)))
+    (should (equal (neoment-crypto-test-batches) (make-list 6 "bad")))
+    (should-not (neoment-crypto-test-waiting))
+    (should (equal (cadr neoment-test--messages)
+                   "[Neoment] Encryption is off: the encryption helper keeps crashing"))
+    ;; Nothing is kept while encryption is off.
+    (neoment-crypto-test-sync "s3")
+    (should-not (neoment-crypto-test-waiting))))
+
+(ert-deftest neoment-crypto-sync-dropped-without-helper ()
+  (dolist (mode '("version" "locked"))
+    (neoment-crypto-test mode
+      (neoment-crypto-test-add-entry "hunter2")
+      (neoment-crypto-start)
+      (neoment-crypto-test-sync "s1")
+      (should (neoment-crypto-test-waiting))
+      (neoment-crypto-test-wait (null neoment-crypto--state))
+      (should-not (neoment-crypto-test-waiting))))
+  ;; The program was removed after the user quit.
+  (neoment-crypto-test nil
+    (let ((neoment-crypto--idle-delay 1000))
+      (neoment-crypto-start)
+      (neoment-crypto-test-sync "s1")
+      (neoment-quit)
+      (should (neoment-crypto-test-waiting))
+      (let ((neoment-crypto-program nil))
+        (neoment-crypto-start))
+      (should-not (neoment-crypto-test-waiting)))))
+
+(ert-deftest neoment-crypto-sync-kept-after-error ()
+  (neoment-crypto-test "sync-hang"
+    (neoment-crypto-test-add-entry "hunter2")
+    (neoment-crypto-test-start)
+    (dolist (exit (list (lambda (_) (error "Boom")) (lambda (_) (throw 'out nil))))
+      (cl-letf (((symbol-function 'neoment-sync--process-joined) exit))
+        (catch 'out
+          (ignore-errors (neoment-crypto-test-sync "bad")))))
+    (should (equal (neoment-crypto-test-waiting) '((nil . "bad") (nil . "bad"))))))
+
+;;;; Without a process
+
+(defvar neoment-crypto-test--now 0.0
+  "The time of `neoment-crypto-test-clock'.")
+
+(defvar neoment-crypto-test--timers nil
+  "Timers of `neoment-crypto-test-clock', as (TIMER TIME FUNCTION . ARGS).")
+
+(defvar neoment-crypto-test--sent nil
+  "Commands of `neoment-crypto-test-steps', as (COMMAND . ARGS), newest first.")
+
+(defvar neoment-crypto-test--open nil
+  "Callbacks of the commands that wait for an answer, newest first.")
+
+(defvar neoment-crypto-test--outgoing nil
+  "What the helper answers to each `outgoing_requests', oldest first.")
+
+(defmacro neoment-crypto-test-clock (&rest body)
+  "Run BODY with a clock that only `neoment-crypto-test-advance' moves."
+  (declare (indent 0))
+  `(let ((neoment-crypto-test--now 1000000.0)
+         (neoment-crypto-test--timers nil))
+     (cl-letf (((symbol-function 'float-time) (lambda (&rest _) neoment-crypto-test--now))
+               ((symbol-function 'run-at-time)
+                (lambda (delay _repeat &rest call)
+                  (let ((timer (timer-create)))
+                    (push `(,timer ,(+ neoment-crypto-test--now delay) ,@call)
+                          neoment-crypto-test--timers)
+                    timer)))
+               ((symbol-function 'cancel-timer)
+                (lambda (timer)
+                  (setq neoment-crypto-test--timers
+                        (assq-delete-all timer neoment-crypto-test--timers)))))
+       ,@body)))
+
+(defun neoment-crypto-test-advance (seconds)
+  "Let SECONDS pass, running the timers in order."
+  (let ((end (+ neoment-crypto-test--now seconds)) next)
+    (while (setq next (car (seq-sort-by #'cadr #'<
+                                        (seq-filter (lambda (timer) (<= (cadr timer) end))
+                                                    (reverse neoment-crypto-test--timers)))))
+      (setq neoment-crypto-test--now (cadr next)
+            neoment-crypto-test--timers (delq next neoment-crypto-test--timers))
+      (apply (nth 2 next) (nthcdr 3 next)))
+    (setq neoment-crypto-test--now end)))
+
+(defun neoment-crypto-test-answer (command args)
+  "Answer COMMAND with ARGS as a working helper."
+  (pcase command
+    ("outgoing_requests"
+     `(:ok ((requests . ,(pop neoment-crypto-test--outgoing)))))
+    ((and "mark_request_as_sent" (guard (equal (alist-get 'response args) "junk")))
+     '(:error (:error "bad" :code "bad_request")))
+    (_ '(:ok nil))))
+
+(defun neoment-crypto-test-new-state ()
+  "Make a ready helper without a process the current one."
+  (setq neoment-crypto--state
+        (neoment-crypto--state-create
+         :user-id "@me:s" :device-id neoment-default-device-id
+         :ready-since 1.0 :caught-up t :checked t)))
+
+(defmacro neoment-crypto-test-steps (answer http &rest body)
+  "Run BODY with a ready helper that has no process, and a stubbed clock.
+ANSWER is called with each command and its arguments and returns the
+result, or `pending'.  HTTP is as in `neoment-test-with-http'.  The sync
+loop is the real one."
+  (declare (indent 2))
+  `(neoment-test-with-temp-dir
+     (neoment-test-with-messages
+       (let ((neoment--client nil)
+             (neoment-crypto--state nil)
+             (neoment-crypto--wait nil)
+             (neoment-crypto--wait-ran-out nil)
+             (neoment-crypto--locked-store nil)
+             (neoment-crypto-test--sent nil)
+             (neoment-crypto-test--open nil)
+             (neoment-crypto-test--outgoing nil)
+             (neoment-token--waiters nil)
+             (neoment-token--last nil)
+             (neoment-auth--cancel-functions nil)
+             (neoment-sync--running nil)
+             (neoment-sync--in-flight nil)
+             (neoment-sync--save-due nil)
+             (neoment-sync--cancel #'ignore)
+             (neoment-sync--timer nil)
+             (neoment-sync--error-count 0)
+             (neoment-sync--status-client nil)
+             (neoment-sync-after-functions nil)
+             (neoment-gap--in-flight nil)
+             (neoment-http-ensure-token-function #'neoment-token-ensure-fresh)
+             (neoment-http-unknown-token-function #'neoment-token-handle-unknown-token))
+         (neoment-test-new-client)
+         (neoment-crypto-test-new-state)
+         (neoment-crypto-test-clock
+           (cl-letf (((symbol-function 'neoment-rooms-open) #'ignore)
+                     ((symbol-function 'neoment-crypto--send)
+                      (lambda (_state command args callback &rest _)
+                        (push (cons command args) neoment-crypto-test--sent)
+                        (let ((result (funcall ,answer command args)))
+                          (if (eq result 'pending)
+                              (push callback neoment-crypto-test--open)
+                            (funcall callback result))))))
+             (neoment-test-with-http ,http
+               ,@body)))))))
+
+(defun neoment-crypto-test-sent (command)
+  "Return the arguments of each COMMAND sent, oldest first."
+  (nreverse (cl-loop for (name . args) in neoment-crypto-test--sent
+                     when (equal name command) collect args)))
+
+(defun neoment-crypto-test-paths ()
+  "Return the paths of the HTTP requests, oldest first."
+  (mapcar (lambda (url) (string-remove-prefix "https://hs.example/_matrix/client/v3" url))
+          (neoment-test-request-urls)))
+
+(defun neoment-crypto-test-reply (result &optional request)
+  "Answer REQUEST, by default the newest HTTP request, with RESULT."
+  (funcall (plist-get (or request (car (last neoment-test--requests))) :callback) result))
+
+(defun neoment-crypto-test-request (kind &optional id body)
+  "Return a request of KIND with ID and BODY, as the helper names it."
+  `((id . ,(or id "1")) (type . ,kind) (body . ,(or body "{}"))))
+
+(defun neoment-crypto-test-flush ()
+  "Ask for key requests."
+  (neoment-crypto--flush neoment-crypto--state))
+
+;;;; Nothing secret in messages
+
+(ert-deftest neoment-crypto-lisp-error-has-no-data ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) 'pending)
+    (let (shown)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format-string &rest args)
+                   (when format-string (push (apply #'format format-string args) shown)))))
+        ;; While a sync response is read, and while an answer is handled.
+        (cl-letf (((symbol-function 'neoment-crypto--sync-args)
+                   (lambda (data) (signal 'wrong-type-argument (list 'listp data)))))
+          (neoment-sync-process '((next_batch . "SECRET"))))
+        (funcall (neoment-crypto--callback neoment-crypto--state "testing"
+                                           (lambda (result) (error "Bad: %S" result)))
+                 "SECRET"))
+      (should-not shown)
+      (should (equal neoment-test--messages
+                     '("[Neoment] Encryption: reading a sync response failed (wrong-type-argument)"
+                       "[Neoment] Encryption: testing failed (error)")))
+      (should-not (neoment-client-crypto-batches neoment--client)))))
+
+(ert-deftest neoment-crypto-lisp-error-in-round ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) '(:ok "{}"))
+    (setq neoment-crypto-test--outgoing
+          (list '(((id . 5) (type . "to_device") (event_type . SECRET) (body . "{}")))))
+    (neoment-crypto-test-flush)
+    (should (= (length neoment-test--messages) 1))
+    (should-not (string-search "SECRET" (car neoment-test--messages)))
+    (should (zerop (neoment-crypto--state-rounds neoment-crypto--state)))
+    ;; The next round is a minute later.
+    (neoment-crypto-test-flush)
+    (should (= (length (neoment-crypto-test-sent "outgoing_requests")) 1))
+    (neoment-crypto-test-advance 60)
+    (should (= (length (neoment-crypto-test-sent "outgoing_requests")) 2))))
+
+(ert-deftest neoment-crypto-http-error-text ()
+  (pcase-dolist (`(,code . ,text)
+                 '(("M_UNKNOWN" . "HTTP 400 M_UNKNOWN") ("org.matrix.msc1_X" . "HTTP 400 org.matrix.msc1_X")
+                   ("SECRET" . "HTTP 400") ("M_UNKNOWN SECRET" . "HTTP 400")
+                   ("M_secret" . "HTTP 400") (nil . "HTTP 400")
+                   (("SECRET") . "HTTP 400")))
+    (neoment-crypto-test-steps #'neoment-crypto-test-answer
+        (lambda (_) `(:error (:status 400 :errcode ,code :error "SECRET" :data ((error . "SECRET")))))
+      (setq neoment-crypto-test--outgoing
+            (list (list (neoment-crypto-test-request "keys_upload"))))
+      (neoment-crypto-test-flush)
+      (should (equal neoment-test--messages
+                     (list (concat "[Neoment] Encryption: uploading the encryption keys failed: "
+                                   text)))))))
+
+(ert-deftest neoment-crypto-unencodable-request ()
+  (neoment-crypto-test-lines
+    (let (result)
+      (neoment-crypto-request "x" '((text . "\377")) (lambda (r) (setq result r)))
+      (should (equal (neoment-crypto--result-code result) "bad_request"))
+      (should-not (string-search "377" (prin1-to-string result)))
+      (should (zerop (hash-table-count (neoment-crypto--state-pending state)))))))
+
+;;;; The next sync request
+
+(defun neoment-crypto-test-syncs ()
+  "Return the `since' of each sync request sent, oldest first."
+  (mapcar (lambda (request) (alist-get 'since (plist-get request :query)))
+          (neoment-test-requests-to "/v3/sync")))
+
+(defun neoment-crypto-test-hold (command args)
+  "Answer COMMAND with ARGS, but keep sync responses waiting."
+  (if (equal command "receive_sync_changes")
+      'pending
+    (neoment-crypto-test-answer command args)))
+
+(ert-deftest neoment-crypto-next-sync-waits ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-hold (lambda (_) 'pending)
+    (neoment-sync-start)
+    (should (equal (neoment-crypto-test-syncs) '(nil)))
+    (neoment-crypto-test-reply '(:ok ((next_batch . "s1"))))
+    (neoment-crypto-test-advance 9)
+    (should neoment-sync--in-flight)
+    ;; Starting again sends no request of its own.
+    (neoment-sync-start)
+    (should (equal (neoment-crypto-test-syncs) '(nil)))
+    (funcall (pop neoment-crypto-test--open) '(:ok nil))
+    (should (equal (neoment-crypto-test-syncs) '(nil "s1")))
+    (neoment-crypto-test-advance 10)
+    (should (equal (neoment-crypto-test-syncs) '(nil "s1")))
+    (should-not neoment-crypto-test--timers)))
+
+(ert-deftest neoment-crypto-next-sync-limit ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-hold (lambda (_) 'pending)
+    (neoment-sync-start)
+    (neoment-crypto-test-reply '(:ok ((next_batch . "s1"))))
+    (neoment-crypto-test-advance 9.9)
+    (should (equal (neoment-crypto-test-syncs) '(nil)))
+    (neoment-crypto-test-advance 0.1)
+    (should (equal (neoment-crypto-test-syncs) '(nil "s1")))
+    ;; No second wait while something waits.
+    (neoment-crypto-test-reply '(:ok ((next_batch . "s2"))))
+    (neoment-crypto-test-advance 0)
+    (should (equal (neoment-crypto-test-syncs) '(nil "s1" "s2")))
+    ;; Both are stored, which allows a wait again.
+    (funcall (pop neoment-crypto-test--open) '(:ok nil))
+    (funcall (pop neoment-crypto-test--open) '(:ok nil))
+    (should-not (neoment-client-crypto-batches neoment--client))
+    (neoment-crypto-test-reply '(:ok ((next_batch . "s3"))))
+    (neoment-crypto-test-advance 5)
+    (should (equal (neoment-crypto-test-syncs) '(nil "s1" "s2")))))
+
+(ert-deftest neoment-crypto-next-sync-encryption-off ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-hold (lambda (_) 'pending)
+    (neoment-sync-start)
+    (neoment-crypto-test-reply '(:ok ((next_batch . "s1"))))
+    (neoment-crypto-test-advance 1)
+    (neoment-crypto--fail neoment-crypto--state "testing")
+    (should (equal (neoment-crypto-test-syncs) '(nil "s1")))
+    ;; Without a helper there is no wait.
+    (neoment-crypto-test-reply '(:ok ((next_batch . "s2"))))
+    (neoment-crypto-test-advance 0)
+    (should (equal (neoment-crypto-test-syncs) '(nil "s1" "s2")))))
+
+(ert-deftest neoment-crypto-next-sync-stopped ()
+  (dolist (end (list (lambda () (neoment-sync-stop)) #'neoment-auth-end-local-session
+                     #'neoment-auth-session-expired (lambda () (neoment-client-reset "https://hs.example"))))
+    (neoment-crypto-test-steps #'neoment-crypto-test-hold (lambda (_) 'pending)
+      (neoment-sync-start)
+      (neoment-crypto-test-reply '(:ok ((next_batch . "s1"))))
+      (neoment-crypto-test-advance 1)
+      (funcall end)
+      (should-not neoment-sync--in-flight)
+      (should-not neoment-crypto--wait)
+      (dolist (callback neoment-crypto-test--open) (funcall callback '(:ok nil)))
+      (neoment-crypto-test-advance 100)
+      (should (equal (neoment-crypto-test-syncs) '(nil)))
+      (should-not neoment-crypto-test--timers))))
+
+(ert-deftest neoment-crypto-client-reset-ends-sync ()
+  ;; While a request is in flight, and during the wait.
+  (dolist (waits '(nil t))
+    (neoment-crypto-test-steps #'neoment-crypto-test-hold
+        (lambda (args)
+          (if (string-suffix-p "/login" (plist-get args :url))
+              '(:ok ((access_token . "T") (user_id . "@other:s")))
+            'pending))
+      (neoment-sync-start)
+      (let ((old (car neoment-test--requests)))
+        (when waits
+          (neoment-crypto-test-reply '(:ok ((next_batch . "s1"))))
+          (neoment-crypto-test-advance 0))
+        (neoment-client-reset "https://hs2.example")
+        (should-not neoment-sync--running)
+        (should-not neoment-crypto-test--timers)
+        (neoment-auth-login-password "other" "pw" #'neoment-auth-handle-login-result
+                                     (lambda () t))
+        (let* ((requests (neoment-test-requests-to "hs2.example/_matrix/client/v3/sync"))
+               (headers (plist-get (car requests) :headers)))
+          (should (= (length requests) 1))
+          (should (equal (alist-get "Authorization" headers nil nil #'equal) "Bearer T")))
+        (unless waits (neoment-crypto-test-reply '(:ok ((next_batch . "old"))) old))
+        (dolist (callback neoment-crypto-test--open) (funcall callback '(:ok nil)))
+        (neoment-crypto-test-advance 100)
+        (should-not (neoment-client-sync-token neoment--client))
+        (should-not (neoment-client-crypto-batches neoment--client))
+        (should (= (length (neoment-crypto-test-syncs)) 2))))))
+
+(ert-deftest neoment-crypto-restored-session-syncs ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-hold (lambda (_) 'pending)
+    (neoment-storage-save-session)
+    (neoment-sync-start)
+    (neoment-login)
+    (should neoment-sync--running)
+    (should (= (length (neoment-crypto-test-syncs)) 2))))
+
+(ert-deftest neoment-crypto-tenth-sync-saves-once ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-hold (lambda (_) 'pending)
+    (neoment-sync-start)
+    (let ((saves nil))
+      (cl-letf (((symbol-function 'neoment-storage-save-session)
+                 (lambda (&rest _)
+                   (push (alist-get 'sync_token (neoment-storage-cache-json)) saves))))
+        (dotimes (i 12)
+          (neoment-crypto-test-reply `(:ok ((next_batch . ,(format "s%d" (1+ i))))))
+          (neoment-crypto-test-advance 1)
+          (should (length= saves (if (> i 9) 1 0)))
+          (funcall (pop neoment-crypto-test--open) '(:ok nil)))
+        (should (equal saves '("s10")))))))
+
+(ert-deftest neoment-crypto-save-fails-after-wait ()
+  ;; It is no error of encryption, which goes on, and so does sync.
+  (neoment-crypto-test-steps #'neoment-crypto-test-hold (lambda (_) 'pending)
+    (neoment-crypto-test-room "!a:s" 'encrypted "@bob:s")
+    (setf (neoment-crypto--state-caught-up neoment-crypto--state) nil)
+    (neoment-sync-start t)
+    (cl-letf (((symbol-function 'neoment-storage-save-session)
+               (lambda (&rest _) (error "Disk full"))))
+      (neoment-crypto-test-reply '(:ok ((next_batch . "s1"))))
+      (neoment-crypto-test-advance 0)
+      (setq neoment-sync--save-due t)
+      (funcall (pop neoment-crypto-test--open) '(:ok nil)))
+    (should (equal neoment-test--messages
+                   '("[Neoment] Could not save the session: Disk full")))
+    (should (equal (neoment-crypto-test-syncs) '(nil "s1")))
+    (should (equal (neoment-crypto-test-tracked) '(("@bob:s"))))
+    (should (neoment-crypto-test-sent "outgoing_requests"))))
+
+(ert-deftest neoment-crypto-error-after-wait ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-hold (lambda (_) 'pending)
+    (neoment-crypto-test-sync "s1")
+    (neoment-crypto-call-when-stored (lambda () (error "Boom")))
+    (funcall (pop neoment-crypto-test--open) '(:ok nil))
+    (should-not neoment-test--messages)
+    (should (neoment-crypto-test-sent "outgoing_requests"))))
+
+(ert-deftest neoment-crypto-client-replaced-while-sending ()
+  ;; Sending to the helper can run a timer that ends the session.
+  (dolist (fails '(nil t))
+    (neoment-crypto-test-steps
+        (lambda (&rest _)
+          (neoment-client-reset "https://hs2.example")
+          (when fails (error "Boom"))
+          'pending)
+        (lambda (_) 'pending)
+      (let (updates)
+        (add-hook 'neoment-sync-after-functions (lambda (ids) (push ids updates)))
+        (cl-letf (((symbol-function 'neoment-sync--process-presence)
+                   (lambda (_) (ert-fail "Went on")))
+                  ((symbol-function 'neoment-sync--schedule)
+                   (lambda (_) (ert-fail "Scheduled"))))
+          (neoment-sync-start t)
+          (neoment-crypto-test-reply
+           '(:ok ((next_batch . "s1") (rooms . ((join . ((!old:s . nil)))))))))
+        (should-not updates))
+      (should-not (neoment-client-sync-token neoment--client))
+      (should (zerop (hash-table-count (neoment-client-rooms neoment--client))))
+      (should-not (neoment-client-crypto-batches neoment--client)))))
+
+(ert-deftest neoment-crypto-client-replaced-before-error ()
+  ;; The token of a response that fails stays out of the new client.
+  (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) 'pending)
+    (neoment-sync-start t)
+    (cl-letf (((symbol-function 'neoment-sync-process)
+               (lambda (_) (neoment-client-reset "https://hs2.example") (error "Boom"))))
+      (neoment-crypto-test-reply '(:ok ((next_batch . "s1")))))
+    (should-not (neoment-client-sync-token neoment--client))
+    (should-not neoment-crypto-test--timers)
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-crypto-saved-token ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-hold (lambda (_) 'pending)
+    (cl-flet ((saved ()
+                (neoment-storage-save-session)
+                (with-temp-buffer
+                  (insert-file-contents (neoment-storage-cache-file))
+                  (should-not (string-search "SECRET" (buffer-string))))
+                (alist-get 'sync_token (neoment-storage-read-json (neoment-storage-cache-file)))))
+      (neoment-crypto-test-sync "s1" '(to_device . ((events . (((type . "SECRET")))))))
+      (should (equal (neoment-client-sync-token neoment--client) "s1"))
+      (should-not (saved))
+      (should (eq (alist-get 'sync_token (neoment-storage-cache-json)) :null))
+      (neoment-crypto-test-sync "s2")
+      (should-not (saved))
+      (funcall (pop neoment-crypto-test--open) '(:ok nil))
+      (should (equal (saved) "s1"))
+      (funcall (pop neoment-crypto-test--open) '(:ok nil))
+      (should (equal (saved) "s2"))
+      ;; Encryption goes off while one waits.
+      (neoment-crypto-test-sync "s3")
+      (should (equal (saved) "s2"))
+      (neoment-crypto--fail neoment-crypto--state "testing")
+      (should (equal (saved) "s3")))))
+
+(ert-deftest neoment-crypto-sync-filter-keeps-sections ()
+  ;; Another part of the filter could drop what the helper needs.
+  (should (equal (mapcar #'car (neoment-json-decode neoment-sync-filter)) '(room))))
+
+;;;; Key requests
+
+(ert-deftest neoment-crypto-key-request-kinds ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) 'pending)
+    (setq neoment-crypto-test--outgoing
+          (list (list (neoment-crypto-test-request "keys_upload" "1" "{\"one_time_keys\":{}}")
+                      (neoment-crypto-test-request "keys_claim" "2")
+                      `(,@(neoment-crypto-test-request "to_device" "a/b" "{\"messages\":{}}")
+                        (event_type . "m.x y/z"))
+                      (neoment-crypto-test-request "signature_upload" "4")
+                      (neoment-crypto-test-request "unknown" "5")
+                      (neoment-crypto-test-request "keys_query" "6" "{\"device_keys\":{\"@bob:s\":[]}}"))))
+    (neoment-crypto-test-flush)
+    (dotimes (i 5)
+      (should (= (length neoment-test--requests) (1+ i)))
+      (should (= (length (neoment-crypto-test-sent "mark_request_as_sent")) i))
+      (neoment-crypto-test-reply `(:ok ,(format "{\"n\":%d,\"list\":[]}" i))))
+    (should (equal (neoment-crypto-test-paths)
+                   '("/keys/upload" "/keys/claim" "/sendToDevice/m.x%20y%2Fz/a%2Fb"
+                     "/keys/signatures/upload" "/keys/query")))
+    (should (equal (mapcar (lambda (r) (plist-get r :method)) neoment-test--requests)
+                   '(post post put post post)))
+    (should (equal (mapcar (lambda (r) (plist-get r :body)) neoment-test--requests)
+                   '("{\"one_time_keys\":{}}" "{}" "{\"messages\":{}}" "{}"
+                     "{\"device_keys\":{\"@bob:s\":[]}}")))
+    (dolist (request neoment-test--requests)
+      (should (= (plist-get request :timeout) 60))
+      (should (eq (plist-get request :as) 'string)))
+    (should (equal (neoment-crypto-test-sent "mark_request_as_sent")
+                   (cl-loop for (id kind) in '(("1" "keys_upload") ("2" "keys_claim")
+                                               ("a/b" "to_device") ("4" "signature_upload")
+                                               ("6" "keys_query"))
+                            for i from 0
+                            collect `((id . ,id) (type . ,kind)
+                                      (response . ,(format "{\"n\":%d,\"list\":[]}" i))))))
+    ;; They succeeded, so the helper is asked once more.
+    (should (= (length (neoment-crypto-test-sent "outgoing_requests")) 2))
+    (should-not neoment-crypto-test--timers)
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-crypto-one-round ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) 'pending)
+    (setq neoment-crypto-test--outgoing
+          (list (list (neoment-crypto-test-request "keys_query"))))
+    (neoment-crypto-test-flush)
+    (neoment-crypto-test-sync "s1")
+    (neoment-crypto-test-sync "s2")
+    (should (= (length neoment-test--requests) 1))
+    (should (= (length (neoment-crypto-test-sent "outgoing_requests")) 1))
+    ;; Asked again although the request failed.
+    (neoment-crypto-test-reply '(:error (:status 502)))
+    (should (= (length (neoment-crypto-test-sent "outgoing_requests")) 2))))
+
+(ert-deftest neoment-crypto-five-rounds ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) '(:ok "{}"))
+    (setq neoment-crypto-test--outgoing
+          (make-list 20 (list (neoment-crypto-test-request "keys_query"))))
+    (neoment-crypto-test-flush)
+    (should (= (length neoment-test--requests) 5))
+    (neoment-crypto-test-advance 59)
+    (neoment-crypto-test-sync "s1")
+    (should (= (length neoment-test--requests) 5))
+    (neoment-crypto-test-advance 1)
+    (should (= (length neoment-test--requests) 10))))
+
+(ert-deftest neoment-crypto-five-rounds-of-one-kind ()
+  ;; Only the kind that never settles waits, also when more was asked for.
+  (neoment-crypto-test-steps
+      (lambda (command args)
+        (if (equal command "outgoing_requests")
+            `(:ok ((requests . (,@(pop neoment-crypto-test--outgoing)
+                                ,(neoment-crypto-test-request "keys_query")))))
+          (neoment-crypto-test-answer command args)))
+      (lambda (_) '(:ok "{}"))
+    (setq neoment-crypto-test--outgoing
+          (list nil nil nil nil nil (list (neoment-crypto-test-request "keys_upload"))))
+    (neoment-crypto-test-flush)
+    (should (equal (neoment-crypto-test-paths)
+                   (append (make-list 5 "/keys/query") '("/keys/upload"))))
+    (setq neoment-crypto-test--outgoing
+          (list (list (neoment-crypto-test-request "keys_claim"))))
+    (neoment-crypto-test-advance 30)
+    (neoment-crypto-test-sync "s1")
+    (should (equal (last (neoment-crypto-test-paths) 2) '("/keys/upload" "/keys/claim")))
+    (neoment-crypto-test-advance 29)
+    (should (= (length neoment-test--requests) 7))
+    (neoment-crypto-test-advance 1)
+    (should (= (length neoment-test--requests) 12))))
+
+(ert-deftest neoment-crypto-round-ends-with-helper ()
+  (dolist (end (list #'neoment-crypto-stop #'neoment-auth-end-local-session
+                     (lambda () (setq neoment-crypto--state nil)
+                       (neoment-crypto-test-new-state))
+                     (lambda () (neoment-client-reset "https://hs.example")
+                       (neoment-crypto-test-new-state))
+                     ;; Crashed, and not started again yet.
+                     (lambda ()
+                       (setf (neoment-crypto--state-ready-since neoment-crypto--state) nil))))
+    (dolist (result '((:ok "{}") (:error (:status 502)) (:error (:status 403))))
+      (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) 'pending)
+        (setq neoment-crypto-test--outgoing
+              (list (list (neoment-crypto-test-request "keys_query")
+                          (neoment-crypto-test-request "keys_query" "2"))))
+        (neoment-crypto-test-flush)
+        (funcall end)
+        (setq neoment-crypto-test--sent nil)
+        (neoment-crypto-test-reply result)
+        (neoment-crypto-test-advance 1000)
+        (should (= (length neoment-test--requests) 1))
+        (should-not neoment-crypto-test--sent)
+        (should-not neoment-test--messages)))))
+
+(ert-deftest neoment-crypto-round-and-token-refresh ()
+  (dolist (stops '(nil t))
+    (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) 'pending)
+      (setf (neoment-client-refresh-token neoment--client) "R"
+            (neoment-client-expires-at neoment--client) (truncate (float-time)))
+      (setq neoment-crypto-test--outgoing
+            (list (list (neoment-crypto-test-request "keys_upload"))))
+      (neoment-crypto-test-flush)
+      (should (equal (neoment-crypto-test-paths) '("/refresh")))
+      (when stops
+        (neoment-crypto-stop)
+        (neoment-crypto-test-new-state))
+      (neoment-crypto-test-reply '(:ok ((access_token . "NEW") (expires_in_ms . 300000))))
+      (should (equal (neoment-crypto-test-paths)
+                     (if stops '("/refresh") '("/refresh" "/keys/upload")))))))
+
+(ert-deftest neoment-crypto-round-and-rejected-token ()
+  ;; The session ends: nothing is sent again and nothing is shown twice.
+  (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) 'pending)
+    (setq neoment-crypto-test--outgoing
+          (list (list (neoment-crypto-test-request "keys_upload")
+                      (neoment-crypto-test-request "keys_query"))))
+    (neoment-crypto-test-flush)
+    (neoment-crypto-test-reply '(:error (:status 401 :errcode "M_UNKNOWN_TOKEN")))
+    (should-not (neoment-logged-in-p))
+    (should (= (length neoment-test--requests) 1))
+    (should-not (seq-some (lambda (text) (string-search "Encryption" text))
+                          neoment-test--messages))))
+
+(ert-deftest neoment-crypto-key-request-backoff ()
+  (neoment-crypto-test-steps
+      (lambda (command args)
+        (if (equal command "outgoing_requests")
+            `(:ok ((requests . (,(neoment-crypto-test-request "keys_upload")))))
+          (neoment-crypto-test-answer command args)))
+      (lambda (_) 'pending)
+    (neoment-crypto-test-flush)
+    (let ((sent 1))
+      (dolist (delay '(5 10 20 40 60 60))
+        (neoment-crypto-test-reply (if (= sent 2) '(:error (:error "No route"))
+                                     '(:error (:status 502))))
+        (neoment-crypto-test-advance (- delay 0.5))
+        (should (= (length neoment-test--requests) sent))
+        (neoment-crypto-test-advance 0.5)
+        (should (= (length neoment-test--requests) (cl-incf sent))))
+      ;; A longer delay the server asks for, then a shorter one.
+      (neoment-crypto-test-reply '(:error (:status 429 :data ((retry_after_ms . 90500)))))
+      (neoment-crypto-test-advance 90)
+      (should (= (length neoment-test--requests) sent))
+      (neoment-crypto-test-advance 1)
+      (should (= (length neoment-test--requests) (cl-incf sent)))
+      (neoment-crypto-test-reply '(:error (:status 429 :data ((retry_after_ms . 1000)))))
+      (neoment-crypto-test-advance 59)
+      (should (= (length neoment-test--requests) sent))
+      (neoment-crypto-test-advance 1)
+      (should (= (length neoment-test--requests) (cl-incf sent)))
+      (should-not neoment-test--messages)
+      ;; A success forgets the failures.
+      (neoment-crypto-test-reply '(:ok "{}"))
+      (should (= (length neoment-test--requests) (cl-incf sent)))
+      (neoment-crypto-test-reply '(:error (:status 502)))
+      (neoment-crypto-test-advance 5)
+      (should (= (length neoment-test--requests) (cl-incf sent)))
+      (neoment-crypto-test-reply '(:error (:status 502)))
+      (should neoment-crypto-test--timers)
+      (neoment-crypto-stop)
+      (should-not neoment-crypto-test--timers))))
+
+(ert-deftest neoment-crypto-key-request-refused ()
+  ;; An error that does not pass, and an answer the helper cannot read.
+  (pcase-dolist (`(,result . ,text) '(((:error (:status 403 :errcode "M_FORBIDDEN"))
+                                       . "HTTP 403 M_FORBIDDEN")
+                                      ((:ok "junk") . "unusable answer")))
+    (neoment-crypto-test-steps
+        (lambda (command args)
+          (if (equal command "outgoing_requests")
+              `(:ok ((requests . (,(neoment-crypto-test-request "keys_query")))))
+            (neoment-crypto-test-answer command args)))
+        (lambda (_) result)
+      (neoment-crypto-test-flush)
+      (neoment-crypto-test-advance 299)
+      (should (= (length neoment-test--requests) 1))
+      (neoment-crypto-test-advance 1)
+      (should (= (length neoment-test--requests) 2))
+      (neoment-crypto-test-advance 300)
+      (should (= (length neoment-test--requests) 3))
+      (should (equal neoment-test--messages
+                     (list (concat "[Neoment] Encryption: looking up the devices of users failed: "
+                                   text)))))))
+
+(ert-deftest neoment-crypto-backoff-of-one-kind ()
+  (neoment-crypto-test-steps
+      (lambda (command args)
+        (if (equal command "outgoing_requests")
+            `(:ok ((requests . (,(neoment-crypto-test-request "keys_upload")
+                                ,@(pop neoment-crypto-test--outgoing)))))
+          (neoment-crypto-test-answer command args)))
+      (lambda (args)
+        (if (string-suffix-p "/upload" (plist-get args :url)) '(:error (:status 502)) '(:ok "{}")))
+    (setq neoment-crypto-test--outgoing
+          (list (list (neoment-crypto-test-request "keys_query"))))
+    (neoment-crypto-test-flush)
+    (should (equal (neoment-crypto-test-paths) '("/keys/upload" "/keys/query")))
+    (dotimes (i 10)
+      (when (= i 5)
+        (setq neoment-crypto-test--outgoing
+              (list (list (neoment-crypto-test-request "keys_claim")))))
+      (neoment-crypto-test-sync (format "s%d" i))
+      (neoment-crypto-test-advance 0.4))
+    (should (equal (neoment-crypto-test-paths) '("/keys/upload" "/keys/query" "/keys/claim")))
+    (neoment-crypto-test-advance 1)
+    (should (equal (last (neoment-crypto-test-paths)) '("/keys/upload")))
+    (should (= (length neoment-test--requests) 4))))
+
+(ert-deftest neoment-crypto-failures-of-one-round ()
+  ;; One of three failed: its delay counts once and is not reset.
+  (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) 'pending)
+    (setq neoment-crypto-test--outgoing
+          (list (mapcar (lambda (id) (neoment-crypto-test-request "keys_query" id)) '("1" "2" "3"))
+                (list (neoment-crypto-test-request "keys_query" "4"))
+                (list (neoment-crypto-test-request "keys_query" "5"))))
+    (neoment-crypto-test-flush)
+    (neoment-crypto-test-reply '(:error (:status 502)))
+    (neoment-crypto-test-reply '(:error (:status 502)))
+    (neoment-crypto-test-reply '(:ok "{}"))
+    (should (= (length neoment-test--requests) 3))
+    (neoment-crypto-test-advance 5)
+    (should (= (length neoment-test--requests) 4))))
+
+;;;; Check before the first upload
+
+(defconst neoment-crypto-test-upload
+  "{\"device_keys\":{\"keys\":{\"ed25519:D\":\"A\",\"curve25519:D\":\"B\"}},\"one_time_keys\":{}}"
+  "Body of a first upload.")
+
+(defun neoment-crypto-test-check (whoami query)
+  "Return an HTTP handler for the check, answering with WHOAMI and QUERY."
+  (lambda (args)
+    (pcase (car (last (split-string (plist-get args :url) "/")))
+      ("whoami" whoami)
+      ("query" query)
+      ("upload" '(:ok "{}"))
+      (_ 'pending))))
+
+(defun neoment-crypto-test-known-keys (&rest keys)
+  "Return the answer to a query that knows KEYS for the device."
+  `(:ok ((device_keys . ((@me:s . ((,(intern neoment-default-device-id)
+                                    . ((keys . ,keys))))))))))
+
+(defmacro neoment-crypto-test-first-upload (whoami query &rest body)
+  "Run BODY after an upload, WHOAMI and QUERY being the answers to its check."
+  (declare (indent 2))
+  `(neoment-crypto-test-steps #'neoment-crypto-test-answer
+       (neoment-crypto-test-check ,whoami ,query)
+     (setf (neoment-crypto--state-checked neoment-crypto--state) nil)
+     (setq neoment-crypto-test--outgoing
+           (list (list (neoment-crypto-test-request "keys_upload" "1" neoment-crypto-test-upload))
+                 (list (neoment-crypto-test-request "keys_upload" "2" neoment-crypto-test-upload))))
+     (neoment-crypto-test-flush)
+     ,@body))
+
+(ert-deftest neoment-crypto-check-passes ()
+  (dolist (whoami `((:ok ((user_id . "@me:s"))) (:ok ((device_id . "")))
+                    (:ok ((device_id . ,neoment-default-device-id)))))
+    (dolist (query (list '(:ok ((device_keys . nil)))
+                         (neoment-crypto-test-known-keys '(curve25519:D . "B") '(ed25519:D . "A"))))
+      (neoment-crypto-test-first-upload whoami query
+        ;; Checked once, though there were two uploads.
+        (should (equal (neoment-crypto-test-paths)
+                       '("/account/whoami" "/keys/query" "/keys/upload" "/keys/upload")))
+        (should (equal (neoment-json-encode (plist-get (cadr neoment-test--requests) :json))
+                       (format "{\"device_keys\":{\"@me:s\":[\"%s\"]}}" neoment-default-device-id)))
+        (should-not neoment-test--messages)))))
+
+(ert-deftest neoment-crypto-check-other-keys ()
+  (dolist (keys '(((ed25519:D . "X") (curve25519:D . "B")) ((ed25519:D . "A"))))
+    (neoment-crypto-test-first-upload '(:ok nil) (apply #'neoment-crypto-test-known-keys keys)
+      (should (equal (neoment-crypto-test-paths) '("/account/whoami" "/keys/query")))
+      (should-not neoment-crypto--state)
+      (should (equal neoment-test--messages
+                     '("[Neoment] Encryption is off: the server has other encryption keys for this session, log out and log in again"))))))
+
+(ert-deftest neoment-crypto-check-fails ()
+  (dolist (answers '(((:error (:status 502)) nil) ((:ok nil) (:error (:error "No route")))))
+    (neoment-crypto-test-first-upload (car answers) (cadr answers)
+      (let ((count (length neoment-test--requests)))
+        (should-not (member "/keys/upload" (neoment-crypto-test-paths)))
+        (neoment-crypto-test-advance 4)
+        (should (= (length neoment-test--requests) count))
+        (neoment-crypto-test-advance 1)
+        (should (= (length neoment-test--requests) (* 2 count))))
+      (should-not (member "/keys/upload" (neoment-crypto-test-paths)))
+      (should-not neoment-test--messages))))
+
+(ert-deftest neoment-crypto-check-other-device ()
+  (neoment-crypto-test nil
+    (neoment-crypto-test-add-entry "hunter2")
+    (let ((old (neoment-crypto-test-store)))
+      (neoment-crypto-test-start)
+      (neoment-crypto-test-wait (neoment-crypto--state-caught-up neoment-crypto--state))
+      (setf (neoment-client-crypto-batches neoment--client)
+            '(("s0" . ((to_device . []) (next_batch . "s1")))))
+      (neoment-test-with-http (neoment-crypto-test-check '(:ok ((device_id . "XYZ"))) nil)
+        (setf (neoment-crypto--state-round neoment-crypto--state) (float-time))
+        (neoment-crypto--start-round
+         neoment-crypto--state
+         (list (neoment-crypto-test-request "keys_upload" "1" neoment-crypto-test-upload)))
+        (should (equal (neoment-crypto-test-paths) '("/account/whoami"))))
+      (should (equal (alist-get 'device_id (neoment-storage-read-session)) "XYZ"))
+      (neoment-crypto-test-wait (null (neoment-crypto-test-waiting)))
+      (should (equal (neoment-crypto--state-device-id neoment-crypto--state) "XYZ"))
+      (should (equal (neoment-crypto-test-batches) '("s1")))
+      (should-not (file-exists-p old))
+      (should (file-exists-p (neoment-crypto-store-directory "@me:s" "XYZ")))
+      (should-not neoment-test--messages))))
+
+;; The key store says that the server has the keys: nothing is pending.
+
+(defmacro neoment-crypto-test-shared-keys (whoami query outgoing &rest body)
+  "Run BODY after a first round without device keys to upload.
+WHOAMI and QUERY are the answers to its check, and OUTGOING is what the
+helper answers to each `outgoing_requests'."
+  (declare (indent 3))
+  `(neoment-crypto-test-steps #'neoment-crypto-test-answer
+       (neoment-crypto-test-check ,whoami ,query)
+     (setf (neoment-crypto--state-checked neoment-crypto--state) nil)
+     (setq neoment-crypto-test--outgoing ,outgoing)
+     (neoment-crypto-test-flush)
+     ,@body))
+
+(ert-deftest neoment-crypto-check-without-upload ()
+  ;; Any keys of the device will do.  It is made once per helper.
+  (neoment-crypto-test-shared-keys
+      '(:ok nil) (neoment-crypto-test-known-keys '(ed25519:D . "A")) nil
+    (should (equal (neoment-crypto-test-paths) '("/account/whoami" "/keys/query")))
+    (neoment-crypto-test-sync "s1")
+    (neoment-crypto-test-flush)
+    (should (= (length neoment-test--requests) 2))
+    (should-not neoment-crypto-test--timers)
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-crypto-check-keys-gone ()
+  ;; With nothing to send, and with one-time keys only.
+  (dolist (outgoing (list nil (list (list (neoment-crypto-test-request "keys_upload")))))
+    (dolist (query '((:ok ((device_keys . nil))) (:ok ((device_keys . ((@me:s . nil)))))))
+      (neoment-crypto-test-shared-keys '(:ok nil) query outgoing
+        (should (equal (neoment-crypto-test-paths) '("/account/whoami" "/keys/query")))
+        (should-not neoment-crypto--state)
+        (should (equal neoment-test--messages
+                       '("[Neoment] Encryption is off: the server has no encryption keys for this session, log out and log in again")))))))
+
+(ert-deftest neoment-crypto-check-without-upload-fails ()
+  ;; It is made again later, and holds back uploads only, not sync.
+  (pcase-dolist (`(,query . ,delay) '(((:error (:status 502)) . 5) ((:ok nil) . 300)))
+    (let ((answer query))
+      (neoment-crypto-test-steps #'neoment-crypto-test-answer
+          (lambda (args)
+            (cond ((string-suffix-p "/sync" (plist-get args :url)) 'pending)
+                  ((equal (plist-get args :as) 'string) '(:ok "{}"))
+                  ((string-suffix-p "/whoami" (plist-get args :url)) '(:ok nil))
+                  (t answer)))
+        (setf (neoment-crypto--state-checked neoment-crypto--state) nil)
+        (setq neoment-crypto-test--outgoing
+              (list (list (neoment-crypto-test-request "keys_upload")
+                          (neoment-crypto-test-request "keys_claim"))))
+        (neoment-crypto-test-flush)
+        (should (equal (neoment-crypto-test-paths)
+                       '("/account/whoami" "/keys/query" "/keys/claim")))
+        (neoment-sync-start t)
+        (neoment-crypto-test-reply '(:ok ((next_batch . "s1"))))
+        (neoment-crypto-test-advance 0)
+        (should (equal (neoment-crypto-test-syncs) '(nil "s1")))
+        (neoment-crypto-test-advance (- delay 1))
+        (should (= (length neoment-test--requests) 5))
+        (setq answer (neoment-crypto-test-known-keys '(ed25519:D . "A")))
+        (neoment-crypto-test-advance 1)
+        (should (equal (last (neoment-crypto-test-paths) 2) '("/account/whoami" "/keys/query")))
+        (should (neoment-crypto--state-checked neoment-crypto--state))
+        (neoment-crypto-test-advance 1000)
+        (should (= (length neoment-test--requests) 7))))))
+
+(ert-deftest neoment-crypto-check-other-device-with-shared-keys ()
+  ;; Keys that were uploaded are not deleted.
+  (let (deleted)
+    (cl-letf (((symbol-function 'neoment-crypto-delete-store)
+               (lambda (&rest _) (setq deleted t)))
+              ((symbol-function 'neoment-crypto-start) #'ignore))
+      (neoment-crypto-test-shared-keys '(:ok ((device_id . "XYZ"))) nil nil
+        (should (equal (neoment-client-device-id neoment--client) "XYZ"))
+        (should-not neoment-crypto--state)
+        (should-not deleted)))))
+
+;;;; Tracked users
+
+(defun neoment-crypto-test-room (id encryption &rest members)
+  "Make the joined room ID with ENCRYPTION and MEMBERS."
+  (let ((room (neoment-get-room id)))
+    (neoment-room-set-encryption room encryption)
+    (dolist (user members) (puthash user t (neoment-room-members room)))
+    room))
+
+(defun neoment-crypto-test-tracked ()
+  "Return the users of each command that named some, sorted."
+  (mapcar (lambda (args) (sort (append (alist-get 'users args) nil) #'string<))
+          (neoment-crypto-test-sent "update_tracked_users")))
+
+(ert-deftest neoment-crypto-track-restored-rooms ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-hold (lambda (_) 'pending)
+    (neoment-crypto-test-room "!a:s" 'encrypted "@bob:s" "@me:s")
+    (neoment-crypto-test-room "!b:s" 'unencrypted "@eve:s")
+    (neoment-crypto-test-room "!c:s" nil "@eve:s")
+    (setf (neoment-crypto--state-caught-up neoment-crypto--state) nil)
+    (neoment-crypto-test-sync "s1")
+    ;; Only once the waiting batches are stored.
+    (should-not (neoment-crypto-test-tracked))
+    (funcall (pop neoment-crypto-test--open) '(:ok nil))
+    (should (equal (neoment-crypto-test-tracked) '(("@bob:s" "@me:s"))))
+    (should (member "outgoing_requests" (mapcar #'car neoment-crypto-test--sent)))
+    (setq neoment-crypto-test--sent nil)
+    (neoment-crypto-track-rooms '("!a:s" "!b:s" "!c:s" "!gone:s"))
+    (should-not neoment-crypto-test--sent)))
+
+(defun neoment-crypto-test-joined (room-id &rest events)
+  "Return the `rooms' section with state EVENTS in the joined room ROOM-ID."
+  `(rooms . ((join . ((,(intern room-id) . ((state . ((events . ,events))))))))))
+
+(ert-deftest neoment-crypto-track-users-from-sync ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) 'pending)
+    (neoment-crypto-test-room "!a:s" 'encrypted "@bob:s")
+    (cl-flet ((member-event (user)
+                (neoment-test-event "m.room.member" :state-key user :sender user
+                                    :content '((membership . "join")))))
+      (neoment-crypto-test-sync "s1" (neoment-crypto-test-joined "!a:s" (member-event "@carol:s")))
+      (should (equal (neoment-crypto-test-tracked) '(("@bob:s" "@carol:s"))))
+      (neoment-crypto-test-sync "s2" (neoment-crypto-test-joined "!a:s" (member-event "@carol:s")))
+      (should (= (length (neoment-crypto-test-tracked)) 1))
+      ;; Encryption is turned on.
+      (neoment-crypto-test-room "!b:s" 'unencrypted "@dave:s")
+      (neoment-crypto-test-sync "s3" (neoment-crypto-test-joined "!b:s" (member-event "@erin:s")))
+      (should (= (length (neoment-crypto-test-tracked)) 1))
+      (neoment-crypto-test-sync
+       "s4" (neoment-crypto-test-joined
+             "!b:s" (neoment-test-event "m.room.encryption" :state-key ""
+                                        :content '((algorithm . "m.megolm.v1.aes-sha2")))))
+      (should (equal (cadr (neoment-crypto-test-tracked)) '("@dave:s" "@erin:s"))))))
+
+(ert-deftest neoment-crypto-track-opened-room ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) 'pending)
+    (neoment-crypto-test-room "!a:s" 'encrypted "@bob:s")
+    (neoment-crypto-track-rooms '("!a:s"))
+    (neoment-room--fetch-members "!a:s")
+    (neoment-crypto-test-reply '(:ok ((joined . ((@bob:s . nil) (@carol:s . nil))))))
+    (should (equal (neoment-crypto-test-tracked) '(("@bob:s") ("@carol:s"))))))
+
+(ert-deftest neoment-crypto-track-room-found-encrypted ()
+  (neoment-crypto-test-steps #'neoment-crypto-test-answer (lambda (_) 'pending)
+    (let ((room (neoment-crypto-test-room "!a:s" nil "@bob:s")))
+      (neoment-api-with-room-encryption room #'ignore)
+      (should-not (neoment-crypto-test-tracked))
+      (neoment-crypto-test-reply '(:ok ((algorithm . "m.megolm.v1.aes-sha2"))))
+      (should (equal (neoment-crypto-test-tracked) '(("@bob:s"))))
+      (neoment-client-mark-room-changed nil))))
+
+;;;; Device ids
+
+(defun neoment-crypto-test-asked-id ()
+  "Log in and return the device id the login asked for."
+  (let (id)
+    (neoment-client-reset "https://hs.example")
+    (neoment-test-with-http
+        (lambda (args)
+          (setq id (or id (alist-get 'device_id (plist-get args :json))))
+          '(:ok ((access_token . "T") (user_id . "@me:s"))))
+      (neoment-auth-login-password "me" "pw" #'ignore (lambda () t)))
+    id))
+
+(ert-deftest neoment-crypto-device-ids ()
+  (neoment-crypto-test nil
+    (setq neoment--client nil)
+    (let ((ids (list (neoment-crypto-test-asked-id))))
+      (cl-flet ((new-id ()
+                  (let ((id (neoment-crypto-test-asked-id)))
+                    (should (string-match-p "\\`EMACS[A-Z0-9]\\{10\\}\\'" id))
+                    (should-not (member id ids))
+                    (push id ids)))
+                (same-id ()
+                  (should (equal (neoment-crypto-test-asked-id) (car ids)))))
+        (should (string-match-p "\\`EMACS[A-Z0-9]\\{10\\}\\'" (car ids)))
+        (neoment-crypto-test-logout '(:ok nil))
+        (new-id)
+        (cl-letf (((symbol-function 'neoment-uia-request)
+                   (lambda (_method _path _body callback) (funcall callback '(:ok nil)))))
+          (neoment-account--deactivate nil))
+        (new-id)
+        ;; The session was removed, with its keys free or used elsewhere.
+        (neoment-auth-session-expired)
+        (new-id)
+        (setq neoment-crypto--locked-store
+              (neoment-crypto-store-directory "@me:s" (car ids)))
+        (neoment-auth-session-expired)
+        (new-id)
+        ;; It may still exist.
+        (neoment-auth-session-expired t)
+        (same-id)
+        ;; A login without a logout.
+        (same-id)))))
+
+(ert-deftest neoment-crypto-restored-device-id ()
+  (dolist (id (list neoment-default-device-id "XYZ" nil))
+    (neoment-crypto-test nil
+      (setf (neoment-client-device-id neoment--client) id)
+      (neoment-storage-save-session)
+      (neoment-crypto-stop)
+      (should (neoment-storage-restore-session))
+      (should (equal (neoment-client-device-id neoment--client)
+                     (or id neoment-default-device-id))))))
+
 ;;;; The real helper
 
 (defun neoment-crypto-test-file-modes (directory)
@@ -952,14 +2093,20 @@ Afterwards the store of @other:s must still exist."
   (mapcar (lambda (file) (cons (file-name-nondirectory file) (file-modes file)))
           (directory-files directory t directory-files-no-dot-files-regexp)))
 
-(ert-deftest neoment-crypto-real-helper ()
+(defun neoment-crypto-test-real-program ()
+  "Return the file name of the real helper, skipping the test without it."
   (let ((program (expand-file-name "../crypto/target/debug/neoment-crypto"
                                    neoment-crypto-test-directory)))
     (if (getenv "NEOMENT_TEST_CRYPTO_HELPER")
         (should (file-executable-p program))
-      (skip-unless (file-executable-p program)))
-    (neoment-crypto-test nil
-      (setq neoment-crypto-program program)
+      (unless (file-executable-p program) (ert-skip "The helper is not built")))
+    program))
+
+(ert-deftest neoment-crypto-real-helper ()
+  (neoment-crypto-test nil
+    (setq neoment-crypto-program (neoment-crypto-test-real-program))
+    ;; Its key requests stay unanswered.
+    (neoment-test-with-http (lambda (_) 'pending)
       ;; A new store.
       (with-file-modes #o755
         (neoment-crypto-test-start))
@@ -998,6 +2145,88 @@ Afterwards the store of @other:s must still exist."
         (neoment-crypto-test-start))
       (neoment-crypto-stop)
       (neoment-crypto-test-start))))
+
+(ert-deftest neoment-crypto-real-helper-keys ()
+  (neoment-crypto-test nil
+    (setq neoment-crypto-program (neoment-crypto-test-real-program))
+    (let ((device neoment-default-device-id)
+          (known nil) (uploads nil) (queries 0))
+      (cl-flet ((settled ()
+                  (neoment-crypto-test-wait
+                   (and neoment-crypto--state
+                        (neoment-crypto--state-caught-up neoment-crypto--state)
+                        (null (neoment-crypto--state-round neoment-crypto--state))
+                        (null (neoment-client-crypto-batches neoment--client))))))
+        (neoment-test-with-http
+            (lambda (args)
+              (pcase (car (last (split-string (plist-get args :url) "/")))
+                ("whoami" `(:ok ((user_id . "@me:s") (device_id . ,device))))
+                ("upload"
+                 (let ((body (neoment-json-decode (plist-get args :body))))
+                   (push body uploads)
+                   (when-let* ((keys (alist-get 'device_keys body)))
+                     (setq known keys))
+                   '(:ok "{\"one_time_key_counts\":{\"signed_curve25519\":50}}")))
+                ("query"
+                 ;; An entry for each user, as a server answers.
+                 (let* ((body (neoment-json-decode
+                               (or (plist-get args :body)
+                                   (neoment-json-encode (plist-get args :json)))))
+                        (answer
+                         `((device_keys
+                            . ,(cl-loop for (user) in (alist-get 'device_keys body)
+                                        collect (cons user
+                                                      (and known (eq user '@me:s)
+                                                           `((,(intern device) . ,known)))))))))
+                   (if (eq (plist-get args :as) 'string)
+                       (progn (cl-incf queries)
+                              (list :ok (neoment-json-encode answer)))
+                     (list :ok answer))))
+                (_ '(:error (:status 404)))))
+          (neoment-crypto-test-start)
+          (settled)
+          (should (= (length uploads) 1))
+          (should (= queries 1))
+          (should (equal (alist-get 'device_id known) device))
+          (should (alist-get 'one_time_keys (car uploads)))
+          ;; The server can store fallback keys, and an event is malformed.
+          (neoment-crypto-test-sync
+           "s1" '(to_device . ((events . (((type . "m.room.encrypted") (content . 1))))))
+           '(device_lists . ((changed . ("@me:s"))))
+           '(device_one_time_keys_count . ((signed_curve25519 . 50)))
+           '(device_unused_fallback_key_types))
+          (settled)
+          (should (= (length uploads) 2))
+          (should (= queries 2))
+          (should (alist-get 'fallback_keys (car uploads)))
+          (should-not (alist-get 'device_keys (car uploads)))
+          ;; Members of an encrypted room are looked up.
+          (neoment-crypto-test-room "!a:s" 'encrypted "@me:s" "@bob:s" "invalid")
+          (neoment-crypto-track-rooms '("!a:s"))
+          (neoment-crypto-test-wait (= queries 3))
+          (settled)
+          ;; The second start does not upload the device keys again.
+          (neoment-crypto-stop)
+          (neoment-crypto-test-start)
+          (settled)
+          (should (= (length uploads) 2))
+          (should-not neoment-test--messages)
+          ;; The session was removed and its id used again.
+          (neoment-crypto-stop)
+          (let ((uploaded known))
+            (setq known nil)
+            (neoment-crypto-start)
+            (neoment-crypto-test-wait (null neoment-crypto--state))
+            (should (string-search "no encryption keys" (car neoment-test--messages)))
+            (setq known uploaded
+                  neoment-test--messages nil))
+          ;; The key store was lost.
+          (neoment-crypto-delete-store "@me:s" device)
+          (neoment-crypto-start)
+          (neoment-crypto-test-wait (null neoment-crypto--state))
+          (should (= (length uploads) 2))
+          (should (= (length neoment-test--messages) 1))
+          (should (string-search "other encryption keys" (car neoment-test--messages))))))))
 
 (provide 'neoment-crypto-test)
 ;;; neoment-crypto-test.el ends here

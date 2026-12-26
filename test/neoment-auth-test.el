@@ -284,7 +284,8 @@ STUBS is a plist with :method-choice and :password."
                        '((type . "m.id.user") (user . "@me:hs.example"))))
         (should (equal (alist-get 'password json) "secret"))
         (should (eq (alist-get 'refresh_token json) t))
-        (should (equal (alist-get 'device_id json) "emacs-matrix-client")))
+        (should (equal (alist-get 'initial_device_display_name json) "Neoment (Emacs)"))
+        (should (string-match-p "\\`EMACS[A-Z0-9]\\{10\\}\\'" (alist-get 'device_id json))))
       (should (equal (neoment-client-access-token neoment--client) "AT"))
       (should (equal (neoment-client-refresh-token neoment--client) "RT"))
       (should (<= (abs (- (neoment-client-expires-at neoment--client) (+ now 300))) 1))
@@ -300,16 +301,19 @@ STUBS is a plist with :method-choice and :password."
                        (lambda (&rest args) (apply #'neoment-auth-login-password "me" args))))
     (pcase-dolist (`(,answer . ,expected)
                    '((((device_id . "XYZ")) . "XYZ")
-                     (nil . "emacs-matrix-client")
-                     (((device_id . 5)) . "emacs-matrix-client")
-                     (((device_id . "")) . "emacs-matrix-client")))
+                     (nil . "ASKED")
+                     (((device_id . 5)) . "ASKED")
+                     (((device_id . "")) . "ASKED")))
       (neoment-auth-test-env
         (neoment-client-reset "https://hs")
+        (setf (neoment-client-device-id neoment--client) "ASKED")
         (neoment-test-with-http
             (lambda (_) `(:ok ((access_token . "AT") (user_id . "@me:hs") ,@answer)))
           (funcall login "secret" #'neoment-auth-handle-login-result (lambda () t))
-          (should (equal (alist-get 'device_id (plist-get (car neoment-test--requests) :json))
-                         "emacs-matrix-client")))
+          (let ((json (plist-get (car neoment-test--requests) :json)))
+            (should (equal (alist-get 'device_id json) "ASKED"))
+            (should (equal (alist-get 'initial_device_display_name json)
+                           "Neoment (Emacs)"))))
         (should (equal (neoment-client-device-id neoment--client) expected))
         (should (equal (alist-get 'device_id (neoment-storage-read-session)) expected))))))
 
@@ -364,6 +368,38 @@ STUBS is a plist with :method-choice and :password."
     (neoment-auth-test-write-session 30 "RT")
     (should (neoment-storage-restore-session))
     (should (equal (neoment-client-refresh-token neoment--client) "RT"))))
+
+(ert-deftest neoment-auth-refused-session-device-id ()
+  ;; The session may still exist, so its account goes on with its id.
+  (pcase-dolist (`(,homeserver ,input ,username ,same)
+                 '(("https://hs" "hs" "me" t)
+                   ("https://hs" "@me:s" "unused" t)
+                   ("https://hs" "hs" "@me:s" t)
+                   ("https://hs" "hs" "other" nil)
+                   ("https://hs" "hs" "m" nil)
+                   ("https://hs" "@me:s2" "unused" nil)
+                   ("https://hs2" "hs2" "me" nil)))
+    ;; In a new Emacs, and in one that quit before.
+    (dolist (earlier '(nil t))
+      (neoment-auth-test-env
+        (setq neoment--client nil)
+        (when earlier
+          (neoment-client-reset "https://hs")
+          (setf (neoment-client-device-id neoment--client) "DEV"))
+        (neoment-auth-test-write-session 8 nil)
+        (should-not (neoment-storage-restore-session))
+        (neoment-client-reset homeserver)
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) username))
+                  ((symbol-function 'read-passwd) (lambda (&rest _) "pw")))
+          (neoment-test-with-http (lambda (_) 'pending)
+            (neoment-auth--run-method
+             'password (list :user-id (cdr (neoment-auth-parse-server-name input))
+                             :generation neoment--login-generation))
+            (let ((id (alist-get 'device_id
+                                 (plist-get (car neoment-test--requests) :json))))
+              (should (eq same (equal id "DEV")))
+              (unless same
+                (should (string-prefix-p "EMACS" id))))))))))
 
 (ert-deftest neoment-auth-restore-starts-without-prompt ()
   (neoment-auth-test-env

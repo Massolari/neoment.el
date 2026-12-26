@@ -9,21 +9,45 @@
 //! `init` opens the key store.  With `"replace": true` it deletes the keys
 //! in it first.  Without `passphrase` it opens nothing, and its error is
 //! `store_locked` or `store_passphrase`.
+//!
+//! The other commands need the open store, else their error is
+//! `not_initialized`.  `receive_sync_changes` stores the encryption sections
+//! of a sync response and names the room keys in them.
+//! `outgoing_requests` lists what has to be sent to the server, and
+//! `mark_request_as_sent` takes the answer.  The `body` and the `response` of
+//! a request are strings holding JSON, so that Emacs passes them on
+//! unchanged.  `update_tracked_users` names users whose devices are needed.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use matrix_sdk_crypto::{OlmMachine, OlmMachineBuilder};
+use matrix_sdk_crypto::types::requests::AnyOutgoingRequest;
+use matrix_sdk_crypto::{
+    DecryptionSettings, EncryptionSyncChanges, OlmMachine, OlmMachineBuilder, TrustRequirement,
+};
 use matrix_sdk_sqlite::{OpenStoreError, SqliteCryptoStore};
 use matrix_sdk_store_encryption::Error as CipherError;
-use ruma::{OwnedDeviceId, OwnedUserId};
+use ruma::api::client::keys::{claim_keys, get_keys, upload_keys, upload_signatures};
+use ruma::api::client::sync::sync_events::DeviceLists;
+use ruma::api::client::to_device::send_event_to_device;
+use ruma::api::{IncomingResponse, IncomingResponseExt};
+use ruma::events::AnyToDeviceEvent;
+use ruma::serde::Raw;
+use ruma::{
+    OneTimeKeyAlgorithm, OwnedDeviceId, OwnedTransactionId, OwnedUserId, TransactionId, UInt,
+    UserId,
+};
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 /// Version of the protocol, the same as `neoment-crypto-protocol-version`.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Serialize)]
 pub struct Reply {
@@ -78,11 +102,44 @@ struct InitArgs {
     replace: bool,
 }
 
+#[derive(Deserialize)]
+struct SyncArgs {
+    to_device: Vec<Raw<AnyToDeviceEvent>>,
+    device_lists: DeviceLists,
+    one_time_keys_count: BTreeMap<OneTimeKeyAlgorithm, UInt>,
+    /// None when the server sent no list, which differs from an empty one.
+    unused_fallback_key_types: Option<Vec<OneTimeKeyAlgorithm>>,
+    next_batch: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SentArgs {
+    id: OwnedTransactionId,
+    #[serde(rename = "type")]
+    kind: RequestKind,
+    response: String,
+}
+
+#[derive(Deserialize)]
+struct TrackArgs {
+    users: Vec<String>,
+}
+
+/// The kinds of requests, in the order they are sent.  Queries are last,
+/// since they can be many and slow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RequestKind {
+    KeysUpload,
+    KeysClaim,
+    ToDevice,
+    SignatureUpload,
+    KeysQuery,
+}
+
 /// The open key store.  The lock is the last field, so it is released after
 /// the store is closed.
 struct Session {
-    // Read by the tests only, until the commands that use the keys exist.
-    #[allow(dead_code)]
     machine: OlmMachine,
     _lock: File,
 }
@@ -96,13 +153,23 @@ pub struct Dispatcher {
 impl Dispatcher {
     /// Run the request in LINE.
     pub async fn handle_line(&mut self, line: &[u8]) -> (Reply, Flow) {
-        let request: Value = serde_json::from_slice(line).unwrap_or_default();
-        let id = request["id"].as_u64();
-        let result = match (id, request["command"].as_str()) {
-            (Some(_), Some(command)) => self.run(command, &request["args"]).await,
+        // The arguments are parsed later, so one event nested too deeply does
+        // not make the whole line unreadable.
+        let request: HashMap<String, Box<RawValue>> =
+            serde_json::from_slice(line).unwrap_or_default();
+        let field = |name: &str| -> Value {
+            request
+                .get(name)
+                .and_then(|value| serde_json::from_str(value.get()).ok())
+                .unwrap_or_default()
+        };
+        let id = field("id").as_u64();
+        let command = field("command");
+        let result = match (id, command.as_str(), request.get("args")) {
+            (Some(_), Some(command), Some(args)) => self.run(command, args).await,
             _ => Err(Error::bad_request()),
         };
-        let flow = match (&result, request["command"].as_str()) {
+        let flow = match (&result, command.as_str()) {
             (Ok(_), Some("shutdown")) => Flow::Exit,
             _ => Flow::Continue,
         };
@@ -113,8 +180,8 @@ impl Dispatcher {
         (Reply { id, outcome }, flow)
     }
 
-    async fn run(&mut self, command: &str, args: &Value) -> Result<Value, Error> {
-        if !args.is_object() {
+    async fn run(&mut self, command: &str, args: &RawValue) -> Result<Value, Error> {
+        if !args.get().starts_with('{') {
             return Err(Error::bad_request());
         }
         if command == "hello" {
@@ -133,13 +200,24 @@ impl Dispatcher {
         match command {
             "generate_passphrase" => generate_passphrase(),
             "init" => self.init(args).await,
+            "receive_sync_changes" => receive_sync_changes(self.machine()?, args).await,
+            "outgoing_requests" => outgoing_requests(self.machine()?).await,
+            "mark_request_as_sent" => mark_request_as_sent(self.machine()?, args).await,
+            "update_tracked_users" => update_tracked_users(self.machine()?, args).await,
             "shutdown" => Ok(json!({})),
             _ => Err(Error::new("unknown_command", "Unknown command")),
         }
     }
 
-    async fn init(&mut self, args: &Value) -> Result<Value, Error> {
-        let args = InitArgs::deserialize(args).map_err(|_| Error::bad_request())?;
+    fn machine(&self) -> Result<&OlmMachine, Error> {
+        match &self.session {
+            Some(session) => Ok(&session.machine),
+            None => Err(Error::new("not_initialized", "The key store is not open")),
+        }
+    }
+
+    async fn init(&mut self, args: &RawValue) -> Result<Value, Error> {
+        let args: InitArgs = parse_args(args)?;
         if self.session.is_some() {
             return Err(Error::new(
                 "already_initialized",
@@ -149,6 +227,10 @@ impl Dispatcher {
         self.session = Some(open_session(args).await?);
         Ok(json!({}))
     }
+}
+
+fn parse_args<T: DeserializeOwned>(args: &RawValue) -> Result<T, Error> {
+    serde_json::from_str(args.get()).map_err(|_| Error::bad_request())
 }
 
 /// Return 32 random bytes as 64 hexadecimal digits.
@@ -226,9 +308,158 @@ async fn open_session(args: InitArgs) -> Result<Session, Error> {
     })
 }
 
+/// Store the encryption sections of a sync response.  The decrypted events
+/// are dropped.
+async fn receive_sync_changes(machine: &OlmMachine, args: &RawValue) -> Result<Value, Error> {
+    let args: SyncArgs = parse_args(args)?;
+    let changes = EncryptionSyncChanges {
+        to_device_events: args.to_device,
+        changed_devices: &args.device_lists,
+        one_time_keys_counts: &args.one_time_keys_count,
+        unused_fallback_keys: args.unused_fallback_key_types.as_deref(),
+        next_batch_token: args.next_batch,
+    };
+    // Nothing can be verified yet.
+    let settings = DecryptionSettings {
+        sender_device_trust_requirement: TrustRequirement::Untrusted,
+    };
+    let (_, keys) = machine
+        .receive_sync_changes(changes, &settings)
+        .await
+        .map_err(|_| store_error("Could not store the encryption data of a sync"))?;
+    let keys: Vec<_> = keys
+        .iter()
+        .map(|key| json!({"room_id": key.room_id, "session_id": key.session_id}))
+        .collect();
+    Ok(json!({ "room_keys": keys }))
+}
+
+async fn outgoing_requests(machine: &OlmMachine) -> Result<Value, Error> {
+    let error = |_| store_error("Could not list the requests for the encryption keys");
+    let mut requests: Vec<_> = machine
+        .outgoing_requests()
+        .await
+        .map_err(error)?
+        .iter()
+        .filter_map(|request| describe_request(request.request_id(), request.request()))
+        .collect();
+    // Without users, these are the claims that repair broken sessions.
+    let claim = machine
+        .get_missing_sessions(std::iter::empty())
+        .await
+        .map_err(error)?;
+    if let Some((id, claim)) = claim {
+        requests.extend(describe_request(&id, &AnyOutgoingRequest::KeysClaim(claim)));
+    }
+    requests.sort_by_key(|(kind, _)| *kind);
+    let requests: Vec<_> = requests.into_iter().map(|(_, request)| request).collect();
+    Ok(json!({ "requests": requests }))
+}
+
+/// Return the kind of REQUEST and what Emacs needs to send it.
+fn describe_request(
+    id: &TransactionId,
+    request: &AnyOutgoingRequest,
+) -> Option<(RequestKind, Value)> {
+    let mut event_type = None;
+    let (kind, body) = match request {
+        AnyOutgoingRequest::KeysUpload(request) => {
+            let mut body = json!({
+                "one_time_keys": request.one_time_keys,
+                "fallback_keys": request.fallback_keys,
+            });
+            if let Some(keys) = &request.device_keys {
+                body["device_keys"] = json!(keys);
+            }
+            (RequestKind::KeysUpload, body)
+        }
+        AnyOutgoingRequest::KeysQuery(request) => (
+            RequestKind::KeysQuery,
+            json!({"device_keys": request.device_keys}),
+        ),
+        AnyOutgoingRequest::KeysClaim(request) => (
+            RequestKind::KeysClaim,
+            json!({"one_time_keys": request.one_time_keys}),
+        ),
+        AnyOutgoingRequest::ToDeviceRequest(request) => {
+            event_type = Some(request.event_type.to_string());
+            let body = json!({"messages": request.messages});
+            (RequestKind::ToDevice, body)
+        }
+        AnyOutgoingRequest::SignatureUpload(request) => {
+            (RequestKind::SignatureUpload, json!(request.signed_keys))
+        }
+        // Only verification in rooms needs it, which Neoment does not have.
+        AnyOutgoingRequest::RoomMessage(_) => return None,
+    };
+    let mut value = json!({"id": id, "type": kind, "body": body.to_string()});
+    if let Some(event_type) = event_type {
+        value["event_type"] = json!(event_type);
+    }
+    Some((kind, value))
+}
+
+/// Parse the body of a successful response, which must be a JSON object.
+fn parse_response<T: IncomingResponse>(text: &str) -> Result<T, Error> {
+    // An empty body would be read as an empty object, and the type of some
+    // responses accepts anything.
+    serde_json::from_str::<HashMap<String, IgnoredAny>>(text).map_err(|_| Error::bad_request())?;
+    T::try_from_http_response(http::Response::new(text.as_bytes()))
+        .map_err(|_| Error::bad_request())
+}
+
+async fn mark_request_as_sent(machine: &OlmMachine, args: &RawValue) -> Result<Value, Error> {
+    let args: SentArgs = parse_args(args)?;
+    let (id, text) = (&args.id, args.response.as_str());
+    let result = match args.kind {
+        RequestKind::KeysUpload => {
+            let response: upload_keys::v3::Response = parse_response(text)?;
+            machine.mark_request_as_sent(id, &response).await
+        }
+        RequestKind::KeysClaim => {
+            let response: claim_keys::v3::Response = parse_response(text)?;
+            machine.mark_request_as_sent(id, &response).await
+        }
+        RequestKind::ToDevice => {
+            let response: send_event_to_device::v3::Response = parse_response(text)?;
+            machine.mark_request_as_sent(id, &response).await
+        }
+        RequestKind::SignatureUpload => {
+            let response: upload_signatures::v3::Response = parse_response(text)?;
+            machine.mark_request_as_sent(id, &response).await
+        }
+        RequestKind::KeysQuery => {
+            let response: get_keys::v3::Response = parse_response(text)?;
+            machine.mark_request_as_sent(id, &response).await
+        }
+    };
+    result.map_err(|_| store_error("Could not store an answer of the server"))?;
+    Ok(json!({}))
+}
+
+/// Ids that are not valid are skipped.
+async fn update_tracked_users(machine: &OlmMachine, args: &RawValue) -> Result<Value, Error> {
+    let TrackArgs { users } = parse_args(args)?;
+    let users: Vec<OwnedUserId> = users
+        .iter()
+        .filter_map(|user| UserId::parse(user).ok())
+        .collect();
+    machine
+        .update_tracked_users(users.iter().map(Deref::deref))
+        .await
+        .map_err(|_| store_error("Could not store the users of the encrypted rooms"))?;
+    Ok(json!({}))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use matrix_sdk_crypto::EncryptionSettings;
+    use matrix_sdk_crypto::types::requests::ToDeviceRequest;
+    use ruma::RoomId;
+    use ruma::events::{AnyMessageLikeEventContent, AnyToDeviceEventContent};
+    use ruma::to_device::DeviceIdOrAllDevices;
 
     use super::*;
 
@@ -279,7 +510,7 @@ mod tests {
             let reply = send(&mut dispatcher, r#"{"id":1,"command":"hello","args":{}}"#).await;
             assert_eq!(
                 reply,
-                json!({"id": 1, "result": {"protocol": 1, "version": "0.1.0"}})
+                json!({"id": 1, "result": {"protocol": 2, "version": "0.2.0"}})
             );
         });
     }
@@ -349,7 +580,7 @@ mod tests {
             }
             // The next request works.
             let reply = send(&mut dispatcher, r#"{"id":6,"command":"hello","args":{}}"#).await;
-            assert_eq!(reply["result"]["protocol"], 1);
+            assert_eq!(reply["result"]["protocol"], 2);
         });
     }
 
@@ -522,5 +753,355 @@ mod tests {
             let reply = init(&mut dispatcher, directory.path(), "p").await;
             assert_eq!(reply, json!({"id": 2, "result": {}}));
         });
+    }
+
+    const ME: &str = "@me:example.org";
+
+    /// Return a dispatcher with the open store in PATH.
+    async fn opened(path: &Path) -> Dispatcher {
+        let mut dispatcher = greeted().await;
+        let reply = init(&mut dispatcher, path, "p").await;
+        assert_eq!(reply, json!({"id": 2, "result": {}}));
+        dispatcher
+    }
+
+    async fn call(dispatcher: &mut Dispatcher, command: &str, args: Value) -> Value {
+        let request = json!({"id": 9, "command": command, "args": args});
+        send(dispatcher, &request.to_string()).await
+    }
+
+    fn sync_args(to_device: Value) -> Value {
+        json!({
+            "to_device": to_device,
+            "device_lists": {"changed": [], "left": []},
+            "one_time_keys_count": {"signed_curve25519": 50},
+            "next_batch": "s1",
+        })
+    }
+
+    async fn requests(dispatcher: &mut Dispatcher) -> Vec<Value> {
+        let reply = call(dispatcher, "outgoing_requests", json!({})).await;
+        reply["result"]["requests"].as_array().unwrap().clone()
+    }
+
+    fn kinds(requests: &[Value]) -> Vec<&str> {
+        requests
+            .iter()
+            .map(|request| request["type"].as_str().unwrap())
+            .collect()
+    }
+
+    fn body(request: &Value) -> Value {
+        serde_json::from_str(request["body"].as_str().unwrap()).unwrap()
+    }
+
+    async fn mark(dispatcher: &mut Dispatcher, request: &Value, response: &str) -> Value {
+        let args = json!({
+            "id": request["id"], "type": request["type"], "response": response,
+        });
+        call(dispatcher, "mark_request_as_sent", args).await
+    }
+
+    /// Answer the first upload and query of DISPATCHER.  Return the upload.
+    async fn settle(dispatcher: &mut Dispatcher) -> Value {
+        let requests = requests(dispatcher).await;
+        assert_eq!(kinds(&requests), ["keys_upload", "keys_query"]);
+        let upload = body(&requests[0]);
+        let done = json!({"id": 9, "result": {}});
+        let response = json!({"one_time_key_counts": {"signed_curve25519": 50}});
+        let reply = mark(dispatcher, &requests[0], &response.to_string()).await;
+        assert_eq!(reply, done);
+        let response = json!({"device_keys": {ME: {"DEVICE": upload["device_keys"]}}});
+        let reply = mark(dispatcher, &requests[1], &response.to_string()).await;
+        assert_eq!(reply, done);
+        upload
+    }
+
+    #[test]
+    fn not_initialized() {
+        block_on(async {
+            let mut dispatcher = greeted().await;
+            for command in [
+                "receive_sync_changes",
+                "outgoing_requests",
+                "mark_request_as_sent",
+                "update_tracked_users",
+            ] {
+                let reply = call(&mut dispatcher, command, json!({})).await;
+                assert_eq!(reply["error"]["code"], "not_initialized", "{command}");
+            }
+        });
+    }
+
+    #[test]
+    fn first_requests() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let mut dispatcher = opened(directory.path()).await;
+            let query = &requests(&mut dispatcher).await[1];
+            assert_eq!(body(query), json!({"device_keys": {ME: []}}));
+            let upload = settle(&mut dispatcher).await;
+            assert_eq!(upload["device_keys"]["user_id"], ME);
+            assert_eq!(upload["device_keys"]["device_id"], "DEVICE");
+            assert!(upload["device_keys"]["signatures"][ME].is_object());
+            assert!(!upload["one_time_keys"].as_object().unwrap().is_empty());
+            assert_eq!(upload["fallback_keys"], json!({}));
+            assert!(requests(&mut dispatcher).await.is_empty());
+        });
+    }
+
+    #[test]
+    fn upload_after_reopening() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let mut uploads = Vec::new();
+            for _ in 0..2 {
+                let mut dispatcher = opened(directory.path()).await;
+                let upload = body(&requests(&mut dispatcher).await[0]);
+                let keys = upload["one_time_keys"].as_object().unwrap();
+                let ids: Vec<_> = keys.keys().cloned().collect();
+                uploads.push((ids, upload["device_keys"]["keys"].clone()));
+            }
+            assert!(!uploads[0].0.is_empty());
+            assert_eq!(uploads[0], uploads[1]);
+
+            let mut dispatcher = opened(directory.path()).await;
+            settle(&mut dispatcher).await;
+            drop(dispatcher);
+            let mut dispatcher = opened(directory.path()).await;
+            assert!(requests(&mut dispatcher).await.is_empty());
+        });
+    }
+
+    #[test]
+    fn unusable_responses() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let mut dispatcher = opened(directory.path()).await;
+            let offered = requests(&mut dispatcher).await;
+            for (request, response) in [
+                (&offered[0], "<html>SECRET</html>"),
+                (&offered[0], ""),
+                (&offered[0], "{}"),
+                (&offered[0], r#"{"one_time_key_counts":"SECRET"}"#),
+                (&offered[1], ""),
+                (&offered[1], "[]"),
+                (&offered[1], r#"{"device_keys":["SECRET"]}"#),
+            ] {
+                let reply = mark(&mut dispatcher, request, response).await;
+                assert_eq!(reply["error"]["code"], "bad_request", "{response}");
+                assert!(!reply.to_string().contains("SECRET"));
+            }
+            for kind in ["to_device", "keys_claim", "signature_upload", "SECRET"] {
+                let request = json!({"id": "t", "type": kind});
+                let reply = mark(&mut dispatcher, &request, "SECRET").await;
+                assert_eq!(reply["error"]["code"], "bad_request", "{kind}");
+                assert!(!reply.to_string().contains("SECRET"));
+            }
+            settle(&mut dispatcher).await;
+        });
+    }
+
+    #[test]
+    fn tracked_users() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let mut dispatcher = opened(directory.path()).await;
+            settle(&mut dispatcher).await;
+            for _ in 0..2 {
+                let args = json!({"users": ["not an id", "@bob:example.org"]});
+                let reply = call(&mut dispatcher, "update_tracked_users", args).await;
+                assert_eq!(reply, json!({"id": 9, "result": {}}));
+                let requests = requests(&mut dispatcher).await;
+                assert_eq!(kinds(&requests), ["keys_query"]);
+                assert_eq!(
+                    body(&requests[0]),
+                    json!({"device_keys": {"@bob:example.org": []}})
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn fallback_keys() {
+        block_on(async {
+            for (types, created) in [(None, false), (Some(json!([])), true)] {
+                let directory = tempfile::tempdir().unwrap();
+                let mut dispatcher = opened(directory.path()).await;
+                let mut args = sync_args(json!([]));
+                if let Some(types) = types {
+                    args["unused_fallback_key_types"] = types;
+                }
+                let reply = call(&mut dispatcher, "receive_sync_changes", args).await;
+                assert_eq!(reply, json!({"id": 9, "result": {"room_keys": []}}));
+                let upload = body(&requests(&mut dispatcher).await[0]);
+                let keys = upload["fallback_keys"].as_object().unwrap();
+                assert_ne!(keys.is_empty(), created);
+            }
+        });
+    }
+
+    #[test]
+    fn malformed_arguments() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let mut dispatcher = opened(directory.path()).await;
+            let mut changed = sync_args(json!([]));
+            changed["device_lists"] = json!({"changed": ["SECRET"]});
+            let mut count = sync_args(json!([]));
+            count["one_time_keys_count"] = json!({"signed_curve25519": "SECRET"});
+            for (command, args) in [
+                ("receive_sync_changes", json!({"SECRET": "SECRET"})),
+                ("receive_sync_changes", sync_args(json!("SECRET"))),
+                ("receive_sync_changes", changed),
+                ("receive_sync_changes", count),
+                ("update_tracked_users", json!({"users": "SECRET"})),
+                ("mark_request_as_sent", json!({"id": "SECRET"})),
+            ] {
+                let reply = call(&mut dispatcher, command, args).await;
+                assert_eq!(reply["error"]["code"], "bad_request", "{command}");
+                assert!(!reply.to_string().contains("SECRET"), "{reply}");
+            }
+        });
+    }
+
+    #[test]
+    fn store_errors() {
+        // The errors of the library could quote what was stored.
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let mut dispatcher = opened(directory.path()).await;
+            let session = dispatcher.session.as_ref().unwrap();
+            session.machine.store().close().await.unwrap();
+            let args = json!({"users": ["@SECRET:example.org"]});
+            let reply = call(&mut dispatcher, "update_tracked_users", args).await;
+            assert_eq!(reply["error"]["code"], "store_error");
+            assert!(!reply.to_string().contains("SECRET"), "{reply}");
+        });
+    }
+
+    /// Return an event with a room key for the device of UPLOAD, and the id
+    /// of its session.
+    async fn room_key_event(room: &RoomId, upload: &Value) -> (Value, String) {
+        let me = UserId::parse(ME).unwrap();
+        let sender = UserId::parse("@other:example.org").unwrap();
+        let other = OlmMachine::new(&sender, &OwnedDeviceId::from("OTHER")).await;
+        other
+            .update_tracked_users(std::iter::once(&*me))
+            .await
+            .unwrap();
+        let response = json!({"device_keys": {ME: {"DEVICE": upload["device_keys"]}}});
+        let response: get_keys::v3::Response = parse_response(&response.to_string()).unwrap();
+        for request in other.outgoing_requests().await.unwrap() {
+            if let AnyOutgoingRequest::KeysQuery(_) = request.request() {
+                other
+                    .mark_request_as_sent(request.request_id(), &response)
+                    .await
+                    .unwrap();
+            }
+        }
+        let (id, _) = other
+            .get_missing_sessions(std::iter::once(&*me))
+            .await
+            .unwrap()
+            .unwrap();
+        let keys = upload["one_time_keys"].as_object().unwrap();
+        let (key_id, key) = keys.iter().next().unwrap();
+        let response = json!({"one_time_keys": {ME: {"DEVICE": {key_id: key}}}});
+        let response: claim_keys::v3::Response = parse_response(&response.to_string()).unwrap();
+        other.mark_request_as_sent(&id, &response).await.unwrap();
+        let shared = other
+            .share_room_key(room, std::iter::once(&*me), EncryptionSettings::default())
+            .await
+            .unwrap();
+        let device = DeviceIdOrAllDevices::DeviceId("DEVICE".into());
+        let event = json!({
+            "type": "m.room.encrypted",
+            "sender": sender,
+            "content": shared[0].messages[&me][&device],
+        });
+        let content: Raw<AnyMessageLikeEventContent> =
+            Raw::from_json_string(r#"{"body":"x"}"#.to_owned()).unwrap();
+        let encrypted = other
+            .encrypt_room_event_raw(room, "m.room.message", &content)
+            .await
+            .unwrap();
+        let session: String = encrypted.content.get_field("session_id").unwrap().unwrap();
+        (event, session)
+    }
+
+    #[test]
+    fn room_keys() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let mut dispatcher = opened(directory.path()).await;
+            let upload = settle(&mut dispatcher).await;
+            let room = RoomId::parse("!r:example.org").unwrap();
+            let (event, session) = room_key_event(&room, &upload).await;
+            let malformed = json!({"type": "m.room.encrypted", "sender": 7});
+            let args = sync_args(json!([7, malformed, "NESTED", event]));
+            let line = json!({"id": 9, "command": "receive_sync_changes", "args": args});
+            // Too deep for the parser.
+            let nested = format!("{}1{}", "[".repeat(500), "]".repeat(500));
+            let line = line.to_string().replace("\"NESTED\"", &nested);
+            let keys = json!([{"room_id": room, "session_id": session}]);
+            // The library refuses the second one as a replay.
+            for expected in [keys, json!([])] {
+                let reply = send(&mut dispatcher, &line).await;
+                assert_eq!(reply, json!({"id": 9, "result": {"room_keys": expected}}));
+            }
+        });
+    }
+
+    #[test]
+    fn request_bodies() {
+        let me = UserId::parse(ME).unwrap();
+        let id = TransactionId::new();
+        let device = OwnedDeviceId::from("DEVICE");
+
+        let algorithm = OneTimeKeyAlgorithm::SignedCurve25519;
+        let devices = BTreeMap::from([(device.clone(), algorithm)]);
+        let claim = claim_keys::v3::Request::new(BTreeMap::from([(me.clone(), devices)]));
+        let request = AnyOutgoingRequest::KeysClaim(claim);
+        let (kind, request) = describe_request(&id, &request).unwrap();
+        assert_eq!(kind, RequestKind::KeysClaim);
+        assert_eq!(request["id"], id.as_str());
+        assert_eq!(request["type"], "keys_claim");
+        assert_eq!(
+            body(&request),
+            json!({"one_time_keys": {ME: {"DEVICE": "signed_curve25519"}}})
+        );
+
+        let content: Raw<AnyToDeviceEventContent> =
+            Raw::from_json_string(r#"{"list":[]}"#.to_owned()).unwrap();
+        let message = ToDeviceRequest::new(&me, device, "m.room_key_request", content);
+        let request = AnyOutgoingRequest::ToDeviceRequest(message);
+        let (_, request) = describe_request(&id, &request).unwrap();
+        assert_eq!(request["type"], "to_device");
+        assert_eq!(request["event_type"], "m.room_key_request");
+        assert_eq!(
+            body(&request),
+            json!({"messages": {ME: {"DEVICE": {"list": []}}}})
+        );
+
+        let keys = json!({ME: {"DEVICE": {"device_id": "DEVICE"}}});
+        let signed_keys = serde_json::from_value(keys.clone()).unwrap();
+        let request = upload_signatures::v3::Request::new(signed_keys);
+        let request = AnyOutgoingRequest::SignatureUpload(request);
+        let (_, request) = describe_request(&id, &request).unwrap();
+        assert_eq!(request["type"], "signature_upload");
+        assert_eq!(body(&request), keys);
+    }
+
+    #[test]
+    fn order_of_requests() {
+        let order = [
+            RequestKind::KeysUpload,
+            RequestKind::KeysClaim,
+            RequestKind::ToDevice,
+            RequestKind::SignatureUpload,
+            RequestKind::KeysQuery,
+        ];
+        assert!(order.is_sorted());
     }
 }

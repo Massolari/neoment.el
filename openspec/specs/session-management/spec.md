@@ -7,11 +7,15 @@ Keeps a Matrix session alive across Emacs restarts and token expiry. It saves an
 ## Requirements
 
 ### Requirement: Session files
-The client SHALL save credentials in `<user-emacs-directory>/neoment/data.json` (`user_id`, `homeserver`, `device_id`, `access_token`, `refresh_token`, `expires_at`, `refresh`, `last_save`), with the file mode given in "Private data files". It SHALL also save `ui_state.json` and `oauth_clients.json` there, and `cache.json` plus `media/` in a cache directory. The default `device_id` SHALL be an Emacs-specific constant (e.g. `emacs-matrix-client`).
+The client SHALL save credentials in `<user-emacs-directory>/neoment/data.json` (`user_id`, `homeserver`, `device_id`, `access_token`, `refresh_token`, `expires_at`, `refresh`, `last_save`), with the file mode given in "Private data files". It SHALL also save `ui_state.json` and `oauth_clients.json` there, and `cache.json` plus `media/` in a cache directory. A saved session without a `device_id` SHALL be restored with the id `emacs-matrix-client`.
 
 #### Scenario: Credentials file permissions
 - **WHEN** the session is saved
 - **THEN** `data.json` exists with the mode given in "Private data files"
+
+#### Scenario: Session of an earlier version
+- **WHEN** a saved session has the `device_id` `emacs-matrix-client`
+- **THEN** it is restored with that id and stays logged in
 
 ### Requirement: Compact room cache
 `cache.json` SHALL hold `sync_token`, `invited_rooms`, `knocked_rooms` and `rooms`. Each room in `invited_rooms` SHALL keep only id, name, alias, topic, members, avatar_url and inviter. `knocked_rooms` SHALL map each knocked room id to its name. Each room in `rooms` SHALL keep only the fields listed in "Compact joined room fields", with only its last message; its `events`, `pending_events` and `typing` SHALL be empty, `is_tracked` SHALL be false, and `prev_batch` SHALL NOT be saved.
@@ -74,11 +78,15 @@ The cached message SHALL be keyed by its effective id (the original event id, al
 - **THEN** the loaded room stores the message under `$o`
 
 ### Requirement: Save cadence
-The session SHALL be saved on login, after every 10th successful sync, and after every token refresh, when `neoment-save-session` is non-nil.
+The session SHALL be saved on login, after every 10th successful sync, and after every token refresh, when `neoment-save-session` is non-nil. The save after a sync SHALL happen when the next sync request may be sent, so after the wait for the encryption helper.
 
 #### Scenario: Saving disabled
 - **WHEN** `neoment-save-session` is nil and login succeeds
 - **THEN** `data.json` and `cache.json` are not written (`oauth_clients.json` may still be written)
+
+#### Scenario: Tenth sync with a helper
+- **WHEN** the tenth sync response is processed and the helper then stores its crypto sections
+- **THEN** the session is saved once, after that, with the token of the tenth response
 
 ### Requirement: Session restore
 Restore SHALL need an `access_token`. If there is no `refresh_token` and `last_save` is older than 7 days, it SHALL show `Session data is expired, please log in again` and fall back to normal login. With a refresh token, it SHALL restore regardless of age and show `Matrix session restored for <user_id>`.
@@ -730,3 +738,18 @@ When a session ends, an answer to an earlier request SHALL NOT save it again, al
 #### Scenario: Refresh answered during logout
 - **WHEN** the user logs out, and a token refresh is answered while the encryption helper is exiting
 - **THEN** `data.json` does not exist afterwards
+
+### Requirement: Saved sync token and encryption
+While the encryption helper has not stored the crypto sections of a response, the `sync_token` written to `cache.json` SHALL be the one that response was requested with, or null for the first sync. The crypto sections themselves SHALL NOT be saved.
+
+#### Scenario: Token refresh before the answer
+- **WHEN** a response to `since=s1` with `next_batch` `s2` is processed, and the session is saved for a token refresh before the helper answered
+- **THEN** `cache.json` has the token `s1`
+
+#### Scenario: Emacs dies before the answer
+- **WHEN** Emacs is killed after that save and started again
+- **THEN** the first sync uses `since=s1`, so the server sends the to-device events of `s2` again
+
+#### Scenario: Encryption turned off
+- **WHEN** the helper is given up while sections wait, and the session is then saved
+- **THEN** `cache.json` has the newest token

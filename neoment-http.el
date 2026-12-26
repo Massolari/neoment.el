@@ -324,7 +324,7 @@ buffer.  Requests sent afterwards behave normally."
        (message "[Neoment] Error in request callback: %s"
                 (error-message-string err))))))
 
-(cl-defun neoment-http-request (&key (method 'get) url query headers json form
+(cl-defun neoment-http-request (&key (method 'get) url query headers json body form
                                      body-file content-type (as 'json)
                                      output-file connect-timeout timeout
                                      callback)
@@ -332,7 +332,8 @@ buffer.  Requests sent afterwards behave normally."
 METHOD is a symbol (`get', `post', `put', `delete').  URL is the
 full URL and QUERY an alist of query parameters.  HEADERS is an alist
 of extra headers.  The body is JSON (an object for
-`neoment-json-encode'), FORM (an alist sent form-encoded) or
+`neoment-json-encode'), BODY (a string that already holds JSON, sent
+unchanged), FORM (an alist sent form-encoded) or
 BODY-FILE (a file sent as binary with CONTENT-TYPE).  AS is `json'
 \(parse the response), `string' or `file' (save it in OUTPUT-FILE).
 CONNECT-TIMEOUT and TIMEOUT are in seconds.
@@ -347,11 +348,10 @@ there is one; it is registered for `neoment-http-shutdown'."
          (callback (and callback
                         (lambda (result)
                           (when (= generation neoment-http--generation)
-                            (funcall callback result)))))
-         body)
+                            (funcall callback result))))))
     (cond
-     (json
-      (setq body (encode-coding-string (neoment-json-encode json) 'utf-8))
+     ((or json body)
+      (setq body (neoment-http--unibyte (or body (neoment-json-encode json))))
       (push '("Content-Type" . "application/json") headers))
      (form
       (setq body (neoment-http-query-string form))
@@ -385,12 +385,10 @@ there is one; it is registered for `neoment-http-shutdown'."
 (defun neoment-http--success (as data)
   "Return the result of a successful response DATA read AS."
   (if (eq as 'json)
-      (condition-case err
+      (condition-case nil
           (list :ok (neoment-json-decode data))
-        (error (list :error
-                     (list :status nil
-                           :error (format "Invalid JSON: %s"
-                                          (error-message-string err))))))
+        ;; The parser's error can quote the response, which may hold keys.
+        (error (list :error (list :status nil :error "Invalid JSON"))))
     (list :ok data)))
 
 ;;;;; plz backend

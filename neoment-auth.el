@@ -397,12 +397,32 @@ CURRENT-P returns nil when the login attempt was superseded."
 
 ;;;; Password login
 
+(defun neoment-auth--reuse-device-id (user)
+  "Ask for the device id of the saved session when it belongs to USER.
+A saved session is still there when it was too old to be restored.  It
+may exist on the server, and then its encryption keys stay in use.
+Another account gets an id of its own.  Nothing changes when USER is
+nil, so not known yet."
+  (let* ((saved (neoment-storage-read-session))
+         (id (alist-get 'device_id saved))
+         (client neoment--client)
+         (user-id (alist-get 'user_id saved)))
+    (when (and user (stringp id) (stringp user-id))
+      (cond
+       ((and (equal (alist-get 'homeserver saved) (neoment-client-homeserver client))
+             (or (equal user user-id)
+                 (string-prefix-p (concat "@" user ":") user-id)))
+        (neoment-auth-set-device-id client id))
+       ((equal id (neoment-client-device-id client))
+        (setf (neoment-client-device-id client) (neoment-client-new-device-id)))))))
+
 (defun neoment-auth--password-login (ctx)
   "Run the password login for the attempt CTX."
   (let ((user (or (plist-get ctx :user-id)
                   (string-trim (read-string "Username: ")))))
     (if (string-empty-p user)
         (neoment-notify--message "Login cancelled")
+      (neoment-auth--reuse-device-id user)
       (let ((password (read-passwd "Password: ")))
         (if (string-empty-p password)
             (neoment-notify--message "Login cancelled")
@@ -412,6 +432,7 @@ CURRENT-P returns nil when the login attempt was superseded."
 
 (defun neoment-auth--run-method (method ctx)
   "Run the login METHOD for the attempt CTX."
+  (neoment-auth--reuse-device-id (plist-get ctx :user-id))
   (pcase method
     ('password (neoment-auth--password-login ctx))
     ('sso (neoment-sso-login ctx))

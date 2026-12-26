@@ -40,3 +40,14 @@ A login SHALL ask for a new random device id of at least 10 letters and digits w
 #### Scenario: Session removed while another Emacs uses its keys
 - **WHEN** the server reports that the session no longer exists, and its keys are kept because another Emacs uses them
 - **THEN** the next login asks for a new device id
+
+### Requirement: Device id of a saved session that is too old
+When a saved session was too old to be restored, a login SHALL ask for its device id when the homeserver is the same and the entered Matrix ID or username is that of the saved session. When a different user was entered, it SHALL ask for another id. When no user is entered before the login, an Emacs without an earlier session SHALL ask for a new id.
+
+#### Scenario: Saved session too old
+- **WHEN** Emacs starts with a saved session of `@me:s` that is older than 7 days and has no refresh token, and the user logs in as `me` on the same homeserver
+- **THEN** the login asks for the saved device id
+
+#### Scenario: Saved session of another user
+- **WHEN** the user logs in as `other`, or on another homeserver, after such a session was refused
+- **THEN** the login does not ask for the saved device id

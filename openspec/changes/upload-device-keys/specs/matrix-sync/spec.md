@@ -60,6 +60,10 @@ When the session is replaced or ends, its sync loop SHALL end, together with a r
 - **WHEN** the session of `@a:s` is replaced by a login as `@b:s` while a sync request of `@a:s` is in flight
 - **THEN** the first sync request of `@b:s` is sent once that login completes, and a late answer to `@a:s` changes nothing
 
+#### Scenario: Session ends while a response is processed
+- **WHEN** the client is replaced while the crypto sections of a response are written to the helper
+- **THEN** the rest of the response is dropped, and the new client gets neither its rooms nor its token
+
 #### Scenario: Client replaced without a login
 - **WHEN** the client is reset during a sync request and nobody logs in
 - **THEN** no further sync request is sent

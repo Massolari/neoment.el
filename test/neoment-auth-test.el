@@ -369,6 +369,38 @@ STUBS is a plist with :method-choice and :password."
     (should (neoment-storage-restore-session))
     (should (equal (neoment-client-refresh-token neoment--client) "RT"))))
 
+(ert-deftest neoment-auth-refused-session-device-id ()
+  ;; The session may still exist, so its account goes on with its id.
+  (pcase-dolist (`(,homeserver ,input ,username ,same)
+                 '(("https://hs" "hs" "me" t)
+                   ("https://hs" "@me:s" "unused" t)
+                   ("https://hs" "hs" "@me:s" t)
+                   ("https://hs" "hs" "other" nil)
+                   ("https://hs" "hs" "m" nil)
+                   ("https://hs" "@me:s2" "unused" nil)
+                   ("https://hs2" "hs2" "me" nil)))
+    ;; In a new Emacs, and in one that quit before.
+    (dolist (earlier '(nil t))
+      (neoment-auth-test-env
+        (setq neoment--client nil)
+        (when earlier
+          (neoment-client-reset "https://hs")
+          (setf (neoment-client-device-id neoment--client) "DEV"))
+        (neoment-auth-test-write-session 8 nil)
+        (should-not (neoment-storage-restore-session))
+        (neoment-client-reset homeserver)
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) username))
+                  ((symbol-function 'read-passwd) (lambda (&rest _) "pw")))
+          (neoment-test-with-http (lambda (_) 'pending)
+            (neoment-auth--run-method
+             'password (list :user-id (cdr (neoment-auth-parse-server-name input))
+                             :generation neoment--login-generation))
+            (let ((id (alist-get 'device_id
+                                 (plist-get (car neoment-test--requests) :json))))
+              (should (eq same (equal id "DEV")))
+              (unless same
+                (should (string-prefix-p "EMACS" id))))))))))
+
 (ert-deftest neoment-auth-restore-starts-without-prompt ()
   (neoment-auth-test-env
     (neoment-auth-test-write-session 1 nil)

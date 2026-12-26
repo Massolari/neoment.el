@@ -511,8 +511,9 @@ A file you write yourself keeps its permissions, so run `chmod 600 ~/.authinfo` 
 it.
 
 Keep the entry: without it the keys cannot be read. When it is missing or wrong, Neoment asks whether
-to delete the keys and start with new ones; anything but `yes` keeps them. The entry stays after a
-logout, and is used again for the keys of the next session; remove it by hand if you want.
+to delete the keys and start with new ones; anything but `yes` keeps them. When the old keys were
+already sent to the server, the new ones only work after you log out and log in again. The entry stays
+after a logout, and is used again for the keys of the next session; remove it by hand if you want.
 
 The keys can be used by one Emacs at a time. A second one with the same session works, with
 encryption off, but the server may give it keys that the first one then never gets. So log in
@@ -526,9 +527,12 @@ in this session.
 `Encryption is off: the server has other encryption keys for this session, log out and log in again`
 means that the keys of this session were lost, for example because `~/.emacs.d/neoment/crypto/` was
 deleted. Other clients do not accept new keys for a session they know, so log out
-(`M-x neoment-logout`) and log in again: a login after a logout makes a new session. With
-`neoment-save-session` set to `nil`, every start of Emacs also makes a new session, with its own keys
-on disk and on the server: log out before you quit, or save the session.
+(`M-x neoment-logout`) and log in again: a login after a logout makes a new session. The same helps
+when the message says that the server has no encryption keys for this session: the session was removed
+on the server, and a later login took over its keys.
+
+With `neoment-save-session` set to `nil`, every start of Emacs also makes a new session, with its own
+keys on disk and on the server: log out before you quit, or save the session.
 
 ### Audio player (`*neoment-player*`)
 

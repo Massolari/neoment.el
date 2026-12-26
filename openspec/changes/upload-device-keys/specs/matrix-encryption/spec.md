@@ -65,6 +65,10 @@ While a helper is used, each sync response's `to_device` events, `device_lists`,
 - **WHEN** one to-device event of a response is malformed or cannot be decrypted
 - **THEN** the other events of the response are still stored
 
+#### Scenario: Event nested too deeply
+- **WHEN** another user sends a to-device event with 100 nested lists, and the same response has a room key
+- **THEN** the helper is given the room key without that event, and no warning is shown
+
 ### Requirement: Helper that cannot store a response
 When the helper does not answer within 30 seconds, or answers with an error other than `bad_request`, it SHALL be ended and handled as in "Helper crash", and the response SHALL be given to the next one. A response refused with `bad_request` SHALL be dropped with one warning, and the next one SHALL be given to the helper. When the client gives up on the helper, the waiting responses SHALL be dropped.
 
@@ -92,7 +96,7 @@ The client SHALL send the requests the helper asks for to `POST /_matrix/client/
 - **THEN** the body of `/keys/query` has `"@bob:s":[]`, not an object
 
 ### Requirement: One round of key requests at a time
-The client SHALL send the requests of one answer one after another, and SHALL NOT ask the helper for more until all of them ended. When there was a reason to ask meanwhile, or requests succeeded, it SHALL ask again afterwards, at most five times in a row; then the next time SHALL be a minute later.
+The client SHALL send the requests of one answer one after another, and SHALL NOT ask the helper for more until all of them ended. When there was a reason to ask meanwhile, or requests succeeded, it SHALL ask again afterwards, at most five times in a row; then the kinds sent in the last round SHALL be left out for a minute, and other kinds SHALL still be sent. After an error of the client itself in a round, the next one SHALL be a minute later.
 
 #### Scenario: Sync during a round
 - **WHEN** two sync responses are stored while `/keys/query` is in flight
@@ -100,7 +104,11 @@ The client SHALL send the requests of one answer one after another, and SHALL NO
 
 #### Scenario: Request that never settles
 - **WHEN** the helper asks for a new key query after every successful one
-- **THEN** five rounds are made, and the next one a minute later
+- **THEN** five rounds are made, and the next query is sent a minute later
+
+#### Scenario: Upload while a query never settles
+- **WHEN** the helper asks for an upload after those five rounds
+- **THEN** the upload is sent without waiting for that minute
 
 ### Requirement: Failed key requests are retried
 A failed request SHALL NOT be reported to the helper as sent, and the others SHALL still be sent. Requests of the failed kind SHALL be tried again after 5 seconds, doubling up to 60 seconds, for a failure that can pass (no answer, 408, 429, 5xx), and after 5 minutes for any other, or later when the server says so with `retry_after_ms`. A success SHALL reset the delay of its kind. A failure of the second sort SHALL be shown once per kind of request.
@@ -136,12 +144,8 @@ When the helper is stopped or replaced, or the session ends, requests of its rou
 - **WHEN** a key request waits for a token refresh and the helper is replaced meanwhile
 - **THEN** that request is not sent
 
-### Requirement: Check before the first key upload
-Before device keys are uploaded for the first time, the client SHALL check the device id with `/account/whoami` and the device's keys with `/keys/query`. When the id differs, it SHALL use the server's id with its own key store. When the server has other keys for the device, nothing SHALL be uploaded, and `Encryption is off: the server has other encryption keys for this session, log out and log in again` SHALL be shown. A failed check SHALL count as a failed upload.
-
-#### Scenario: Key store lost
-- **WHEN** keys were uploaded, the key store was deleted or replaced, and a new one opens
-- **THEN** no key is uploaded and that message is shown
+### Requirement: Check of the own device
+Once per start of the helper and before its first key request, also when no request is pending, the client SHALL check the device id with `/account/whoami` and the device's keys with `/keys/query`. When the id differs, it SHALL use the server's id with its own key store. A failed check SHALL count as a failed upload: it is made again after the retry delay, no key is uploaded before, and other requests and sync go on.
 
 #### Scenario: Same keys
 - **WHEN** Emacs died after the upload and before the helper knew about it
@@ -154,6 +158,21 @@ Before device keys are uploaded for the first time, the client SHALL check the d
 #### Scenario: Check fails
 - **WHEN** `whoami` or the query gets no answer
 - **THEN** no key is uploaded and the check is made again after the retry delay
+
+### Requirement: Keys that do not match the server
+When the helper wants to upload device keys and the server has others for the device, nothing SHALL be uploaded, and `Encryption is off: the server has other encryption keys for this session, log out and log in again` SHALL be shown. When the device keys were uploaded before and the server has none for the device, `Encryption is off: the server has no encryption keys for this session, log out and log in again` SHALL be shown.
+
+#### Scenario: Key store lost
+- **WHEN** keys were uploaded, the key store was deleted or replaced, and a new one opens
+- **THEN** no key is uploaded and the message that the server has other encryption keys is shown
+
+#### Scenario: Session was removed
+- **WHEN** a login reuses the id and the key store of a session that was removed from the server, and the helper has nothing to upload
+- **THEN** encryption is turned off with the message that the server has no encryption keys for this session
+
+#### Scenario: Keys known to the server
+- **WHEN** the key store was used before and the server has keys for the device
+- **THEN** no message is shown and nothing is uploaded again
 
 ### Requirement: Tracked users
 The client SHALL give the helper the joined members it knows of every joined encrypted room: once the helper is ready, when a sync or an opened room teaches it new members, and when a room is found to be encrypted. A user SHALL be given once per helper. It SHALL NOT request members only for this. Members of rooms not known to be encrypted SHALL NOT be given.

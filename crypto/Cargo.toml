@@ -1,6 +1,6 @@
 [package]
 name = "neoment-crypto"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.96"
 description = "Encryption helper of Neoment, a Matrix client for Emacs"
@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 getrandom = "0.4"
 http = "1"
+matrix-sdk-common = { version = "=0.21.0", default-features = false }
 matrix-sdk-crypto = { version = "=0.21.0", default-features = false }
 matrix-sdk-sqlite = { version = "=0.21.0", default-features = false, features = ["bundled", "crypto-store"] }
 matrix-sdk-store-encryption = { version = "=0.21.0", default-features = false }

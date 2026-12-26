@@ -25,12 +25,20 @@
 ;;
 ;; Nothing blocks: replied events and display names are fetched in the
 ;; background, and the room is marked changed when they arrive.
+;;
+;; An encrypted event is applied at once: a message shows a placeholder,
+;; and an edit, reaction or vote changes nothing yet.  `neoment-decrypt'
+;; then hands the decrypted event to `neoment-events-apply-decrypted',
+;; which fills the placeholder or applies the relation like one in
+;; plaintext.  A decrypted event holds the encrypted one, see
+;; `neoment-events-encrypted-original'.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'subr-x)
 (require 'neoment-client)
+(require 'neoment-decrypt)
 (require 'neoment-echo)
 (require 'neoment-http)
 (require 'neoment-notify)
@@ -48,11 +56,22 @@
         ((neoment-invited-room-p room) (neoment-invited-room-id room))
         (t (format "%s" room))))
 
-(defun neoment-events--report-skip (room _event err)
-  "Show a warning that an event of ROOM failed with ERR and was skipped."
+(defun neoment-events--error-text (room event err)
+  "Return a text for ERR, which EVENT of ROOM raised.
+ROOM is as in `neoment-events-skip-function'.  The data of ERR could quote
+a decrypted message, so only its kind is told when there can be one."
+  (let ((room (if (stringp room) (neoment-has-room room) room)))
+    (if (or (and (neoment-room-p room) (neoment-room-encrypted-p room))
+            (and (listp event) (neoment-events--from-encrypted-p event)))
+        (format "%s" (car err))
+      (error-message-string err))))
+
+(defun neoment-events--report-skip (room event err)
+  "Show a warning that EVENT of ROOM failed with ERR and was skipped."
   (neoment-notify--message
    (format "Skipped an event in %s that failed to process: %s"
-           (neoment-events--room-label room) (error-message-string err))
+           (neoment-events--room-label room)
+           (neoment-events--error-text room event err))
    'warn))
 
 (defvar neoment-events-skip-function #'neoment-events--report-skip
@@ -222,9 +241,8 @@ data, and EVENT's version as its `original', and keeps EVENT's timestamp."
     (when (and replacement
                ;; Polls are never edited.
                (not (member (alist-get 'type event) neoment-events-poll-start-types))
-               ;; Nor is an encrypted message edited in plaintext, and an
-               ;; encrypted edit cannot be read.
-               (not (neoment-events--encrypted-p event))
+               (not (neoment-message-undecryptable message))
+               (neoment-events--edit-allowed-p message replacement)
                (not (neoment-events--encrypted-p replacement))
                (neoment-events--replacement-content (alist-get 'content replacement))
                (not (neoment-events--redacted-p event))
@@ -232,6 +250,7 @@ data, and EVENT's version as its `original', and keeps EVENT's timestamp."
                                               (alist-get 'sender event)))
       (let ((edited (neoment-events-event-to-message room-id replacement)))
         (neoment-events--save-original message)
+        (neoment-events--note-encrypted message replacement)
         (setf (neoment-message-content message) (neoment-message-content edited)
               (neoment-message-formatted-content message)
               (neoment-message-formatted-content edited)
@@ -271,6 +290,7 @@ version and remembered edits, so that redacting that edit can revert it."
         (neoment-message-msgtype target) (neoment-message-msgtype source)
         (neoment-message-was-redacted target) (neoment-message-was-redacted source)
         (neoment-message-undecryptable target) (neoment-message-undecryptable source)
+        (neoment-message-encrypted target) (neoment-message-encrypted source)
         (neoment-message-placeholder target) nil))
 
 (defun neoment-events--definite-error-p (err)
@@ -289,52 +309,67 @@ Network errors, timeouts and other statuses may succeed later."
                   (neoment-api-encode room-id) (neoment-api-encode event-id))
      :callback
      (lambda (result)
-       (when (eq client neoment--client)
-         (let* ((current (gethash key neoment-events--reply-cache))
-                ;; Use the entry only while it holds this fetch's
-                ;; placeholder.  It may have been dropped when the room
-                ;; stopped being tracked, or dropped and created again
-                ;; for a later fetch, which this one must leave alone.
-                (entry (and (eq (plist-get current :message) placeholder)
-                            current))
-                (loaded (neoment-room-get-message room event-id))
-                (data (plist-get result :ok))
-                (fetched nil))
-           (when (and data (or (alist-get 'content data)
-                               (neoment-events--redacted-p data)))
-             (setq fetched (neoment-events--event-message-fields room-id data)))
-           (cond
-            ;; The room's message already filled the quote: keep it.
-            ((not (neoment-message-placeholder placeholder))
-             (when entry (plist-put entry :waiting nil)))
-            ;; The room loaded the message meanwhile: it is the quote's
-            ;; source, whatever the answer, and the entry is kept.  An
-            ;; entry dropped or replaced meanwhile is left alone.
-            (loaded
-             (when entry
-               (neoment-events--fill-message placeholder loaded)
-               (plist-put entry :waiting nil)
-               (plist-put entry :failed nil)))
-            (fetched
-             (neoment-events--fill-message placeholder fetched)
-             (setf (neoment-message-id placeholder) event-id)
-             (when entry (plist-put entry :waiting nil)))
-            ;; A transient failure keeps the placeholder for a later retry.
-            ((and entry (plist-get result :error)
-                  (not (neoment-events--definite-error-p
-                        (plist-get result :error))))
-             (plist-put entry :failed t))
-            (t
-             ;; The replied event is unavailable: drop the entry and
-             ;; show no reply in the replies waiting for it.  Without
-             ;; an entry, no reply that is still shown waits for it.
-             (when entry
-               (remhash key neoment-events--reply-cache)
-               (dolist (waiting (plist-get entry :waiting))
-                 (when (eq (neoment-message-replying-to waiting) placeholder)
-                   (setf (neoment-message-replying-to waiting) nil)))
-               (plist-put entry :waiting nil))))
-           (neoment-client-mark-room-changed room-id)))))))
+       (let ((data (plist-get result :ok))
+             (done (lambda (result)
+                     (neoment-events--reply-fetched
+                      client room key placeholder result))))
+         (if (consp data)
+             (neoment-decrypt-events
+              room-id (list data)
+              (lambda (events) (funcall done (list :ok (car events)))))
+           (funcall done result)))))))
+
+(defun neoment-events--reply-fetched (client room key placeholder result)
+  "Fill PLACEHOLDER of ROOM, cached under KEY, from RESULT.
+RESULT is the answer to the request for its event, made with CLIENT."
+  (when (eq client neoment--client)
+    (let* ((room-id (neoment-room-id room))
+           (event-id (neoment-message-id placeholder))
+           (current (gethash key neoment-events--reply-cache))
+           ;; Use the entry only while it holds this fetch's
+           ;; placeholder.  It may have been dropped when the room
+           ;; stopped being tracked, or dropped and created again
+           ;; for a later fetch, which this one must leave alone.
+           (entry (and (eq (plist-get current :message) placeholder)
+                       current))
+           (loaded (neoment-room-get-message room event-id))
+           (data (plist-get result :ok))
+           (fetched nil))
+      (when (and data (or (alist-get 'content data)
+                          (neoment-events--redacted-p data)))
+        (setq fetched (neoment-events--event-message-fields room-id data)))
+      (cond
+       ;; The room's message already filled the quote: keep it.
+       ((not (neoment-message-placeholder placeholder))
+        (when entry (plist-put entry :waiting nil)))
+       ;; The room loaded the message meanwhile: it is the quote's
+       ;; source, whatever the answer, and the entry is kept.  An
+       ;; entry dropped or replaced meanwhile is left alone.
+       (loaded
+        (when entry
+          (neoment-events--fill-message placeholder loaded)
+          (plist-put entry :waiting nil)
+          (plist-put entry :failed nil)))
+       (fetched
+        (neoment-events--fill-message placeholder fetched)
+        (setf (neoment-message-id placeholder) event-id)
+        (when entry (plist-put entry :waiting nil)))
+       ;; A transient failure keeps the placeholder for a later retry.
+       ((and entry (plist-get result :error)
+             (not (neoment-events--definite-error-p
+                   (plist-get result :error))))
+        (plist-put entry :failed t))
+       (t
+        ;; The replied event is unavailable: drop the entry and
+        ;; show no reply in the replies waiting for it.  Without
+        ;; an entry, no reply that is still shown waits for it.
+        (when entry
+          (remhash key neoment-events--reply-cache)
+          (dolist (waiting (plist-get entry :waiting))
+            (when (eq (neoment-message-replying-to waiting) placeholder)
+              (setf (neoment-message-replying-to waiting) nil)))
+          (plist-put entry :waiting nil))))
+      (neoment-client-mark-room-changed room-id))))
 
 (defun neoment-events--reply-to (room event-id message)
   "Return the quote of the message EVENT-ID of ROOM that MESSAGE replies to.
@@ -426,6 +461,7 @@ its fetch, or whose fetch failed, and an invalid EVENT-ID are left alone."
           (when (and new-content
                      (not (neoment-message-was-redacted quote))
                      (not (neoment-message-undecryptable quote))
+                     (neoment-events--edit-allowed-p quote source)
                      (neoment-events--same-sender-p
                       (alist-get 'sender source) (neoment-message-sender quote)))
             ;; Remembered even when older than the applied edit, so
@@ -434,6 +470,7 @@ its fetch, or whose fetch failed, and an invalid EVENT-ID are left alone."
                                            ts new-content)
             (when (or (null edit-data) (< (plist-get edit-data :timestamp) ts))
               (neoment-events--save-original quote)
+              (neoment-events--note-encrypted quote source)
               (neoment-events--apply-new-content quote new-content)
               ;; The quote keeps its id: the edit's id is only recorded.
               (setf (neoment-message-edit-data quote)
@@ -454,6 +491,11 @@ message ROOM does not store.  It is no longer waiting for a fetch."
                                     neoment-events--reply-cache))
                     (quote (plist-get entry :message)))
           (neoment-events--fill-message quote message)
+          ;; It no longer follows the message.
+          (when (and (neoment-message-undecryptable quote)
+                     (equal (neoment-message-content quote) (neoment-undecryptable-text)))
+            (setf (neoment-message-content quote)
+                  (neoment-undecryptable-text "undecryptable")))
           (plist-put entry :failed nil)
           (plist-put entry :waiting nil))))))
 
@@ -502,7 +544,8 @@ Return non-nil when a quote changed."
 Run when ROOM stops being tracked: it resolves no replies until it is
 tracked again, which reloads its history.  The quote of the message ROOM
 keeps is kept, so it still follows edits and redactions; its waiting
-replies are trimmed to that message, as the others are no longer kept."
+replies are trimmed to that message, as the others are no longer kept.
+A quote that was not decrypted is dropped too, to be fetched again."
   (unless (zerop (hash-table-count neoment-events--reply-cache))
     (let* ((prefix (concat (neoment-room-id room) " "))
            (last (neoment-room-last-message room))
@@ -510,7 +553,8 @@ replies are trimmed to that message, as the others are no longer kept."
            (keys nil))
       (maphash (lambda (key entry)
                  (when (string-prefix-p prefix key)
-                   (if (and kept (eq (plist-get entry :message) kept))
+                   (if (and kept (eq (plist-get entry :message) kept)
+                            (not (neoment-message-undecryptable kept)))
                        (plist-put entry :waiting
                                   (and (memq last (plist-get entry :waiting))
                                        (list last)))
@@ -613,6 +657,74 @@ unusable one."
 (defun neoment-events--encrypted-p (event)
   "Return non-nil when EVENT is encrypted."
   (equal (alist-get 'type event) "m.room.encrypted"))
+
+(defun neoment-events--encrypted-relation-p (event)
+  "Return non-nil when EVENT is an encrypted edit, reaction or poll event."
+  (and (neoment-events--encrypted-p event)
+       (member (neoment-events--get event 'content 'm.relates_to 'rel_type)
+               '("m.replace" "m.annotation" "m.reference"))))
+
+;; Uninterned symbols, so that no event of the server can hold them.
+(defvar neoment-events--original-key (make-symbol "original")
+  "Key of the encrypted event in a decrypted one.")
+
+(defvar neoment-events--reason-key (make-symbol "reason")
+  "Key of the reason why an encrypted event is not decrypted.")
+
+(defun neoment-events-encrypted-original (event)
+  "Return the encrypted event that EVENT was decrypted from, or nil."
+  (alist-get neoment-events--original-key event))
+
+(defun neoment-events--from-encrypted-p (event)
+  "Return non-nil when EVENT is encrypted or was decrypted."
+  (or (neoment-events--encrypted-p event)
+      (and (neoment-events-encrypted-original event) t)))
+
+(defun neoment-events--edit-allowed-p (message edit)
+  "Return non-nil unless MESSAGE is an encrypted one and EDIT in plaintext.
+Such an edit may come from the server."
+  (or (not (eq (neoment-message-encrypted message) t))
+      (neoment-events--from-encrypted-p edit)))
+
+(defun neoment-events--note-encrypted (message event)
+  "Note on MESSAGE that it shows EVENT when that was decrypted."
+  (when (and (neoment-events-encrypted-original event)
+             (null (neoment-message-encrypted message)))
+    (setf (neoment-message-encrypted message) 'partly)))
+
+(defun neoment-events-failed-event (event reason)
+  "Return the encrypted EVENT with the REASON why it is not decrypted.
+See `neoment-undecryptable-text'."
+  (cons (cons neoment-events--reason-key reason) event))
+
+(defun neoment-events-decrypted-event (event decrypted)
+  "Return EVENT with the type and content of DECRYPTED, or nil.
+The relation is the one in the clear, which the server knows too.  Nil
+means that such an event is not accepted: only what adds a message
+without a relation, and an edit, reaction or poll event with one."
+  (let* ((type (alist-get 'type decrypted))
+         (content (alist-get 'content decrypted))
+         (relates (assq 'm.relates_to (alist-get 'content event)))
+         (rel-type (neoment-events--get (cdr relates) 'rel_type)))
+    ;; An empty one decodes to nil.
+    (when (and (or (null content) (neoment-json--alist-p content))
+               (pcase rel-type
+                 ((or 'nil "m.thread")
+                  (if (member type neoment-events-poll-start-types)
+                      (neoment-events--poll-start-text content)
+                    (and (member type '("m.room.message" "m.sticker"))
+                         (stringp (alist-get 'body content)))))
+                 ("m.replace" (equal type "m.room.message"))
+                 ("m.annotation" (equal type "m.reaction"))
+                 ("m.reference"
+                  (or (member type neoment-events-poll-response-types)
+                      (member type neoment-events-poll-end-types)))))
+      (let ((result (copy-alist event)))
+        (setf (alist-get 'type result) type
+              (alist-get 'content result)
+              (append (assq-delete-all 'm.relates_to (copy-sequence content))
+                      (and relates (list relates))))
+        (nconc result (list (cons neoment-events--original-key event)))))))
 
 (defun neoment-events--string (value)
   "Return VALUE when it is a string, else nil."
@@ -878,7 +990,12 @@ was recorded."
      ((null message)
       (neoment-events--add-pending room target-id event)
       nil)
+     ;; It may be a poll, see `neoment-events--fill-placeholder'.
+     ((neoment-message-undecryptable message)
+      (neoment-events--add-pending room target-id event)
+      nil)
      ((null (neoment-message-poll message)) nil)
+     ((progn (neoment-events--note-encrypted message event) nil))
      ((member (alist-get 'type event) neoment-events-poll-end-types)
       (neoment-events-record-poll-end
        message id (alist-get 'sender event) (neoment-events--timestamp event)
@@ -987,13 +1104,14 @@ the highest count of a closed poll with votes."
 (defun neoment-events-event-to-message (room-id event)
   "Convert the message EVENT of ROOM-ID into a `neoment-message'.
 A poll start gets its poll data and the question as content, or its
-text fallback when it holds no poll.  An encrypted event gets a fixed
-text and is marked undecryptable; only the relation in its content is
-read.  Replies are not resolved here."
+text fallback when it holds no poll.  An encrypted event that is not
+decrypted gets a fixed text and is marked undecryptable; only the
+relation in its content is read.  Replies are not resolved here."
   (let* ((encrypted (neoment-events--encrypted-p event))
          (relates (neoment-events--get event 'content 'm.relates_to))
          (content (if encrypted
-                      `((body . ,(neoment-undecryptable-text)))
+                      `((body . ,(neoment-undecryptable-text
+                                  (alist-get neoment-events--reason-key event))))
                     (alist-get 'content event)))
          ;; An edit's `m.new_content' replaces the text entirely; the outer
          ;; content only holds its "* " fallback.  A stray `m.new_content'
@@ -1034,6 +1152,7 @@ read.  Replies are not resolved here."
      :timestamp (alist-get 'origin_server_ts event)
      :was-redacted redacted
      :undecryptable (and encrypted (not redacted))
+     :encrypted (neoment-events--from-encrypted-p event)
      :age (neoment-events--get event 'unsigned 'age)
      :mentions (neoment-events--mentions source)
      ;; An unusable attachment in `m.new_content' keeps the outer one, as a
@@ -1359,6 +1478,7 @@ uses the edits MESSAGE remembers."
                       (equal (alist-get 'rel_type relates) "m.replace")
                       (equal (alist-get 'event_id relates) original-id)
                       (neoment-events--new-content content)
+                      (neoment-events--edit-allowed-p message event)
                       (neoment-events--same-sender-p
                        (alist-get 'sender event) (neoment-message-sender message))
                       (or (null best)
@@ -1457,11 +1577,10 @@ activity do not change."
          (poll-start (member (alist-get 'type event) neoment-events-poll-start-types)))
     (cond
      ;; An encrypted edit, reaction, poll response or verification step
-     ;; applies to another event, but cannot be read: it adds nothing.
+     ;; applies to another event: it adds nothing before it is decrypted.
      ((and encrypted
            (or (assq 'state_key event)
-               (member (alist-get 'rel_type relates)
-                       '("m.replace" "m.annotation" "m.reference"))))
+               (neoment-events--encrypted-relation-p event)))
       nil)
      ;; Polls are never edited: a poll start replacing another adds nothing.
      ((and poll-start (equal (alist-get 'rel_type relates) "m.replace"))
@@ -1488,9 +1607,8 @@ activity do not change."
           nil)
          ;; Polls are never edited.
          ((neoment-message-poll target) nil)
-         ;; Nor is an encrypted message, in plaintext: the edit may come
-         ;; from the server.
-         ((neoment-message-undecryptable target) nil)
+         ;; Nor is an encrypted message, in plaintext.
+         ((not (neoment-events--edit-allowed-p target event)) nil)
          ;; Only the original sender may edit, and state is never edited.
          ((or (neoment-message-is-state target)
               (not (neoment-events--same-sender-p
@@ -1505,9 +1623,13 @@ activity do not change."
           ;; to it in an untracked room.
           (neoment-events--remember-edit target (alist-get 'event_id event)
                                          event-ts new-content)
-          (unless (and (neoment-message-edit-data target)
-                       (>= (plist-get (neoment-message-edit-data target) :timestamp)
-                           event-ts))
+          (neoment-events--note-encrypted target event)
+          ;; A placeholder shows it once it is decrypted, see
+          ;; `neoment-events--fill-placeholder'.
+          (unless (or (neoment-message-undecryptable target)
+                      (and (neoment-message-edit-data target)
+                           (>= (plist-get (neoment-message-edit-data target) :timestamp)
+                               event-ts)))
             (neoment-events--apply-edit target new-content target-id event-ts
                                         (alist-get 'event_id event))
             t)))))
@@ -1553,6 +1675,50 @@ activity do not change."
                              (not neoment-events--timeline-limited)))
               (neoment-room-set-unread-activity room event-ts id age))))
         t)))))
+
+(defun neoment-events--fill-placeholder (room message event)
+  "Show the decrypted EVENT in MESSAGE of ROOM, the placeholder of it.
+What others did to it meanwhile is kept, and so are its place and its
+quote.  Edits that were decrypted before it, and the votes of a poll,
+are applied now."
+  (let ((source (neoment-events-event-to-message (neoment-room-id room) event))
+        (edit (car (neoment-message-edits message)))
+        (id (alist-get 'event_id event)))
+    (setf (neoment-message-content message) (neoment-message-content source)
+          (neoment-message-formatted-content message)
+          (neoment-message-formatted-content source)
+          (neoment-message-attachment message) (neoment-message-attachment source)
+          (neoment-message-mentions message) (neoment-message-mentions source)
+          (neoment-message-msgtype message) (neoment-message-msgtype source)
+          (neoment-message-is-sticker message) (neoment-message-is-sticker source)
+          (neoment-message-poll message) (neoment-message-poll source)
+          (neoment-message-undecryptable message) nil)
+    ;; Polls are never edited.
+    (when (and edit (not (neoment-message-poll message)))
+      (neoment-events--apply-edit message (plist-get edit :new-content) id
+                                  (plist-get edit :timestamp)
+                                  (plist-get edit :edit-id)))
+    (when-let* ((pending (gethash id (neoment-room-pending-events room))))
+      (remhash id (neoment-room-pending-events room))
+      (neoment-events-handle-multiple room pending t))))
+
+(defun neoment-events-apply-decrypted (room event decrypted)
+  "Apply DECRYPTED, the type and content of the encrypted EVENT, to ROOM.
+EVENT was applied before, so this is no new activity.  Return `unsupported'
+when it is not accepted, else t when ROOM changed."
+  (let* ((id (alist-get 'event_id event))
+         (message (neoment-room-get-message room id))
+         (decrypted (neoment-events-decrypted-event event decrypted)))
+    (cond
+     ((null decrypted) 'unsupported)
+     (t
+      (when (neoment-room-is-tracked room)
+        (puthash id decrypted (neoment-room-events room)))
+      (if (neoment-events--encrypted-relation-p event)
+          (and (neoment-events--dispatch room decrypted t) t)
+        (when (and message (neoment-message-undecryptable message))
+          (neoment-events--fill-placeholder room message decrypted)
+          t))))))
 
 (defun neoment-events--apply-redaction (room-id message redacts event)
   "Replace MESSAGE (REDACTS in ROOM-ID) by the text of redaction EVENT."
@@ -1649,6 +1815,9 @@ The target is the first valid id among the top-level `redacts' and
     ;; Never notify with a redacted message, even in an untracked room
     ;; whose raw events are not kept.
     (when redacts
+      (neoment-decrypt-forget room redacts)
+      (when-let* ((original (neoment-events-encrypted-original target)))
+        (setf (alist-get 'content original) nil))
       (neoment-notify-forget-candidate room redacts)
       ;; A room pack is state, never a timeline message, so this does
       ;; not change what the rest decides.
@@ -2297,11 +2466,10 @@ holds none."
   "Apply EVENT to ROOM.
 IS-HISTORY is non-nil for paginated history.  It turns off
 notifications and keeps the current state of ROOM unchanged: state
-events from history only add their timeline messages.  Return non-nil
-when the room changed in a way that needs a re-render."
-  (let ((id (alist-get 'event_id event))
-        (type (alist-get 'type event))
-        (content (alist-get 'content event)))
+events from history only add their timeline messages.  An encrypted
+event is decrypted later.  Return non-nil when the room changed in a way
+that needs a re-render."
+  (let ((id (alist-get 'event_id event)))
     ;; Before the duplicate check, so that an event seen again still
     ;; fills in a missing fully read timestamp.
     (neoment-room-record-fully-read-event room event)
@@ -2327,177 +2495,188 @@ when the room changed in a way that needs a re-render."
           (puthash id event (neoment-room-events room)))
          (t (neoment-room-remember-event-id
              room id (alist-get 'origin_server_ts event)))))
-      (pcase type
-        ("m.fully_read"
-         (neoment-room-set-fully-read room (alist-get 'event_id content))
-         t)
-        ((or "m.marked_unread" "com.famedly.marked_unread")
-         (when neoment-events--account-data
-           (setf (neoment-room-unread room) (eq (alist-get 'unread content) t))
-           t))
-        ("m.tag"
-         (let ((tags (alist-get 'tags content)))
-           (setf (neoment-room-is-favorite room) (and (assq 'm.favourite tags) t)
-                 (neoment-room-is-lowpriority room)
-                 (and (assq 'm.lowpriority tags) t)))
-         t)
-        ("m.receipt" (neoment-events--handle-receipt room event))
-        ((or "m.room.message" "m.sticker" "m.room.encrypted"
-             "m.poll.start" "org.matrix.msc3381.poll.start")
-         (neoment-events--handle-message room event is-history))
-        ((or "m.poll.response" "org.matrix.msc3381.poll.response"
-             "m.poll.end" "org.matrix.msc3381.poll.end")
-         (neoment-events--handle-poll-relation room event))
-        ((or "m.room.name" "m.room.topic" "m.room.avatar" "m.room.tombstone")
-         (unless is-history
-           (pcase type
-             ("m.room.name"
-              (setf (neoment-room-name room)
-                    (or (neoment-events--non-empty-string (alist-get 'name content))
-                        (neoment-room-id room))))
-             ("m.room.topic"
-              (setf (neoment-room-topic room)
-                    (or (neoment-events--string (alist-get 'topic content)) "")))
-             ("m.room.avatar"
-              (setf (neoment-room-avatar-url room)
-                    (neoment-events--string (alist-get 'url content))))
-             ("m.room.tombstone"
-              (setf (neoment-room-tombstone room)
-                    (list :body (or (neoment-events--string (alist-get 'body content))
-                                    "This room has been upgraded")
-                          :replacement-room (neoment-events--non-empty-string
-                                             (alist-get 'replacement_room content))
-                          :sender (neoment-events--string
-                                   (alist-get 'sender event)))))))
-         (neoment-events--add-state-message
-          room event (neoment-events--room-state-text (neoment-room-id room) event))
-         t)
-        ((or "m.call.invite" "m.call.answer" "m.call.hangup" "m.call.reject")
-         (neoment-events--handle-call room event))
-        ((or "org.matrix.msc3401.call.member" "m.rtc.member")
-         ;; Adds no message, so state blocks count too.
-         (neoment-events--handle-call-member room event is-history))
-        ("m.room.canonical_alias"
-         (neoment-events--handle-canonical-alias room event is-history))
-        ("m.room.pinned_events"
-         (neoment-events--handle-pinned room event is-history))
-        ("m.room.encryption"
-         ;; Unlike other state, history counts too: encryption is never
-         ;; turned off, so an old event is still true now.
-         (and (equal (alist-get 'state_key event) "")
-              (neoment-room-set-encryption room 'encrypted)))
-        ("m.room.power_levels"
-         (neoment-events--set-room-state
-          room event is-history #'neoment-room-power-levels
-          (lambda (r v) (setf (neoment-room-power-levels r) v))
-          (lambda () (neoment-power-levels-from-content content))))
-        ("im.ponies.room_emotes"
-         ;; Not shown: the packs re-render nothing.
-         (neoment-events--set-room-pack room event is-history)
-         nil)
-        ("m.room.history_visibility"
-         (neoment-events--set-room-state
-          room event is-history #'neoment-room-history-visibility
-          (lambda (r v) (setf (neoment-room-history-visibility r) v))
-          (lambda ()
-            (or (neoment-events--non-empty-string
-                 (and (consp content) (alist-get 'history_visibility content)))
-                "shared"))))
-        ("m.room.guest_access"
-         (neoment-events--set-room-state
-          room event is-history #'neoment-room-guest-access
-          (lambda (r v) (setf (neoment-room-guest-access r) v))
-          (lambda ()
-            (or (neoment-events--non-empty-string
-                 (and (consp content) (alist-get 'guest_access content)))
-                "forbidden"))))
-        ("m.room.create"
-         (let ((creators (neoment-events--set-room-state
-                          room event is-history #'neoment-room-creators
-                          (lambda (r v) (setf (neoment-room-creators r) v))
-                          (lambda () (neoment-creators-from-create-event event))))
-               (room-type (neoment-events--set-room-state
-                           room event is-history #'neoment-room-room-type
-                           (lambda (r v) (setf (neoment-room-room-type r) v))
-                           (lambda () (neoment-room-type-from-create-content content))))
-               (version (neoment-events--set-room-state
-                         room event is-history #'neoment-room-room-version
-                         (lambda (r v) (setf (neoment-room-room-version r) v))
-                         (lambda () (neoment-room-version-from-create-content content))))
-               (predecessor (neoment-events--set-room-state
-                             room event is-history #'neoment-room-predecessor
-                             (lambda (r v) (setf (neoment-room-predecessor r) v))
-                             (lambda () (neoment-room-predecessor-from-create-event event)))))
-           (unless (or is-history (not (equal (alist-get 'state_key event) "")))
-             (setf (neoment-room-creators-known room) t))
-           (or creators room-type version predecessor)))
-        ("m.room.join_rules"
-         ;; A content without a string rule keeps the known join rules.
-         (neoment-events--set-room-state
-          room event is-history #'neoment-room-join-rules
-          (lambda (r v) (setf (neoment-room-join-rules r) v))
-          (lambda () (or (neoment-join-rules-from-content content)
-                         (neoment-room-join-rules room)))))
-        ("m.room.member"
-         (let* ((target (alist-get 'state_key event))
-                (old-name (neoment-events--stored-name room target))
-                (message (progn
-                           (neoment-events--store-member-name
-                            room event is-history)
-                           (neoment-events-member-message
-                            (neoment-room-id room) event)))
-                (membership (alist-get 'membership content)))
-           (unless (or is-history (not (stringp membership)))
-             (neoment-room-note-live-membership room target membership))
-           (when message
-             (neoment-events--add-state-message
-              room event (neoment-message-content message)))
-           ;; A hidden join adds no message but may still teach a name
-           ;; that the rendered timeline shows.
-           (or (and message t)
-               (not (equal old-name
-                           (neoment-events--stored-name room target))))))
-        ("m.room.redaction" (neoment-events--handle-redaction room event))
-        ("m.space.child"
-         ;; A child without a valid `via' is a removed child.
-         (let ((child (alist-get 'state_key event)))
-           (when (and (stringp child) (not is-history))
-             (if (neoment-events--space-child-via-p
-                  (and (consp content) (alist-get 'via content)))
-                 (neoment-room-add-space-child room child)
-               (neoment-room-remove-space-child room child)))))
-        ("m.reaction"
-         (let ((relates (alist-get 'm.relates_to content)))
-           (when (equal (alist-get 'rel_type relates) "m.annotation")
-             (let* ((target-id (alist-get 'event_id relates))
-                    (key (alist-get 'key relates))
-                    (message (and (neoment-events--event-id-p target-id)
-                                  (neoment-room-get-message room target-id))))
-               (cond
-                ((not (neoment-events--event-id-p target-id)) nil)
-                ;; The key is shown as text: drop one that is not a string.
-                ((not (and (stringp key) (not (string-empty-p key)))) nil)
-                ((null message)
-                 (neoment-events--add-pending room target-id event)
-                 nil)
-                (t
-                 (let* ((reactions (neoment-message-reactions message))
-                        (entry (cons id (alist-get 'sender event))))
-                   (unless (and id (assoc id (cdr (assoc key reactions))))
-                     (setf (neoment-message-reactions message)
-                           (if (assoc key reactions)
-                               (mapcar (lambda (pair)
-                                         (if (equal (car pair) key)
-                                             (cons key (append (cdr pair) (list entry)))
-                                           pair))
-                                       reactions)
-                             (append reactions (list (list key entry)))))
-                     (neoment-events--record-shortcode message key content)
-                     t))))))))
-        ("m.typing"
-         (setf (neoment-room-typing room) (alist-get 'user_ids content))
-         t)
-        (_ nil)))))
+      (prog1 (neoment-events--dispatch room event is-history)
+        (unless neoment-events--state-block
+          (neoment-decrypt-add room event))))))
+
+(defun neoment-events--dispatch (room event is-history)
+  "Apply EVENT to ROOM by its type, whether or not it was seen before.
+IS-HISTORY and the value are as in `neoment-events-handle'."
+  (let ((id (alist-get 'event_id event))
+        (type (alist-get 'type event))
+        (content (alist-get 'content event)))
+    (pcase type
+      ("m.fully_read"
+       (neoment-room-set-fully-read room (alist-get 'event_id content))
+       t)
+      ((or "m.marked_unread" "com.famedly.marked_unread")
+       (when neoment-events--account-data
+         (setf (neoment-room-unread room) (eq (alist-get 'unread content) t))
+         t))
+      ("m.tag"
+       (let ((tags (alist-get 'tags content)))
+         (setf (neoment-room-is-favorite room) (and (assq 'm.favourite tags) t)
+               (neoment-room-is-lowpriority room)
+               (and (assq 'm.lowpriority tags) t)))
+       t)
+      ("m.receipt" (neoment-events--handle-receipt room event))
+      ((or "m.room.message" "m.sticker" "m.room.encrypted"
+           "m.poll.start" "org.matrix.msc3381.poll.start")
+       (neoment-events--handle-message room event is-history))
+      ((or "m.poll.response" "org.matrix.msc3381.poll.response"
+           "m.poll.end" "org.matrix.msc3381.poll.end")
+       (neoment-events--handle-poll-relation room event))
+      ((or "m.room.name" "m.room.topic" "m.room.avatar" "m.room.tombstone")
+       (unless is-history
+         (pcase type
+           ("m.room.name"
+            (setf (neoment-room-name room)
+                  (or (neoment-events--non-empty-string (alist-get 'name content))
+                      (neoment-room-id room))))
+           ("m.room.topic"
+            (setf (neoment-room-topic room)
+                  (or (neoment-events--string (alist-get 'topic content)) "")))
+           ("m.room.avatar"
+            (setf (neoment-room-avatar-url room)
+                  (neoment-events--string (alist-get 'url content))))
+           ("m.room.tombstone"
+            (setf (neoment-room-tombstone room)
+                  (list :body (or (neoment-events--string (alist-get 'body content))
+                                  "This room has been upgraded")
+                        :replacement-room (neoment-events--non-empty-string
+                                           (alist-get 'replacement_room content))
+                        :sender (neoment-events--string
+                                 (alist-get 'sender event)))))))
+       (neoment-events--add-state-message
+        room event (neoment-events--room-state-text (neoment-room-id room) event))
+       t)
+      ((or "m.call.invite" "m.call.answer" "m.call.hangup" "m.call.reject")
+       (neoment-events--handle-call room event))
+      ((or "org.matrix.msc3401.call.member" "m.rtc.member")
+       ;; Adds no message, so state blocks count too.
+       (neoment-events--handle-call-member room event is-history))
+      ("m.room.canonical_alias"
+       (neoment-events--handle-canonical-alias room event is-history))
+      ("m.room.pinned_events"
+       (neoment-events--handle-pinned room event is-history))
+      ("m.room.encryption"
+       ;; Unlike other state, history counts too: encryption is never
+       ;; turned off, so an old event is still true now.
+       (and (equal (alist-get 'state_key event) "")
+            (neoment-room-set-encryption room 'encrypted)))
+      ("m.room.power_levels"
+       (neoment-events--set-room-state
+        room event is-history #'neoment-room-power-levels
+        (lambda (r v) (setf (neoment-room-power-levels r) v))
+        (lambda () (neoment-power-levels-from-content content))))
+      ("im.ponies.room_emotes"
+       ;; Not shown: the packs re-render nothing.
+       (neoment-events--set-room-pack room event is-history)
+       nil)
+      ("m.room.history_visibility"
+       (neoment-events--set-room-state
+        room event is-history #'neoment-room-history-visibility
+        (lambda (r v) (setf (neoment-room-history-visibility r) v))
+        (lambda ()
+          (or (neoment-events--non-empty-string
+               (and (consp content) (alist-get 'history_visibility content)))
+              "shared"))))
+      ("m.room.guest_access"
+       (neoment-events--set-room-state
+        room event is-history #'neoment-room-guest-access
+        (lambda (r v) (setf (neoment-room-guest-access r) v))
+        (lambda ()
+          (or (neoment-events--non-empty-string
+               (and (consp content) (alist-get 'guest_access content)))
+              "forbidden"))))
+      ("m.room.create"
+       (let ((creators (neoment-events--set-room-state
+                        room event is-history #'neoment-room-creators
+                        (lambda (r v) (setf (neoment-room-creators r) v))
+                        (lambda () (neoment-creators-from-create-event event))))
+             (room-type (neoment-events--set-room-state
+                         room event is-history #'neoment-room-room-type
+                         (lambda (r v) (setf (neoment-room-room-type r) v))
+                         (lambda () (neoment-room-type-from-create-content content))))
+             (version (neoment-events--set-room-state
+                       room event is-history #'neoment-room-room-version
+                       (lambda (r v) (setf (neoment-room-room-version r) v))
+                       (lambda () (neoment-room-version-from-create-content content))))
+             (predecessor (neoment-events--set-room-state
+                           room event is-history #'neoment-room-predecessor
+                           (lambda (r v) (setf (neoment-room-predecessor r) v))
+                           (lambda () (neoment-room-predecessor-from-create-event event)))))
+         (unless (or is-history (not (equal (alist-get 'state_key event) "")))
+           (setf (neoment-room-creators-known room) t))
+         (or creators room-type version predecessor)))
+      ("m.room.join_rules"
+       ;; A content without a string rule keeps the known join rules.
+       (neoment-events--set-room-state
+        room event is-history #'neoment-room-join-rules
+        (lambda (r v) (setf (neoment-room-join-rules r) v))
+        (lambda () (or (neoment-join-rules-from-content content)
+                       (neoment-room-join-rules room)))))
+      ("m.room.member"
+       (let* ((target (alist-get 'state_key event))
+              (old-name (neoment-events--stored-name room target))
+              (message (progn
+                         (neoment-events--store-member-name
+                          room event is-history)
+                         (neoment-events-member-message
+                          (neoment-room-id room) event)))
+              (membership (alist-get 'membership content)))
+         (unless (or is-history (not (stringp membership)))
+           (neoment-room-note-live-membership room target membership))
+         (when message
+           (neoment-events--add-state-message
+            room event (neoment-message-content message)))
+         ;; A hidden join adds no message but may still teach a name
+         ;; that the rendered timeline shows.
+         (or (and message t)
+             (not (equal old-name
+                         (neoment-events--stored-name room target))))))
+      ("m.room.redaction" (neoment-events--handle-redaction room event))
+      ("m.space.child"
+       ;; A child without a valid `via' is a removed child.
+       (let ((child (alist-get 'state_key event)))
+         (when (and (stringp child) (not is-history))
+           (if (neoment-events--space-child-via-p
+                (and (consp content) (alist-get 'via content)))
+               (neoment-room-add-space-child room child)
+             (neoment-room-remove-space-child room child)))))
+      ("m.reaction"
+       (let ((relates (alist-get 'm.relates_to content)))
+         (when (equal (alist-get 'rel_type relates) "m.annotation")
+           (let* ((target-id (alist-get 'event_id relates))
+                  (key (alist-get 'key relates))
+                  (message (and (neoment-events--event-id-p target-id)
+                                (neoment-room-get-message room target-id))))
+             (cond
+              ((not (neoment-events--event-id-p target-id)) nil)
+              ;; The key is shown as text: drop one that is not a string.
+              ((not (and (stringp key) (not (string-empty-p key)))) nil)
+              ((null message)
+               (neoment-events--add-pending room target-id event)
+               nil)
+              (t
+               (let* ((reactions (neoment-message-reactions message))
+                      (entry (cons id (alist-get 'sender event))))
+                 (unless (and id (assoc id (cdr (assoc key reactions))))
+                   (setf (neoment-message-reactions message)
+                         (if (assoc key reactions)
+                             (mapcar (lambda (pair)
+                                       (if (equal (car pair) key)
+                                           (cons key (append (cdr pair) (list entry)))
+                                         pair))
+                                     reactions)
+                           (append reactions (list (list key entry)))))
+                   (neoment-events--record-shortcode message key content)
+                   (neoment-events--note-encrypted message event)
+                   t))))))))
+      ("m.typing"
+       (setf (neoment-room-typing room) (alist-get 'user_ids content))
+       t)
+      (_ nil))))
 
 (defun neoment-events-handle-multiple (room events &optional is-history)
   "Apply EVENTS to ROOM in timestamp order, with their pending events.

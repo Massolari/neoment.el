@@ -12,8 +12,8 @@ while IFS= read -r line; do
     id=${id%%,*}
     case $line in
         *'"command":"hello"'*)
-            version=2
-            [ "$FAKE_MODE" = version ] && version=1
+            version=3
+            [ "$FAKE_MODE" = version ] && version=2
             printf '{"id":%s,"result":{"protocol":%s,"version":"x"}}\n' "$id" "$version" ;;
         *'"command":"generate_passphrase"'*)
             printf '{"id":%s,"result":{"passphrase":"%s"}}\n' "$id" "$passphrase" ;;
@@ -42,12 +42,27 @@ while IFS= read -r line; do
                     printf '{"id":%s,"error":{"code":"store_error","message":"full"}}\n' "$id" ;;
                 sync-refuse*'"next_batch":"bad"'*)
                     printf '{"id":%s,"error":{"code":"bad_request","message":"bad"}}\n' "$id" ;;
+                *'"next_batch":"keys"'*)
+                    printf '{"id":%s,"result":{"room_keys":[{"room_id":"!r:s","session_id":"S"}]}}\n' "$id" ;;
                 *) printf '{"id":%s,"result":{"room_keys":[]}}\n' "$id" ;;
             esac ;;
         *'"command":"outgoing_requests"'*)
             printf '{"id":%s,"result":{"requests":[]}}\n' "$id" ;;
         *'"command":"update_tracked_users"'*|*'"command":"mark_request_as_sent"'*)
             printf '{"id":%s,"result":{}}\n' "$id" ;;
+        *'"command":"decrypt"'*)
+            # The ciphertext says what happens to the event.
+            case $line in
+                *'"ciphertext":"die'*) exit 1 ;;
+                *'"ciphertext":"hang'*) ;;
+                *'"ciphertext":"error:'*)
+                    code=${line#*\"ciphertext\":\"error:}
+                    printf '{"id":%s,"error":{"code":"%s","message":"no"}}\n' "$id" "${code%%\"*}" ;;
+                *'"ciphertext":"garbage'*)
+                    printf '{"id":%s,"result":{"event":"{not json"}}\n' "$id" ;;
+                *)
+                    printf '{"id":%s,"result":{"event":"{\\"type\\":\\"m.room.message\\",\\"content\\":{\\"msgtype\\":\\"m.text\\",\\"body\\":\\"hi\\"}}"}}\n' "$id" ;;
+            esac ;;
         *'"command":"die"'*) exit 1 ;;
         *'"command":"echo"'*) printf '{"id":%s,"result":%s}\n' "$id" "$line" ;;
         *'"command":"fail"'*)

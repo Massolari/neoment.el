@@ -70,6 +70,11 @@ LEVEL is `info' (the default), `warn' or `error'."
 (defvar neoment-notify--current-room-function nil
   "Function returning the room id shown in the selected window, or nil.")
 
+(defvar neoment-notify--delay-function nil
+  "Function called with a room and a message to notify about.
+It returns non-nil when it keeps the message, to call
+`neoment-notify-message' with both later.")
+
 (defvar neoment-notify--candidates (make-hash-table :test 'equal)
   "Incoming messages of each room during the current sync, newest first.
 Older ones are kept so a newest one redacted in the same sync can be
@@ -165,12 +170,30 @@ not sent by the user or an ignored user."
   "Send a desktop notification with TITLE and CONTENT."
   (funcall neoment-desktop-notifications-handler title content))
 
+(defun neoment-notify-message (room msg)
+  "Send the notification about MSG of ROOM, unless it is suppressed by now."
+  (unless (neoment-notify--suppressed-p room msg)
+    (let ((room-id (neoment-room-id room))
+          (content (if (neoment-message-undecryptable msg)
+                       neoment-encrypted-message-label
+                     (or (neoment-message-content msg) ""))))
+      (neoment-notify--send
+       (neoment-notify--title
+        (neoment-room-display-name room-id)
+        (neoment-display-name (neoment-message-sender msg) room-id))
+       (if (string-empty-p content)
+           (or (neoment-message-attachment-label msg) "")
+         content)))))
+
 (defun neoment-notify-room-counts-changed (room old-notifications
                                                 old-highlights new-notifications
-                                                new-highlights)
+                                                new-highlights
+                                                &optional encrypted-relations)
   "Notify about ROOM when its unread counts increased.
 OLD-NOTIFICATIONS and OLD-HIGHLIGHTS are the counts before the sync,
-NEW-NOTIFICATIONS and NEW-HIGHLIGHTS the counts after it."
+NEW-NOTIFICATIONS and NEW-HIGHLIGHTS the counts after it.  With
+ENCRYPTED-RELATIONS, an encrypted edit, reaction or vote explains them
+when there was no message: the server cannot tell it from one."
   (neoment-notify--ensure-client)
   (when (or (> (or new-notifications 0) (or old-notifications 0))
             (> (or new-highlights 0) (or old-highlights 0)))
@@ -178,24 +201,20 @@ NEW-NOTIFICATIONS and NEW-HIGHLIGHTS the counts after it."
            ;; A candidate may have been redacted live after it was added.
            (msg (or (seq-find (lambda (m) (not (neoment-message-was-redacted m)))
                               (gethash room-id neoment-notify--candidates))
-                    (neoment-notify--fallback-message room)))
-           (room-name (neoment-room-display-name room-id)))
-      (unless (neoment-notify--suppressed-p room msg)
+                    (and (not encrypted-relations)
+                         (neoment-notify--fallback-message room)))))
+      (unless (or (neoment-notify--suppressed-p room msg)
+                  (and (null msg) encrypted-relations))
         (puthash room-id
                  (if msg (neoment-message-timestamp msg) (neoment--now-ms))
                  neoment-notify--last-notified)
-        (if msg
-            (neoment-notify--send
-             (neoment-notify--title
-              room-name (neoment-display-name (neoment-message-sender msg)
-                                              room-id))
-             (let ((content (if (neoment-message-undecryptable msg)
-                                neoment-encrypted-message-label
-                              (or (neoment-message-content msg) ""))))
-               (if (string-empty-p content)
-                   (or (neoment-message-attachment-label msg) "")
-                 content)))
-          (neoment-notify--send room-name "New notification"))))))
+        (cond
+         ((null msg)
+          (neoment-notify--send (neoment-room-display-name room-id) "New notification"))
+         ;; It is being decrypted.
+         ((and neoment-notify--delay-function
+               (funcall neoment-notify--delay-function room msg)))
+         (t (neoment-notify-message room msg)))))))
 
 ;;;; Default handlers
 

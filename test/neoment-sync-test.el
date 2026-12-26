@@ -536,7 +536,7 @@ BEFORE is evaluated just before the throw."
   (neoment-sync-test (lambda (_) 'pending)
     (let ((calls nil))
       (cl-letf (((symbol-function 'neoment-notify-room-counts-changed)
-                 (lambda (_room &rest counts) (push counts calls))))
+                 (lambda (_room &rest counts) (push (take 4 counts) calls))))
         (neoment-sync-process
          (neoment-json-decode
           "{\"rooms\":{\"join\":{\"!r:s\":{

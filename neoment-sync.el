@@ -316,7 +316,11 @@ Return non-nil when the room changed."
           (setq changed t))
         (setf (neoment-room-unread-notifications room) new-n
               (neoment-room-unread-highlights room) new-h)
-        (neoment-notify-room-counts-changed room old-n old-h new-n new-h)))
+        (neoment-notify-room-counts-changed
+         room old-n old-h new-n new-h
+         (and (not (eq (neoment-json-get data 'timeline 'limited) t))
+              (seq-some #'neoment-events--encrypted-relation-p
+                        (neoment-json-get data 'timeline 'events))))))
     changed))
 
 (defun neoment-sync--removal-event (events user-id)
@@ -417,7 +421,7 @@ INITIAL is non-nil for the first sync.  Return the removed room ids."
     (format "%s%s: %s"
             (neoment-events--room-label room)
             (if (stringp id) (concat " " id) "")
-            (error-message-string err))))
+            (neoment-events--error-text room event err))))
 
 (cl-defun neoment-sync-process (data)
   "Apply the sync response DATA to the current client.

@@ -38,6 +38,7 @@
 (require 'neoment-client)
 (require 'neoment-http)
 (require 'neoment-crypto)
+(require 'neoment-decrypt)
 (require 'neoment-storage)
 (require 'neoment-echo)
 (require 'neoment-events)

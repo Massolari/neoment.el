@@ -1810,7 +1810,8 @@ non-nil; see also `neoment-url-previews'."
       (neoment-notify--message "This link cannot be previewed"))
      (neoment-media--url-previews-unsupported
       (neoment-notify--message "URL previews are not available on this homeserver"))
-     ((and (eq (neoment-room-encryption room) 'encrypted)
+     ((and (or (eq (neoment-room-encryption room) 'encrypted)
+               (neoment-message-encrypted message))
            (not neoment-url-previews-in-encrypted-rooms))
       (neoment-notify--message "URL previews are disabled in encrypted rooms"))
      (t
@@ -1884,7 +1885,8 @@ windows are previewed soon; scrolling previews more."
 They are the first `neoment-url-preview-max-per-message' links of each
 message in or near a window showing the current buffer, as the preview
 blocks use them, that are not cached nor requested.  Messages of ROOM
-that are state, redacted or unsent are skipped."
+that are state, redacted or unsent, or show something encrypted while
+that may not be previewed, are skipped."
   (let ((wanted nil)
         (seen (make-hash-table :test 'equal)))
     (dolist (window (get-buffer-window-list (current-buffer) nil t))
@@ -1900,7 +1902,8 @@ that are state, redacted or unsent are skipped."
                   (when (and message
                              (not (neoment-message-is-state message))
                              (not (neoment-message-was-redacted message))
-                             (not (neoment-echo-find key)))
+                             (not (neoment-echo-find key))
+                             (neoment-room-url-previews-allowed-p room message))
                     (let* ((block (save-excursion
                                     (goto-char pos)
                                     (neoment-media--message-block)))

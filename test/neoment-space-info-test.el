@@ -1533,6 +1533,7 @@ The room is the first child of PARENT, or the last when APPEND."
                              "Access: Invite only [J] change"
                              "History: Unknown [H] change"
                              "Guests: Unknown [G] change"
+                             "Encryption: Unknown"
                              "My name here: Me [n] change [M] avatar" ""
                              "Topic:" "Daily" ""
                              "Space: Neovim Brasil" ""
@@ -1754,11 +1755,11 @@ The room is the first child of PARENT, or the last when APPEND."
       (should (eq (get-text-property (string-search "[n] change" text) 'face text)
                   'neoment-comment))
       (should-not (get-text-property (string-search "Captain" text) 'face text)))
-    ;; It follows the Guests: line.
+    ;; It follows the Encryption: line.
     (let ((lines (split-string (substring-no-properties (neoment-room-info-render "!r:s"))
                                "\n")))
       (should (string-prefix-p "My name here:"
-                               (cadr (cl-member "Guests:" lines :test #'string-prefix-p)))))
+                               (cadr (cl-member "Encryption:" lines :test #'string-prefix-p)))))
     ;; No room name: the global name, without a suffix.
     (remhash "@me:s" (neoment-room-member-names (neoment-get-room "!r:s")))
     (should (equal (neoment-space-test--my-name-line "!r:s")

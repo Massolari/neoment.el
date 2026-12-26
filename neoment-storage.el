@@ -332,6 +332,8 @@ an empty list, which the tally also counts as a spoiled vote."
                      :null))
     (is_state . ,(neoment-storage--bool (neoment-message-is-state message)))
     (is_sticker . ,(neoment-storage--bool (neoment-message-is-sticker message)))
+    (is_undecryptable
+     . ,(neoment-storage--bool (neoment-message-undecryptable message)))
     (msgtype . ,(or (neoment-message-msgtype message) :null))
     (thread_root_id . ,(or (neoment-message-thread-root-id message) :null))
     (thread_replies_count . ,(or (neoment-message-thread-replies-count message)
@@ -369,6 +371,7 @@ an empty list, which the tally also counts as a spoiled vote."
      :attachment attachment
      :is-state (neoment-storage--parse-bool (alist-get 'is_state data))
      :is-sticker (neoment-storage--parse-bool (alist-get 'is_sticker data))
+     :undecryptable (neoment-storage--parse-bool (alist-get 'is_undecryptable data))
      :msgtype (and (stringp msgtype) msgtype)
      :thread-root-id (alist-get 'thread_root_id data)
      :thread-replies-count (alist-get 'thread_replies_count data)

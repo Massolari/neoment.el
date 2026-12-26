@@ -27,6 +27,7 @@
          (neoment-events-reset-caches)
          (clrhash neoment-room--style-cache)
          (let ((room (neoment-get-room "!r:s")))
+           (setf (neoment-room-encryption room) 'unencrypted)
            (setf (neoment-room-name room) "dev")
            (neoment-room-set-tracked room t)
            (dolist (u '(("@alice:s" . "Alice") ("@bob:s" . "Bob") ("@carol:s" . "Carol")

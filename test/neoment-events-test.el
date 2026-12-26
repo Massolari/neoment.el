@@ -238,6 +238,7 @@
 (ert-deftest neoment-compose-send-sets-fully-read-ts ()
   (neoment-events-test
     (neoment-events-handle room (neoment-events-test-text "a" :id "$sent" :ts 30))
+    (setf (neoment-room-encryption room) 'unencrypted)
     (neoment-test-with-http (lambda (_) '(:ok ((event_id . "$sent"))))
       (neoment-compose-send "!r:s" "hi"))
     (should (equal (neoment-room-fully-read room) "$sent"))

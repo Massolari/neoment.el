@@ -20,9 +20,9 @@
 ;;; Commentary:
 
 ;; A buffer with information about a room: type, version, access, history
-;; visibility, guest access, topic, space, status toggles, links (with
-;; the room's addresses and its room directory status), members and
-;; avatar.
+;; visibility, guest access, encryption, topic, space, status toggles,
+;; links (with the room's addresses and its room directory status),
+;; members and avatar.
 
 ;;; Code:
 
@@ -280,6 +280,10 @@ WIDTH is the window width.  EXPANDED shows the member list."
                      (neoment-moderation-guest-access-label
                       (neoment-room-guest-access room))
                      (propertize " [G] change" 'face 'neoment-comment)))
+        (add (concat "Encryption: " (pcase (neoment-room-encryption room)
+                                      ('encrypted "Encrypted")
+                                      ('unencrypted "Not encrypted")
+                                      (_ "Unknown"))))
         (add (neoment-room-info--my-name-line room-id)))
       (add "")
       (when (and topic (not (string-empty-p topic)))
@@ -631,6 +635,10 @@ With BESIDE, use a 50-column window to the right."
         (neoment-moderation--fetch-history-visibility room-id #'ignore))
       (unless (neoment-room-guest-access room)
         (neoment-moderation--fetch-guest-access room-id #'ignore))
+      (unless (neoment-room-encryption room)
+        (neoment-api-with-room-encryption
+         room (lambda (encryption)
+                (when encryption (neoment-room-info-refresh room-id)))))
       ;; Neither comes through sync, so both are fetched on every open;
       ;; the published addresses only when unknown.  Each fetch
       ;; re-renders this buffer once it records something; failures are

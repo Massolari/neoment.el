@@ -213,6 +213,8 @@ See the `detached' slot of `neoment-room'."
   attachment                            ; plist
   is-state
   is-sticker                            ; from an `m.sticker' event
+  undecryptable                         ; from an `m.room.encrypted' event:
+                                        ; its content is a fixed text
   msgtype                               ; msgtype string of the version shown, or nil
   thread-root-id thread-replies-count
   ;; Non-nil while the message was only loaded for a thread (an old root
@@ -756,6 +758,10 @@ value changed."
     (setf (neoment-room-encryption room) value)
     t))
 
+(defun neoment-room-encrypted-p (room)
+  "Return non-nil when ROOM, a joined room or nil, is known to be encrypted."
+  (and room (eq (neoment-room-encryption room) 'encrypted)))
+
 (defun neoment-room-set-unread-activity (room timestamp event-id age)
   "Update the unread activity of ROOM with TIMESTAMP, EVENT-ID and AGE.
 Unread activity is the newest main-timeline message from another user."
@@ -1241,6 +1247,21 @@ user id -> plist (:event-id :ts :event-ts)."
 (defconst neoment-no-post-permission-message
   "You do not have permission to post to this room"
   "Notice and error shown where the user cannot send messages.")
+
+(defconst neoment-encrypted-room-message
+  "This room is encrypted; Neoment cannot send encrypted messages yet"
+  "Error shown where a send is refused because the room is encrypted.")
+
+(defconst neoment-encryption-unknown-message
+  "Could not check whether the room is encrypted"
+  "Error shown when a room's encryption is unknown and its fetch failed.")
+
+(defconst neoment-undecryptable-text
+  "Unable to decrypt: encryption is not supported yet"
+  "Text shown in place of an encrypted message.")
+
+(defconst neoment-encrypted-message-label "Encrypted message"
+  "Text naming an encrypted message in the room list and notifications.")
 
 (defun neoment--power-level (value)
   "Return VALUE as a power level, or nil when it is not one.

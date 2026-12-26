@@ -189,7 +189,9 @@ NEW-NOTIFICATIONS and NEW-HIGHLIGHTS the counts after it."
              (neoment-notify--title
               room-name (neoment-display-name (neoment-message-sender msg)
                                               room-id))
-             (let ((content (or (neoment-message-content msg) "")))
+             (let ((content (if (neoment-message-undecryptable msg)
+                                neoment-encrypted-message-label
+                              (or (neoment-message-content msg) ""))))
                (if (string-empty-p content)
                    (or (neoment-message-attachment-label msg) "")
                  content)))

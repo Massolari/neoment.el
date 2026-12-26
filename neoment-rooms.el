@@ -292,7 +292,9 @@ See `neoment-rooms-show-superseded-rooms'."
                                    (not (neoment-user-ignored-p
                                          (neoment-message-sender m)))))))))
     (when (and message (not (eq style 'no)))
-      (let* ((text (or (neoment-message-content message) ""))
+      (let* ((text (if (neoment-message-undecryptable message)
+                       neoment-encrypted-message-label
+                     (or (neoment-message-content message) "")))
              (attachment (neoment-message-attachment message))
              (content
               (cond

@@ -22,7 +22,7 @@ Desktop notifications MUST NOT fire when:
 - **THEN** no notification is sent
 
 ### Requirement: Notification text
-The title SHALL be the sender name when it equals the room name (DM). Otherwise it is `[<room>] <sender>`. The body SHALL be the message content. When the content is empty and the message has an attachment, the body SHALL be the attachment's file name when it is a non-empty string, otherwise `Sticker` for a sticker, else `Image`, `File`, `Audio`, `Video` or `Location` by attachment type, and `File` for any other type.
+The title SHALL be the sender name when it equals the room name (DM). Otherwise it is `[<room>] <sender>`. The body SHALL be the message content, or `Encrypted message` for an encrypted message, whose content is never read. When the content is empty and the message has an attachment, the body SHALL be the attachment's file name when it is a non-empty string, otherwise `Sticker` for a sticker, else `Image`, `File`, `Audio`, `Video` or `Location` by attachment type, and `File` for any other type.
 
 #### Scenario: Group message
 - **WHEN** Alice writes "hi" in room "dev"
@@ -43,6 +43,14 @@ The title SHALL be the sender name when it equals the room name (DM). Otherwise 
 #### Scenario: Text wins over the attachment
 - **WHEN** Alice sends an image whose body is `look at this`
 - **THEN** the body is `look at this`
+
+#### Scenario: Encrypted message
+- **WHEN** Alice sends an encrypted message in room "dev" and the notification count rises
+- **THEN** the title is `[dev] Alice` and the body `Encrypted message`
+
+#### Scenario: Encrypted event with a plaintext body
+- **WHEN** an `m.room.encrypted` event carries a `body` `secret`
+- **THEN** the notification body is `Encrypted message`
 
 ### Requirement: Push-rule notifications
 The client SHALL notify when a room's notification or highlight count increases. It uses that sync's newest incoming message for the room (the candidate). Without one, it uses the newest stored message after the read receipt and the room's last notification. If there is none, the title is the room name and the body `New notification`. Candidates clear at the start and end of each sync.

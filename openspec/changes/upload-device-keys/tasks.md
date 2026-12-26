@@ -4,9 +4,9 @@ Rust is verified in GitHub Actions only (`crypto.yml`). The development machine 
 
 ## 1. Helper commands
 
-- [ ] 1.1 Raise the protocol version to 2 in `crypto/src/protocol.rs` and `neoment-crypto.el`, and the crate to 0.2.0 (also in `Cargo.lock`); add `http` and the `ruma` feature `client-api-c`; update the fake helper and the tests that name the version. Edit the lock file by hand. Verify in GitHub Actions that `cargo build --locked` accepts it, and with `make test` that the ERT version tests pass.
-- [ ] 1.2 Implement `receive_sync_changes` and `update_tracked_users` as in design decision 1, with `not_initialized`. Verify with Rust tests in GitHub Actions: an Olm-encrypted `m.room_key` made by a second `OlmMachine` reports its room and session; the same batch again gives no error and no key; one malformed event does not stop the others; empty and missing fallback lists; `bad_request` and `store_error` texts repeat no value; an invalid user id is skipped.
-- [ ] 1.3 Implement `outgoing_requests` and `mark_request_as_sent` for the five kinds, with bodies and responses as strings, the claims of `get_missing_sessions` and the order of design decision 1. Verify with Rust tests in GitHub Actions: a new machine asks for an upload with device and one-time keys and a query of its own user with `[]`; after both are marked neither comes back; a tracked user is queried; each kind of body has its endpoint's shape; a response that is not JSON, or has the wrong shape, gives `bad_request` and the request is offered again; after reopening the store an unmarked upload has the same key ids.
+- [x] 1.1 Raise the protocol version to 2 in `crypto/src/protocol.rs` and `neoment-crypto.el`, and the crate to 0.2.0 (also in `Cargo.lock`); add `http` and the `ruma` feature `client-api-c`; update the fake helper and the tests that name the version. Edit the lock file by hand. Verify in GitHub Actions that `cargo build --locked` accepts it, and with `make test` that the ERT version tests pass.
+- [x] 1.2 Implement `receive_sync_changes` and `update_tracked_users` as in design decision 1, with `not_initialized`. Verify with Rust tests in GitHub Actions: an Olm-encrypted `m.room_key` made by a second `OlmMachine` reports its room and session; the same batch again gives no error and no key; one malformed event does not stop the others; empty and missing fallback lists; `bad_request` and `store_error` texts repeat no value; an invalid user id is skipped.
+- [x] 1.3 Implement `outgoing_requests` and `mark_request_as_sent` for the five kinds, with bodies and responses as strings, the claims of `get_missing_sessions` and the order of design decision 1. Verify with Rust tests in GitHub Actions: a new machine asks for an upload with device and one-time keys and a query of its own user with `[]`; after both are marked neither comes back; a tracked user is queried; each kind of body has its endpoint's shape; a response that is not JSON, or has the wrong shape, gives `bad_request` and the request is offered again; after reopening the store an unmarked upload has the same key ids.
 
 ## 2. Transport
 
@@ -37,8 +37,8 @@ Rust is verified in GitHub Actions only (`crypto.yml`). The development machine 
 
 ## 7. Integration checks
 
-- [ ] 7.1 Extend the test with the real helper: open a store, send a sync batch, run a round against a fake server that answers uploads and queries, and check that the second start does not upload the device keys again. The test stays in `test/neoment-crypto-test.el`, so the path filter of `crypto.yml` needs no change. Verify in GitHub Actions that the test ran and was not skipped.
-- [ ] 7.2 Run `make compile lint test` locally, with the test of the real helper skipped. Verify that all pass without warnings, and that every step of `crypto.yml` passes in GitHub Actions.
+- [x] 7.1 Extend the test with the real helper: open a store, send a sync batch, run a round against a fake server that answers uploads and queries, and check that the second start does not upload the device keys again. The test stays in `test/neoment-crypto-test.el`, so the path filter of `crypto.yml` needs no change. Verify in GitHub Actions that the test ran and was not skipped.
+- [x] 7.2 Run `make compile lint test` locally, with the test of the real helper skipped. Verify that all pass without warnings, and that every step of `crypto.yml` passes in GitHub Actions.
 - [x] 7.3 Run `openspec validate --all --strict` and verify that it passes.
 
 ## Workflow follow-up

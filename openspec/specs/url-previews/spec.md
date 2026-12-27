@@ -295,3 +295,10 @@ The `neoment` group SHALL define `neoment-url-previews` (boolean, default nil), 
 #### Scenario: Defaults
 - **WHEN** no option is customised
 - **THEN** no preview is fetched automatically, encrypted rooms get no previews, and the command still works in unencrypted rooms
+
+### Requirement: Links of encrypted messages
+A link in a message from an encrypted event, or in an encrypted edit of a message, SHALL be treated as a link in a room known to be encrypted, whatever is known of the room's encryption.
+
+#### Scenario: Room believed to be unencrypted
+- **WHEN** `neoment-url-previews` is t, `neoment-url-previews-in-encrypted-rooms` is nil, and a decrypted message with a link is shown in a room known to be unencrypted
+- **THEN** no preview is requested for it, and `b` on the link says `URL previews are disabled in encrypted rooms`

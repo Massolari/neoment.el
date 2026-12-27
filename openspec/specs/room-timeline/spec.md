@@ -1759,11 +1759,15 @@ When the buffer re-renders, point on a poll answer line SHALL stay on the line o
 - **THEN** point stays at the same column of the `Tacos` line
 
 ### Requirement: Placeholder face
-The text of a placeholder SHALL be shown in the face `neoment-undecryptable`, in the timeline, in thread buffers and in reply quotes. Its time and sender SHALL look like those of any message.
+The text of a placeholder SHALL be shown in the face `neoment-undecryptable`, in the timeline, in thread buffers and in reply quotes. Its time and sender SHALL look like those of any message. Once decrypted, the message SHALL be shown in the usual faces.
 
 #### Scenario: Placeholder in the timeline
 - **WHEN** a room shows an encrypted message from Bob
 - **THEN** the margin shows its time and Bob's name, and the placeholder text has the face `neoment-undecryptable`
+
+#### Scenario: Decrypted
+- **WHEN** Bob's message is decrypted to `**hi**`
+- **THEN** it is shown as the same message is in an unencrypted room
 
 ### Requirement: Encrypted marker in the header line
 The header line of the room and thread buffers of a room known to be encrypted SHALL show ` [encrypted]` right after the room name, before the call marker and the topic.

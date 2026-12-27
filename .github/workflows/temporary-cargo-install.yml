@@ -1,0 +1,39 @@
+name: Temporary check of the README
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+      - name: Install the helper with cargo
+        run: cargo install --locked --git https://github.com/Massolari/neoment.el --branch fix/issue-361 neoment-crypto
+      - name: Say hello
+        run: |
+          ls -l ~/.cargo/bin/neoment-crypto
+          echo '{"id":1,"command":"hello","args":{}}' | ~/.cargo/bin/neoment-crypto | tee answer
+          jq --exit-status '.result.version == "0.4.0"' answer
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build from the source as in the README
+        run: |
+          cd crypto
+          cargo build --release --locked
+          ls -l target/release/neoment-crypto
+      - name: Update the lock file as in the README
+        run: |
+          cd crypto
+          sed -i 's/^version = "0.4.0"/version = "0.4.1"/' Cargo.toml
+          cargo metadata --format-version 1 > /dev/null
+          git diff | tee /tmp/lock.diff
+          grep -A3 'name = "neoment-crypto"' Cargo.lock | grep 0.4.1

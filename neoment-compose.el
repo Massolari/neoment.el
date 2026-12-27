@@ -29,7 +29,7 @@
 ;; stays open until the server confirms it.
 ;;
 ;; `neoment-encrypt-send-event' sends them encrypted in an encrypted room,
-;; where attachments are refused.
+;; where only encrypted attachments can be sent.
 
 ;;; Code:
 
@@ -62,8 +62,8 @@
 invalid :mimetype or :size is left out of `info'.  :width, :height,
 :duration and :thumbnail, a plist (:mxc-url :width :height :mimetype),
 are optional too; see `neoment-compose-message-content'.  An encrypted
-file or thumbnail is never among them, see
-`neoment-room--compose-attachment'.")
+file or thumbnail has an :encryption, as in
+`neoment-events--media-source'.")
 
 (defvar-local neoment-compose--room-window nil
   "The window of the room the compose buffer belongs to.")
@@ -111,12 +111,21 @@ Mentions of users with a known display name in ROOM-ID become links."
                          user (neoment-markdown--escape name))))))
           (nreverse mentions))))
 
+(defun neoment-compose--media-source (url-key file-key mxc encryption)
+  "Return the pair that gives the file MXC in a content.
+Its key is URL-KEY, or FILE-KEY when the file has an ENCRYPTION, as in
+`neoment-events--media-source'."
+  (if encryption
+      (cons file-key (neoment-crypto-file-object encryption mxc))
+    (cons url-key mxc)))
+
 (defun neoment-compose--attachment-info (attachment)
   "Return the `info' object of ATTACHMENT, a plist, or nil when empty.
 `mimetype' is present only when :mimetype is a string, and `size' only
 when :size is a non-negative integer; an unknown value is left out,
 never sent as null.  `w', `h' and `duration' come from :width, :height
-and :duration, and are present only when non-nil.  `thumbnail_url' and
+and :duration, and are present only when non-nil.  `thumbnail_url', or
+`thumbnail_file' when :thumbnail has an :encryption, and
 `thumbnail_info' are present only when :thumbnail has an mxc :mxc-url;
 `thumbnail_info' holds only the non-nil :width, :height and :mimetype
 of the thumbnail, as `w', `h' and `mimetype'."
@@ -140,7 +149,9 @@ of the thumbnail, as `w', `h' and `mimetype'."
             (when value
               (setq thumbnail-info (append thumbnail-info
                                            (list (cons (car field) value)))))))
-        (setq info (append info `((thumbnail_url . ,thumbnail-url))))
+        (setq info (append info (list (neoment-compose--media-source
+                                       'thumbnail_url 'thumbnail_file thumbnail-url
+                                       (plist-get thumbnail :encryption)))))
         ;; An empty alist is nil, which would be written as `{}'.
         (when thumbnail-info
           (setq info (append info `((thumbnail_info . ,thumbnail-info)))))))
@@ -165,7 +176,8 @@ and the top-level `m.mentions' always lists the mentions absent from
 REPLACED-MENTIONS, possibly none.  REPLACED-MENTIONS is ignored unless
 it is a list.  With REPLACE, ATTACHMENT goes in `m.new_content' and the
 outer content stays an `m.text' fallback.  ATTACHMENT has :url and
-these optional keys: :mimetype, sent only when a string, and :size,
+these optional keys: :encryption, with which the content has `file'
+instead of `url'; :mimetype, sent only when a string, and :size,
 sent only when a non-negative integer; :width, :height, :duration and
 :thumbnail, sent in `info' only when present (see
 `neoment-compose--attachment-info'); :type, which gives the msgtype as
@@ -227,7 +239,9 @@ MSGTYPE, and any MSGTYPE with ATTACHMENT, is ignored."
         ;; A nil value would be written as `{}', so leave the key out.
         (when (and (stringp filename) (not (string-empty-p filename)))
           (setq content (append content `((filename . ,filename))))))
-      (setq content (append content `((url . ,(plist-get attachment :url)))))
+      (setq content (append content (list (neoment-compose--media-source
+                                           'url 'file (plist-get attachment :url)
+                                           (plist-get attachment :encryption)))))
       ;; A nil `info' would be written as `{}', so leave the key out.
       (let ((info (neoment-compose--attachment-info attachment)))
         (when info
@@ -947,7 +961,8 @@ the message is empty and there is no attachment."
      ;; whether the room is encrypted.
      ((when-let* ((room (neoment-has-room neoment--room-id))
                   (refusal
-                   (or (neoment-encrypt-refusal room attachment)
+                   (or (neoment-encrypt-refusal
+                        room (neoment-encrypt-plain-attachment-p attachment))
                        (and (eq (plist-get neoment-compose--relation :type) 'replace)
                             (neoment-encrypt-edit-refusal
                              room (plist-get neoment-compose--relation :message))))))

@@ -1114,6 +1114,40 @@ BODY runs once under each of the `completion-styles' lists of
       (should-not (string-search ":null" json))
       (should-not (string-search "{}" json)))))
 
+(ert-deftest neoment-compose-attachment-encrypted ()
+  (neoment-compose-test
+    (let ((attachment `( :filename "a.png" :url "mxc://s/a" :mimetype "image/png" :size 7
+                         :encryption ,neoment-test-encryption
+                         :thumbnail (:mxc-url "mxc://s/t" :width 1
+                                              :encryption ,neoment-test-encryption))))
+      (cl-flet ((content (body &rest args)
+                  (neoment-json-decode
+                   (neoment-json-encode
+                    (apply #'neoment-compose-message-content body
+                           :attachment attachment args)))))
+        (let ((new (content "" :thread-root-id "$root")))
+          (should (equal (alist-get 'body new) "a.png"))
+          (should (equal (alist-get 'msgtype new) "m.image"))
+          (should (equal (alist-get 'file new) (neoment-test-file "mxc://s/a")))
+          (should-not (assq 'url new))
+          (should (equal (alist-get 'info new)
+                         `((mimetype . "image/png") (size . 7)
+                           (thumbnail_file . ,(neoment-test-file "mxc://s/t"))
+                           (thumbnail_info . ((w . 1))))))
+          (should (equal (neoment-json-get new 'm.relates_to 'event_id) "$root"))
+          (let ((read (neoment-events--content-attachment new 'image)))
+            (should (equal (plist-get read :mxc-url) "mxc://s/a"))
+            (should (equal (plist-get read :encryption) neoment-test-encryption))
+            (should (equal (plist-get (plist-get read :thumbnail) :encryption)
+                           neoment-test-encryption))))
+        (let* ((edit (content "new" :replace "$1"))
+               (new (alist-get 'm.new_content edit)))
+          (should (equal (alist-get 'body new) "new"))
+          (should (equal (alist-get 'file new) (neoment-test-file "mxc://s/a")))
+          (should-not (assq 'url new))
+          (dolist (key '(file url info filename))
+            (should-not (assq key edit))))))))
+
 (ert-deftest neoment-compose-attachment-info-thumbnail-only ()
   "An attachment whose only known info is an mxc thumbnail."
   (neoment-compose-test

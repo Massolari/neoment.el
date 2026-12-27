@@ -13,14 +13,14 @@
 (require 'neoment-media)
 
 (defconst neoment-encryption-test-refusal
-  "This room is encrypted; Neoment cannot send attachments in it yet")
+  "This room is encrypted, but the file of this message is not")
 
 (defconst neoment-encryption-test-unknown
   "Could not check whether the room is encrypted")
 
 (defconst neoment-encryption-test-no-helper
   "This room is encrypted; sending needs the encryption helper"
-  "The refusal of all but attachments, since no helper is installed here.")
+  "The refusal of what would be encrypted, since no helper is installed here.")
 
 (defconst neoment-encryption-test-text
   "Unable to decrypt: encryption support is not installed")
@@ -537,8 +537,7 @@ refresh."
                                      "$m" "mine" :sender "@me:s"))
         (neoment-encryption-test-goto "$m")
         (neoment-encryption-test-press key)
-        (neoment-encryption-test-should-refuse
-         (unless (member key '("u" "U")) neoment-encryption-test-no-helper))))))
+        (neoment-encryption-test-should-refuse neoment-encryption-test-no-helper)))))
 
 (ert-deftest neoment-encryption-permission-error-first ()
   (neoment-encryption-test 'encrypted
@@ -771,9 +770,18 @@ refresh."
       (call-interactively (keymap-lookup neoment-room-mode-map key)))
     file))
 
+(defun neoment-encryption-test-upload-changes ()
+  "Return `neoment-encryption-test-changes' with the refusals of an upload.
+A file for an encrypted room would be encrypted."
+  (mapcar (pcase-lambda (`(,change . ,refusal))
+            (cons change (if (equal refusal neoment-encryption-test-refusal)
+                             neoment-encryption-test-no-helper
+                           refusal)))
+          (neoment-encryption-test-changes)))
+
 (ert-deftest neoment-encryption-upload-refused ()
   (dolist (key '("u" "U"))
-    (dolist (case (cons (cons neoment-encryption-test-200 neoment-encryption-test-refusal)
+    (dolist (case (cons (cons neoment-encryption-test-200 neoment-encryption-test-no-helper)
                         (mapcar (lambda (a) (cons a neoment-encryption-test-unknown))
                                 neoment-encryption-test-failures)))
       (neoment-encryption-test nil
@@ -797,7 +805,8 @@ refresh."
           (should (file-exists-p file))
           (funcall (plist-get (car uploads) :callback)
                    '(:ok ((content_uri . "mxc://s/up"))))
-          (should (= (length (neoment-encryption-test-compose-buffers)) 1)))))))
+          (should (= (length (neoment-encryption-test-compose-buffers)) 1))
+          (should (eq (file-exists-p file) (equal key "u"))))))))
 
 (ert-deftest neoment-encryption-upload-after-old-sync ()
   (neoment-encryption-test 'unencrypted
@@ -810,7 +819,7 @@ refresh."
 (ert-deftest neoment-encryption-upload-checked-after-token-wait ()
   (dolist (key '("u" "U"))
     (dolist (how '(stale 401))
-      (pcase-dolist (`(,change . ,refusal) (neoment-encryption-test-changes))
+      (pcase-dolist (`(,change . ,refusal) (neoment-encryption-test-upload-changes))
         (neoment-encryption-test 'unencrypted
           (let (file)
             (neoment-encryption-test-token-wait how "/upload"
@@ -833,7 +842,7 @@ refresh."
 
 (ert-deftest neoment-encryption-changed-during-upload ()
   (dolist (key '("u" "U"))
-    (pcase-dolist (`(,change . ,refusal) (neoment-encryption-test-changes))
+    (pcase-dolist (`(,change . ,refusal) (neoment-encryption-test-upload-changes))
       (neoment-encryption-test 'unencrypted
         (let ((file (neoment-encryption-test-upload key)))
           (funcall change)

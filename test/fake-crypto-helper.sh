@@ -12,8 +12,8 @@ while IFS= read -r line; do
     id=${id%%,*}
     case $line in
         *'"command":"hello"'*)
-            version=5
-            [ "$FAKE_MODE" = version ] && version=4
+            version=6
+            [ "$FAKE_MODE" = version ] && version=5
             printf '{"id":%s,"result":{"protocol":%s,"version":"x"}}\n' "$id" "$version" ;;
         *'"command":"generate_passphrase"'*)
             printf '{"id":%s,"result":{"passphrase":"%s"}}\n' "$id" "$passphrase" ;;
@@ -94,6 +94,28 @@ while IFS= read -r line; do
                 *)
                     tr a-z A-Z < "$source" > "$target"
                     printf '{"id":%s,"result":{}}\n' "$id" ;;
+            esac ;;
+        *'"command":"encrypt_attachment"'*)
+            source=${line#*\"source\":\"}
+            source=${source%%\"*}
+            target=${line#*\"target\":\"}
+            target=${target%%\"*}
+            # The file says what happens to it.
+            content=$(cat "$source")
+            file='{"v":"v2","key":{"kty":"oct","alg":"A256CTR","ext":true,"key_ops":["encrypt","decrypt"],"k":"Voq2nkPme_x8no5-Tjq_laDAdxE6iDbxnlQXxwFPgE4"},"iv":"i0DovxYdJEcAAAAAAAAAAA","hashes":{"sha256":"ANdt819a8bZl4jKy3Z+jcqtiNICa2y0AW4BBJ/iQRAU"}}'
+            case $content in
+                die*) printf partial > "$target"; exit 1 ;;
+                hang*) printf partial > "$target" ;;
+                error:*)
+                    code=${content#error:}
+                    printf '{"id":%s,"error":{"code":"%s","message":"no"}}\n' "$id" "${code%% *}" ;;
+                *)
+                    tr A-Za-z N-ZA-Mn-za-m < "$source" > "$target"
+                    case $content in
+                        "no file"*) file=null ;;
+                        "bad file"*) file='{"v":"v1"}' ;;
+                    esac
+                    printf '{"id":%s,"result":{"file":%s}}\n' "$id" "$file" ;;
             esac ;;
         *'"command":"die"'*) exit 1 ;;
         *'"command":"echo"'*) printf '{"id":%s,"result":%s}\n' "$id" "$line" ;;

@@ -4,8 +4,8 @@ Rust is verified in GitHub Actions only (`crypto.yml`): the development machine 
 
 ## 1. Helper
 
-- [ ] 1.1 Raise the protocol version to 4 in `crypto/src/protocol.rs` and `neoment-crypto.el` and the crate to 0.4.0 (`Cargo.lock` by hand), and update the fake helper, the Rust and ERT tests and the README texts that name the versions. Verify: ERT version tests pass, `grep -rn 'protocol 2\|needs 3' README.md test` finds nothing outdated, and `cargo build --locked` passes in GitHub Actions.
-- [ ] 1.2 Implement `decrypt_attachment` as in design decision 1 and describe it in the module comment. Verify with Rust tests in GitHub Actions: round trip with `AttachmentEncryptor` for 0 bytes, 1 byte and 1 MB; the example of the library (`It's a secret to everybody`); one byte changed, cut short, and another hash give `wrong_hash` and no target; missing `hashes`, other `v`, `alg` and key length give `bad_request`; a missing source and a target in a missing directory give `file_error`; an existing target is unchanged; the source is unchanged; no error holds the key; works before `init` but not before `hello`. In `crypto/tests/process.rs`: a failure and then a success in one run.
+- [x] 1.1 Raise the protocol version to 4 in `crypto/src/protocol.rs` and `neoment-crypto.el` and the crate to 0.4.0 (`Cargo.lock` by hand), and update the fake helper, the Rust and ERT tests and the README texts that name the versions. Verify: ERT version tests pass, `grep -rn 'protocol 2\|needs 3' README.md test` finds nothing outdated, and `cargo build --locked` passes in GitHub Actions.
+- [x] 1.2 Implement `decrypt_attachment` as in design decision 1 and describe it in the module comment. Verify with Rust tests in GitHub Actions: round trip with `AttachmentEncryptor` for 0 bytes, 1 byte and 1 MB; the example of the library (`It's a secret to everybody`); one byte changed, cut short, and another hash give `wrong_hash` and no target; missing `hashes`, other `v`, `alg` and key length give `bad_request`; a missing source and a target in a missing directory give `file_error`; an existing target is unchanged; the source is unchanged; no error holds the key; works before `init` but not before `hello`. In `crypto/tests/process.rs`: a failure and then a success in one run.
 
 ## 2. Attachments of events
 
@@ -15,7 +15,7 @@ Rust is verified in GitHub Actions only (`crypto.yml`): the development machine 
 
 ## 3. Requests in Emacs
 
-- [ ] 3.1 Add `neoment-crypto-decrypt-file` and `neoment-decrypt-file` (design decision 5), and teach the fake helper the command: success by a visible change of the bytes, each error code, dying and hanging, chosen by the content of the ciphertext. Verify with ERT: one file at the helper at a time, in order, with an event in between; no wait for sync responses; exactly one callback for success, each code, a crash at the first of three files, a timeout, `neoment-crypto-stop` and encryption given up; none after logout and quit; a crash at a file does not count against an event; with `NEOMENT_TEST_CRYPTO_HELPER`, the example of the library is decrypted by the real helper.
+- [x] 3.1 Add `neoment-crypto-decrypt-file` and `neoment-decrypt-file` (design decision 5), and teach the fake helper the command: success by a visible change of the bytes, each error code, dying and hanging, chosen by the content of the ciphertext. Verify with ERT: one file at the helper at a time, in order, with an event in between; no wait for sync responses; exactly one callback for success, each code, a crash at the first of three files, a timeout, `neoment-crypto-stop` and encryption given up; none after logout and quit; a crash at a file does not count against an event; with `NEOMENT_TEST_CRYPTO_HELPER`, the example of the library is decrypted by the real helper.
 
 ## 4. Download and commands
 
@@ -30,7 +30,7 @@ Rust is verified in GitHub Actions only (`crypto.yml`): the development machine 
 ## 6. Documentation
 
 - [x] 6.1 Update the README: "Encrypted rooms" (attachments open, texts when they do not, forwarding refused), the pantalaimon list, "Files" (decrypted files in `cache/media/`, their mode, that they stay after logout, redaction and quit, and that they can be deleted), and "Not supported" (sending encrypted attachments only). Update the commentary of `neoment-media.el`, `neoment-decrypt.el` and `neoment-crypto.el`, and the Purpose of the `matrix-encryption` and `media-attachments` specs. Verify by reading each README hit of `grep -n -i 'encrypt' README.md` against the specs, and with `openspec validate --all --strict`.
-- [ ] 6.2 Verify the whole change: `make compile lint test` passes, and `crypto.yml` and the CI workflow pass on the pull request.
+- [x] 6.2 Verify the whole change: `make compile lint test` passes, and `crypto.yml` and the CI workflow pass on the pull request.
 
 ## Workflow follow-up
 

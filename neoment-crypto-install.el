@@ -114,11 +114,14 @@ With REASON, say that it failed because of that."
 
 (defun neoment-crypto-install--step (install function &rest args)
   "Call FUNCTION with INSTALL and ARGS if INSTALL is still the current one.
-An error ends the installation."
+An error ends the installation, and so does `C-g', which still quits."
   (when (eq install neoment-crypto-install--current)
     (condition-case err
         (apply function install args)
-      (error (neoment-crypto-install--end (error-message-string err))))))
+      (error (neoment-crypto-install--end (error-message-string err)))
+      (quit
+       (neoment-crypto-install--end)
+       (signal (car err) (cdr err))))))
 
 (defun neoment-crypto-install--request (install next &rest args)
   "Send the `neoment-http-request' ARGS, as a step of INSTALL.

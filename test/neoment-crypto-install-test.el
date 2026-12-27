@@ -453,6 +453,20 @@ Sync does not run, and the question is answered with yes."
     (should (neoment-crypto-install-test-failed-p "No curl"))
     (should-not neoment-crypto-install--current)))
 
+;; The url.el backend can block in the name lookup.
+(ert-deftest neoment-crypto-install-quit-while-sending ()
+  (neoment-crypto-install-test
+    (should (eq (cl-letf (((symbol-function 'neoment-http-request)
+                           (lambda (&rest _) (signal 'quit nil))))
+                  (condition-case nil
+                      (neoment-crypto-install)
+                    (quit 'quit)))
+                'quit))
+    (should-not neoment-crypto-install--current)
+    ;; It can be tried again.
+    (neoment-crypto-install-test-run)
+    (should (neoment-test-message-p "Encryption helper 0.4.0 installed"))))
+
 (ert-deftest neoment-crypto-install-cannot-write ()
   (neoment-crypto-install-test
     (write-region "" nil (expand-file-name "neoment" user-emacs-directory) nil 'silent)

@@ -1307,6 +1307,7 @@ from the run. To release the helper:
 3. Push the tag `crypto-v<version>` on a commit of `main`; elsewhere GitHub may refuse the release:
 
    ```sh
+   git fetch origin
    git tag crypto-v0.4.0 origin/main
    git push origin crypto-v0.4.0
    ```

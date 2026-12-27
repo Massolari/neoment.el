@@ -60,7 +60,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 /// Version of the protocol, the same as `neoment-crypto-protocol-version`.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 #[derive(Debug, Serialize)]
 pub struct Reply {

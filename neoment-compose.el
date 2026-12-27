@@ -943,10 +943,14 @@ the message is empty and there is no attachment."
                                     "m.room.message"))
       (neoment-notify--error neoment-no-post-permission-message))
      ;; The room may have become encrypted since then, or the helper may
-     ;; have stopped.
-     ((when-let* ((refusal (neoment-encrypt-refusal
-                            (neoment-has-room neoment--room-id)
-                            attachment)))
+     ;; have stopped.  After leaving and joining again, it is not known
+     ;; whether the room is encrypted.
+     ((when-let* ((room (neoment-has-room neoment--room-id))
+                  (refusal
+                   (or (neoment-encrypt-refusal room attachment)
+                       (and (eq (plist-get neoment-compose--relation :type) 'replace)
+                            (neoment-encrypt-edit-refusal
+                             room (plist-get neoment-compose--relation :message))))))
         (neoment-notify--error refusal)
         t))
      (t

@@ -1586,6 +1586,42 @@ It has the relation REL-TYPE to TARGET."
                 (should (equal (buffer-string) "SECRET"))
                 (should-not buffer-read-only)))))))))
 
+;; The new room struct has neither the encryption nor the message.
+(ert-deftest neoment-encrypt-edit-after-rejoin ()
+  (dolist (encrypted '(t partly nil))
+    (ert-info ((format "%s" encrypted))
+      (neoment-encrypt-test
+        (neoment-encrypt-test-add-targets room)
+        (setf (neoment-message-encrypted (neoment-room-get-message room "$m")) encrypted)
+        (neoment-encrypt-test-goto "$m")
+        (neoment-encrypt-test-press "e")
+        (let ((compose (car (neoment-encrypt-test-compose-buffers))))
+          (neoment-remove-room "!r:s")
+          (should-not (neoment-room-encryption (neoment-get-room "!r:s")))
+          (setq neoment-encrypt-test--http
+                `(("/state/m.room.encryption" . ,neoment-encrypt-test-404))
+                neoment-test--messages nil
+                neoment-test--requests nil)
+          (with-current-buffer compose
+            (erase-buffer)
+            (insert "SECRET")
+            (neoment-compose-send-and-close))
+          (if (null encrypted)
+              (should (= (length (neoment-encrypt-test-sent)) 1))
+            (should (equal neoment-test--messages
+                           '("[Neoment] Encrypted messages cannot be edited")))
+            (should-not (neoment-encrypt-test-requests))
+            (with-current-buffer compose
+              (should (equal (buffer-string) "SECRET"))
+              (should-not buffer-read-only)))
+          ;; Once the room is known to be encrypted, the edit can be sent.
+          (when encrypted
+            (setf (neoment-room-encryption (neoment-has-room "!r:s")) 'encrypted)
+            (setq neoment-encrypt-test--http nil)
+            (with-current-buffer compose (neoment-compose-send-and-close))
+            (neoment-encrypt-test-should-be-encrypted
+             "m.room.message" "m.replace" "$m")))))))
+
 (ert-deftest neoment-encrypt-forward ()
   (dolist (status '(ready missing starting off))
     (dolist (attachment '(nil t))

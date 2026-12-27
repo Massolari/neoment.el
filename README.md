@@ -437,8 +437,8 @@ followed by what was decrypted.
 Messages, replies, thread replies, edits, stickers, reactions, votes and ends of polls are sent with
 the same keys as in other rooms, and are sent encrypted. The server sees who sends something and when,
 and to what it belongs: the message or thread that is answered, the message that is edited, the poll,
-and the message and the emoji of a reaction. The text, the choice of a vote and the image of a sticker
-are not visible.
+and the message and the emoji of a reaction. The text, the choice of a vote and which sticker is sent
+are not visible in the event, but the image of a sticker is an unencrypted, public file on the server.
 Every device of the members gets the key, also the ones that nobody verified, since Neoment cannot
 verify devices yet. Invited users get it too, unless the room shows its history only from the moment
 of joining. Someone who left does not get the keys of later messages. The first message to a room can

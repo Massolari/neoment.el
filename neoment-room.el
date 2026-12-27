@@ -3797,12 +3797,10 @@ displayed, else only LABEL."
       (cond
        ((not (equal (neoment-message-sender message) (neoment-user-id)))
         (neoment-notify--error "You can only edit your own messages"))
-       ;; Its text is not known, or it was encrypted and the edit could be
-       ;; sent in plaintext.
-       ((or (neoment-message-undecryptable message)
-            (and (neoment-message-encrypted message)
-                 (not (neoment-room-encrypted-p (neoment-has-room neoment--room-id)))))
-        (neoment-notify--error "Encrypted messages cannot be edited"))
+       ((when-let* ((refusal (neoment-encrypt-edit-refusal
+                              (neoment-has-room neoment--room-id) message)))
+          (neoment-notify--error refusal)
+          t))
        ;; Compose would send the edit without the file.
        ((plist-get (neoment-message-attachment message) :encryption)
         (neoment-notify--error "Messages with encrypted attachments cannot be edited"))

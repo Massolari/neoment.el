@@ -25,8 +25,10 @@ None.
 - `matrix-encryption`: which events are encrypted, what stays readable of them, and what is still refused.
 - `message-actions`: reacting, editing, stickers and poll commands in an encrypted room.
 - `message-compose`: the send key for an edit in an encrypted room.
+- `continuous-integration`: which changes run the checks of the helper. The spec named only `neoment-crypto.el`, but the workflow also runs for the other files that the test with the real helper uses, now including `neoment-compose.el` and `neoment-room.el`.
 
 ## Impact
 
 - Elisp: `neoment-encrypt.el`, `neoment-compose.el`, `neoment-room.el`, `neoment-client.el` (one text), `neoment-media.el` (two calls), their tests, the README and the Purpose of `matrix-encryption`.
+- CI: `crypto.yml` also runs for `neoment-compose.el` and `neoment-room.el`.
 - The helper does not change: no new protocol, version or release.

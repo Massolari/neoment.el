@@ -72,6 +72,16 @@ ATTACHMENT is non-nil when it has an attachment."
                      (and (neoment-crypto-default-program-p)
                           " (M-x neoment-crypto-install)"))))))))
 
+(defun neoment-encrypt-edit-refusal (room message)
+  "Return why MESSAGE cannot be edited in ROOM because it was encrypted.
+Return nil when it can be.  The text of a placeholder is not known.  The
+edit of another encrypted message could be sent in plaintext when ROOM
+is not known to be encrypted."
+  (when (or (neoment-message-undecryptable message)
+            (and (neoment-message-encrypted message)
+                 (not (neoment-room-encrypted-p room))))
+    "Encrypted messages cannot be edited"))
+
 ;;;; Messages
 
 (cl-defstruct (neoment-encrypt--message (:constructor neoment-encrypt--message-create)

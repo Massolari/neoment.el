@@ -82,7 +82,7 @@ Editing the caption of an unencrypted file sends its `url` again, so it is refus
 - a placeholder, whose text is not known;
 - a message with a non-nil `encrypted` slot when its room is not known to be encrypted. Its text came from a ciphertext, and the pipeline would send the edit in plaintext when the server says that the room is not encrypted. Such a room should not exist, so a refusal costs nothing.
 
-A joined room never stops being encrypted, so the second check is not repeated by `C-c C-c`.
+`C-c C-c` repeats these checks, through the shared `neoment-encrypt-edit-refusal`. A room never stops being encrypted, but when the user leaves and joins it again while the compose buffer is open, the new room struct has unknown encryption, and a 404 from the server would let the edit out in plaintext. The compose buffer holds the message itself, so the check does not depend on the new struct having it. The buffer stays open and editable with its text.
 
 The other refusals follow in their current order. The one for encrypted attachments now also covers messages that were sent encrypted.
 

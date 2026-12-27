@@ -1,5 +1,14 @@
 # Spec Delta
 
+## ADDED Requirements
+
+### Requirement: Send key for an edit of an encrypted message
+For an edit of a message that has decrypted parts, in a room not known to be encrypted, `C-c C-c` SHALL show `Encrypted messages cannot be edited`, send nothing, and keep the buffer open and editable with its text.
+
+#### Scenario: Room joined again while editing
+- **WHEN** the user edits their decrypted message, the room is left and joined again so that its encryption is unknown, the server would answer 404 for its encryption, and they press `C-c C-c`
+- **THEN** `Encrypted messages cannot be edited` is shown, nothing is sent, and the compose buffer stays open and editable with its text
+
 ## MODIFIED Requirements
 
 ### Requirement: Edit while the encryption is checked

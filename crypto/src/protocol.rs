@@ -542,8 +542,8 @@ fn decrypt_attachment(args: &RawValue) -> Result<Value, Error> {
     let args: AttachmentArgs = parse_args(args)?;
     let mut source = File::open(&args.source).map_err(file_error)?;
     // The error quotes the file object.
-    let mut decryptor = AttachmentDecryptor::new(&mut source, args.file)
-        .map_err(|_| Error::bad_request())?;
+    let mut decryptor =
+        AttachmentDecryptor::new(&mut source, args.file).map_err(|_| Error::bad_request())?;
     let mut target = OpenOptions::new()
         .write(true)
         .create_new(true)

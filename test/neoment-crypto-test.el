@@ -2619,29 +2619,36 @@ The fake helper does what CIPHERTEXT says."
   (mapcar (lambda (args) (alist-get 'event_id (alist-get 'event args)))
           (neoment-crypto-test-requests "decrypt")))
 
-(defmacro neoment-crypto-test-decrypt (&rest body)
-  "Run BODY with the open encrypted room `room' (!r:s) and a fast helper.
+(defmacro neoment-crypto-test-decrypt-slowly (&rest body)
+  "Run BODY with the open encrypted room `room' (!r:s).
 \(text ID) is the text of a message.  The lists of `neoment-decrypt' are
 its own."
   (declare (indent 0))
   `(neoment-crypto-test nil
-     (neoment-crypto-test-fast
-       (let ((room (neoment-crypto-test-room "!r:s" 'encrypted))
-             (neoment-decrypt--queue nil)
-             (neoment-decrypt--sent nil)
-             (neoment-decrypt--status 'off)
-             (neoment-decrypt--crashes (make-hash-table :test 'equal))
-             (neoment-decrypt--files nil)
-             (neoment-decrypt--sent-file nil)
-             (neoment-crypto--known-status 'off))
-         (neoment-crypto-test-add-entry "hunter2")
-         (neoment-room-set-tracked room t)
-         (cl-flet ((text (id) (neoment-message-content (neoment-room-get-message room id))))
-           ,@body)))))
+     (let ((room (neoment-crypto-test-room "!r:s" 'encrypted))
+           (neoment-decrypt--queue nil)
+           (neoment-decrypt--sent nil)
+           (neoment-decrypt--status 'off)
+           (neoment-decrypt--crashes (make-hash-table :test 'equal))
+           (neoment-decrypt--files nil)
+           (neoment-decrypt--sent-file nil)
+           (neoment-crypto--known-status 'off))
+       (neoment-crypto-test-add-entry "hunter2")
+       (neoment-room-set-tracked room t)
+       (cl-flet ((text (id) (neoment-message-content (neoment-room-get-message room id))))
+         ,@body))))
+
+(defmacro neoment-crypto-test-decrypt (&rest body)
+  "Run BODY as in `neoment-crypto-test-decrypt-slowly', with a fast helper."
+  (declare (indent 0))
+  `(neoment-crypto-test-decrypt-slowly
+     (neoment-crypto-test-fast ,@body)))
 
 (ert-deftest neoment-crypto-real-helper-encrypts ()
-  ;; @me:s sends to @bob:s, whose session runs before and after.
-  (neoment-crypto-test-decrypt
+  ;; @me:s sends to @bob:s, whose session runs before and after.  The real
+  ;; helper needs more than the time of `neoment-crypto-test-fast' to open
+  ;; its store.
+  (neoment-crypto-test-decrypt-slowly
     (setq neoment-crypto-program (neoment-crypto-test-real-program))
     (write-region "machine neoment-crypto login @bob:s password hunter3\n" nil
                   (neoment-crypto-test-netrc) t 'silent)

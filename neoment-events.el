@@ -2605,7 +2605,9 @@ IS-HISTORY and the value are as in `neoment-events-handle'."
        (when (equal (alist-get 'state_key event) "")
          (unless is-history
            (setf (neoment-room-encryption-settings room)
-                 (neoment-encryption-settings-from-content content)))
+                 (neoment-encryption-settings-from-content content)
+                 (neoment-room-stale-facts room)
+                 (remq 'settings (neoment-room-stale-facts room))))
          (neoment-room-set-encryption room 'encrypted)))
       ("m.room.power_levels"
        (neoment-events--set-room-state
@@ -2617,6 +2619,9 @@ IS-HISTORY and the value are as in `neoment-events-handle'."
        (neoment-events--set-room-pack room event is-history)
        nil)
       ("m.room.history_visibility"
+       (unless (or is-history (not (equal (alist-get 'state_key event) "")))
+         (setf (neoment-room-stale-facts room)
+               (remq 'visibility (neoment-room-stale-facts room))))
        (neoment-events--set-room-state
         room event is-history #'neoment-room-history-visibility
         (lambda (r v) (setf (neoment-room-history-visibility r) v))

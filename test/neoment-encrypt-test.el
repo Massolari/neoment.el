@@ -642,6 +642,229 @@ are sent again after a refusal.  In BODY, (go) ends the wait."
                    '(("@alice:s" "@bob:s" "@dan:s" "@me:s") ("@alice:s" "@dan:s" "@me:s"))))
     (should (= (length (neoment-encrypt-test-sent)) 1))))
 
+;; Without a recent sync response, what is known may be old.
+
+(defun neoment-encrypt-test-know (room)
+  "Make all facts of ROOM known: Alice, Bob and the user are its members."
+  (setf (neoment-room-members-complete room) t
+        (neoment-room-encryption-settings room) '((algorithm . "m.megolm.v1.aes-sha2"))
+        (neoment-room-history-visibility room) "shared"))
+
+(defun neoment-encrypt-test-synced (ago)
+  "Make the last sync response arrive AGO seconds ago, or never when nil."
+  (setf (neoment-client-synced-at neoment--client) (and ago (- (float-time) ago))))
+
+(defun neoment-encrypt-test-answer-members (&rest joined)
+  "Answer the last requests for the members with JOINED, and nobody invited."
+  (let ((requests (last (neoment-test-requests-to "/members") 2)))
+    (funcall (plist-get (car requests) :callback)
+             (apply #'neoment-encrypt-test-members "join" joined))
+    (funcall (plist-get (cadr requests) :callback)
+             (neoment-encrypt-test-members "invite"))))
+
+(ert-deftest neoment-encrypt-old-facts ()
+  ;; Never synced after a restart, long ago, or a clock that was set back.
+  (dolist (ago '(nil 70 7200 -3600))
+    (neoment-encrypt-test
+      (neoment-encrypt-test-know room)
+      (neoment-encrypt-test-synced ago)
+      (setq neoment-encrypt-test--http
+            `(("/members?join" . ,(neoment-encrypt-test-members "join" "@me:s"))
+              ("/m.room.encryption" . (:ok ((algorithm . "m.megolm.v1.aes-sha2")
+                                            (rotation_period_msgs . 2))))
+              ("/m.room.history_visibility" . (:ok ((history_visibility . "joined"))))))
+      (neoment-encrypt-test-send "one")
+      (should (= (length (neoment-encrypt-test-requests)) 5))
+      ;; Neither those who left nor those invited get the key.
+      (should (equal (neoment-encrypt-test-users) '("@me:s")))
+      (should (equal (alist-get 'settings (car neoment-encrypt-test--commands))
+                     '((algorithm . "m.megolm.v1.aes-sha2") (rotation_period_msgs . 2)
+                       (history_visibility . "joined"))))
+      (should (equal (neoment-room-history-visibility room) "joined"))
+      (should (= (length (neoment-encrypt-test-sent)) 1))
+      ;; With a sync response they are known again.
+      (neoment-encrypt-test-sync nil)
+      (neoment-encrypt-test-send "two")
+      (should (= (length (neoment-encrypt-test-requests)) 6)))))
+
+(ert-deftest neoment-encrypt-recent-facts ()
+  (neoment-encrypt-test
+    (neoment-encrypt-test-know room)
+    (neoment-encrypt-test-synced 50)
+    (neoment-encrypt-test-send "one")
+    (should (= (length (neoment-encrypt-test-requests)) 1))))
+
+(ert-deftest neoment-encrypt-old-facts-fetched-once ()
+  (neoment-encrypt-test
+    (neoment-encrypt-test-know room)
+    (neoment-encrypt-test-synced 7200)
+    (setq neoment-encrypt-test--http '(("/members" . pending)))
+    (neoment-encrypt-test-send "one")
+    (neoment-encrypt-test-send "two")
+    (should (= (length (neoment-test-requests-to "/members")) 2))
+    (neoment-encrypt-test-answer-members "@me:s")
+    (should (= (length (neoment-test-requests-to "/members")) 2))
+    (should (= (length (neoment-test-requests-to "/state/")) 2))
+    (should (equal (neoment-encrypt-test-texts) '("one" "two")))
+    (should (equal (neoment-encrypt-test-users) '("@me:s")))
+    (should-not neoment-encrypt--messages)))
+
+(ert-deftest neoment-encrypt-old-facts-failed-fetch ()
+  (neoment-encrypt-test
+    (neoment-encrypt-test-know room)
+    (neoment-encrypt-test-synced nil)
+    (setq neoment-encrypt-test--http
+          (list (cons "/m.room.history_visibility" neoment-encrypt-test-500)))
+    (let ((echo (neoment-encrypt-test-send "one")))
+      (neoment-encrypt-test-failed
+       echo "fetching the history visibility failed: HTTP 500 M_UNKNOWN")
+      ;; What the room info and the cache show stays.
+      (should (equal (neoment-room-history-visibility room) "shared"))
+      ;; It is asked for again, also once sync works.
+      (setq neoment-encrypt-test--http nil)
+      (neoment-encrypt-test-sync nil)
+      (neoment-compose-send-echo echo)
+      (should (= (length (neoment-test-requests-to "/m.room.history_visibility")) 2))
+      (should (= (length (neoment-encrypt-test-sent)) 1)))))
+
+(ert-deftest neoment-encrypt-old-facts-live-event-wins ()
+  (neoment-encrypt-test
+    (neoment-encrypt-test-know room)
+    (neoment-encrypt-test-synced nil)
+    (setq neoment-encrypt-test--http '(("/state/" . pending)))
+    (neoment-encrypt-test-send "one")
+    ;; Also one with the value known before.
+    (neoment-encrypt-test-sync
+     (neoment-test-event "m.room.history_visibility" :state-key ""
+                         :content '((history_visibility . "shared"))))
+    (neoment-encrypt-test-sync
+     (neoment-test-event "m.room.encryption" :state-key ""
+                         :content '((algorithm . "m.megolm.v1.aes-sha2")
+                                    (rotation_period_msgs . 7))))
+    (neoment-encrypt-test-reply "/m.room.history_visibility"
+                                '(:ok ((history_visibility . "joined"))))
+    (neoment-encrypt-test-reply "/m.room.encryption" '(:ok ((algorithm . "old"))))
+    (should (equal (alist-get 'settings (car neoment-encrypt-test--commands))
+                   '((algorithm . "m.megolm.v1.aes-sha2") (rotation_period_msgs . 7)
+                     (history_visibility . "shared"))))))
+
+;; Messages wait for their turn while members leave unseen.
+
+(ert-deftest neoment-encrypt-skipped-events-while-queued ()
+  (neoment-encrypt-test
+    (neoment-encrypt-test-know room)
+    (setq neoment-encrypt-test--http '(("/members" . pending))
+          neoment-encrypt-test--answers '(pending))
+    (neoment-encrypt-test-send "one")
+    (neoment-encrypt-test-send "two")
+    (neoment-encrypt-test-sync nil t)
+    ;; Sent later, but it fetches first.
+    (neoment-encrypt-test-send "three")
+    (should (= (length (neoment-test-requests-to "/members")) 2))
+    (funcall neoment-encrypt-test--open '(:ok ((content . "{\"ciphertext\":\"C\"}"))))
+    (should (equal (neoment-encrypt-test-texts) '("one")))
+    (neoment-encrypt-test-answer-members "@me:s")
+    (should (equal (neoment-encrypt-test-texts) '("one" "two" "three")))
+    (should (equal (mapcar #'neoment-encrypt-test-users neoment-encrypt-test--commands)
+                   '(("@alice:s" "@bob:s" "@me:s") ("@me:s") ("@me:s"))))
+    (should (= (length (neoment-test-requests-to "/members")) 2))
+    (should (= (length (neoment-encrypt-test-sent)) 3))
+    (should-not neoment-encrypt--messages)
+    (should-not (neoment-crypto--state-encryptions neoment-crypto--state))))
+
+(ert-deftest neoment-encrypt-skipped-events-while-queued-limit ()
+  ;; A busy room does not hold back a message forever.
+  (neoment-encrypt-test
+    (neoment-encrypt-test-know room)
+    (setq neoment-encrypt-test--http '(("/members" . pending))
+          neoment-encrypt-test--answers '(pending))
+    (neoment-encrypt-test-send "one")
+    (neoment-encrypt-test-send "two")
+    (neoment-encrypt-test-sync nil t)
+    (funcall neoment-encrypt-test--open '(:ok ((content . "{\"ciphertext\":\"C\"}"))))
+    (should (= (length (neoment-test-requests-to "/members")) 2))
+    (neoment-encrypt-test-sync nil t)
+    (neoment-encrypt-test-answer-members "@me:s")
+    (should (equal (neoment-encrypt-test-texts) '("one" "two")))
+    (should (equal (neoment-encrypt-test-users) '("@me:s")))
+    (should (= (length (neoment-test-requests-to "/members")) 2))
+    (should-not (neoment-room-members-complete room))))
+
+(ert-deftest neoment-encrypt-skipped-events-while-queued-failure ()
+  (dolist (synchronous '(nil t))
+    (neoment-encrypt-test
+      (neoment-encrypt-test-know room)
+      (setq neoment-encrypt-test--http
+            (list (cons "/members" (if synchronous neoment-encrypt-test-500 'pending)))
+            neoment-encrypt-test--answers '(pending))
+      (neoment-encrypt-test-send "one")
+      (let ((echo (neoment-encrypt-test-send "two")))
+        (neoment-encrypt-test-sync nil t)
+        (funcall neoment-encrypt-test--open '(:ok ((content . "{\"ciphertext\":\"C\"}"))))
+        (unless synchronous
+          (dolist (request (neoment-test-requests-to "/members"))
+            (funcall (plist-get request :callback) neoment-encrypt-test-500)))
+        (should (eq (neoment-echo-state echo) 'failed))
+        (should (equal (neoment-echo-error echo)
+                       "fetching the members failed: HTTP 500 M_UNKNOWN"))
+        ;; The turn is free again.
+        (should-not (neoment-crypto--state-encryptions neoment-crypto--state))
+        (setq neoment-encrypt-test--http nil)
+        (neoment-encrypt-test-send "three")
+        (should (equal (neoment-encrypt-test-texts) '("one" "three")))))))
+
+(ert-deftest neoment-encrypt-skipped-events-while-keys-are-sent ()
+  (neoment-encrypt-test
+    (neoment-encrypt-test-know room)
+    (setq neoment-encrypt-test--http '(("/keys/claim" . pending))
+          neoment-encrypt-test--answers
+          '((:ok ((requests . (((id . "1") (type . "keys_claim") (body . "{}"))
+                               ((id . "2") (type . "keys_claim") (body . "{}"))))))))
+    (neoment-encrypt-test-send "one")
+    (neoment-encrypt-test-sync nil t)
+    (push (cons "/members?join" (neoment-encrypt-test-members "join" "@me:s"))
+          neoment-encrypt-test--http)
+    (push '("/members?invite" . pending) neoment-encrypt-test--http)
+    (neoment-encrypt-test-reply "/keys/claim" '(:ok "{}"))
+    (should (= (length neoment-encrypt-test--commands) 1))
+    (neoment-encrypt-test-reply "/members" (neoment-encrypt-test-members "invite"))
+    (should (equal (neoment-encrypt-test-users) '("@me:s")))
+    ;; The second claim was not sent, so it may be asked for again.
+    (should (= (length (neoment-test-requests-to "/keys/claim")) 1))
+    (should (equal (alist-get 'done (car (last neoment-encrypt-test--commands))) []))
+    (should (= (length (neoment-encrypt-test-sent)) 1))))
+
+(ert-deftest neoment-encrypt-sleep-while-queued ()
+  (neoment-encrypt-test
+    (neoment-encrypt-test-know room)
+    (setq neoment-encrypt-test--answers '(pending))
+    (neoment-encrypt-test-send "one")
+    (neoment-encrypt-test-send "two")
+    (let* ((now (+ (float-time) 7200))
+           (float-time (symbol-function 'float-time)))
+      (cl-letf (((symbol-function 'float-time)
+                 (lambda (&optional time) (if time (funcall float-time time) now))))
+        (funcall neoment-encrypt-test--open '(:ok ((content . "{\"ciphertext\":\"C\"}"))))))
+    (should (= (length (neoment-test-requests-to "/members")) 2))
+    (should (equal (neoment-encrypt-test-texts) '("one" "two")))
+    (should (= (length (neoment-encrypt-test-sent)) 2))))
+
+(ert-deftest neoment-encrypt-quit-while-encrypting ()
+  ;; `C-g' while the message is given to the helper.
+  (neoment-encrypt-test
+    (neoment-encrypt-test-know room)
+    (let ((args (symbol-function 'neoment-encrypt--args)))
+      (cl-letf (((symbol-function 'neoment-encrypt--args)
+                 (lambda (message)
+                   (if (string-search "one" (neoment-encrypt--message-content message))
+                       (signal 'quit nil)
+                     (funcall args message)))))
+        (neoment-encrypt-test-failed (neoment-encrypt-test-send "one")
+                                     "the message could not be prepared (quit)")
+        (neoment-encrypt-test-send "two")))
+    (should (equal (neoment-encrypt-test-texts) '("two")))
+    (should (= (length (neoment-encrypt-test-sent)) 1))))
+
 ;; The room or the helper goes away at each step.
 
 (defconst neoment-encrypt-test-steps

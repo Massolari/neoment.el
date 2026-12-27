@@ -705,6 +705,7 @@ change marks ROOM as changed, so its buffers are rendered again."
                             ((not err) (neoment-room-set-encryption room 'encrypted))
                             ((and (eql (plist-get err :status) 404)
                                   (equal (plist-get err :errcode) "M_NOT_FOUND"))
+                             (setf (neoment-room-encryption-checked-at room) (float-time))
                              (neoment-room-set-encryption room 'unencrypted)))
                        (neoment-client-mark-room-changed id))
                      (neoment-api--call-all (cdr entry)
@@ -736,11 +737,14 @@ unencrypted."
   "Seconds after a sync response in which a room counts as unencrypted.
 A long poll ends after 30 seconds, so a working sync is always recent.")
 
-(defun neoment-api--synced-p ()
-  "Return non-nil when a sync response was handled recently.
+(defun neoment-api--recent-p (time)
+  "Return non-nil when TIME, a `float-time' or nil, is not too long ago.
 A clock that was set back makes it unknown."
-  (when-let* ((synced (neoment-client-synced-at neoment--client)))
-    (<= 0 (- (float-time) synced) neoment-api--synced-limit)))
+  (and time (<= 0 (- (float-time) time) neoment-api--synced-limit)))
+
+(defun neoment-api--synced-p ()
+  "Return non-nil when a sync response was handled recently."
+  (neoment-api--recent-p (neoment-client-synced-at neoment--client)))
 
 (defun neoment-api-check-can-send (room-id callback)
   "Call CALLBACK with nil when plaintext may be sent to ROOM-ID.
@@ -762,11 +766,17 @@ room may have been encrypted meanwhile, so that is then unknown too."
   "Return a `neoment-api-request' :send-function guarding ROOM-ID.
 A request can wait for a token refresh, and is sent again after a new
 token, so each time `neoment-api-send-refusal' is asked again, for the
-room joined now.  A refused request is not sent: REFUSE is called with
-the refusal instead of the callback of the request."
+room joined now.  The room may also have been encrypted during the wait
+without Neoment knowing, when neither a sync response nor a check of its
+encryption is recent.  A refused request is not sent: REFUSE is called
+with the refusal instead of the callback of the request."
   (let ((room (neoment-has-room room-id)))
     (lambda (send)
-      (let ((refusal (neoment-api-send-refusal room-id room)))
+      (let ((refusal
+             (or (neoment-api-send-refusal room-id room)
+                 (unless (or (neoment-api--synced-p)
+                             (neoment-api--recent-p (neoment-room-encryption-checked-at room)))
+                   neoment-encryption-unknown-message))))
         (if refusal
             (progn (neoment-http--safe-call refuse refusal) nil)
           (funcall send))))))
@@ -1359,6 +1369,7 @@ the error of the first request that failed."
          (neoment-api-request
           'get (neoment-api-room-path room-id "members")
           :query `((membership . ,membership))
+          :timeout 60
           :callback
           (lambda (result)
             (if-let* ((err (plist-get result :error)))

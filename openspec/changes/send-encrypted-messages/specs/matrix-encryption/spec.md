@@ -133,6 +133,29 @@ After a sync response left out events of an encrypted room, the next message to 
 - **WHEN** the responses since the last message were complete
 - **THEN** the members are not fetched
 
+#### Scenario: Skipped while a message waits its turn
+- **WHEN** `one` is being encrypted, `two` waits for it, and a sync response then has `limited` true for the room
+- **THEN** the members are fetched before `two` is encrypted, and messages sent after `two` go out after it
+
+#### Scenario: Busy room
+- **WHEN** another response with `limited` true arrives during that fetch
+- **THEN** `two` is encrypted for the members in the answer, without a third list, and the next message fetches them again
+
+### Requirement: Room facts need a recent sync
+When no sync response was handled in the last 60 seconds, the members, the encryption settings and the history visibility of an encrypted room SHALL be fetched again before a message to it is encrypted, also when they are known or came from the cache. Messages sent during such a fetch SHALL share it. When it fails, the waiting messages SHALL fail, the history visibility shown for the room SHALL stay, and the next message SHALL fetch again.
+
+#### Scenario: Member left while the computer slept
+- **WHEN** a message was sent to a room, the computer slept, `@bob:s` left meanwhile, and the user sends another message before the first sync response
+- **THEN** the members are fetched and `@bob:s` does not get the key
+
+#### Scenario: History visibility from the cache
+- **WHEN** the cache says `shared`, the history visibility is `joined` by now, and the user sends a message before the first sync response
+- **THEN** it is fetched and invited users do not get the key
+
+#### Scenario: Sync does not work
+- **WHEN** sync has failed for two minutes and `/members` gets no answer for 60 seconds
+- **THEN** the message is shown as not sent, and it can be sent again
+
 ### Requirement: Invited members
 The room key SHALL be shared with invited members unless the history visibility of the room is `joined`. An unknown history visibility SHALL be fetched first; when the room has none it is `shared`. When that fetch fails, the message SHALL fail.
 
@@ -189,6 +212,10 @@ Messages for encrypted rooms SHALL be encrypted one after another, in the order 
 - **WHEN** the first of two waiting messages fails
 - **THEN** the second is still tried
 
+#### Scenario: Quit
+- **WHEN** the user presses `C-g` while a message is prepared for the helper
+- **THEN** that message is shown as not sent, and the next message is encrypted and sent
+
 ### Requirement: Plaintext needs a recent sync
 A room SHALL count as unencrypted for sending or uploading only when a sync response was handled in the last 60 seconds. Otherwise its encryption SHALL be unknown until it is fetched again, as in "Unknown encryption is checked before sending". An encrypted room SHALL stay encrypted.
 
@@ -203,6 +230,17 @@ A room SHALL count as unencrypted for sending or uploading only when a sync resp
 #### Scenario: Offline
 - **WHEN** sync has failed for two minutes and the fetch gets no answer
 - **THEN** the message is shown as not sent with `Could not check whether the room is encrypted`
+
+### Requirement: Recent sync checked right before sending
+When a request in plaintext is really made, and neither a sync response nor an answer that the room is unencrypted came in the last 60 seconds, it SHALL be refused with `Could not check whether the room is encrypted`. This covers room events and uploads that waited for a new access token or are sent again.
+
+#### Scenario: Sleep during a token refresh
+- **WHEN** a message or an upload to an unencrypted room waits for a token refresh, the computer sleeps for two hours, and the refresh then succeeds before a sync response
+- **THEN** the request is not made and `Could not check whether the room is encrypted` is shown
+
+#### Scenario: Checked without sync
+- **WHEN** sync does not work and the check of the room just answered `404 M_NOT_FOUND`
+- **THEN** the message is sent
 
 ## MODIFIED Requirements
 

@@ -188,9 +188,16 @@ See the `detached' slot of `neoment-room'."
   ;; nil = unknown, `encrypted' or `unencrypted'.  Saved in the cache;
   ;; never goes back from `encrypted', see `neoment-room-set-encryption'.
   encryption
+  ;; `float-time' when the server last said that the room is unencrypted,
+  ;; or nil.  In memory only.
+  encryption-checked-at
   ;; nil = unknown, else the `m.room.encryption' settings of an encrypted
   ;; room, see `neoment-encryption-settings-from-content'.  In memory only.
   encryption-settings
+  ;; Which of `settings' (the slot above) and `visibility' (the history
+  ;; visibility) may have changed while sync did not work, until a live
+  ;; event or a fetch tells.  In memory only; see `neoment-encrypt'.
+  stale-facts
   ;; MSC2545 room image packs: an alist (STATE-KEY . (:event-id ID
   ;; :content CONTENT)) of the `im.ponies.room_emotes' state events,
   ;; nil for none, or the symbol `unknown' for a room loaded from an

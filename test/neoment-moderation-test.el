@@ -358,6 +358,8 @@ unless BODY installs its own handler.  Functions deferred with
                        '(((membership . "invite")) ((membership . "ban")))))
         (dolist (req neoment-test--requests)
           (should (eq (plist-get req :method) 'get))
+          ;; Else a dead connection never answers with the url backend.
+          (should (eql (plist-get req :timeout) 60))
           (should (equal (plist-get req :url) (neoment-moderation-test-url "members")))))
       (should (= calls 1))
       (should (equal got '(:ok (((state_key . "invite")) ((state_key . "ban")))))))))

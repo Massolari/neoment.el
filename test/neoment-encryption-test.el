@@ -437,6 +437,57 @@ refresh."
         (go)
         (should (equal (neoment-encryption-test-sends) '("hi")))))))
 
+;; The computer slept while a request waited for a token.
+
+(defun neoment-encryption-test-checked (ago)
+  "Make the last answer that !r:s is unencrypted AGO seconds old."
+  (setf (neoment-room-encryption-checked-at (neoment-has-room "!r:s"))
+        (and ago (- (float-time) ago))))
+
+(ert-deftest neoment-encryption-send-old-sync-after-token-wait ()
+  (dolist (how '(stale 401))
+    (pcase-dolist (`(,synced ,checked ,sent)
+                   '((7200 nil nil) (7200 7200 nil) (nil 70 nil) (7200 -3600 nil)
+                     (7200 30 t) (30 7200 t)))
+      (neoment-encryption-test 'unencrypted
+        (let (results)
+          (neoment-encryption-test-token-wait how "/send/"
+              (neoment-api-send-event "!r:s" "m.room.message" '((body . "hi"))
+                                      (lambda (r) (push r results)))
+            (neoment-encryption-test-synced synced)
+            (neoment-encryption-test-checked checked)
+            (go)
+            (should (equal (neoment-encryption-test-sends) (and sent '("hi"))))
+            (should (equal results
+                           (and (not sent)
+                                (list (list :error neoment-encryption-test-unknown)))))))))))
+
+(ert-deftest neoment-encryption-upload-old-sync-after-token-wait ()
+  (dolist (how '(stale 401))
+    (dolist (checked '(7200 30))
+      (neoment-encryption-test 'unencrypted
+        (let ((file (expand-file-name "a.txt" user-emacs-directory)))
+          (write-region "hello" nil file nil 'silent)
+          (neoment-encryption-test-token-wait how "/upload"
+              (neoment-media--upload-and-compose file "!r:s" nil)
+            (neoment-encryption-test-synced 7200)
+            (neoment-encryption-test-checked checked)
+            (go)
+            (should (= (length (neoment-test-requests-to "/upload")) (if (= checked 30) 1 0)))
+            (should (eq (= checked 7200)
+                        (and (neoment-test-message-p neoment-encryption-test-unknown) t)))))))))
+
+(ert-deftest neoment-encryption-send-after-check-without-sync ()
+  ;; The check just made counts for the request that waits after it.
+  (neoment-encryption-test 'unencrypted
+    (neoment-encryption-test-synced nil)
+    (neoment-api-send-event "!r:s" "m.room.message" '((body . "hi")) #'ignore)
+    (neoment-encryption-test-token-wait '401 "/send/"
+        (neoment-encryption-test-answer neoment-encryption-test-404)
+      (should (equal (neoment-encryption-test-sends) '("hi")))
+      (go)
+      (should (equal (neoment-encryption-test-sends) '("hi"))))))
+
 (ert-deftest neoment-encryption-echo-refused-after-token-wait ()
   (neoment-encryption-test 'unencrypted
     (neoment-encryption-test-token-wait 'stale "/send/"

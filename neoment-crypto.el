@@ -124,6 +124,9 @@
 (defvar neoment-crypto--state nil
   "The current `neoment-crypto--state', or nil when no helper is used.")
 
+(defvar neoment-crypto--inhibit-quit t
+  "The `inhibit-quit' of the caller of `neoment-crypto--flush-now'.")
+
 (defvar neoment-crypto--locked-store nil
   "Directory of the key store that another Emacs was last seen using.")
 
@@ -1261,8 +1264,10 @@ unless KEEP-KEYS is non-nil.  The waiting batches are kept."
   "Encrypt an event after the earlier ones.
 ARGS is a function that returns the arguments of the helper's `encrypt'
 as an alist without `done', or a text that says why the event may not be
-sent any more.  It is called again before each step, so that the event is
-encrypted for those who are then in the room.  CALLBACK gets (:ok
+sent any more, or `wait' when it cannot tell them yet: the event then
+keeps its turn until `neoment-crypto-encrypt-continue'.  It is called
+again before each step, so that the event is encrypted for those who are
+then in the room.  A quit in it ends the event.  CALLBACK gets (:ok
 CONTENT), CONTENT being the JSON text of the encrypted content, or
 \(:error TEXT).  It is not called when the helper goes away meanwhile; see
 `neoment-crypto-status-functions'."
@@ -1273,8 +1278,24 @@ CONTENT), CONTENT being the JSON text of the encrypted content, or
               (append (neoment-crypto--state-encryptions state)
                       (list (neoment-crypto--encryption-create
                              :args args :callback callback))))
-        (neoment-crypto--flush state))
+        (neoment-crypto--flush-now state))
     (funcall callback (list :error "no encryption helper is ready"))))
+
+(defun neoment-crypto-encrypt-continue ()
+  "Go on with the events to encrypt, after a function returned `wait'."
+  (when neoment-crypto--state
+    (neoment-crypto--flush-now neoment-crypto--state)))
+
+(defun neoment-crypto--flush-now (state)
+  "Call `neoment-crypto--flush' with STATE from a command.
+A quit between the start of a round and its request would leave a round
+that never ends, so quitting is only possible in the functions for the
+arguments of `neoment-crypto-encrypt', which may start requests.  The
+rest does not wait, except for a helper that does not read, which is
+killed when its request times out."
+  (let* ((neoment-crypto--inhibit-quit inhibit-quit)
+         (inhibit-quit t))
+    (neoment-crypto--flush state)))
 
 (defun neoment-crypto--finish-encryption (state entry result)
   "Remove ENTRY from the events to encrypt of STATE and pass on its RESULT."
@@ -1293,15 +1314,26 @@ CONTENT), CONTENT being the JSON text of the encrypted content, or
 
 (defun neoment-crypto--encryption-args-now (state entry)
   "Return the arguments of ENTRY, an event to encrypt of STATE.
-When it may not be sent any more, end it and return nil."
-  (let ((args (neoment-crypto--guard "sending a message"
-                                     (neoment-crypto--encryption-args entry))))
-    (if (consp args)
-        args
+When it may not be sent any more, end it and return nil.  When it has to
+wait, end only its round, so that sync responses are stored meanwhile."
+  (let ((args (condition-case nil
+                  (let ((inhibit-quit neoment-crypto--inhibit-quit))
+                    (neoment-crypto--guard "sending a message"
+                                           (neoment-crypto--encryption-args entry)))
+                (quit "the message could not be prepared (quit)"))))
+    (cond
+     ((consp args) args)
+     ((eq args 'wait)
+      ;; Requests that were not sent have to be asked for again.
+      (setf (neoment-crypto--encryption-done entry) nil
+            (neoment-crypto--state-encrypting state) nil
+            (neoment-crypto--state-round state) nil)
+      nil)
+     (t
       (neoment-crypto--fail-encryptions
        state (list entry) (if (stringp args) args "the message could not be read"))
       (neoment-crypto--flush state)
-      nil)))
+      nil))))
 
 (defun neoment-crypto--encrypt-next (state)
   "Give the oldest event to encrypt to the helper of STATE.

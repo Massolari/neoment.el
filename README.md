@@ -434,12 +434,14 @@ polls, replies, threads, edits, reactions and votes are shown as in any other ro
 whether the device a message comes from is verified. `V` shows the event as the server sent it,
 followed by what was decrypted.
 
-Text messages, replies and thread replies are sent encrypted, with the same keys as in other rooms.
+Text messages, replies and thread replies are written with `RET`, `r` and `t` as in other rooms, and
+are sent encrypted.
 Only the text is encrypted: the server sees who writes, when, and which message or thread is answered.
 Every device of the members gets the key, also the ones that nobody verified, since Neoment cannot
 verify devices yet. Invited users get it too, unless the room shows its history only from the moment
 of joining. Someone who left does not get the keys of later messages. The first message to a room can
-take a moment, since Neoment asks for its members and their devices.
+take a moment, since Neoment asks for its members and their devices. It asks for the members again
+after it may have missed that someone left, such as when the connection was down or the computer slept.
 
 Encrypted attachments work like others: images are shown inline, and `o`, `O` and `s` open and save
 the decrypted file, which is [kept on disk](#files). When that fails, these keys say `Error fetching

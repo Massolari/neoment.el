@@ -61,6 +61,8 @@ There is no way from the encrypted path back to the plaintext one, so a failure 
 
 One rule covers a restored cache, sleep, sync that was stopped and a lost connection. The price is one small request before such a send. The uploads use the same check.
 
+The computer can also sleep while the request waits for a new token, after the check. So `neoment-api-send-guard` applies the rule again whenever the request is made: without a recent sync response it refuses with `neoment-encryption-unknown-message`, unless the server said in the last 60 seconds that the room is unencrypted (`encryption-checked-at` of the room). The second part lets a send through right after its own check while sync is down.
+
 *Alternative:* load `false` from the cache as unknown. It misses all cases but the restart, and asks once per room even with a working sync.
 
 ### 3. One helper command instead of two
@@ -95,6 +97,8 @@ Arguments are computed anew for every `encrypt`, so a leave that arrives while k
 
 The check of the own device comes first: while `checked` is nil, a normal round runs before any entry. When it is still nil after that round, the waiting entries fail.
 
+**`C-g`.** The round is marked as running before its request is made, so a quit in between would block the lane until the helper is replaced. A flush that a command starts therefore inhibits quitting. Only the function for the arguments runs with the `inhibit-quit` of the caller, since it may start HTTP requests, where a name lookup can block; a quit there ends that event and the next one goes on. What stays inhibited does not wait, except for writing to a helper that does not read, which ends when its request times out after 30 seconds.
+
 This serializes all rooms, not only each room. It gives the order the issue asks for with one queue. A slow server can make a message in another room wait, at most for the 60 seconds of each request.
 
 **Every message ends.** A helper that leaves the status `ready`, for any reason, fails all messages of the list through `neoment-crypto-status-functions`. `timeout`, `store_error` and `not_initialized` kill the helper as for other commands. A reset of the client and quitting empty the list without calling anyone, before `neoment-crypto-stop` runs, like `neoment-decrypt--clear`; `neoment-echo--rescue` keeps the texts. Waiting for a helper that starts is not offered: a passphrase question can stay open for hours.
@@ -111,6 +115,12 @@ New slots of `neoment-room`, all in memory only:
 What is missing is fetched: `/members` for `join` and `invite` with `neoment-api-room-members`, the state `m.room.encryption`, and the state `m.room.history_visibility` when it is unknown (404 means `shared`). Any other failure fails the messages that wait. A 404 for the encryption of an encrypted room is a failure and does not change the room. So are an `m.room.encryption` without an algorithm and a member list without the user, which would otherwise encrypt the message for nobody.
 
 The answer replaces the joined and invited members, except those changed live since the request started. `neoment-moderation--apply-members` does this for invited and banned ones; it moves to `neoment-client.el` with the memberships as an argument, and both use it. When a limited response arrives during the fetch, the list is used for the waiting messages, since it was asked for after the user sent them, but `members-complete` stays nil, and messages sent after that response wait for a new list.
+
+**Old facts.** Without a sync response in the last 60 seconds (decision 2), all three facts are fetched again before a message, unless a fetch for the room is in flight, whose answer the message then uses. This also covers a history visibility from `cache.json` before the first sync. `members-complete` is cleared. The settings and the history visibility are only marked, in the slot `stale-facts`, and keep their values until a fetch or a live event brings new ones: the room info and the cache use the history visibility too, and would lose it when the fetch fails, and messages already in the lane still need the settings. The price is three or four small requests for each message while sync does not work.
+
+**Messages in the lane.** `members-complete` can be cleared, or the computer can sleep, while a message waits for its turn or for its keys. Its arguments then start a fetch, or join the one in flight, and return `wait`: the message keeps its turn, so the order stays, and the round ends, so sync responses are stored. After the fetch the lane goes on, and the helper is asked for the requests again. Other rooms and the rounds of key requests wait too, at most for the 60 seconds of a request.
+
+This is done once for each message. In a busy room every sync response can be limited, and a message would otherwise never go out. So a message can still be encrypted for someone whose leave was skipped after the member list was last asked for on its behalf. That list was asked for after the message was sent.
 
 `neoment-room--fetch-members`, which adds the joined members when a room is opened, also skips users whose membership changed live since it started. Else it could bring back someone who left into a complete list.
 

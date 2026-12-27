@@ -30,7 +30,7 @@
 ;;   for now, and only with a ready helper.
 ;; - The facts of the room, which are fetched when they are not known: its
 ;;   members, who get the key, its encryption settings and its history
-;;   visibility.
+;;   visibility.  They are fetched again when sync did not work lately.
 ;; - `neoment-crypto-encrypt', which sends the keys first.
 ;; - `neoment-api-send-encrypted'.
 ;;
@@ -79,8 +79,10 @@ UNSUPPORTED is non-nil when it is something else than a new text message."
                                         (:copier nil))
   "An event for an encrypted room.
 CONTENT is a JSON text.  CALLBACK is called once, as in
-`neoment-api-send-event', unless the session ends."
-  room type content txn-id callback)
+`neoment-api-send-event', unless the session ends.  QUEUED is nil until
+the event was given to `neoment-crypto-encrypt', then the `float-time' of
+that, or t when the members are not fetched again for it."
+  room type content txn-id callback queued)
 
 (defvar neoment-encrypt--messages nil
   "The messages that are not encrypted yet, oldest first.")
@@ -143,23 +145,40 @@ TYPE, CONTENT, CALLBACK and TXN-ID are as in `neoment-encrypt-send-event'."
           message (format "the message could not be prepared (%s)" (car err)))))))))
 
 (defun neoment-encrypt--encrypt (message)
-  "Encrypt and send MESSAGE, once everything about its room is known."
-  (neoment-crypto-encrypt
-   (lambda () (neoment-encrypt--args message))
-   (lambda (result)
-     (let ((content (plist-get result :ok))
-           (room (neoment-encrypt--message-room message)))
-       (if (null content)
-           (neoment-encrypt--fail message (plist-get result :error))
-         (when (neoment-encrypt--forget message)
-           (neoment-api-send-encrypted
-            room (neoment-room-id room) content
-            (neoment-encrypt--message-callback message)
-            (neoment-encrypt--message-txn-id message))))))))
+  "Encrypt and send MESSAGE, once everything about its room is known.
+Go on with it when it already has its turn."
+  (let ((room (neoment-encrypt--message-room message)))
+    (if (neoment-encrypt--message-queued message)
+        (neoment-crypto-encrypt-continue)
+      (setf (neoment-encrypt--message-queued message)
+            ;; Else events were left out while the members were fetched for
+            ;; it, which are not older than the message.
+            (or (not (eq (neoment-room-members-complete room) t))
+                (float-time)))
+      (neoment-crypto-encrypt
+       (lambda () (neoment-encrypt--args message))
+       (lambda (result)
+         (let ((content (plist-get result :ok)))
+           (if (null content)
+               (neoment-encrypt--fail message (plist-get result :error))
+             (when (neoment-encrypt--forget message)
+               (neoment-api-send-encrypted
+                room (neoment-room-id room) content
+                (neoment-encrypt--message-callback message)
+                (neoment-encrypt--message-txn-id message))))))))))
+
+(defun neoment-encrypt--outdated-p (message)
+  "Return non-nil when someone may have left since MESSAGE was queued."
+  (let ((queued (neoment-encrypt--message-queued message)))
+    (and (numberp queued)
+         (not (and (eq (neoment-room-members-complete (neoment-encrypt--message-room message)) t)
+                   (or (neoment-api--synced-p) (neoment-api--recent-p queued)))))))
 
 (defun neoment-encrypt--args (message)
   "Return the arguments that encrypt MESSAGE for those now in its room.
-When it may not be sent any more, return a text that says why."
+When it may not be sent any more, return a text that says why, and `wait'
+while its room is fetched again.  That is done once for MESSAGE, since a
+busy room could else hold it back forever."
   (let* ((room (neoment-encrypt--message-room message))
          (visibility (neoment-room-history-visibility room)))
     (cond
@@ -167,6 +186,14 @@ When it may not be sent any more, return a text that says why."
       "the message is no longer waiting")
      ((not (eq room (neoment-has-room (neoment-room-id room))))
       "You are not in this room")
+     ((neoment-encrypt--outdated-p message)
+      (setf (neoment-encrypt--message-queued message) t)
+      (neoment-encrypt--prepare message)
+      ;; The fetch may have ended already.
+      (neoment-encrypt--args message))
+     ((when-let* ((fetch (gethash room neoment-encrypt--fetches)))
+        (assq message (neoment-encrypt--fetch-waiting fetch)))
+      'wait)
      (t
       `((room_id . ,(neoment-room-id room))
         (users . ,(vconcat (hash-table-keys (neoment-room-members room))
@@ -195,10 +222,16 @@ An answer is used only while its fetch is still here.")
 
 (defun neoment-encrypt--prepare (message)
   "Encrypt MESSAGE after what is not known about its room was fetched.
-Messages of a room share the fetch and keep their order."
+Messages of a room share the fetch and keep their order.  Without a
+recent sync response, what is known may be old and is fetched again."
   (let* ((room (neoment-encrypt--message-room message))
-         (complete (neoment-room-members-complete room))
-         (fetch (gethash room neoment-encrypt--fetches)))
+         (fetch (gethash room neoment-encrypt--fetches))
+         (complete
+          (progn
+            (unless (or fetch (neoment-api--synced-p))
+              (setf (neoment-room-members-complete room) nil
+                    (neoment-room-stale-facts room) (list 'settings 'visibility)))
+            (neoment-room-members-complete room))))
     (cond
      (fetch
       ;; Someone may have left since the members were asked for.
@@ -206,11 +239,21 @@ Messages of a room share the fetch and keep their order."
             (append (neoment-encrypt--fetch-waiting fetch)
                     (list (cons message (null complete))))))
      ((and (eq complete t)
-           (neoment-room-encryption-settings room)
-           (neoment-room-history-visibility room))
+           (neoment-encrypt--known-settings room)
+           (neoment-encrypt--known-visibility room))
       (neoment-encrypt--encrypt message))
      (t
       (neoment-encrypt--fetch-facts room message)))))
+
+(defun neoment-encrypt--known-settings (room)
+  "Return the encryption settings of ROOM, or nil when they must be fetched."
+  (and (not (memq 'settings (neoment-room-stale-facts room)))
+       (neoment-room-encryption-settings room)))
+
+(defun neoment-encrypt--known-visibility (room)
+  "Return the history visibility of ROOM, or nil when it must be fetched."
+  (and (not (memq 'visibility (neoment-room-stale-facts room)))
+       (neoment-room-history-visibility room)))
 
 (defun neoment-encrypt--fetch-facts (room message)
   "Fetch what is not known about ROOM, for MESSAGE and later ones."
@@ -225,11 +268,11 @@ Messages of a room share the fetch and keep their order."
                               (neoment-api-room-members room-id '("join" "invite") answer))
                             (lambda (result)
                               (neoment-encrypt--set-members room result started))))
-                 (and (null (neoment-room-encryption-settings room))
+                 (and (null (neoment-encrypt--known-settings room))
                       (cons (neoment-encrypt--state-request room-id "m.room.encryption")
                             (lambda (result)
                               (neoment-encrypt--set-settings room result))))
-                 (and (null (neoment-room-history-visibility room))
+                 (and (null (neoment-encrypt--known-visibility room))
                       (cons (neoment-encrypt--state-request
                              room-id "m.room.history_visibility")
                             (lambda (result)
@@ -299,13 +342,15 @@ The server's own text is not used."
 (defun neoment-encrypt--set-settings (room result)
   "Set the encryption settings of ROOM from RESULT, unless they are known now."
   (cond
-   ((neoment-room-encryption-settings room) nil)
+   ((neoment-encrypt--known-settings room) nil)
    ((or (plist-get result :error)
         (not (stringp (neoment-json-get (plist-get result :ok) 'algorithm))))
     (neoment-encrypt--failure "fetching the encryption settings" result))
    (t
     (setf (neoment-room-encryption-settings room)
-          (neoment-encryption-settings-from-content (plist-get result :ok)))
+          (neoment-encryption-settings-from-content (plist-get result :ok))
+          (neoment-room-stale-facts room)
+          (remq 'settings (neoment-room-stale-facts room)))
     nil)))
 
 (defun neoment-encrypt--set-visibility (room result)
@@ -314,13 +359,15 @@ A room without one has the default."
   (let* ((err (plist-get result :error))
          (value (neoment-json-get (plist-get result :ok) 'history_visibility)))
     (cond
-     ((neoment-room-history-visibility room) nil)
+     ((neoment-encrypt--known-visibility room) nil)
      ((and err (not (and (eql (plist-get err :status) 404)
                          (equal (plist-get err :errcode) "M_NOT_FOUND"))))
       (neoment-encrypt--failure "fetching the history visibility" result))
      (t
       (setf (neoment-room-history-visibility room)
-            (if (and (stringp value) (not (string-empty-p value))) value "shared"))
+            (if (and (stringp value) (not (string-empty-p value))) value "shared")
+            (neoment-room-stale-facts room)
+            (remq 'visibility (neoment-room-stale-facts room)))
       nil))))
 
 (defun neoment-encrypt--fetched (room fetch)
@@ -334,7 +381,10 @@ A room without one has the default."
                       (neoment-room-members-complete room)))))
     (pcase-dolist (`(,message . ,late) (neoment-encrypt--fetch-waiting fetch))
       (cond ((not (memq message neoment-encrypt--messages)))
-            (err (neoment-encrypt--fail message err))
+            (err (neoment-encrypt--fail message err)
+                 ;; It gives its turn to the next one.
+                 (when (neoment-encrypt--message-queued message)
+                   (neoment-crypto-encrypt-continue)))
             ((or late old) (neoment-encrypt--prepare message))
             (t (neoment-encrypt--encrypt message))))))
 

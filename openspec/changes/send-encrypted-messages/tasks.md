@@ -35,6 +35,12 @@ Rust is verified in GitHub Actions only (`crypto.yml`): the development machine 
 
 - [x] 6.1 Add `neoment-encrypt.el` and its test to the paths of `crypto.yml`, and an ERT test with the real helper: two sessions, the test answering their requests, a message sent by one and shown by the other. Verify that the workflow runs on the pull request and passes.
 
+## 7. Review
+
+- [x] 7.1 Fetch the room facts again without a recent sync response, and for messages in the lane after skipped events (design decision 5). Verify with ERT: old, missing and future sync times, one shared fetch, a failed fetch, live events during it, order, the limit of one refetch, and sleep while a message waits.
+- [x] 7.2 Apply the 60 second rule again in `neoment-api-send-guard` (design decision 2). Verify with ERT for messages and uploads, for a refresh before the request and after a refused token.
+- [x] 7.3 Keep the lane going after `C-g` (design decision 4), and give `/members` a timeout of 60 seconds. Verify with ERT.
+
 ## Workflow follow-up
 
 - Tag `crypto-v0.5.0` right after the merge, as the README describes.

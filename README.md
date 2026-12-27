@@ -404,7 +404,7 @@ separated by commas when allowed); empty input asks to remove your vote. Your vo
 `M M-q` ends the poll at point after a confirmation: only the poll's creator or a member who
 may redact their messages can end it. Polls cannot be edited (`e`) or forwarded (`w`).
 Redacting a vote brings back the voter's previous one. An encrypted poll is shown with its votes
-once it is decrypted, but voting is refused in an encrypted room (see
+once it is decrypted, and your votes and ends of polls in an encrypted room are sent encrypted (see
 [Encrypted rooms](#encrypted-rooms)).
 
 #### Link previews
@@ -434,9 +434,11 @@ polls, replies, threads, edits, reactions and votes are shown as in any other ro
 whether the device a message comes from is verified. `V` shows the event as the server sent it,
 followed by what was decrypted.
 
-Text messages, replies and thread replies are written with `RET`, `r` and `t` as in other rooms, and
-are sent encrypted.
-Only the text is encrypted: the server sees who writes, when, and which message or thread is answered.
+Messages, replies, thread replies, edits, stickers, reactions, votes and ends of polls are sent with
+the same keys as in other rooms, and are sent encrypted. The server sees who sends something and when,
+and to what it belongs: the message or thread that is answered, the message that is edited, the poll,
+and the message and the emoji of a reaction. The text, the choice of a vote and the image of a sticker
+are not visible.
 Every device of the members gets the key, also the ones that nobody verified, since Neoment cannot
 verify devices yet. Invited users get it too, unless the room shows its history only from the moment
 of joining. Someone who left does not get the keys of later messages. The first message to a room can
@@ -480,15 +482,15 @@ it, and your system may keep them: set `neoment-desktop-notifications-enabled` t
 want that. The server cannot see who is mentioned in an encrypted message, so a room set to mentions
 only sends no notifications for them.
 
-Nothing is sent in plaintext to an encrypted room. Edits, attachments, stickers, reactions, votes,
-ending polls and forwarding an attachment say `This room is encrypted; Neoment can only send text
-messages and replies in it for now`. When it is not known whether a room is encrypted, or when the
-last sync response is older than a minute, Neoment asks the server before it sends or uploads
-anything, and sends nothing when that fails (`Could not check whether the room is encrypted`). No
-option turns this off.
+Nothing is sent in plaintext to an encrypted room. Uploading or forwarding an attachment, and editing
+the caption of one, say `This room is encrypted; Neoment cannot send attachments in it yet`. When it
+is not known whether a room is encrypted, or when the last sync response is older than a minute,
+Neoment asks the server before it sends or uploads anything, and sends nothing when that fails
+(`Could not check whether the room is encrypted`). No option turns this off.
 
-A message that cannot be encrypted is not sent. The keys for writing say so at once when the helper
-is not ready; otherwise the message stays in the timeline as `Not sent: ...`, for `y` or `k`.
+What cannot be encrypted is not sent. The keys for sending say so at once when the helper is not
+ready; otherwise a new message stays in the timeline as `Not sent: ...`, for `y` or `k`, an edit stays
+open for `C-c C-c`, and for the others an error is shown: use the key again.
 
 | Text | What to do |
 | --- | --- |
@@ -496,15 +498,16 @@ is not ready; otherwise the message stays in the timeline as `Not sent: ...`, fo
 | `This room is encrypted; sending needs the encryption helper` | `neoment-crypto-program` is `nil` or names a program that is not found: correct it and run `M-x neoment-sync-start` |
 | `This room is encrypted and encryption is off` | See the message `Encryption is off: ...` for the cause, correct it and run `M-x neoment-sync-start` |
 | `This room is encrypted and encryption is still starting` | Wait, or answer the question about the passphrase |
-| `the encryption helper stopped` | It starts again by itself after a crash; then press `y` |
+| `the encryption helper stopped` | It starts again by itself after a crash; then send it again |
 | `the encryption algorithm of the room is not supported` | Neoment only knows `m.megolm.v1.aes-sha2` |
-| `fetching the ... failed: ...` | The server did not say who is in the room or how it is encrypted: press `y` later |
-| `... keys ... failed: ...`, `looking up the devices of users failed: ...` | The server refused a request for the keys: press `y` later |
+| `fetching the ... failed: ...` | The server did not say who is in the room or how it is encrypted: send it again later |
+| `... keys ... failed: ...`, `looking up the devices of users failed: ...` | The server refused a request for the keys: send it again later |
 
 What Matrix never encrypts still works: redacting messages, removing your reactions, pinning, room
-settings, members, read receipts, typing notices and reports. An encrypted message cannot be edited
-(`e`). It can be forwarded (`w`) once it is decrypted; in an unencrypted room it is then sent in
-plaintext. A message with an encrypted attachment cannot be forwarded: save the file (`s`) and upload it.
+settings, members, read receipts, typing notices and reports. Your own encrypted message can be edited
+(`e`) once it is decrypted, unless it has an attachment. A decrypted message can be forwarded (`w`);
+in an unencrypted room it is then sent in plaintext. A message with an encrypted attachment cannot be
+forwarded: save the file (`s`) and upload it.
 
 The header line of the room and thread buffers shows ` [encrypted]` after the room name, and the
 room information has an `Encryption:` line.
@@ -1290,8 +1293,8 @@ everywhere:
 
 ## Not supported
 
-Neoment does not support verifying sessions, sending edits, attachments, stickers, reactions and votes
-to encrypted rooms (text messages and replies can be sent, and the others can be read, see
+Neoment does not support verifying sessions, sending attachments to encrypted rooms (they can be
+opened, and everything else can be sent, see
 [Encrypted rooms](#encrypted-rooms)), taking part in voice and video calls (they are only shown, and `Z` opens them in a
 browser, see [Calls](#calls)), creating and editing polls (they can be read, voted in and
 ended, see [Polls](#polls)), or server-wide moderation (policy lists, server ACLs). Upgrading a room does not add other creators (`additional_creators` of room

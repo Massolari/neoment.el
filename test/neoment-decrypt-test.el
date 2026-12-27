@@ -1276,6 +1276,51 @@ The server answers with $e, encrypted."
         (should-not (string-search "hello" text))
         (should-not (string-search line text))))))
 
+(ert-deftest neoment-decrypt-edit-command ()
+  (neoment-decrypt-test
+    (cl-flet ((edit (id)
+                (neoment-room-render-buffer)
+                (neoment-room--goto-message id)
+                (setq neoment-test--messages nil)
+                (neoment-room-edit)
+                (if (eq major-mode 'neoment-compose-mode)
+                    (prog1 (string-trim (buffer-string))
+                      (should-not neoment-test--messages)
+                      (neoment-compose-cancel))
+                  (should (= (length neoment-test--messages) 1))
+                  (string-remove-prefix "[Neoment] " (car neoment-test--messages)))))
+      (neoment-decrypt-test-add room "$a" (neoment-decrypt-test-text "own") :sender "@me:s")
+      (neoment-decrypt-test-add room "$b" (neoment-decrypt-test-text "first") :sender "@me:s"
+                                :ts 2000)
+      (neoment-decrypt-test-add room "$c" (neoment-decrypt-test-edit "second")
+                                :sender "@me:s" :ts 3000
+                                :relates (neoment-decrypt-test-relates "m.replace" "$b"))
+      (neoment-decrypt-test-add room "$d" "missing_key" :sender "@me:s" :ts 4000)
+      (neoment-decrypt-test-add room "$e" neoment-decrypt-test-poll :sender "@me:s" :ts 5000)
+      (neoment-decrypt-test-add
+       room "$f" '((type . "m.sticker") (content . ((body . "x") (url . "mxc://s/a"))))
+       :sender "@me:s" :ts 6000)
+      (neoment-decrypt-test-add room "$g" (neoment-decrypt-test-text "hers")
+                                :sender "@alice:s" :ts 7000)
+      ;; In plaintext, with an encrypted edit.
+      (neoment-events-handle
+       room (neoment-test-event "m.room.message" :id "$h" :sender "@me:s" :ts 8000
+                                :content '((msgtype . "m.text") (body . "plain"))))
+      (neoment-decrypt-test-add room "$i" (neoment-decrypt-test-edit "partly")
+                                :sender "@me:s" :ts 9000
+                                :relates (neoment-decrypt-test-relates "m.replace" "$h"))
+      (pcase-dolist (`(,id . ,text)
+                     '(("$a" . "own") ("$b" . "second") ("$h" . "partly")
+                       ("$d" . "Encrypted messages cannot be edited")
+                       ("$e" . "Polls cannot be edited")
+                       ("$f" . "Stickers cannot be edited")
+                       ("$g" . "You can only edit your own messages")))
+        (should (equal (edit id) text)))
+      (dolist (encryption '(nil unencrypted))
+        (setf (neoment-room-encryption room) encryption)
+        (dolist (id '("$a" "$b" "$d" "$h"))
+          (should (equal (edit id) "Encrypted messages cannot be edited")))))))
+
 ;;;; Attachments
 
 (defun neoment-decrypt-test-image (source &optional filename)
@@ -1316,7 +1361,6 @@ The server answers with $e, encrypted."
 
 (ert-deftest neoment-decrypt-attachment-not-sent-again ()
   (neoment-decrypt-test
-    (setf (neoment-room-encryption room) 'unencrypted)
     (let ((file `(file . ,(neoment-test-file "mxc://s/a")))
           (picked 0))
       (neoment-decrypt-test-add room "$e" (neoment-decrypt-test-image file) :sender "@me:s")
@@ -1334,7 +1378,7 @@ The server answers with $e, encrypted."
                  (lambda (&rest _) (ert-fail "Opened a buffer"))))
         (pcase-dolist (`(,id ,forward ,edit)
                        '(("$e" "Encrypted attachments cannot be forwarded"
-                          "Encrypted messages cannot be edited")
+                          "Messages with encrypted attachments cannot be edited")
                          ("$c" "Encrypted attachments cannot be forwarded"
                           "Messages with encrypted attachments cannot be edited")))
           (neoment-room--goto-message id)

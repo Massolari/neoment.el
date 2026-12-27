@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines how Neoment treats encrypted rooms: encrypted messages are decrypted and shown, or shown as placeholders that say why they are not, text messages and replies are sent encrypted, everything else is refused, and nothing is sent in plaintext to a room that is, or may be, encrypted. Also defines the optional encryption helper, the separate program that holds the device's encryption keys and encrypts and decrypts events and decrypts attachments: how it is installed from the releases of the repository, how it is started, spoken to and stopped, how its key store and the passphrase of that store are kept, how it takes part in sync, and how the device's keys are uploaded and the requests it asks for are sent to the server.
+Defines how Neoment treats encrypted rooms: encrypted messages are decrypted and shown, or shown as placeholders that say why they are not, messages, edits, stickers, reactions, poll votes and poll ends are sent encrypted, attachments are refused, and nothing is sent in plaintext to a room that is, or may be, encrypted. Also defines the optional encryption helper, the separate program that holds the device's encryption keys and encrypts and decrypts events and decrypts attachments: how it is installed from the releases of the repository, how it is started, spoken to and stopped, how its key store and the passphrase of that store are kept, how it takes part in sync, and how the device's keys are uploaded and the requests it asks for are sent to the server.
 
 ## Requirements
 

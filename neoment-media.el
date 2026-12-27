@@ -1347,7 +1347,7 @@ buffer opens then."
   "Upload a file and compose a message with it."
   (interactive)
   (neoment-room--ensure-room-buffer)
-  (when (neoment-room--ensure-can-post neoment--room-id)
+  (when (neoment-room--ensure-can-post neoment--room-id nil t)
     (let ((file (expand-file-name (read-file-name "Enter file path: " nil nil t))))
       (if (not (file-regular-p file))
           (neoment-notify--error (concat "File does not exist: " file))
@@ -1431,7 +1431,7 @@ Return nil on success, or the error message."
   "Upload the clipboard image and compose a message with it."
   (interactive)
   (neoment-room--ensure-room-buffer)
-  (when (neoment-room--ensure-can-post neoment--room-id)
+  (when (neoment-room--ensure-can-post neoment--room-id nil t)
     (let* ((file (make-temp-file "neoment-clipboard-" nil ".png"))
            (error-message (neoment-media-clipboard-png file)))
       (if error-message

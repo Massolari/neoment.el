@@ -1328,8 +1328,8 @@ user id -> plist (:event-id :ts :event-ts)."
   "Notice and error shown where the user cannot send messages.")
 
 (defconst neoment-encrypted-room-message
-  "This room is encrypted; Neoment can only send text messages and replies in it for now"
-  "Error shown where a send is refused because the room is encrypted.")
+  "This room is encrypted; Neoment cannot send attachments in it yet"
+  "Error shown where an attachment is refused because the room is encrypted.")
 
 (defconst neoment-encryption-unknown-message
   "Could not check whether the room is encrypted"

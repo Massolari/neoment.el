@@ -26,8 +26,8 @@
 ;;
 ;; An event for an encrypted room goes through these steps:
 ;;
-;; - The refusal of `neoment-encrypt-refusal': only text messages are sent
-;;   for now, and only with a ready helper.
+;; - The refusal of `neoment-encrypt-refusal': attachments are not sent for
+;;   now, and the rest only with a ready helper.
 ;; - The facts of the room, which are fetched when they are not known: its
 ;;   members, who get the key, its encryption settings and its history
 ;;   visibility.  They are fetched again when sync did not work lately.
@@ -48,21 +48,20 @@
 
 ;;;; What can be sent
 
-(defun neoment-encrypt-text-p (content)
-  "Return non-nil when CONTENT is that of a new text message.
-An edit or a message with a file is not."
-  (and (member (alist-get 'msgtype content) '("m.text" "m.emote" "m.notice"))
-       (not (assq 'url content))
-       (not (assq 'file content))
-       (not (assq 'm.new_content content))
-       (not (equal (neoment-json-get content 'm.relates_to 'rel_type) "m.replace"))))
+(defun neoment-encrypt-attachment-p (type content)
+  "Return non-nil when an event of TYPE with CONTENT has an attachment.
+An edit has one when its new content has.  A sticker is none: its image
+is already public on the server."
+  (and (equal type "m.room.message")
+       (seq-some (lambda (part) (or (assq 'url part) (assq 'file part)))
+                 (list content (alist-get 'm.new_content content)))))
 
-(defun neoment-encrypt-refusal (room &optional unsupported)
-  "Return why a message cannot be sent to ROOM because it is encrypted.
+(defun neoment-encrypt-refusal (room &optional attachment)
+  "Return why an event cannot be sent to ROOM because it is encrypted.
 Return nil when it can be, or when ROOM is not known to be encrypted.
-UNSUPPORTED is non-nil when it is something else than a new text message."
+ATTACHMENT is non-nil when it has an attachment."
   (when (neoment-room-encrypted-p room)
-    (if unsupported
+    (if attachment
         neoment-encrypted-room-message
       (pcase (neoment-crypto-status)
         ('ready nil)
@@ -102,8 +101,8 @@ Return nil when it already ended."
 
 (defun neoment-encrypt-send-event (room-id type content callback &optional txn-id)
   "Send an event of TYPE with CONTENT to ROOM-ID, encrypted when it must be.
-CALLBACK and TXN-ID are as in `neoment-api-send-event'.  Only text
-messages can be sent to an encrypted room."
+CALLBACK and TXN-ID are as in `neoment-api-send-event'.  An
+attachment cannot be sent to an encrypted room."
   (let* ((txn-id (or txn-id (neoment-api-txn-id)))
          (encrypt (lambda ()
                     (neoment-encrypt--start room-id type content callback txn-id))))
@@ -131,8 +130,7 @@ TYPE, CONTENT, CALLBACK and TXN-ID are as in `neoment-encrypt-send-event'."
          (refusal (if (null room)
                       "You are not in this room"
                     (neoment-encrypt-refusal
-                     room (not (and (equal type "m.room.message")
-                                    (neoment-encrypt-text-p content)))))))
+                     room (neoment-encrypt-attachment-p type content)))))
     (setq neoment-encrypt--messages (append neoment-encrypt--messages (list message)))
     (cond
      (refusal (neoment-encrypt--fail message refusal))

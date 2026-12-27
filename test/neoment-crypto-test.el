@@ -2702,7 +2702,20 @@ its own."
            (device-keys nil)            ; (USER . KEYS)
            (one-time-keys nil)          ; (USER . KEYS)
            (neoment-crypto-status-functions '(neoment-encrypt--status-changed
-                                              neoment-decrypt--status-changed)))
+                                              neoment-decrypt--status-changed))
+           (poll (neoment-test-event
+                  "m.poll.start" :id "$p" :sender "@me:s"
+                  :content '((m.poll . ((question . ((m.text . (((body . "Lunch?"))))))
+                                        (kind . "m.disclosed")
+                                        (answers . (((m.id . "SECRET")
+                                                     (m.text . (((body . "Pizza"))))))))))))
+           (relations '(nil
+                        ((m.in_reply_to . ((event_id . "$1"))))
+                        ((rel_type . "m.annotation") (event_id . "$a") (key . "👍"))
+                        ((rel_type . "m.replace") (event_id . "$b"))
+                        nil
+                        ((rel_type . "m.reference") (event_id . "$p"))
+                        ((rel_type . "m.reference") (event_id . "$p")))))
       (cl-labels ((body (args)
                     (neoment-json-decode
                      (or (plist-get args :body)
@@ -2767,15 +2780,37 @@ its own."
                 (neoment-room-history-visibility room) "shared")
           (neoment-compose-send "!r:s" "héllo SECRET")
           (neoment-compose-send "!r:s" "answer SECRET" :reply-to "$1" :reply-sender "@bob:s")
-          (neoment-crypto-test-wait (= (length (neoment-test-requests-to "/send/")) 2))
+          (neoment-events-handle-multiple
+           room (list (neoment-test-event "m.room.message" :id "$a" :sender "@me:s"
+                                          :content '((msgtype . "m.text") (body . "x")))
+                      poll))
+          (with-temp-buffer
+            (setq-local neoment--room-id "!r:s")
+            (neoment-room-react (neoment-room-get-message room "$a") "👍")
+            (neoment-compose-send "!r:s" "edited SECRET" :replace "$b")
+            (neoment-compose-send-sticker "!r:s" '(:url "mxc://s/SECRET" :body "sticker SECRET"))
+            (neoment-room--send-poll-response "!r:s" (neoment-room-get-message room "$p")
+                                              '("SECRET"))
+            (cl-letf (((symbol-function 'neoment-room--ensure-room-buffer) #'ignore)
+                      ((symbol-function 'neoment-room-message-at-point)
+                       (lambda (&rest _) (neoment-room-get-message room "$p")))
+                      ((symbol-function 'y-or-n-p) (lambda (_) t)))
+              (neoment-room-poll-end)))
+          (neoment-crypto-test-wait (= (length (neoment-test-requests-to "/send/")) 7))
           (let ((keys (neoment-test-requests-to "/sendToDevice/"))
                 (sent (mapcar #'body (neoment-test-requests-to "/send/"))))
             (should (= (length keys) 1))
             (dolist (request neoment-test--requests)
               (should-not (string-search "SECRET" (format "%s" (body request)))))
-            (should-not (alist-get 'm.relates_to (car sent)))
-            (should (equal (neoment-json-get (cadr sent) 'm.relates_to 'm.in_reply_to 'event_id)
-                           "$1"))
+            ;; Nothing but the relation is in the clear.
+            (should (= (length sent) (length relations)))
+            (cl-loop for content in sent for relates in relations
+                     do (should (seq-set-equal-p (alist-get 'm.relates_to content)
+                                                 relates)))
+            (dolist (content sent)
+              (should-not (seq-difference (mapcar #'car content)
+                                          '(algorithm ciphertext device_id m.relates_to
+                                            sender_key session_id))))
             (neoment-echo-drop-all)
             (switch bob)
             (setq room (neoment-crypto-test-room "!r:s" 'encrypted "@me:s" "@bob:s"))
@@ -2792,13 +2827,26 @@ its own."
                    . ((!r:s
                        . ((timeline
                            . ((events
-                               . ,(cl-loop
-                                   for content in sent for id in '("$a" "$b")
-                                   collect (neoment-test-event
-                                            "m.room.encrypted" :id id :sender "@me:s"
-                                            :content content))))))))))))
+                               . (,poll
+                                  ,@(cl-loop
+                                     for content in sent
+                                     for id in '("$a" "$b" "$r" "$e" "$s" "$v" "$x")
+                                     collect (neoment-test-event
+                                              "m.room.encrypted" :id id :sender "@me:s"
+                                              :content content)))))))))))))
             (neoment-crypto-test-wait (equal (text "$a") "héllo SECRET"))
-            (neoment-crypto-test-wait (equal (text "$b") "answer SECRET"))))))))
+            (neoment-crypto-test-wait (equal (text "$b") "edited SECRET"))
+            (cl-flet ((get (id) (neoment-room-get-message room id)))
+              (should (equal (plist-get (neoment-message-original (get "$b")) :content)
+                             "answer SECRET"))
+              (neoment-crypto-test-wait
+               (equal (neoment-message-reactions (get "$a")) '(("👍" ("$r" . "@me:s")))))
+              (neoment-crypto-test-wait (neoment-message-is-sticker (get "$s")))
+              (should (equal (text "$s") "sticker SECRET"))
+              (neoment-crypto-test-wait (plist-get (neoment-message-poll (get "$p")) :ends))
+              (let ((tally (neoment-room--poll-tally room (get "$p"))))
+                (should (plist-get tally :closed))
+                (should (equal (plist-get tally :winners) '("SECRET")))))))))))
 
 (ert-deftest neoment-crypto-status-changes ()
   (neoment-crypto-test nil

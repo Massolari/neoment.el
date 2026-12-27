@@ -4768,11 +4768,19 @@ The permalinks opened in Neoment are recorded into `opened'."
   (dolist (command neoment-media-test-all-commands)
     (pcase-dolist (`(,status ,program ,text)
                    '((off nil "Unable to decrypt: encryption support is not installed")
+                     (off "neoment-crypto"
+                          "Unable to decrypt: encryption support is not installed (M-x neoment-crypto-install)")
                      (starting "sh" "Unable to decrypt yet: encryption is starting")
                      (off "sh" "Unable to decrypt: encryption is off")))
       (neoment-media-test-encrypted
         (neoment-media-test-commands
           (let ((neoment-crypto-program program)
+                ;; Without a `neoment-crypto' of the user.
+                (exec-path (seq-remove (lambda (directory)
+                                         (and directory
+                                              (file-exists-p (expand-file-name "neoment-crypto"
+                                                                               directory))))
+                                       exec-path))
                 (buffer (neoment-media-test-buffer
                          (neoment-media-test-encrypted-message 'image "report.pdf"))))
             (unwind-protect

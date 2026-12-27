@@ -649,6 +649,12 @@ mod tests {
     }
 
     #[test]
+    fn version_names_the_protocol() {
+        let prefix = format!("0.{PROTOCOL_VERSION}.");
+        assert!(env!("CARGO_PKG_VERSION").starts_with(&prefix));
+    }
+
+    #[test]
     fn hello_required() {
         block_on(async {
             for command in ["init", "generate_passphrase", "shutdown", "nope"] {

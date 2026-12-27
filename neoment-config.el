@@ -52,10 +52,12 @@ built-in `url.el' otherwise.  `plz' and `url' force one of them."
                  (const :tag "url.el" url)))
 
 (defcustom neoment-crypto-program "neoment-crypto"
-  "Program that holds the encryption keys, see the README to build it.
-It is looked up in the variable `exec-path' unless it is an absolute file name.
-When it is nil or not found, Neoment works without it.  A change
-applies the next time the program is started."
+  "Program that holds the encryption keys.
+With the default, it is the one that `neoment-crypto-install' installed,
+or else `neoment-crypto' in the variable `exec-path'.  Another name is
+looked up there too, unless it is an absolute file name.  When it is nil
+or not found, Neoment works without it.  A change applies the next time
+the program is started."
   :type '(choice (string :tag "Program")
                  (const :tag "Disabled" nil)))
 

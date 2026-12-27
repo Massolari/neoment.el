@@ -25,6 +25,9 @@ Neoment needs nothing beyond Emacs. Two packages are optional:
   :commands (neoment neoment-command neoment-menu))
 ```
 
+To read encrypted rooms, run `M-x neoment-crypto-install` once: it downloads the
+[encryption helper](#encryption-helper).
+
 Optional external tools: `mpv` (audio playback, controlled from Emacs; see below), `pngpaste` or `osascript` (macOS clipboard
 images), `xclip` or `wl-paste` (Linux clipboard images).
 
@@ -70,6 +73,7 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment-quit` | Stop sync, timers and processes, kill all Neoment buffers and keep the session |
 | `neoment-reload-config` | Validate the options again |
 | `neoment-clear-cache` | Delete the room cache |
+| `neoment-crypto-install` | Download the [encryption helper](#encryption-helper) from GitHub and install or update it, after a `yes-or-no-p` confirmation; also `install_encryption_helper` in `neoment-command` and "Install the encryption helper" (`e`) in `neoment-menu` |
 | `neoment-ignore-user` | Ignore a user typed as `@user:server`, after a `yes-or-no-p` confirmation; works from any buffer, no room needed; also `ignore` in `neoment-command` and "Ignore a user" (`I`) in `neoment-menu` |
 | `neoment-unignore-user` | Stop ignoring one of the users you ignore, chosen with completion (the list is fetched first when not known yet); works from any buffer; also `unignore` in `neoment-command`, "Unignore a user" (`i`) in `neoment-menu` and `M Y` in room buffers |
 | `neoment-toggle-rooms-list` | Show or hide the room list |
@@ -448,7 +452,8 @@ list then says `Encrypted message`.
 
 | Text | What to do |
 | --- | --- |
-| `Unable to decrypt: encryption support is not installed` | Install the [helper](#encryption-helper), then run `M-x neoment-sync-start` |
+| `Unable to decrypt: encryption support is not installed (M-x neoment-crypto-install)` | Run that command, see [Encryption helper](#encryption-helper) |
+| `Unable to decrypt: encryption support is not installed` | `neoment-crypto-program` is `nil` or names a program that is not found: correct it and run `M-x neoment-sync-start` |
 | `Unable to decrypt: encryption is off` | See the message `Encryption is off: ...` for the cause, correct it and run `M-x neoment-sync-start` |
 | `Unable to decrypt yet: encryption is starting` | Wait, or answer the question about the passphrase |
 | `Decrypting…` | Wait: it ends after 30 seconds at the latest |
@@ -501,21 +506,77 @@ server. Tested with pantalaimon 0.10.5 and Synapse 1.167.1:
 The encryption keys are held by a small program written in Rust, in the `crypto/` directory. It
 creates and stores the keys of your session, receives and stores the keys that others send for their
 messages, and decrypts the messages and their files. It is optional, and everything else works without
-it. To build it you need Rust 1.96 or newer and a C compiler; run this in the directory of Neoment:
+it.
 
-```sh
-cd crypto
-cargo build --release --locked
-```
+Install it with `M-x neoment-crypto-install`. The command asks GitHub for the newest
+[release](https://github.com/Massolari/neoment.el/releases) that your version of Neoment can use,
+shows the URL of the program and downloads it only when you answer `yes`. It checks the SHA-256 of the
+program and puts it in `~/.emacs.d/neoment/bin/`. When Neoment is syncing, the helper starts at once
+and the open encrypted messages are tried again. Neoment never contacts GitHub by itself.
 
-Then copy `crypto/target/release/neoment-crypto` to a directory of `exec-path`, or set its full name:
+There are programs for Linux (x86_64 and aarch64, any distribution), macOS (Intel and Apple Silicon)
+and Windows (x86_64). The one for your Emacs is chosen.
+
+To update the helper, run the command again. This is needed when Neoment says `The encryption helper
+speaks protocol 3, but Neoment needs 4: run M-x neoment-crypto-install` (or other numbers). Until then
+everything but encryption works, and your keys are kept. When the message ends with `update Neoment`,
+the helper is newer than Neoment.
+
+To remove it, delete `~/.emacs.d/neoment/bin/`. Do this too when you want to use a program in
+`exec-path` instead: with the default `neoment-crypto-program`, the installed one is used first. A
+value of your own always wins, and `neoment-crypto-install` then refuses to install one that would not
+be used.
+
+##### What the checksum protects against
+
+The checksum finds a download that is damaged or incomplete, or that a proxy changed. It does **not**
+protect you from someone who can publish releases of this repository or change it: the checksums come
+from the same place as the program. For that you rely on HTTPS, on GitHub, and on the owner of the
+repository. The programs are built by GitHub Actions from the public commit of the tag, with the
+dependency versions in `crypto/Cargo.lock`; the encryption itself is `matrix-sdk-crypto` 0.21.0. They
+are not signed or notarized. To avoid trusting the release, build the helper yourself.
+
+##### Other ways to install it
+
+Rename the program to "neoment-crypto" and put it in a directory of `exec-path`, or set its full name:
 
 ```elisp
 (setq neoment-crypto-program "~/src/neoment.el/crypto/target/release/neoment-crypto")
 ```
 
-Build it again when Neoment says `The encryption helper speaks protocol 3, but Neoment needs 4` (or
-other numbers). Until then everything but encryption works, and your keys are kept.
+Then run `M-x neoment-sync-start`. The version of the helper is `0.<protocol>.<n>`, and this Neoment
+needs protocol 4, so take a version that starts with `0.4.`.
+
+- **A release, by hand**: download the program and the checksums. On Linux x86_64:
+
+  ```sh
+  curl -fLO https://github.com/Massolari/neoment.el/releases/download/crypto-v0.4.0/neoment-crypto-x86_64-unknown-linux-musl
+  curl -fLO https://github.com/Massolari/neoment.el/releases/download/crypto-v0.4.0/SHA256SUMS
+  sha256sum --ignore-missing -c SHA256SUMS
+  chmod +x neoment-crypto-x86_64-unknown-linux-musl
+  ```
+
+  On macOS, check it with `shasum -a 256 --ignore-missing -c SHA256SUMS`. macOS refuses to run a program
+  that was downloaded with a browser until you run `xattr -d com.apple.quarantine` on it.
+- **With cargo**, which needs Rust 1.96 or newer and a C compiler:
+
+  ```sh
+  cargo install --locked --git https://github.com/Massolari/neoment.el --tag crypto-v0.4.0 neoment-crypto
+  ```
+
+  It goes to `~/.cargo/bin`, which has to be in `exec-path`. It often is not when Emacs was started from
+  the desktop.
+- **From the source** of the Neoment you use, with the same tools. Run this in its directory, and again
+  when Neoment needs another protocol:
+
+  ```sh
+  cd crypto
+  cargo build --release --locked
+  ```
+
+  The program is `crypto/target/release/neoment-crypto`.
+
+##### How it works
 
 The helper starts together with sync and ends with `neoment-quit`, on logout or when Emacs exits. It
 makes no network connection: Neoment talks to it through a pipe and sends its requests.
@@ -1104,7 +1165,7 @@ All options are in the `neoment` customization group (`M-x customize-group RET n
 | `neoment-save-session` | `t` | Save the session and the room cache to disk |
 | `neoment-login-method` | `nil` | `nil` (automatic), `oauth_device`, `password` or `sso` |
 | `neoment-http-backend` | `auto` | `auto` (`plz` when installed, else `url.el`), `plz` or `url` |
-| `neoment-crypto-program` | `"neoment-crypto"` | The [encryption helper](#encryption-helper), a program of `exec-path` or a full file name; `nil` disables it |
+| `neoment-crypto-program` | `"neoment-crypto"` | The [encryption helper](#encryption-helper), a program of `exec-path` or a full file name; the default is the one `neoment-crypto-install` installed, else the one in `exec-path`; `nil` disables it |
 | `neoment-notifier` | `neoment-notify-default-notifier` | Function `(msg level)` showing messages |
 | `neoment-desktop-notifications-enabled` | `t` | Send desktop notifications |
 | `neoment-desktop-notifications-handler` | `neoment-notify-default-desktop-handler` | Function `(title content)` |
@@ -1176,6 +1237,8 @@ everywhere:
   account, and when the server says the session no longer exists. It is kept when you quit, and when
   the server only asks you to log in again. `neoment-save-session` does not affect it: with `nil` the
   keys are still stored, and stay there unless you log out before you quit
+- `~/.emacs.d/neoment/bin/`: the [encryption helper](#encryption-helper) that `neoment-crypto-install`
+  installed (mode 0700). It is kept on logout; you can delete it at any time
 
 ## Troubleshooting
 
@@ -1187,6 +1250,9 @@ everywhere:
 - **Squares instead of icons**: install `Symbols Nerd Font Mono` (or set
   `neoment-icon-font-family` to an installed Nerd Font), or use
   `(setq neoment-icons neoment-plain-icons)`.
+- **`Could not install the encryption helper: ...`**: the rest of the message says why. `HTTP 403` means
+  that GitHub got too many requests from your address: try again in an hour. After any failure the
+  helper you had stays; [other ways to install it](#other-ways-to-install-it) do not need the command.
 - **Encryption is off**: the rest of the message says why, see
   [Encryption helper](#encryption-helper); `M-x neoment-sync-start` tries again. After a crash of the
   helper, the buffer ` *neoment-crypto-stderr*` (its name starts with a space) says where it happened.
@@ -1229,3 +1295,22 @@ cargo build --locked  # `make test` then also tests Neoment against this helper
 
 CI runs these with Rust 1.101.0, and the tests of `neoment-crypto.el` against the helper, only when a
 change touches `crypto/`, `neoment-crypto.el`, its test file or the workflow `crypto.yml`.
+
+The workflow `crypto-release.yml` builds and tests the helper for the five platforms. On a pull request
+that touches `crypto/` or the workflow it stops after the checksums, and the files can be downloaded
+from the run. To release the helper:
+
+1. Set the version in `crypto/Cargo.toml` to `0.<protocol>.<n>`, with `<n>` one higher than in the last
+   release for that protocol, or 0 for a new one. Run a cargo command without `--locked` to update
+   `Cargo.lock`, and correct the version in the test `hello` and, for a new protocol, in this file.
+2. Merge that into `main`.
+3. Push the tag `crypto-v<version>` on a commit of `main`; elsewhere GitHub may refuse the release:
+
+   ```sh
+   git tag crypto-v0.4.0 origin/main
+   git push origin crypto-v0.4.0
+   ```
+
+When a build fails or the tag is not the version, nothing is published. Release at once after a change
+of the protocol: until then `neoment-crypto-install` finds no helper for the Neoment in `main`. A recipe
+for a package archive must not take versions from the `crypto-v` tags; MELPA's default does not.

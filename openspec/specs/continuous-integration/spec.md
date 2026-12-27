@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Runs the project's automated checks (ERT tests, byte-compilation and lint across the supported Emacs versions, plus strict OpenSpec validation of the specs and active changes) on every push to `main` and every pull request, and reports the result.
+Runs the project's automated checks (ERT tests, byte-compilation and lint across the supported Emacs versions, plus strict OpenSpec validation of the specs and active changes) on every push to `main` and every pull request, and reports the result. Also builds the encryption helper for the supported platforms, and publishes it as a release when its tag is pushed.
 
 ## Requirements
 

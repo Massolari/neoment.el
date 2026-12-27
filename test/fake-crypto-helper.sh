@@ -47,7 +47,12 @@ while IFS= read -r line; do
                 *) printf '{"id":%s,"result":{"room_keys":[]}}\n' "$id" ;;
             esac ;;
         *'"command":"outgoing_requests"'*)
-            printf '{"id":%s,"result":{"requests":[]}}\n' "$id" ;;
+            case $FAKE_MODE in
+                outgoing-error)
+                    printf '{"id":%s,"error":{"code":"store_error","message":"full"}}\n' "$id" ;;
+                outgoing-die) exit 1 ;;
+                *) printf '{"id":%s,"result":{"requests":[]}}\n' "$id" ;;
+            esac ;;
         *'"command":"update_tracked_users"'*|*'"command":"mark_request_as_sent"'*)
             printf '{"id":%s,"result":{}}\n' "$id" ;;
         *'"command":"decrypt"'*)

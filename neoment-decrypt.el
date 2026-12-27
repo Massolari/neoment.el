@@ -70,8 +70,10 @@
                                         (:copier nil))
   "An event to decrypt.
 FUNCTION is called once with the decrypted type and content, with a
-reason, or with `lost' when the helper went away."
-  room-id event function)
+reason, or with `lost' when the helper went away.  It is often called in
+the filter of the helper, so it must not ask anything."
+  room-id event function
+  id)                         ; of the request at the helper
 
 (defvar neoment-decrypt--queue nil
   "The requests that were not sent yet, oldest first.")
@@ -82,8 +84,8 @@ reason, or with `lost' when the helper went away."
 (defvar neoment-decrypt--crashes (make-hash-table :test 'equal)
   "How often the helper crashed at an event, by event id.")
 
-(defvar neoment-decrypt--blamed nil
-  "Non-nil when the event that made the helper end is already known.")
+(defvar neoment-decrypt--session 0
+  "Number of the session, increased when one ends.")
 
 (defvar neoment-decrypt--status 'off
   "The last seen `neoment-crypto-status'.")
@@ -134,9 +136,10 @@ Keys that wait to be stored go first."
               (>= (gethash (alist-get 'event_id event) neoment-decrypt--crashes 0) 2))
           (neoment-decrypt--deliver request "undecryptable")
         (setq neoment-decrypt--sent (append neoment-decrypt--sent (list request)))
-        (neoment-crypto-decrypt (neoment-decrypt--request-room-id request) given
-                                (lambda (result)
-                                  (neoment-decrypt--answered request result)))))))
+        (setf (neoment-decrypt--request-id request)
+              (neoment-crypto-decrypt (neoment-decrypt--request-room-id request) given
+                                      (lambda (result)
+                                        (neoment-decrypt--answered request result))))))))
 
 (defun neoment-decrypt--answered (request result)
   "End REQUEST with the RESULT of the helper."
@@ -146,6 +149,8 @@ Keys that wait to be stored go first."
         ;; The helper is killed next, which ends all requests.
         (neoment-decrypt--blame request)
       (setq neoment-decrypt--sent (delq request neoment-decrypt--sent))
+      (remhash (alist-get 'event_id (neoment-decrypt--request-event request))
+               neoment-decrypt--crashes)
       (let ((event (and (null err)
                         (ignore-errors
                           (neoment-json-decode (alist-get 'event (plist-get result :ok)))))))
@@ -157,8 +162,8 @@ Keys that wait to be stored go first."
 
 (defun neoment-decrypt--blame (request)
   "Note that the helper ended while it worked on REQUEST.
-After the second time the event is not sent again."
-  (setq neoment-decrypt--blamed t)
+After the second time without an answer between, the event is not sent
+again."
   (cl-incf (gethash (alist-get 'event_id (neoment-decrypt--request-event request))
                     neoment-decrypt--crashes 0)))
 
@@ -168,16 +173,16 @@ After the second time the event is not sent again."
         (old neoment-decrypt--status))
     (setq neoment-decrypt--status status)
     (unless (eq status old)
-      ;; It works on one request at a time, in order.  A sync response on
-      ;; its way may be the cause too.
-      (when (and (eq status 'starting) neoment-decrypt--sent
-                 (not neoment-decrypt--blamed)
-                 (null (neoment-client-crypto-batches neoment--client)))
-        (neoment-decrypt--blame (car neoment-decrypt--sent)))
-      (setq neoment-decrypt--blamed nil)
+      (when-let* ((id neoment-crypto-crashed-request)
+                  (request (seq-find (lambda (request)
+                                       (eql id (neoment-decrypt--request-id request)))
+                                     neoment-decrypt--sent)))
+        (neoment-decrypt--blame request))
       (let ((requests (append neoment-decrypt--sent neoment-decrypt--queue)))
         (setq neoment-decrypt--sent nil
               neoment-decrypt--queue nil)
+        ;; First, so that no job is left as asked for, whatever happens below.
+        (neoment-decrypt--forget-asked)
         (dolist (request requests)
           (neoment-decrypt--deliver request 'lost))))
     ;; The helper can be removed while encryption is off.
@@ -206,15 +211,19 @@ After the second time the event is not sent again."
   (let ((reason (neoment-decrypt--job-reason job)))
     (and reason (not (member reason neoment-decrypt--key-reasons)))))
 
+(defun neoment-decrypt--held-p (room)
+  "Return non-nil when the client holds ROOM, joined or previewed."
+  (let ((room-id (neoment-room-id room)))
+    (or (eq room (neoment-has-room room-id))
+        (eq room (neoment-preview-room-get room-id)))))
+
 (defun neoment-decrypt--current-p (room id job)
   "Return non-nil when JOB is still the one of the event ID of ROOM."
-  (let ((room-id (neoment-room-id room)))
-    (and (or (eq room (neoment-has-room room-id))
-             (eq room (neoment-preview-room-get room-id)))
-         (eq job (gethash id (neoment-room-undecrypted room)))
-         (or (not (neoment-room-is-tracked room))
-             (eq (neoment-decrypt--job-event job)
-                 (gethash id (neoment-room-events room)))))))
+  (and (neoment-decrypt--held-p room)
+       (eq job (gethash id (neoment-room-undecrypted room)))
+       (or (not (neoment-room-is-tracked room))
+           (eq (neoment-decrypt--job-event job)
+               (gethash id (neoment-room-events room))))))
 
 (defun neoment-decrypt--kept-p (room id job)
   "Return non-nil when an answer to JOB of the event ID can change ROOM.
@@ -237,6 +246,12 @@ A room that is not open keeps one message only."
                    (append (hash-table-values (neoment-client-rooms neoment--client))
                            (hash-table-values
                             (neoment-client-preview-rooms neoment--client))))))
+
+(defun neoment-decrypt--forget-asked ()
+  "Note that there is no request for any job."
+  (dolist (room (neoment-decrypt--rooms))
+    (pcase-dolist (`(,_ . ,job) (neoment-decrypt--jobs room))
+      (setf (neoment-decrypt--job-asked job) nil))))
 
 (defun neoment-decrypt-add (room event)
   "Decrypt EVENT of ROOM, which was just applied, when it is encrypted."
@@ -264,8 +279,11 @@ Return the job."
     (neoment-decrypt--notify room job)))
 
 (defun neoment-decrypt--ask-job (room id job)
-  "Ask for the decryption of JOB, the event ID of ROOM, when that can help."
+  "Ask for the decryption of JOB, the event ID of ROOM, when that can help.
+The job of a room that the client does not hold yet waits for
+`neoment-decrypt-update-room'."
   (cond
+   ((not (neoment-decrypt--held-p room)))
    ((not (neoment-decrypt--current-p room id job))
     (neoment-decrypt--drop room id))
    ((and (eq (neoment-crypto-status) 'ready)
@@ -315,15 +333,19 @@ Return non-nil when it changed."
     t))
 
 (defun neoment-decrypt--update-jobs ()
-  "Update the text of every job and ask for those that can be decrypted now."
-  (dolist (room (neoment-decrypt--rooms))
-    (let ((changed nil))
-      (pcase-dolist (`(,id . ,job) (neoment-decrypt--jobs room))
-        (when (neoment-decrypt--update-text room id job)
-          (setq changed t))
-        (neoment-decrypt--ask-job room id job))
-      (when changed
-        (neoment-client-mark-room-changed (neoment-room-id room))))))
+  "Update every job, see `neoment-decrypt-update-room'."
+  (mapc #'neoment-decrypt-update-room (neoment-decrypt--rooms)))
+
+(defun neoment-decrypt-update-room (room)
+  "Update the text of the jobs of ROOM and ask for those that can be tried now.
+This is also for a ROOM that got events before the client held it."
+  (let ((changed nil))
+    (pcase-dolist (`(,id . ,job) (neoment-decrypt--jobs room))
+      (when (neoment-decrypt--update-text room id job)
+        (setq changed t))
+      (neoment-decrypt--ask-job room id job))
+    (when changed
+      (neoment-client-mark-room-changed (neoment-room-id room)))))
 
 (defun neoment-decrypt--keys-arrived (keys)
   "Try the jobs that wait for one of KEYS, a list of (ROOM-ID . SESSION-ID)."
@@ -381,8 +403,8 @@ Return nil when it is not being decrypted for the first time."
 (defun neoment-decrypt--clear ()
   "Forget the requests and the waiting notifications."
   (setq neoment-decrypt--queue nil
-        neoment-decrypt--sent nil
-        neoment-decrypt--blamed nil)
+        neoment-decrypt--sent nil)
+  (cl-incf neoment-decrypt--session)
   (dolist (room (neoment-decrypt--rooms))
     (pcase-dolist (`(,_ . ,job) (neoment-decrypt--jobs room))
       (setf (neoment-decrypt--job-asked job) nil
@@ -403,19 +425,23 @@ Return nil when it is not being decrypted for the first time."
   "Call CALLBACK once with EVENTS of ROOM-ID, decrypted where possible.
 An encrypted edit bundled in one is decrypted too.  An event that is not
 decrypted stays encrypted, with the reason.  CALLBACK is called at once
-when nothing can be decrypted, and never after the session ended."
+when nothing can be decrypted, else from the command loop, since it may
+ask something.  It is never called after the session ended."
   (let* ((edit-of (lambda (event)
                     (neoment-json-get event 'unsigned 'm.relations 'm.replace)))
          (results (mapcar (lambda (event) (cons event (funcall edit-of event))) events))
          (left 1)
+         (at-once t)
          (done (lambda ()
                  (when (zerop (cl-decf left))
-                   (funcall callback
-                            (mapcar (pcase-lambda (`(,event . ,edit))
-                                      (if (eq edit (funcall edit-of event))
-                                          event
-                                        (neoment-decrypt--with-edit event edit)))
-                                    results)))))
+                   (let ((events (mapcar (pcase-lambda (`(,event . ,edit))
+                                           (if (eq edit (funcall edit-of event))
+                                               event
+                                             (neoment-decrypt--with-edit event edit)))
+                                         results)))
+                     (if at-once
+                         (funcall callback events)
+                       (neoment-decrypt--call-later callback events))))))
          (decrypt
           (lambda (event store)
             (when (neoment-decrypt--decryptable-p event)
@@ -433,7 +459,22 @@ when nothing can be decrypted, and never after the session ended."
       (let ((edit (cdr pair)))
         (funcall decrypt (car pair) (lambda (event) (setcar pair event)))
         (funcall decrypt edit (lambda (event) (setcdr pair event)))))
-    (funcall done)))
+    (funcall done)
+    (setq at-once nil)))
+
+(defun neoment-decrypt--call-later (function events)
+  "Call FUNCTION with EVENTS from the command loop, unless the session ends.
+The filter of the helper must not wait for an answer of the user: other
+requests would time out, and quitting would lose replies."
+  (let ((client neoment--client)
+        (session neoment-decrypt--session))
+    (neoment--defer
+     (lambda ()
+       (when (and (eq client neoment--client)
+                  (= session neoment-decrypt--session))
+         (condition-case nil
+             (neoment-crypto--guard "showing a decrypted message" function events)
+           (quit nil)))))))
 
 (defun neoment-decrypt--with-edit (event edit)
   "Return a copy of EVENT with the bundled edit EDIT."

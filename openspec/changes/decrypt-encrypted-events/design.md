@@ -63,6 +63,7 @@ New `neoment-decrypt.el`. It requires `neoment-crypto` and is required by `neome
 
 - `neoment-crypto-status`: `ready` (key store open), `starting` (starting, restarting or a question open), or `off`.
 - `neoment-crypto-status-functions`, run without arguments when that changes, and when every waiting sync response was stored (`neoment-crypto--all-stored`).
+- `neoment-crypto-crashed-request`, bound while these functions run for a crash: the id of the oldest unanswered request of any command, or nil when Emacs killed the helper.
 - `neoment-crypto-room-keys-functions`, run by `neoment-crypto--batch-done` with a list of (ROOM-ID . SESSION-ID).
 - `neoment-crypto-decrypt`: sends the command with the existing guarded callback. A timeout, `store_error` or `not_initialized` kills the helper as for the other commands.
 
@@ -71,9 +72,9 @@ New `neoment-decrypt.el`. It requires `neoment-crypto` and is required by `neome
 1. **Requests**: a first-in first-out list of (client, room id, event, function). At most 20 are at the helper at a time, so a long history neither fills the pipe nor delays sync data. The function gets a decrypted event, a reason, or `lost`.
 2. **Jobs**: the timeline events that are not decrypted yet, in the new slot `undecrypted` of `neoment-room`, event id to job (event, whether it was asked for, reason, notification). The job belongs to the room, so it goes with the room or the client.
 
-A result only counts while its job is still in the table of a room that the client still holds (joined or previewed) and, in a tracked room, while the events table still holds the very same event. This one test covers a redaction, a closed or opened room, a dropped window, a left room, another account and an event that was replaced.
+A result only counts while its job is still in the table of a room that the client still holds (joined or previewed) and, in a tracked room, while the events table still holds the very same event. A preview handles its first page before the client holds its room; those jobs are kept and asked for when the preview is installed (`neoment-decrypt-update-room`). This one test covers a redaction, a closed or opened room, a dropped window, a left room, another account and an event that was replaced.
 
-`neoment-decrypt-events ROOM-ID EVENTS CALLBACK` is for events outside a timeline: the event behind a quote, a pinned event, the roots of the thread list. It calls CALLBACK once with the events, decrypted where possible, together with an encrypted edit bundled in them. Their callers already wait for a request and already check that the answer still matters. Such events are not tried again when a key arrives: they are read anew each time, except quotes, which follow their message once it is loaded.
+`neoment-decrypt-events ROOM-ID EVENTS CALLBACK` is for events outside a timeline: the event behind a quote, a pinned event, the roots of the thread list. It calls CALLBACK once with the events, decrypted where possible, together with an encrypted edit bundled in them. After a request to the helper, that happens from the command loop and only if the session is still the same: the pinned and thread lists ask the user, and an open question inside the process filter would let other requests time out, while `C-g` would lose replies. Their callers already wait for a request and already check that the answer still matters. Such events are not tried again when a key arrives: they are read anew each time, except quotes, which follow their message once it is loaded.
 
 ### 3. How a decrypted event looks to the rest of the code
 
@@ -83,7 +84,7 @@ Accepted types, by the relation in the clear:
 
 | Relation | Accepted |
 | --- | --- |
-| none, `m.thread`, a reply | `m.room.message` with a `body`, `m.sticker`, poll start |
+| none, `m.thread`, a reply, any other `rel_type` | `m.room.message` with a `body`, `m.sticker`, poll start |
 | `m.replace` | `m.room.message` |
 | `m.annotation` | `m.reaction` |
 | `m.reference` | poll response and end |
@@ -130,9 +131,9 @@ A job is made after its event was applied. It is asked for when the helper is re
 
 **Keys whose answer got lost.** After a crash, the library stores the replayed response without naming its keys. So whenever the helper gets ready, every job without a final reason is asked for again, waiting ones included. The same covers quit and start, sync started again, and a helper installed later.
 
-**A helper that goes away** (crash, given up, stopped): every request ends as `lost`, the jobs become not asked for, and events outside a timeline are passed on undecrypted. Requests are gathered again from the rooms when it is ready, so nothing piles up while encryption is off.
+**A helper that goes away** (crash, given up, stopped): every request ends as `lost`, the jobs become not asked for (before any request is told), and events outside a timeline are passed on undecrypted. Requests are gathered again from the rooms when it is ready, so nothing piles up while encryption is off.
 
-**An event that breaks the helper.** The helper works on one request at a time, so the oldest unanswered one is the suspect. A request that was the oldest at two crashes gets `undecryptable` and is not sent again until the client is reset. Without this, one hostile event could end encryption with five restarts. Only decryptions count: when a sync response was on its way, nobody is blamed.
+**An event that breaks the helper.** The helper works on one request at a time, so at a crash the oldest unanswered one of all commands is the cause, and when Emacs kills the helper, it is the one whose answer was fatal (timeout, `store_error`). Only when that is a decryption, its event is blamed. An event blamed twice gets `undecryptable` and is not sent again until the client is reset; an answer in between clears its count. Without this, one hostile event could end encryption with five restarts.
 
 **Unopened rooms** keep only jobs whose message, or whose target, is the message they keep. Others are dropped when a new event comes or the room is closed.
 

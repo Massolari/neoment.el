@@ -156,7 +156,7 @@ The relation of a decrypted event SHALL be the `m.relates_to` of the encrypted e
 - **THEN** it is shown as a message of its own and `$e` does not change
 
 ### Requirement: Accepted decrypted events
-A decrypted event SHALL only be applied when it is a message, sticker or poll without a relation other than a thread or reply, an edit with `m.replace`, a reaction with `m.annotation`, or a poll vote or end with `m.reference`. State events, redactions, encrypted events and any other type SHALL change nothing. A placeholder of such an event SHALL say `Unsupported encrypted event`.
+A decrypted event SHALL only be applied when it is a message, sticker or poll whose `rel_type` is none of the three below, an edit with `m.replace`, a reaction with `m.annotation`, or a poll vote or end with `m.reference`. State events, redactions, encrypted events and any other type SHALL change nothing. A placeholder of such an event SHALL say `Unsupported encrypted event`.
 
 #### Scenario: State event inside
 - **WHEN** the ciphertext holds an `m.room.name` with a `state_key`
@@ -173,6 +173,10 @@ A decrypted event SHALL only be applied when it is a message, sticker or poll wi
 #### Scenario: Message without a body
 - **WHEN** the ciphertext holds an `m.room.message` whose `body` is a number
 - **THEN** the placeholder says `Unsupported encrypted event` and no error is shown
+
+#### Scenario: Unknown relation
+- **WHEN** an encrypted message has the `rel_type` `io.element.thread` in the clear
+- **THEN** it shows its decrypted text, as in an unencrypted room
 
 ### Requirement: Placeholder text before decryption
 Until an encrypted message was tried, its text SHALL be `Unable to decrypt: encryption support is not installed` when the helper is not found, `Decrypting…` while the helper is ready, `Unable to decrypt yet: encryption is starting` while it starts, restarts or waits for the user, and `Unable to decrypt: encryption is off` otherwise. The text SHALL follow each change. `Decrypting…` SHALL end when the helper did not answer within 30 seconds.
@@ -239,11 +243,15 @@ When the helper gets ready, after a start, a crash or a new start of sync, every
 - **THEN** its messages are decrypted
 
 ### Requirement: Event that crashes the helper
-An event that was being decrypted when the helper crashed twice SHALL NOT be given to it again in the session, and SHALL say `Unable to decrypt message`. Other events SHALL still be decrypted.
+An event whose decryption made the helper crash or stop answering twice, without an answer in between, SHALL NOT be given to it again in the session, and SHALL say `Unable to decrypt message`. Other events SHALL still be decrypted.
 
 #### Scenario: Hostile event
 - **WHEN** the helper dies each time it is given `$bad`
 - **THEN** it is started again twice, `$bad` says `Unable to decrypt message`, and the messages after it are decrypted
+
+#### Scenario: Another command fails
+- **WHEN** the helper crashes twice at another command while `$e` waits to be decrypted
+- **THEN** `$e` is given to the helper again and shows its text
 
 ### Requirement: Results that no longer apply
 The result of a decryption SHALL change nothing when the event was redacted meanwhile, its room was closed, opened again or left, its window was dropped, or the session ended. An event loaded again SHALL be tried again.
@@ -261,7 +269,11 @@ The result of a decryption SHALL change nothing when the event was redacted mean
 - **THEN** no message, notification or error results from them
 
 ### Requirement: Fetched encrypted events
-An encrypted event fetched for a quote, the pinned messages list or the thread list SHALL be decrypted before it is shown, together with an encrypted edit the server bundled with it. When that is not possible, it SHALL be shown with its placeholder text.
+An encrypted event fetched for a quote, the pinned messages list or the thread list SHALL be decrypted before it is shown, together with an encrypted edit the server bundled with it. When that is not possible, it SHALL be shown with its placeholder text. While a list waits for a choice, the helper's answers SHALL still be handled, and quitting it SHALL lose none.
+
+#### Scenario: List left open
+- **WHEN** the thread list stays open for a minute while messages arrive
+- **THEN** they are decrypted and the helper is not restarted
 
 #### Scenario: Thread list
 - **WHEN** the user lists the threads of an encrypted room whose keys the helper has

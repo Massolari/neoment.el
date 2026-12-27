@@ -23,6 +23,9 @@
 (defvar neoment-decrypt-test--given nil
   "The ids of all events given to the helper, oldest first.")
 
+(defvar neoment-decrypt-test--deferred nil
+  "What an answer of the helper left for the command loop, newest first.")
+
 (defmacro neoment-decrypt-test (&rest body)
   "Run BODY in the buffer of the tracked encrypted room `room' (!r:s, \"dev\").
 Desktop notifications are captured in `sent', newest first."
@@ -37,7 +40,6 @@ Desktop notifications are captured in `sent', newest first."
               (neoment-decrypt-test--given nil)
               (neoment-decrypt--queue nil)
               (neoment-decrypt--sent nil)
-              (neoment-decrypt--blamed nil)
               (neoment-decrypt--status 'ready)
               (neoment-decrypt--crashes (make-hash-table :test 'equal))
               (neoment-room-time-zone "UTC0")
@@ -73,9 +75,12 @@ Desktop notifications are captured in `sent', newest first."
                                       (list (alist-get 'event_id event)))
                               neoment-decrypt-test--sent
                               (append neoment-decrypt-test--sent
-                                      (list (list room-id event callback))))))
+                                      (list (list room-id event callback))))
+                        ;; Its id.
+                        (length neoment-decrypt-test--given)))
                      ((symbol-function 'neoment-room-mark-read) #'ignore)
-                     ((symbol-function 'neoment--defer) #'ignore))
+                     ((symbol-function 'neoment--defer)
+                      (lambda (&rest call) (push call neoment-decrypt-test--deferred))))
              (neoment-test-with-http (lambda (_) 'pending)
                (save-window-excursion
                  (let ((buffer (generate-new-buffer "neoment-decrypt-test")))
@@ -86,14 +91,28 @@ Desktop notifications are captured in `sent', newest first."
                      (dolist (b (buffer-list))
                        (when (or (string-prefix-p "*Event: " (buffer-name b))
                                  (memq (buffer-local-value 'major-mode b)
-                                       '(neoment-room-mode neoment-compose-mode)))
+                                       '(neoment-room-mode neoment-compose-mode
+                                         neoment-preview-mode)))
                          (kill-buffer b)))))))))))))
 
-(defun neoment-decrypt-test-status (status)
-  "Make STATUS the one of the helper; without one, no request is answered."
-  (setq neoment-decrypt-test--status status)
-  (unless (eq status 'ready) (setq neoment-decrypt-test--sent nil))
-  (run-hooks 'neoment-crypto-status-functions))
+(defmacro neoment-decrypt-test-then-deferred (&rest body)
+  "Run BODY as the filter of the helper, then what it left for later."
+  (declare (indent 0))
+  `(let ((neoment-decrypt-test--deferred nil))
+     ,@body
+     (dolist (call (reverse neoment-decrypt-test--deferred))
+       (apply (car call) (cdr call)))))
+
+(defun neoment-decrypt-test-status (status &optional crashed)
+  "Make STATUS the one of the helper; without one, no request is answered.
+CRASHED is the id of the event the helper worked on when it crashed."
+  (let ((neoment-crypto-crashed-request
+         (and crashed (1+ (cl-position crashed neoment-decrypt-test--given
+                                       :test #'equal :from-end t)))))
+    (setq neoment-decrypt-test--status status)
+    (unless (eq status 'ready) (setq neoment-decrypt-test--sent nil))
+    (neoment-decrypt-test-then-deferred
+      (run-hooks 'neoment-crypto-status-functions))))
 
 (defun neoment-decrypt-test-event (id &rest props)
   "Return the encrypted event ID with PROPS.
@@ -137,10 +156,11 @@ That is an error code, or the type and content."
                            neoment-decrypt-test--sent)))
     (should request)
     (setq neoment-decrypt-test--sent (delq request neoment-decrypt-test--sent))
-    (funcall (nth 2 request)
-             (if (stringp result)
-                 `(:error (:code ,result :error "no"))
-               `(:ok ((event . ,(neoment-json-encode result))))))))
+    (neoment-decrypt-test-then-deferred
+      (funcall (nth 2 request)
+               (if (stringp result)
+                   `(:error (:code ,result :error "no"))
+                 `(:ok ((event . ,(neoment-json-encode result)))))))))
 
 (defun neoment-decrypt-test-waiting ()
   "Return the ids of the unanswered requests."
@@ -250,7 +270,7 @@ That is an error code, or the type and content."
       (neoment-events-handle room (neoment-decrypt-test-event id)))
     (dotimes (_ 2)
       (should (equal (neoment-decrypt-test-waiting) '("$bad" "$ok")))
-      (neoment-decrypt-test-status 'starting)
+      (neoment-decrypt-test-status 'starting "$bad")
       (neoment-decrypt-test-status 'ready))
     (should (equal (neoment-decrypt-test-waiting) '("$ok")))
     (should (equal (neoment-decrypt-test-content room "$bad") "Unable to decrypt message"))
@@ -262,18 +282,29 @@ That is an error code, or the type and content."
 (ert-deftest neoment-decrypt-crash-without-blame ()
   (neoment-decrypt-test
     (neoment-events-handle room (neoment-decrypt-test-event "$e"))
-    ;; A sync response was on its way.
-    (setf (neoment-client-crypto-batches neoment--client) '((nil . x)))
+    ;; It worked on something else, or was killed for another answer.
     (neoment-decrypt-test-status 'starting)
     (should (zerop (hash-table-count neoment-decrypt--crashes)))
-    (setf (neoment-client-crypto-batches neoment--client) nil)
     (neoment-decrypt-test-status 'ready)
     ;; A timeout names its event, even behind others.
     (neoment-events-handle room (neoment-decrypt-test-event "$f"))
     (neoment-decrypt-test-answer "$f" "timeout")
     (neoment-decrypt-test-status 'starting)
     (should-not (gethash "$e" neoment-decrypt--crashes))
-    (should (= (gethash "$f" neoment-decrypt--crashes) 1))))
+    (should (= (gethash "$f" neoment-decrypt--crashes) 1))
+    ;; An answer clears it.
+    (neoment-decrypt-test-status 'ready)
+    (neoment-decrypt-test-answer "$f" "missing_key")
+    (should-not (gethash "$f" neoment-decrypt--crashes))))
+
+(ert-deftest neoment-decrypt-lost-requests-survive-quit ()
+  (neoment-decrypt-test
+    (neoment-decrypt--ask "!r:s" (neoment-decrypt-test-event "$x")
+                          (lambda (_) (signal 'quit nil)))
+    (neoment-events-handle room (neoment-decrypt-test-event "$1"))
+    (condition-case nil (neoment-decrypt-test-status 'starting) (quit nil))
+    (neoment-decrypt-test-status 'ready)
+    (should (equal (neoment-decrypt-test-waiting) '("$1")))))
 
 (ert-deftest neoment-decrypt-session-end ()
   (dolist (hook '(neoment-http-shutdown-hook neoment-client-reset-hook))
@@ -304,6 +335,26 @@ That is an error code, or the type and content."
         (should (zerop (hash-table-count (neoment-client-rooms neoment--client))))))))
 
 ;;;; Events outside a timeline
+
+(ert-deftest neoment-decrypt-events-called-later ()
+  (dolist (end '(nil quit logout other))
+    (neoment-decrypt-test
+      (let ((calls 0)
+            (neoment-decrypt-test--deferred nil))
+        (neoment-decrypt-events "!r:s" (list (neoment-decrypt-test-event "$x"))
+                                (lambda (_) (cl-incf calls) (signal 'quit nil)))
+        (setq neoment-decrypt-test--deferred nil)
+        (funcall (nth 2 (car neoment-decrypt-test--sent))
+                 `(:ok ((event . ,(neoment-json-encode (neoment-decrypt-test-text "x"))))))
+        (should (zerop calls))
+        (should (= (length neoment-decrypt-test--deferred) 1))
+        (cl-letf (((symbol-function 'neoment-crypto-stop) #'ignore))
+          (pcase end
+            ('quit (neoment-decrypt--clear))
+            ('logout (neoment-decrypt--reset))
+            ('other (neoment-test-new-client "@other:s"))))
+        (apply (caar neoment-decrypt-test--deferred) (cdar neoment-decrypt-test--deferred))
+        (should (= calls (if end 0 1)))))))
 
 (ert-deftest neoment-decrypt-events-outside ()
   (neoment-decrypt-test
@@ -435,7 +486,7 @@ That is an error code, or the type and content."
                        (((rel_type . "m.replace") (event_id . "$t")) message no-body)
                        (((rel_type . "m.annotation") (event_id . "$t") (key . "+")) reaction)
                        (((rel_type . "m.reference") (event_id . "$t")) vote end)
-                       (((rel_type . "org.other") (event_id . "$t")))))
+                       (((rel_type . "org.other") (event_id . "$t")) message sticker poll)))
         (pcase-dolist (`(,name . ,decrypted) types)
           (should (equal (list relates name
                                (and (neoment-events-decrypted-event
@@ -843,16 +894,23 @@ That is an error code, or the type and content."
                  (funcall (funcall request "/event/%241") `(:ok ,(car events)))
                  (funcall (funcall request "/relations/%241/")
                           `(:ok ((chunk . ,(reverse (cdr events)))))))
-        ('preview (setq target (neoment-room--create :id "!p:s" :name "p" :is-tracked t))
-                  (neoment-client-add-preview-room target)
-                  (neoment-events-handle-history-page target `((chunk . ,(reverse events))))))
+        ((or 'preview 'preview-reload)
+         (let ((show (lambda (buffer events)
+                       (neoment-preview--fetch-messages buffer "!p:s" '((name . "p")) nil nil nil)
+                       (funcall (funcall request "/messages")
+                                `(:ok ((chunk . ,(reverse events)))))
+                       (car (neoment-preview--buffers "!p:s")))))
+           (when (eq how 'preview-reload)
+             (funcall show nil nil))
+           (funcall show (car (neoment-preview--buffers "!p:s")) events)
+           (setq target (neoment-preview-room-get "!p:s")))))
       (when encrypted
         (should (seq-set-equal-p (neoment-decrypt-test-waiting) '("$1" "$2" "$3")))
         (neoment-decrypt-test-answer "$3" three)
         (neoment-decrypt-test-answer "$1" one)
         (neoment-decrypt-test-answer "$2" two))
       (list (pcase how
-              ('preview (neoment-room-render-room target nil t))
+              ((or 'preview 'preview-reload) (neoment-room-render-room target nil t))
               ('thread (neoment-room-render "!r:s" "$1"))
               (_ (neoment-room-render "!r:s")))
             (sort (hash-table-keys (neoment-room-events target)) #'string<)
@@ -864,7 +922,7 @@ That is an error code, or the type and content."
             (neoment-room-last-activity target)))))
 
 (ert-deftest neoment-decrypt-loaders ()
-  (dolist (how '(sync gap history context thread preview))
+  (dolist (how '(sync gap history context thread preview preview-reload))
     (let ((plain (neoment-decrypt-test-load how nil))
           (encrypted (neoment-decrypt-test-load how t)))
       (should (string-search "three" (car plain)))

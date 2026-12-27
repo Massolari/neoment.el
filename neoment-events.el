@@ -701,7 +701,8 @@ See `neoment-undecryptable-text'."
   "Return EVENT with the type and content of DECRYPTED, or nil.
 The relation is the one in the clear, which the server knows too.  Nil
 means that such an event is not accepted: only what adds a message
-without a relation, and an edit, reaction or poll event with one."
+without one of the relations of an edit, reaction or poll event, and
+those events with theirs."
   (let* ((type (alist-get 'type decrypted))
          (content (alist-get 'content decrypted))
          (relates (assq 'm.relates_to (alist-get 'content event)))
@@ -709,16 +710,17 @@ without a relation, and an edit, reaction or poll event with one."
     ;; An empty one decodes to nil.
     (when (and (or (null content) (neoment-json--alist-p content))
                (pcase rel-type
-                 ((or 'nil "m.thread")
-                  (if (member type neoment-events-poll-start-types)
-                      (neoment-events--poll-start-text content)
-                    (and (member type '("m.room.message" "m.sticker"))
-                         (stringp (alist-get 'body content)))))
                  ("m.replace" (equal type "m.room.message"))
                  ("m.annotation" (equal type "m.reaction"))
                  ("m.reference"
                   (or (member type neoment-events-poll-response-types)
-                      (member type neoment-events-poll-end-types)))))
+                      (member type neoment-events-poll-end-types)))
+                 ;; None, a thread, or one that Neoment does not know.
+                 (_
+                  (if (member type neoment-events-poll-start-types)
+                      (neoment-events--poll-start-text content)
+                    (and (member type '("m.room.message" "m.sticker"))
+                         (stringp (alist-get 'body content)))))))
       (let ((result (copy-alist event)))
         (setf (alist-get 'type result) type
               (alist-get 'content result)

@@ -92,6 +92,7 @@
   timer                                 ; of the next start step or restart
   ready-since                           ; nil until the key store is open
   (restarts 0)
+  killed                                ; non-nil when Emacs killed it for an answer
   storing                               ; non-nil while a batch is on its way
   caught-up                             ; non-nil once no batch was waiting
   (tracked (make-hash-table :test 'equal)) ; user ids the helper was given
@@ -121,6 +122,11 @@
   "Functions called without arguments when `neoment-crypto-status' changed.
 They are also called when every waiting sync response was stored, and
 when sync started without a helper.")
+
+(defvar neoment-crypto-crashed-request nil
+  "Id of the request that made the helper crash.
+It is bound while `neoment-crypto-status-functions' are called for a
+crash, and nil when the helper worked on none or Emacs killed it.")
 
 (defvar neoment-crypto-room-keys-functions nil
   "Functions called with a list of (ROOM-ID . SESSION-ID) after a sync.
@@ -198,7 +204,8 @@ Return nil when there is no such request, which already ended."
 
 (defun neoment-crypto--send (state command args callback &optional timeout)
   "Send COMMAND with ARGS to the helper of STATE.
-CALLBACK and TIMEOUT are as in `neoment-crypto-request'."
+CALLBACK and TIMEOUT are as in `neoment-crypto-request'.  Return the id
+of the request, or nil when it could not be sent."
   (let* ((id (cl-incf (neoment-crypto--state-last-id state)))
          (line (ignore-errors
                  (concat (neoment-http--unibyte
@@ -206,8 +213,10 @@ CALLBACK and TIMEOUT are as in `neoment-crypto-request'."
                            `((id . ,id) (command . ,command) (args . ,args))))
                          "\n"))))
     (if (null line)
-        (neoment-http--safe-call
-         callback (neoment-crypto--failure "bad_request" "The request could not be encoded"))
+        (progn
+          (neoment-http--safe-call
+           callback (neoment-crypto--failure "bad_request" "The request could not be encoded"))
+          nil)
       ;; Sending can run the filter, so the request is registered first.
       (puthash id
                (cons callback
@@ -217,7 +226,8 @@ CALLBACK and TIMEOUT are as in `neoment-crypto-request'."
                (neoment-crypto--state-pending state))
       ;; When the process is gone, its sentinel ends the request.
       (ignore-errors
-        (process-send-string (neoment-crypto--state-process state) line)))))
+        (process-send-string (neoment-crypto--state-process state) line))
+      id)))
 
 (defun neoment-crypto-request (command args callback &optional timeout)
   "Send COMMAND with the alist ARGS to the encryption helper.
@@ -349,7 +359,11 @@ It is tried again when sync starts."
     (let ((ready-since (neoment-crypto--state-ready-since state))
           (restarts (neoment-crypto--state-restarts state))
           (status (process-exit-status (neoment-crypto--state-process state)))
-          (requests (hash-table-values (neoment-crypto--state-pending state))))
+          (requests (hash-table-values (neoment-crypto--state-pending state)))
+          ;; It handles one request after the other.
+          (crashed (and (not (neoment-crypto--state-killed state))
+                        (car (sort (hash-table-keys (neoment-crypto--state-pending state))
+                                   #'<)))))
       (neoment-crypto--release state t)
       (when (and ready-since
                  (>= (- (float-time) ready-since) neoment-crypto--stable-after))
@@ -367,7 +381,8 @@ It is tried again when sync starts."
                            state (1+ restarts)))
         (when (zerop restarts)
           (neoment-notify--message "The encryption helper crashed, starting it again" 'warn))
-        (neoment-crypto--status-changed)))
+        (let ((neoment-crypto-crashed-request crashed))
+          (neoment-crypto--status-changed))))
       (dolist (request requests)
         (neoment-http--safe-call
          (car request) (neoment-crypto--failure "exited" "The encryption helper crashed"))))))
@@ -645,6 +660,7 @@ It runs one command at a time, so later ones would fail too.  It is
 started again as after a crash."
   (when-let* ((process (and (neoment-crypto--ready-p state)
                             (neoment-crypto--state-process state))))
+    (setf (neoment-crypto--state-killed state) t)
     (delete-process process)))
 
 (defun neoment-crypto--result-code (result)
@@ -813,7 +829,8 @@ Nothing is sent while another one is on its way."
 EVENT holds only what the helper needs.  The result is (:ok ((event .
 TEXT))) or (:error ERR) as in `neoment-crypto-request'.  Without a ready
 helper nothing happens, and CALLBACK is not called when the helper goes
-away meanwhile; see `neoment-crypto-status-functions'."
+away meanwhile; see `neoment-crypto-status-functions'.  Return the id of
+the request, as in `neoment-crypto-crashed-request'."
   (when-let* ((state neoment-crypto--state)
               ((neoment-crypto--ready-p state)))
     (neoment-crypto--send

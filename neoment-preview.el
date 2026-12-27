@@ -34,6 +34,7 @@
 (require 'neoment-client)
 (require 'neoment-http)
 (require 'neoment-events)
+(require 'neoment-decrypt)
 (require 'neoment-notify)
 (require 'neoment-rooms)
 (require 'neoment-room)
@@ -268,6 +269,8 @@ Return the buffer."
             neoment-preview--join-rule join-rule
             neoment-preview--alias alias)
       (neoment-client-add-preview-room room)
+      ;; Its first page was handled before.
+      (neoment-decrypt-update-room room)
       (rename-buffer (format "*neoment-preview: %s*" (neoment-room-name room)) t))
     (when display
       (select-window (neoment-rooms-target-window))

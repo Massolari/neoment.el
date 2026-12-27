@@ -2252,7 +2252,6 @@ its own."
        (let ((room (neoment-crypto-test-room "!r:s" 'encrypted))
              (neoment-decrypt--queue nil)
              (neoment-decrypt--sent nil)
-             (neoment-decrypt--blamed nil)
              (neoment-decrypt--status 'off)
              (neoment-decrypt--crashes (make-hash-table :test 'equal))
              (neoment-crypto--known-status 'off))
@@ -2366,6 +2365,46 @@ its own."
       (should (equal (text "$0") "hi"))
       (should (= (cl-count "$bad" (neoment-crypto-test-given) :test #'equal) 2))
       (should (neoment-crypto-test-ready-p)))))
+
+(ert-deftest neoment-crypto-crash-of-another-command ()
+  ;; It ends each helper, while events wait for their answer.
+  (dolist (mode '("outgoing-error" "outgoing-die"))
+    (neoment-crypto-test-decrypt
+      (push (concat "FAKE_MODE=" mode) process-environment)
+      (dotimes (i 25)
+        (neoment-events-handle room (neoment-crypto-test-event (format "$%d" i)
+                                                               "error:missing_key")))
+      (neoment-crypto-start)
+      (neoment-crypto-test-wait (null neoment-crypto--state))
+      (should (> (length (neoment-crypto-test-given)) 25))
+      (should (zerop (hash-table-count neoment-decrypt--crashes))))))
+
+(ert-deftest neoment-crypto-prompt-outside-the-filter ()
+  (dolist (quit '(nil t))
+    (neoment-crypto-test-decrypt
+      (neoment-crypto-test-start)
+      (neoment-crypto-test-wait (neoment-crypto--state-caught-up neoment-crypto--state))
+      (let ((first neoment-crypto--state)
+            (calls 0)
+            (in-filter nil))
+        (neoment-decrypt-events
+         "!r:s" (list (neoment-crypto-test-event "$root"))
+         (lambda (_)
+           (cl-incf calls)
+           (setq in-filter (seq-some (lambda (frame) (eq (cadr frame) 'neoment-crypto--filter))
+                                     (backtrace-frames)))
+           (if quit
+               (signal 'quit nil)
+             ;; The question stays open for longer than the timeout.
+             (let ((end (+ (float-time) 0.6)))
+               (while (< (float-time) end) (accept-process-output nil 0.01))))))
+        (dotimes (i 8)
+          (neoment-events-handle room (neoment-crypto-test-event (format "$%d" i))))
+        (neoment-crypto-test-wait (and (= calls 1) (equal (text "$7") "hi")))
+        (should-not in-filter)
+        (should (eq neoment-crypto--state first))
+        (should (zerop (hash-table-count neoment-decrypt--crashes)))
+        (should-not neoment-test--messages)))))
 
 (ert-deftest neoment-crypto-decrypts-after-quit ()
   (neoment-crypto-test-decrypt

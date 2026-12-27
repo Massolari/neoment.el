@@ -4851,6 +4851,80 @@ The permalinks opened in Neoment are recorded into `opened'."
           (should (= (length results) 1))
           (should (plist-get (car results) :ok)))))))
 
+;; The helper gets names as UTF-8, whatever the coding system of file names.
+(ert-deftest neoment-media-encrypted-partial-file-names ()
+  (neoment-media-test-encrypted
+    (let ((results nil) (answers nil)
+          (http neoment-media-test--http))
+      (setq neoment-media-test--http (lambda (_) 'pending)
+            neoment-media-test--helper (lambda (&rest args) (push args answers)))
+      ;; Two files of one media at once.
+      (dolist (name '("résumé.pdf" "image"))
+        (neoment-media-download "mxc://s/a" name (lambda (r) (push (plist-get r :ok) results))
+                                neoment-test-encryption))
+      (dolist (request neoment-test--requests)
+        (funcall (plist-get request :callback) (funcall http request)))
+      (while answers
+        (apply #'neoment-media-test-decrypt (pop answers)))
+      (should (= (length (seq-uniq results)) 2))
+      (should (seq-some (lambda (path) (string-search "/résumé-" path)) results))
+      (let ((names (mapcan (lambda (given) (mapcar #'file-name-nondirectory (cdr given)))
+                           neoment-media-test--given)))
+        (should (= (length (seq-uniq names)) 4))
+        (dolist (name names)
+          (should (string-match-p "\\`[0-9a-f]+\\(\\.plain\\)?\\.part\\'" name))))
+      (should (= (length (neoment-media-test-files)) 2)))))
+
+(ert-deftest neoment-media-save-error-text ()
+  (dolist (encrypted '(t nil))
+    (neoment-media-test-encrypted
+      (neoment-media-test-commands
+        (let* ((message (neoment-media-test-encrypted-message 'image "report.pdf"))
+               (attachment (neoment-message-attachment message))
+               (texts nil))
+          (setq target (expand-file-name "missing/saved" user-emacs-directory))
+          (unless encrypted
+            (setf (neoment-message-attachment message)
+                  (plist-put attachment :encryption nil)))
+          (let ((buffer (neoment-media-test-buffer message)))
+            (cl-letf (((symbol-function 'message)
+                       (lambda (format &rest args)
+                         (push (apply #'format-message format args) texts))))
+              (neoment-room-save-attachment))
+            (should (= (length texts) 1))
+            (should (string-prefix-p "[Neoment] Error in request callback: " (car texts)))
+            (should-not neoment-test--messages)
+            (kill-buffer buffer)))))))
+
+(ert-deftest neoment-media-callbacks-are-independent ()
+  (dolist (encryption (list nil neoment-test-encryption))
+    (dolist (condition '(error quit))
+      (neoment-media-test-encrypted
+        (let ((called 0) (http neoment-media-test--http))
+          (setq neoment-media-test--http (lambda (_) 'pending))
+          (dotimes (_ 2)
+            (neoment-media-download "mxc://s/a" "a" (lambda (_)
+                                                     (cl-incf called)
+                                                     (signal condition nil))
+                                    encryption))
+          (let ((request (car neoment-test--requests)))
+            (funcall (plist-get request :callback) (funcall http request)))
+          (should (= called 2)))))))
+
+(ert-deftest neoment-media-failed-rename ()
+  (dolist (encryption (list nil neoment-test-encryption))
+    (neoment-media-test-encrypted
+      (let ((results nil) (http neoment-media-test--http))
+        (setq neoment-media-test--http (lambda (_) 'pending))
+        (dotimes (_ 2)
+          (neoment-media-download "mxc://s/a" "a" (lambda (r) (push r results)) encryption))
+        (cl-letf (((symbol-function 'rename-file)
+                   (lambda (&rest _) (signal 'file-error '("Renaming" "Disk full")))))
+          (let ((request (car neoment-test--requests)))
+            (funcall (plist-get request :callback) (funcall http request))))
+        (should (equal results (make-list 2 '(:error (:error "Renaming: Disk full")))))
+        (should-not (neoment-media-test-files))))))
+
 ;;;;; Inline images
 
 (defmacro neoment-media-test-inline (message &rest body)
@@ -4947,6 +5021,32 @@ The permalinks opened in Neoment are recorded into `opened'."
           (should (neoment-media-test-shown-image))
           (kill-buffer buffer))))))
 
+(ert-deftest neoment-media-encrypted-inline-image-stays-after-failed-command ()
+  (neoment-media-test-inline (neoment-media-test-encrypted-message 'image "cat.png")
+    (should (neoment-media-test-shown-image))
+    (setq neoment-media-test--helper (neoment-media-test-fail "file_error"))
+    (neoment-media-test-commands
+      (neoment-room-open-attachment)
+      (should-not shown))
+    (neoment-room-render-buffer)
+    (should (neoment-media-test-shown-image))))
+
+(ert-deftest neoment-media-encrypted-inline-image-after-successful-command ()
+  (neoment-media-test-encrypted
+    (setq neoment-media-test--helper (neoment-media-test-fail "file_error"))
+    (neoment-media-test-gui
+      (let ((buffer (neoment-media-test-buffer
+                     (neoment-media-test-encrypted-message 'image "cat.png"))))
+        (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
+          (should-not (neoment-media-test-shown-image))
+          (setq neoment-media-test--helper #'neoment-media-test-decrypt)
+          (neoment-media-test-commands
+            (neoment-room-open-attachment)
+            (should (= (length shown) 1)))
+          (neoment-room-render-buffer)
+          (should (neoment-media-test-shown-image)))
+        (kill-buffer buffer)))))
+
 (ert-deftest neoment-media-encrypted-inline-image-retries-http ()
   ;; As a plain image does.
   (neoment-media-test-encrypted
@@ -4986,6 +5086,32 @@ The permalinks opened in Neoment are recorded into `opened'."
               (neoment-media-test-set-status 'ready)
               (should (= (length changed) 1))
               (should-not neoment-test--messages))
+            (kill-buffer buffer)))))))
+
+;; The errors of the old helper come after the new one is ready.
+(ert-deftest neoment-media-encrypted-inline-image-lost-late ()
+  (neoment-media-test-encrypted
+    (let* ((later nil) (changed 0)
+           (neoment-client-room-changed-functions
+            (list (lambda (_)
+                    (cl-incf changed)
+                    (neoment-room-render-buffer)))))
+      (cl-letf (((symbol-function 'neoment--defer)
+                 (lambda (function &rest args)
+                   (setq later (append later (list (cons function args))))))
+                ((symbol-function 'neoment-room-mark-read) #'ignore))
+        (setq neoment-media-test--helper #'ignore)
+        (neoment-media-test-gui
+          (let ((buffer (neoment-media-test-buffer
+                         (neoment-media-test-encrypted-message 'image "cat.png"))))
+            (neoment-media-test-set-status 'starting)
+            (setq neoment-media-test--helper #'neoment-media-test-decrypt)
+            (neoment-media-test-set-status 'ready)
+            (while later
+              (apply (pop later)))
+            (should (neoment-media-test-shown-image))
+            (should-not neoment-media--waiting-rooms)
+            (should (= changed 1))
             (kill-buffer buffer)))))))
 
 (ert-deftest neoment-media-encrypted-thread-and-preview ()

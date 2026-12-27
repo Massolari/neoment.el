@@ -59,17 +59,29 @@ request.")
 
 (defvar neoment-media--undecryptable (make-hash-table :test 'equal)
   "Set of the encrypted files that failed to decrypt, by `neoment-media--hash'.
-They are not requested again for inline display this session.")
+They are not requested again for inline display this session, until one
+is decrypted after all.")
 
 (defvar neoment-media--waiting-rooms nil
   "Ids of the rooms with inline images that wait for the encryption helper.")
 
+(defun neoment-media--partial-file (path suffix)
+  "Return the unfinished file with SUFFIX of the encrypted download to PATH.
+Its name is ASCII, since the helper takes names as UTF-8 while Emacs
+uses `file-name-coding-system'.  It belongs to PATH only: one media can
+be downloaded to several files at once."
+  (expand-file-name
+   (concat (secure-hash 'sha256 (encode-coding-string (file-name-nondirectory path) 'utf-8))
+           suffix)
+   (file-name-directory path)))
+
 (defun neoment-media--delete-partial-files (path)
   "Delete the unfinished files of the download to PATH."
-  (dolist (suffix '(".part" ".plain.part"))
-    (let ((part (concat path suffix)))
-      (when (file-exists-p part)
-        (ignore-errors (delete-file part))))))
+  (dolist (part (list (concat path ".part")
+                      (neoment-media--partial-file path ".part")
+                      (neoment-media--partial-file path ".plain.part")))
+    (when (file-exists-p part)
+      (ignore-errors (delete-file part)))))
 
 (defun neoment-media--forget-downloads ()
   "Forget the downloads in flight and delete their partial files.
@@ -98,7 +110,7 @@ encrypted files is forgotten too."
 
 (defconst neoment-media--max-stem-bytes 150
   "Most UTF-8 bytes of the readable part of a media file name.
-With the hash, an extension and the \".plain.part\" suffix, a name stays
+With the hash, an extension and the \".part\" suffix, a name stays
 well below the 255-byte limit of common filesystems.")
 
 (defun neoment-media--cap-stem (stem)
@@ -141,6 +153,12 @@ ENCRYPTION, see `neoment-media--hash'."
          (stem (if (string-empty-p stem) "media" stem)))
     (concat stem "-" (neoment-media--hash mxc encryption) ext)))
 
+(defun neoment-media--path (mxc name encryption)
+  "Return the full name of the file of `neoment-media--file-name'.
+MXC, NAME and ENCRYPTION are as there."
+  (expand-file-name (neoment-media--file-name mxc name encryption)
+                    (neoment-storage-media-dir)))
+
 (defun neoment-media-download (mxc name callback &optional encryption)
   "Download the media MXC, requested as NAME, to the media directory.
 The file is named by `neoment-media--file-name', so it belongs to MXC
@@ -154,8 +172,7 @@ CALLBACK is called; the :code of ERR is then as in
   (let ((url (and (neoment-events-mxc-p mxc) (neoment-events-mxc-to-url mxc))))
     (if (not url)
         (funcall callback (list :error (list :error "Not homeserver media")))
-      (let* ((path (expand-file-name (neoment-media--file-name mxc name encryption)
-                                     (neoment-storage-media-dir)))
+      (let* ((path (neoment-media--path mxc name encryption))
              (entry (gethash path neoment-media--downloads)))
         (cond
          ((file-exists-p path)
@@ -169,8 +186,10 @@ CALLBACK is called; the :code of ERR is then as in
           (setq entry (list #'ignore callback))
           (puthash path entry neoment-media--downloads)
           (neoment-media--delete-partial-files path)
-          (let ((part (concat path ".part"))
-                (plain (concat path ".plain.part")))
+          (let ((part (if encryption
+                          (neoment-media--partial-file path ".part")
+                        (concat path ".part")))
+                (plain (neoment-media--partial-file path ".plain.part")))
             (neoment-api-request
              'get url :as 'file :output-file part
              :send-function
@@ -186,23 +205,31 @@ CALLBACK is called; the :code of ERR is then as in
                    (neoment-decrypt-file
                     encryption part plain
                     (lambda (err)
-                      (when (and err (not (equal (plist-get err :code) "lost")))
-                        (puthash (neoment-media--hash mxc encryption) t
-                                 neoment-media--undecryptable))
+                      (let ((hash (neoment-media--hash mxc encryption)))
+                        (cond
+                         ((null err) (remhash hash neoment-media--undecryptable))
+                         ((not (equal (plist-get err :code) "lost"))
+                          (puthash hash t neoment-media--undecryptable))))
                       (neoment-media--end-download path plain err))))))))))))))
 
 (defun neoment-media--end-download (path file err)
   "End the download to PATH and call its callbacks.
 FILE is the complete file, which gets the name PATH, unless ERR is
-non-nil."
+non-nil.  They get an error too when that fails.  A callback that fails
+or is quit does not keep the others from running."
   (let ((callbacks (cdr (gethash path neoment-media--downloads))))
     (remhash path neoment-media--downloads)
     (unless err
-      (neoment-storage--set-private-modes file #o600)
-      (rename-file file path t))
+      (condition-case failure
+          (progn
+            (neoment-storage--set-private-modes file #o600)
+            (rename-file file path t))
+        (error (setq err (list :error (error-message-string failure))))))
     (neoment-media--delete-partial-files path)
     (dolist (callback (reverse callbacks))
-      (funcall callback (if err (list :error err) (list :ok path))))))
+      (condition-case nil
+          (neoment-http--safe-call callback (if err (list :error err) (list :ok path)))
+        (quit nil)))))
 
 (defun neoment-media--download-attachment (attachment name callback)
   "Download ATTACHMENT, or a thumbnail, as NAME, decrypting it if needed.
@@ -495,6 +522,13 @@ Run from `text-scale-mode-hook'; cached files are drawn at once."
                (display-graphic-p (window-frame window)))
       (neoment-media--add-reaction-images (current-buffer) neoment-media--render-tick))))
 
+(defun neoment-media--skip-image-p (mxc encryption)
+  "Return non-nil when the encrypted image MXC is not to be shown inline.
+That is one that failed to decrypt with ENCRYPTION and is not stored: a
+command may have failed for an image that was shown before."
+  (and (gethash (neoment-media--hash mxc encryption) neoment-media--undecryptable)
+       (not (file-exists-p (neoment-media--path mxc "image" encryption)))))
+
 (defun neoment-media-add-images ()
   "Add the inline images of the current room buffer (GUI frames only).
 Custom reactions get their image too when `neoment-reaction-images'
@@ -522,8 +556,7 @@ helper is shown once that is ready."
                  (image (and message (neoment-media--image-attachment message)))
                  (mxc (plist-get image :mxc-url)))
             (when (and (neoment-events-mxc-p mxc)
-                       (not (gethash (neoment-media--hash mxc (plist-get image :encryption))
-                                     neoment-media--undecryptable)))
+                       (not (neoment-media--skip-image-p mxc (plist-get image :encryption))))
               (push (list (copy-marker pos) key image) pending))
             ;; Adjacent bubble lines share one property run: go line by line.
             (setq pos (save-excursion (goto-char pos) (forward-line 1) (point)))))
@@ -538,7 +571,9 @@ helper is shown once that is ready."
                    (set-marker marker nil)
                    (when (equal (plist-get (plist-get result :error) :code) "lost")
                      (cl-pushnew (neoment-room-id room) neoment-media--waiting-rooms
-                                 :test #'equal)))))
+                                 :test #'equal)
+                     ;; The helper may be ready again by now.
+                     (neoment-media--show-waiting-images)))))
             (error
              (set-marker marker nil)
              (message "neoment: inline image failed: %s" (error-message-string err)))))))))

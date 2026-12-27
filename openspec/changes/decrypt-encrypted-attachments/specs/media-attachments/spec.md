@@ -18,7 +18,7 @@ Media SHALL be downloaded from `<hs>/_matrix/client/v1/media/download/<server>/<
 - **THEN** it is fetched once and both downloads return the same file
 
 ### Requirement: Media file names
-A file stored in the media directory SHALL be named `<stem>-<hash><ext>`, where `<stem><ext>` is the requested name, sanitised, and `<hash>` depends only on the `mxc://` URL and, for an encrypted file, its key, IV and hash. `<ext>` SHALL be the last extension if it is a dot and 1 to 15 ASCII letters or digits; otherwise the whole name is the stem. The stem SHALL be cut, never inside a character, so the name plus `.part`, and plus `.plain.part` if encrypted, stays under 255 bytes.
+A file stored in the media directory SHALL be named `<stem>-<hash><ext>`, where `<stem><ext>` is the requested name, sanitised, and `<hash>` depends only on the `mxc://` URL and, for an encrypted file, its key, IV and hash. `<ext>` SHALL be the last extension if it is a dot and 1 to 15 ASCII letters or digits; otherwise the whole name is the stem. The stem SHALL be cut, never inside a character, so the name plus `.part` stays under 255 bytes.
 
 #### Scenario: Extension kept after the hash
 - **WHEN** `mxc://s/doc` is stored under the name `report.pdf`
@@ -34,11 +34,11 @@ A file stored in the media directory SHALL be named `<stem>-<hash><ext>`, where 
 
 #### Scenario: Very long name
 - **WHEN** a name has a 300-character stem and the extension `.png`
-- **THEN** the file name, with `.part` or `.plain.part` appended, is shorter than 255 bytes and still ends in `.png`
+- **THEN** the file name, with `.part` appended, is shorter than 255 bytes and still ends in `.png`
 
 #### Scenario: Long multibyte name
 - **WHEN** a name has 200 three-byte characters followed by `.jpg`
-- **THEN** the file name, with `.part` or `.plain.part` appended, is shorter than 255 bytes, is valid UTF-8, and ends in `.jpg`
+- **THEN** the file name, with `.part` appended, is shorter than 255 bytes, is valid UTF-8, and ends in `.jpg`
 
 #### Scenario: Empty name
 - **WHEN** the name is empty
@@ -55,7 +55,7 @@ A file stored in the media directory SHALL be named `<stem>-<hash><ext>`, where 
 ## ADDED Requirements
 
 ### Requirement: Encrypted attachments are decrypted
-A file described by a `file` or `thumbnail_file` object SHALL be downloaded from its `url` like any other media, decrypted by the encryption helper, stored in the media directory, and then used as a plain attachment: shown inline, opened, played or saved. It SHALL appear under its final name only when it is complete and its hash was checked. A stored file SHALL be reused, also without a helper.
+A file described by a `file` or `thumbnail_file` object SHALL be downloaded from its `url` like any other media, decrypted by the encryption helper, stored in the media directory, and then used as a plain attachment: shown inline, opened, played or saved. It SHALL appear under its final name only when it is complete and its hash was checked. A stored file SHALL be reused, also without a helper. Its name SHALL NOT need to be ASCII, whatever coding system Emacs uses for file names.
 
 #### Scenario: Open an encrypted PDF
 - **WHEN** the user presses `o` on a message with the encrypted file `report.pdf`
@@ -81,6 +81,21 @@ A file described by a `file` or `thumbnail_file` object SHALL be downloaded from
 - **WHEN** the user presses `o` twice on an attachment before it is decrypted
 - **THEN** one download and one decryption are made, and the attachment is opened twice
 
+#### Scenario: Encrypted file with a name that is not ASCII
+- **WHEN** the encrypted file `résumé.pdf` is opened while Emacs encodes file names as Latin-1
+- **THEN** the file is decrypted and opened, and its name starts with `résumé-`
+
+### Requirement: The requests for one download are independent
+When several requests wait for one download, encrypted or not, each SHALL be answered, also when the handler of another one fails or is quit. A file that cannot be given its final name SHALL be reported like a failed download. A failing handler SHALL show the same error for an encrypted file as for a plain one.
+
+#### Scenario: First request quit
+- **WHEN** the user presses `O` and then `o` on an attachment before it is downloaded, and quits the prompt for the program with `C-g`
+- **THEN** the attachment is still opened for `o`
+
+#### Scenario: Save into a missing directory
+- **WHEN** the user saves an encrypted file into a directory that does not exist
+- **THEN** the error is the one shown for a plain file
+
 ### Requirement: Failed decryption of an attachment
 When an encrypted file cannot be decrypted, `Error fetching attachment: <reason>` SHALL be shown where a failed download shows it, nothing SHALL be opened or saved, and neither ciphertext nor decrypted data SHALL stay in the media directory. The user can try again with the same command.
 
@@ -100,11 +115,15 @@ When an encrypted file is not stored yet and the helper is not ready, it SHALL N
 - **THEN** `Error fetching attachment: Unable to decrypt: encryption is off` is shown and no request is made
 
 ### Requirement: Inline images that cannot be decrypted
-An inline image that fails to decrypt SHALL be left out without a message, and SHALL NOT be downloaded again for display in the session; `o`, `O` and `s` SHALL still try. An inline image left out because the helper was not ready, or went away while the image waited, SHALL be shown once the helper is ready.
+An inline image that fails to decrypt SHALL be left out without a message, and SHALL NOT be downloaded again for display in the session; `o`, `O` and `s` SHALL still try, and after they succeed it is shown again. An image that is already stored SHALL stay shown when one of these commands fails. An inline image left out because the helper was not ready, or went away while the image waited, SHALL be shown once the helper is ready.
 
 #### Scenario: Damaged image
 - **WHEN** an image with a wrong hash is in an open room that renders ten times
 - **THEN** it is downloaded once, no error is shown, and its bubble stays
+
+#### Scenario: Command fails on a shown image
+- **WHEN** an encrypted image is shown inline, `o` on it fails to decrypt, and the room renders again
+- **THEN** the image is still shown
 
 #### Scenario: Image that crashes the helper
 - **WHEN** the helper dies each time it is given one image, and its room is open

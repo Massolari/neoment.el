@@ -2619,9 +2619,12 @@ file TEXT, and adds (ID . RESULT) to `ended'."
                 ;; Given to it once, so it caused one restart.
                 (should (= (seq-count
                             (lambda (args)
-                              (string-search
-                               (neoment-media--hash "mxc://s/b" neoment-test-encryption)
-                               (alist-get 'source args)))
+                              (equal
+                               (alist-get 'source args)
+                               (neoment-media--partial-file
+                                (neoment-media--path "mxc://s/b" "image"
+                                                     neoment-test-encryption)
+                                ".part")))
                             (neoment-crypto-test-requests "decrypt_attachment"))
                            1)))
             (kill-buffer buffer)))))))

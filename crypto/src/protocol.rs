@@ -549,7 +549,9 @@ fn decrypt_attachment(args: &RawValue) -> Result<Value, Error> {
         .create_new(true)
         .open(&args.target)
         .map_err(file_error)?;
-    let result = copy_decrypted(&mut decryptor, &mut target);
+    // Some file systems report a failed write only now.
+    let result = copy_decrypted(&mut decryptor, &mut target)
+        .and_then(|()| target.sync_all().map_err(file_error));
     drop(target);
     if result.is_err() {
         // Emacs deletes it too.

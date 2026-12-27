@@ -41,6 +41,7 @@ Arguments: `file` (the object of the Matrix specification), `source` (the cipher
 | `file_error` | a file cannot be opened, read or written | `Could not decrypt the file: <error of the system>` |
 | `bad_request` | `file` or a path is malformed | the existing text |
 
+- The target is synced before the success is reported, since some file systems report a failed write only then.
 - The source is opened first, then the target with `create_new`, so nothing is overwritten and no link is followed. Its mode is 0600 by the umask 077 that the helper inherits; Emacs sets it again.
 - A loop with a 64 KiB buffer copies, so read errors and write errors can be told apart: a read error without an OS error code is the wrong hash. On any error the target is closed and removed.
 - `store_error` is not used, as Emacs restarts the helper on it.
@@ -66,8 +67,10 @@ A new `neoment-events--media-source` takes an object and its two keys (`url` and
 
 1. A stored file is returned, whatever the state of the helper. A download in progress is joined.
 2. When the helper is not ready, the call ends with `neoment-undecryptable-text`, without a request.
-3. The ciphertext goes to `<path>.part` as today, then `neoment-decrypt-file` writes `<path>.plain.part`. The longest name stays under 255 bytes.
+3. The ciphertext goes to `<sha256>.part`, then `neoment-decrypt-file` writes `<sha256>.plain.part`, with the SHA-256 of the final file name. The helper takes paths as UTF-8, while Emacs creates files with `file-name-coding-system`, so these names must be ASCII. The hash of the media would not do: one media can be downloaded under two names at once. Plain downloads keep `<path>.part`.
 4. The ciphertext is deleted. On success the file gets mode 0600 and its final name; else it is deleted, also when the helper died before it could do that.
+
+A file that cannot be renamed ends the download with an error. Each callback, of plain downloads too, is called on its own through `neoment-http--safe-call`, and quitting one does not stop the others.
 
 Both partial files are in the media directory instead of the system's temporary directory: it is private, and a rename inside it is atomic.
 
@@ -81,8 +84,8 @@ When the status changes from `ready`, all file requests end. The one that was at
 
 ### 6. Inline images
 
-- A decryption that failed with any code but `lost` is remembered in a table by the hash of decision 3, and `neoment-media-add-images` skips it. A plain image that answers 404 costs little at each render; an encrypted one costs a full download, and a hostile one a crash, and five crashes turn encryption off. The table is cleared on client reset and quit. The commands ignore it.
-- Images that ended as `lost`, or were not asked for because the helper was not ready, note their room. When the status becomes `ready`, these rooms are rendered again. Messages do this through their jobs, but an image has none.
+- A decryption that failed with any code but `lost` is remembered in a table by the hash of decision 3, and `neoment-media-add-images` skips it. A plain image that answers 404 costs little at each render; an encrypted one costs a full download, and a hostile one a crash, and five crashes turn encryption off. An image that is stored is shown although it is in the table, since a command may have failed for another file of the same media, and a successful decryption removes it. The table is cleared on client reset and quit. The commands ignore it.
+- Images that ended as `lost`, or were not asked for because the helper was not ready, note their room. When the status becomes `ready`, these rooms are rendered again. They are also rendered right after the note when the helper is ready already, as `lost` is delivered later than the status changes. This cannot loop: a `lost` needs a helper that went away. Messages do this through their jobs, but an image has none.
 - `neoment-media--place-image` and the rest see a file, as before.
 
 ### 7. Sending an attachment again

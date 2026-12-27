@@ -10,6 +10,8 @@ on:
       - 'neoment-encrypt.el'
       - 'neoment-sync.el'
       - 'neoment-client.el'
+      - 'neoment-compose.el'
+      - 'neoment-room.el'
       - 'neoment-http.el'
       - 'neoment-storage.el'
       - 'neoment-auth.el'

@@ -2,8 +2,8 @@
 
 ;;; Commentary:
 
-;; Issue #362: text messages for an encrypted room are sent encrypted, or
-;; not at all.  The helper is replaced by a list of answers here;
+;; Issues #362 and #363: what is sent to an encrypted room is encrypted, or
+;; not sent at all.  The helper is replaced by a list of answers here;
 ;; neoment-crypto-test.el has the tests with a process and those of the
 ;; queue.
 
@@ -15,7 +15,7 @@
 (require 'neoment-media)
 
 (defconst neoment-encrypt-test-refusal
-  "This room is encrypted; Neoment can only send text messages and replies in it for now")
+  "This room is encrypted; Neoment cannot send attachments in it yet")
 
 (defconst neoment-encrypt-test-stopped "the encryption helper stopped")
 
@@ -1011,18 +1011,26 @@ are sent again after a refusal.  In BODY, (go) ends the wait."
 
 ;;;; What may be sent
 
-(ert-deftest neoment-encrypt-text-content ()
-  (dolist (type '("m.text" "m.emote" "m.notice"))
-    (should (neoment-encrypt-text-p `((msgtype . ,type) (body . "x"))))
-    (should (neoment-encrypt-text-p
-             `((msgtype . ,type) (m.relates_to . ((rel_type . "m.thread")))))))
-  (dolist (content '(nil ((body . "x")) ((msgtype . "m.image") (url . "mxc://s/a"))
-                         ((msgtype . "m.text") (url . "mxc://s/a"))
-                         ((msgtype . "m.text") (file . ((url . "mxc://s/a"))))
-                         ((msgtype . "m.text") (m.new_content . nil))
-                         ((msgtype . "m.text")
-                          (m.relates_to . ((rel_type . "m.replace") (event_id . "$1"))))))
-    (should-not (neoment-encrypt-text-p content))))
+(ert-deftest neoment-encrypt-attachment-p ()
+  (let ((edit '(m.relates_to . ((rel_type . "m.replace") (event_id . "$1")))))
+    (pcase-dolist (`(,type . ,content)
+                   `(("m.room.message" (msgtype . "m.text") (body . "x"))
+                     ("m.room.message" (msgtype . "m.emote") (body . "x"))
+                     ("m.room.message" (msgtype . "m.text")
+                      (m.relates_to . ((m.in_reply_to . ((event_id . "$1"))))))
+                     ("m.room.message" (msgtype . "m.text") ,edit
+                      (m.new_content . ((msgtype . "m.text") (body . "x"))))
+                     ("m.sticker" (body . "x") (url . "mxc://s/a"))
+                     ("m.reaction" (m.relates_to . ((key . "x"))))
+                     ("m.poll.response" (m.selections . ["a"]))
+                     ("m.poll.end" (m.text . [((body . "x"))]))))
+      (should-not (neoment-encrypt-attachment-p type content)))
+    (dolist (source '((url . "mxc://s/a") (file . ((url . "mxc://s/a")))))
+      (should (neoment-encrypt-attachment-p
+               "m.room.message" `((msgtype . "m.image") ,source)))
+      (should (neoment-encrypt-attachment-p
+               "m.room.message" `((msgtype . "m.text") ,edit
+                                  (m.new_content . ((msgtype . "m.image") ,source))))))))
 
 (ert-deftest neoment-encrypt-attachment-refused ()
   (neoment-encrypt-test
@@ -1030,6 +1038,12 @@ are sent again after a refusal.  In BODY, (go) ends the wait."
                           (:url "mxc://s/a" :filename "SECRET.txt")))
       (let ((echo (neoment-encrypt-test-send "SECRET" :attachment attachment)))
         (neoment-encrypt-test-failed echo neoment-encrypt-test-refusal)))
+    (dolist (source '((url . "mxc://s/a") (file . ((url . "mxc://s/a")))))
+      (dolist (content `((,source) ((m.new_content . (,source)))))
+        (let (result)
+          (neoment-encrypt-send-event "!r:s" "m.room.message" content
+                                      (lambda (r) (setq result r)))
+          (should (equal result (list :error neoment-encrypt-test-refusal))))))
     (should-not (neoment-encrypt-test-requests))
     (should-not neoment-encrypt-test--commands)
     ;; Sending it again.
@@ -1041,66 +1055,13 @@ are sent again after a refusal.  In BODY, (go) ends the wait."
     (should (eq (neoment-echo-state (car neoment-echo--list)) 'failed))
     (should-not (neoment-encrypt-test-requests))))
 
-;; Every other kind of event stays refused with a ready helper.
-
-(defun neoment-encrypt-test-should-refuse (&optional prefix)
-  "Check that the refusal was shown after PREFIX and nothing was sent."
-  (should (neoment-test-message-p (concat prefix neoment-encrypt-test-refusal)))
-  (should-not (neoment-encrypt-test-requests))
-  (should-not neoment-encrypt-test--commands))
-
-(defun neoment-encrypt-test-poll (room)
-  "Add an open poll of the user to ROOM and return its message."
-  (neoment-events-handle
-   room (neoment-test-event
-         "m.poll.start" :id "$p" :sender "@me:s"
-         :content '((m.poll . ((question . ((m.text . (((body . "Lunch?"))))))
-                               (kind . "m.disclosed")
-                               (answers . (((m.id . "a") (m.text . (((body . "Pizza"))))))))))))
-  (neoment-room-get-message room "$p"))
-
-(ert-deftest neoment-encrypt-edit-refused ()
-  (neoment-encrypt-test
-    (neoment-encrypt-test-send "SECRET" :replace "$m")
-    (neoment-encrypt-test-should-refuse "Error sending message: ")))
-
-(ert-deftest neoment-encrypt-sticker-refused ()
-  (neoment-encrypt-test
-    (neoment-compose-send-sticker "!r:s" '(:url "mxc://s/a" :body "SECRET"))
-    (neoment-encrypt-test-should-refuse "Sticker not sent: ")))
-
-(ert-deftest neoment-encrypt-reaction-refused ()
-  (neoment-encrypt-test
-    (neoment-events-handle room (neoment-test-event "m.room.message" :id "$m"
-                                                    :content '((msgtype . "m.text")
-                                                               (body . "x"))))
-    (neoment-room-react (neoment-room-get-message room "$m") "SECRET")
-    (neoment-encrypt-test-should-refuse)))
-
-(ert-deftest neoment-encrypt-vote-refused ()
-  (neoment-encrypt-test
-    (neoment-room--send-poll-response "!r:s" (neoment-encrypt-test-poll room) '("a"))
-    (neoment-encrypt-test-should-refuse "Error sending vote: ")))
-
-(ert-deftest neoment-encrypt-poll-end-refused ()
-  (neoment-encrypt-test
-    (neoment-encrypt-test-poll room)
-    (neoment-encrypt-test-goto "$p")
-    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
-      (neoment-room-poll-end)
-      (neoment-encrypt-test-should-refuse)
-      ;; It became encrypted after the check of the command.
-      (setq neoment-test--messages nil)
-      (cl-letf (((symbol-function 'neoment-room--poll-end-refusal) #'ignore))
-        (neoment-room-poll-end))
-      (neoment-encrypt-test-should-refuse "Error ending poll: "))))
-
 (ert-deftest neoment-encrypt-upload-refused ()
   (neoment-encrypt-test
     (let ((file (expand-file-name "SECRET.txt" user-emacs-directory)))
       (write-region "SECRET" nil file nil 'silent)
       (neoment-media--upload-and-compose file "!r:s" nil)
-      (neoment-encrypt-test-should-refuse))))
+      (should (neoment-test-message-p neoment-encrypt-test-refusal))
+      (should-not (neoment-encrypt-test-requests)))))
 
 (ert-deftest neoment-encrypt-two-send-functions ()
   ;; Only the functions of neoment-http.el that check the room make a
@@ -1120,6 +1081,21 @@ are sent again after a refusal.  In BODY, (go) ends the wait."
     (should (equal (reverse found)
                    '(("neoment-http.el" neoment-api-send-event)
                      ("neoment-http.el" neoment-api-send-encrypted))))))
+
+(ert-deftest neoment-encrypt-one-plaintext-caller ()
+  ;; Whatever else sends an event has to go through the pipeline.
+  (let ((directory (file-name-directory (locate-library "neoment-http.el")))
+        (found nil))
+    (dolist (file (directory-files directory t "\\`neoment.*\\.el\\'"))
+      (with-temp-buffer
+        (insert-file-contents file)
+        (emacs-lisp-mode)
+        (while (re-search-forward "\\_<neoment-api-send-event\\_>" nil t)
+          ;; Not the names in docstrings and comments.
+          (unless (nth 8 (syntax-ppss))
+            (push (file-name-nondirectory file) found)))))
+    ;; The definition and the call.
+    (should (equal (reverse found) '("neoment-encrypt.el" "neoment-http.el")))))
 
 ;;;; Never plaintext
 
@@ -1221,6 +1197,256 @@ FUNCTION is called with the room before the message is sent.")
       (should-not neoment-encrypt--messages)
       (should-not (string-search "SECRET" (format "%S %S" neoment-test--messages
                                                   neoment-encrypt-test--shown))))))
+
+;;;; Edits, stickers, reactions, votes and poll ends
+
+(defconst neoment-encrypt-test-kinds
+  '((edit "m.room.message" "m.replace" "$m" "Error sending message: ")
+    (sticker "m.sticker" "m.thread" "$m" "Sticker not sent: ")
+    (reaction "m.reaction" "m.annotation" "$m" "Error sending reaction: ")
+    (vote "m.poll.response" "m.reference" "$p" "Error sending vote: ")
+    (end "m.poll.end" "m.reference" "$p" "Error ending poll: "))
+  "What is sent besides new messages, as (KIND TYPE REL-TYPE TARGET ERROR).
+ERROR is the start of what is shown when it fails.")
+
+(defun neoment-encrypt-test-add-targets (room)
+  "Add to ROOM a message and a poll of the user, with a reaction and a vote."
+  (neoment-events-handle-multiple
+   room
+   (list
+    (neoment-test-event "m.room.message" :id "$m" :sender "@me:s"
+                        :content '((msgtype . "m.text") (body . "mine")))
+    (neoment-test-event "m.reaction" :id "$r" :sender "@bob:s"
+                        :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                    (event_id . "$m") (key . "mxc://s/e")))
+                                   (shortcode . "SECRET")))
+    (neoment-test-event
+     "m.poll.start" :id "$p" :sender "@me:s"
+     :content '((m.poll . ((question . ((m.text . (((body . "Lunch?"))))))
+                           (kind . "m.disclosed")
+                           (answers . (((m.id . "SECRET")
+                                        (m.text . (((body . "SECRET pizza")))))))))))
+    (neoment-test-event "m.poll.response" :id "$v" :sender "@bob:s"
+                        :content '((m.relates_to . ((rel_type . "m.reference")
+                                                    (event_id . "$p")))
+                                   (m.selections . ("SECRET")))))))
+
+(defun neoment-encrypt-test-do (kind)
+  "Do what sends an event of KIND, with SECRET in its content.
+Return the compose buffer of an edit."
+  (pcase kind
+    ('edit
+     (neoment-encrypt-test-goto "$m")
+     (neoment-encrypt-test-press "e")
+     (let ((compose (car (neoment-encrypt-test-compose-buffers))))
+       (with-current-buffer compose
+         (erase-buffer)
+         (insert "SECRET")
+         (neoment-compose-send-and-close))
+       compose))
+    ('sticker
+     (neoment-compose-send-sticker "!r:s" '(:url "mxc://s/a" :body "SECRET")
+                                   :thread-root-id "$m"))
+    ('reaction
+     (neoment-encrypt-test-goto "$m")
+     (goto-char (prop-match-beginning (text-property-search-forward 'neoment-reaction)))
+     (neoment-encrypt-test-press "RET"))
+    ('vote
+     (neoment-encrypt-test-goto "$p")
+     (search-forward "SECRET pizza")
+     (backward-char)
+     (neoment-encrypt-test-press "RET"))
+    ('end
+     (neoment-encrypt-test-goto "$p")
+     (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+       (neoment-room-poll-end)))))
+
+(defmacro neoment-encrypt-test-each-kind (&rest body)
+  "Run BODY as `neoment-encrypt-test' for each of `neoment-encrypt-test-kinds'.
+`kind', `type', `rel-type', `target' and `prefix' are its parts."
+  (declare (indent 0))
+  `(pcase-dolist (`(,kind ,type ,rel-type ,target ,prefix) neoment-encrypt-test-kinds)
+     (ignore type rel-type target prefix)
+     (ert-info ((format "%s" kind))
+       (neoment-encrypt-test
+         (neoment-encrypt-test-add-targets room)
+         ,@body))))
+
+(defun neoment-encrypt-test-should-relate (content rel-type target)
+  "Check that the relation of CONTENT is REL-TYPE to TARGET."
+  (let ((relates (alist-get 'm.relates_to content)))
+    (should (equal (alist-get 'rel_type relates) rel-type))
+    (should (equal (alist-get 'event_id relates) target))
+    (when (equal rel-type "m.annotation")
+      (should (equal (alist-get 'key relates) "mxc://s/e")))))
+
+(defun neoment-encrypt-test-should-be-encrypted (type rel-type target)
+  "Check that one event of TYPE was sent, encrypted.
+It has the relation REL-TYPE to TARGET."
+  (let ((sent (neoment-encrypt-test-sent))
+        (args (car neoment-encrypt-test--commands)))
+    (should (= (length sent) 1))
+    (should (string-prefix-p "m.room.encrypted/" (caar sent)))
+    (should (= (length neoment-encrypt-test--commands) 1))
+    (should (equal (alist-get 'event_type args) type))
+    (should (string-search "SECRET" (alist-get 'content args)))
+    (neoment-encrypt-test-should-relate (neoment-json-decode (alist-get 'content args))
+                                        rel-type target)
+    (neoment-encrypt-test-should-hide)))
+
+(defun neoment-encrypt-test-should-hide ()
+  "Check that no request and no message has the text SECRET."
+  (dolist (shown (list (neoment-encrypt-test-printed) neoment-test--messages
+                       neoment-encrypt-test--shown))
+    (should-not (string-search "SECRET" (format "%S" shown)))))
+
+(defun neoment-encrypt-test-shown-p (text)
+  "Return non-nil when a message starting with TEXT was shown."
+  (seq-some (lambda (message) (string-prefix-p (concat "[Neoment] " text) message))
+            neoment-test--messages))
+
+(defun neoment-encrypt-test-own-records (room key)
+  "Return the records of the user in KEY of the poll of ROOM."
+  (seq-filter (lambda (record) (equal (plist-get record :sender) "@me:s"))
+              (plist-get (neoment-message-poll (neoment-room-get-message room "$p")) key)))
+
+(ert-deftest neoment-encrypt-kinds ()
+  (neoment-encrypt-test-each-kind
+    (let* (;; The helper leaves the relation in the clear.
+           (clear (neoment-json-encode
+                   `((ciphertext . "C")
+                     (m.relates_to . ((rel_type . ,rel-type) (event_id . ,target)
+                                      (key . "mxc://s/e"))))))
+           (compose (progn
+                      (setq neoment-encrypt-test--answers `((:ok ((content . ,clear)))))
+                      (neoment-encrypt-test-do kind))))
+      (neoment-encrypt-test-should-be-encrypted type rel-type target)
+      (should (equal (cdar (neoment-encrypt-test-sent)) clear))
+      (when (eq kind 'vote)
+        (should (neoment-encrypt-test-own-records room :responses)))
+      (neoment-encrypt-test-reply "/send/" '(:ok ((event_id . "$new"))))
+      (should-not (neoment-encrypt-test-shown-p prefix))
+      (pcase kind
+        ('edit (should-not (buffer-live-p compose)))
+        ('vote (should (equal (plist-get (car (neoment-encrypt-test-own-records
+                                               room :responses))
+                                         :event-id)
+                              "$new")))
+        ('end (should (neoment-encrypt-test-own-records room :ends)))))))
+
+(ert-deftest neoment-encrypt-kinds-never-plaintext ()
+  (pcase-dolist (`(,name . ,prepare) neoment-encrypt-test-failures)
+    (ert-info ((format "%s" name))
+      (neoment-encrypt-test-each-kind
+        (when (eq kind 'vote)
+          ;; An earlier vote comes back.
+          (neoment-events-handle
+           room (neoment-test-event "m.poll.response" :id "$own" :sender "@me:s"
+                                    :content '((m.relates_to . ((rel_type . "m.reference")
+                                                                (event_id . "$p")))
+                                               (m.selections . nil)))))
+        (let ((compose nil) (attempt nil))
+          (when (eq kind 'edit)
+            ;; Opened while everything was well.
+            (neoment-encrypt-test-goto "$m")
+            (neoment-encrypt-test-press "e")
+            (setq compose (car (neoment-encrypt-test-compose-buffers)))
+            (with-current-buffer compose
+              (erase-buffer)
+              (insert "SECRET")))
+          (funcall prepare room)
+          (dotimes (_ (if (eq kind 'edit) 2 1))
+            (setq neoment-test--messages nil)
+            (if compose
+                (with-current-buffer compose (neoment-compose-send-and-close))
+              (neoment-encrypt-test-do kind))
+            (should (or (neoment-encrypt-test-shown-p prefix)
+                        (and (memq name '(off starting old-sync))
+                             (neoment-encrypt-test-shown-p "This room is encrypted"))))
+            (should-not neoment-encrypt--messages)
+            (dolist (sent (neoment-encrypt-test-sent))
+              (should (memq name '(send network)))
+              (should (string-prefix-p "m.room.encrypted/" (car sent))))
+            (neoment-encrypt-test-should-hide)
+            (when compose
+              (with-current-buffer compose
+                (should-not buffer-read-only)
+                (should (equal (buffer-string) "SECRET"))
+                ;; The transaction id is used again.
+                (if attempt
+                    (should (equal attempt neoment-compose--attempt))
+                  (setq attempt (copy-tree neoment-compose--attempt))))))
+          (when (and compose (memq name '(send network)))
+            (let ((sent (neoment-encrypt-test-sent)))
+              (should (= (length sent) 2))
+              (should (equal (caar sent) (caadr sent)))
+              (should-not (equal (cdar sent) (cdadr sent)))))
+          (when (eq kind 'vote)
+            (should (equal (mapcar (lambda (record) (plist-get record :event-id))
+                                   (neoment-encrypt-test-own-records room :responses))
+                           '("$own"))))
+          (should-not (neoment-encrypt-test-own-records room :ends)))))))
+
+(ert-deftest neoment-encrypt-kinds-helper-crashes ()
+  (neoment-encrypt-test-each-kind
+    (setq neoment-encrypt-test--answers (list 'pending))
+    (let ((compose (neoment-encrypt-test-do kind)))
+      (should neoment-encrypt-test--open)
+      (setq neoment-crypto--state (neoment-crypto--state-create))
+      (neoment-crypto--status-changed)
+      (should (neoment-test-message-p (concat prefix neoment-encrypt-test-stopped)))
+      (should-not (neoment-encrypt-test-sent))
+      (neoment-encrypt-test-should-hide)
+      (should-not (neoment-encrypt-test-own-records room :responses))
+      (should-not (neoment-encrypt-test-own-records room :ends))
+      (when (eq kind 'edit)
+        (with-current-buffer compose
+          (should-not buffer-read-only)
+          (should (equal (buffer-string) "SECRET")))))))
+
+(ert-deftest neoment-encrypt-kinds-in-unknown-room ()
+  (neoment-encrypt-test-each-kind
+    (setf (neoment-room-encryption room) nil)
+    (setq neoment-encrypt-test--http '(("/state/m.room.encryption" . pending)))
+    (neoment-encrypt-test-do kind)
+    (should-not (neoment-encrypt-test-sent))
+    (setq neoment-encrypt-test--http nil)
+    (neoment-encrypt-test-reply "/state/" '(:ok ((algorithm . "m.megolm.v1.aes-sha2"))))
+    (neoment-encrypt-test-should-be-encrypted type rel-type target)))
+
+(ert-deftest neoment-encrypt-kinds-encrypted-during-token-wait ()
+  (dolist (how '(stale 401))
+    (dolist (status '(ready off))
+      (neoment-encrypt-test-each-kind
+        (setf (neoment-room-encryption room) 'unencrypted)
+        (neoment-encrypt-test-token how
+          (neoment-encrypt-test-do kind)
+          (when (eq how 401)
+            (neoment-encrypt-test-reply "/send/" neoment-encrypt-test-401))
+          (setq neoment-test--requests nil)
+          (neoment-encrypt-test-sync
+           (neoment-test-event "m.room.encryption" :state-key ""
+                               :content '((algorithm . "m.megolm.v1.aes-sha2"))))
+          (when (eq status 'off) (neoment-crypto-stop))
+          (go)
+          (if (eq status 'ready)
+              (neoment-encrypt-test-should-be-encrypted type rel-type target)
+            (should (neoment-encrypt-test-shown-p
+                     (concat prefix "This room is encrypted; sending")))
+            (should-not (neoment-encrypt-test-sent))
+            (neoment-encrypt-test-should-hide)))))))
+
+(ert-deftest neoment-encrypt-kinds-in-unencrypted-room ()
+  (neoment-encrypt-test-each-kind
+    (setf (neoment-room-encryption room) 'unencrypted)
+    (neoment-encrypt-test-do kind)
+    (let* ((sent (neoment-encrypt-test-sent))
+           (content (neoment-json-encode (cdar sent))))
+      (should (= (length sent) 1))
+      (should (string-prefix-p (concat type "/") (caar sent)))
+      (should (string-search "SECRET" content))
+      (neoment-encrypt-test-should-relate (neoment-json-decode content) rel-type target))
+    (should-not neoment-encrypt-test--commands)))
 
 ;;;; Commands
 
@@ -1324,31 +1550,34 @@ FUNCTION is called with the room before the message is sent.")
 
 (ert-deftest neoment-encrypt-send-key ()
   (dolist (status '(ready missing starting off))
-    (dolist (kind '(text edit attachment))
+    (dolist (kind '(text edit attachment edit-attachment))
       (ert-info ((format "%s %s" status kind))
         (neoment-encrypt-test-status status
           (setf (neoment-room-encryption room) 'unencrypted)
           (let ((compose
                  (neoment-compose-open
                   "!r:s"
-                  :relation (and (eq kind 'edit)
+                  :relation (and (memq kind '(edit edit-attachment))
                                  (list :type 'replace
                                        :message (neoment-message--create
                                                  :id "$m" :sender "@me:s" :content "")))
-                  :attachment (and (eq kind 'attachment)
+                  :attachment (and (memq kind '(attachment edit-attachment))
                                    '(:url "mxc://s/a" :mimetype "image/png")))))
             (insert "SECRET")
             (neoment-room-set-encryption room 'encrypted)
             (setq neoment-test--messages nil)
             (neoment-compose-send-and-close)
             (should-not (string-search "SECRET" (neoment-encrypt-test-printed)))
-            (if (and (eq status 'ready) (eq kind 'text))
+            (if (and (eq status 'ready) (memq kind '(text edit)))
                 (progn
-                  (should-not (buffer-live-p compose))
-                  (should (= (length (neoment-encrypt-test-sent)) 1)))
+                  (should (= (length (neoment-encrypt-test-sent)) 1))
+                  (when (eq kind 'edit)
+                    (should (buffer-live-p compose))
+                    (neoment-encrypt-test-reply "/send/" '(:ok ((event_id . "$1")))))
+                  (should-not (buffer-live-p compose)))
               (should (equal neoment-test--messages
                              (list (concat "[Neoment] "
-                                           (if (eq kind 'text)
+                                           (if (memq kind '(text edit))
                                                (alist-get status neoment-encrypt-test-not-ready)
                                              neoment-encrypt-test-refusal)))))
               (should-not (neoment-encrypt-test-requests))
@@ -1356,6 +1585,42 @@ FUNCTION is called with the room before the message is sent.")
               (with-current-buffer compose
                 (should (equal (buffer-string) "SECRET"))
                 (should-not buffer-read-only)))))))))
+
+;; The new room struct has neither the encryption nor the message.
+(ert-deftest neoment-encrypt-edit-after-rejoin ()
+  (dolist (encrypted '(t partly nil))
+    (ert-info ((format "%s" encrypted))
+      (neoment-encrypt-test
+        (neoment-encrypt-test-add-targets room)
+        (setf (neoment-message-encrypted (neoment-room-get-message room "$m")) encrypted)
+        (neoment-encrypt-test-goto "$m")
+        (neoment-encrypt-test-press "e")
+        (let ((compose (car (neoment-encrypt-test-compose-buffers))))
+          (neoment-remove-room "!r:s")
+          (should-not (neoment-room-encryption (neoment-get-room "!r:s")))
+          (setq neoment-encrypt-test--http
+                `(("/state/m.room.encryption" . ,neoment-encrypt-test-404))
+                neoment-test--messages nil
+                neoment-test--requests nil)
+          (with-current-buffer compose
+            (erase-buffer)
+            (insert "SECRET")
+            (neoment-compose-send-and-close))
+          (if (null encrypted)
+              (should (= (length (neoment-encrypt-test-sent)) 1))
+            (should (equal neoment-test--messages
+                           '("[Neoment] Encrypted messages cannot be edited")))
+            (should-not (neoment-encrypt-test-requests))
+            (with-current-buffer compose
+              (should (equal (buffer-string) "SECRET"))
+              (should-not buffer-read-only)))
+          ;; Once the room is known to be encrypted, the edit can be sent.
+          (when encrypted
+            (setf (neoment-room-encryption (neoment-has-room "!r:s")) 'encrypted)
+            (setq neoment-encrypt-test--http nil)
+            (with-current-buffer compose (neoment-compose-send-and-close))
+            (neoment-encrypt-test-should-be-encrypted
+             "m.room.message" "m.replace" "$m")))))))
 
 (ert-deftest neoment-encrypt-forward ()
   (dolist (status '(ready missing starting off))
@@ -1391,6 +1656,128 @@ FUNCTION is called with the room before the message is sent.")
             (should (neoment-test-message-p
                      (if attachment neoment-encrypt-test-refusal
                        (alist-get status neoment-encrypt-test-not-ready))))))))))
+
+(defvar neoment-encrypt-test--asked nil
+  "Non-nil when a command asked for something.")
+
+(defun neoment-encrypt-test-run (name)
+  "Run the command NAME of `neoment-encrypt-test-senders', answering prompts."
+  (setq neoment-encrypt-test--asked nil
+        neoment-test--messages nil)
+  (cl-letf* ((ask (lambda (value) (setq neoment-encrypt-test--asked t) value))
+             ((symbol-function 'completing-read)
+              (lambda (_ table &rest _)
+                (funcall ask (if (hash-table-p table) (car (hash-table-keys table))
+                               (caar table)))))
+             ((symbol-function 'read-string) (lambda (&rest _) (funcall ask "+1")))
+             ((symbol-function 'read-file-name) (lambda (&rest _) (funcall ask "x")))
+             ((symbol-function 'neoment-media-clipboard-png)
+              (lambda (&rest _) (funcall ask "x")))
+             ((symbol-function 'y-or-n-p) (lambda (_) (funcall ask t)))
+             ((symbol-function 'neoment-image-packs-ensure-rooms)
+              (lambda (_ callback) (funcall callback)))
+             ((symbol-function 'neoment-room--prompt-in)
+              (lambda (_buffer _client function) (funcall function)))
+             ((symbol-function 'neoment-room--choose-sticker)
+              (lambda (&rest _)
+                (neoment-compose-send-sticker
+                 "!r:s" (funcall ask '(:url "mxc://s/a" :body "x"))))))
+    (neoment-encrypt-test-goto (if (member name '("vote" "Q" "end")) "$p" "$m"))
+    (pcase name
+      ("bubble" (neoment-encrypt-test-do 'reaction))
+      ("vote" (neoment-encrypt-test-do 'vote))
+      ("end" (neoment-room-poll-end))
+      (_ (neoment-encrypt-test-press name)))))
+
+(defconst neoment-encrypt-test-senders
+  '(("e" . nil) ("S" . "m.sticker") ("a" . "m.reaction") ("A" . "m.reaction")
+    ("bubble" . "m.reaction") ("vote" . "m.poll.response") ("Q" . "m.poll.response")
+    ("end" . "m.poll.end"))
+  "Commands and the type of the event they send; `e' opens a buffer.")
+
+(ert-deftest neoment-encrypt-sender-commands ()
+  (dolist (status '(ready missing missing-own starting off))
+    (pcase-dolist (`(,name . ,type) neoment-encrypt-test-senders)
+      (ert-info ((format "%s, %s" name status))
+        (neoment-encrypt-test-status status
+          (neoment-encrypt-test-add-targets room)
+          (neoment-encrypt-test-run name)
+          (cond
+           ((not (eq status 'ready))
+            (should (equal neoment-test--messages
+                           (list (concat "[Neoment] "
+                                         (alist-get status neoment-encrypt-test-not-ready)))))
+            (should-not neoment-encrypt-test--asked)
+            (should-not (neoment-encrypt-test-compose-buffers))
+            (should-not (neoment-encrypt-test-sent))
+            (should-not (neoment-encrypt-test-own-records room :responses)))
+           (type
+            (should (equal (mapcar (lambda (args) (alist-get 'event_type args))
+                                   neoment-encrypt-test--commands)
+                           (list type)))
+            (should (= (length (neoment-encrypt-test-sent)) 1)))
+           (t (should (= (length (neoment-encrypt-test-compose-buffers)) 1))))
+          ;; The menu entry "End poll".
+          (when (equal name "vote")
+            (let ((transient--original-buffer (current-buffer)))
+              (should (eq (and (neoment-room--may-end-poll-p) t) (eq status 'ready))))))))))
+
+(ert-deftest neoment-encrypt-sender-commands-without-permission ()
+  (dolist (status '(ready off))
+    (dolist (name (mapcar #'car neoment-encrypt-test-senders))
+      (ert-info ((format "%s, %s" name status))
+        (neoment-encrypt-test-status status
+          (neoment-encrypt-test-add-targets room)
+          (setf (neoment-room-power-levels room)
+                (neoment-power-levels-from-content '((events_default . 50))))
+          (neoment-encrypt-test-run name)
+          (should (= (length neoment-test--messages) 1))
+          (should (neoment-encrypt-test-shown-p "You do not have permission"))
+          (should-not neoment-encrypt-test--asked)
+          (should-not (neoment-encrypt-test-sent))))))
+  ;; The permission to post was lost while an edit was written.
+  (neoment-encrypt-test
+    (neoment-encrypt-test-add-targets room)
+    (neoment-encrypt-test-run "e")
+    (setf (neoment-room-power-levels room)
+          (neoment-power-levels-from-content '((events_default . 50))))
+    (neoment-compose-send-and-close)
+    (should (neoment-test-message-p "You do not have permission to post to this room"))
+    (should-not (neoment-encrypt-test-sent))))
+
+(ert-deftest neoment-encrypt-remove-reaction ()
+  (dolist (status '(ready missing missing-own starting off))
+    (neoment-encrypt-test-status status
+      (neoment-events-handle-multiple
+       room (list (neoment-test-event "m.room.message" :id "$m"
+                                      :content '((msgtype . "m.text") (body . "x")))
+                  (neoment-test-event "m.reaction" :id "$own" :sender "@me:s"
+                                      :content '((m.relates_to . ((rel_type . "m.annotation")
+                                                                  (event_id . "$m")
+                                                                  (key . "+1")))))))
+      (dolist (name '("bubble" "A"))
+        (setq neoment-test--requests nil)
+        (neoment-encrypt-test-run name)
+        (should (= (length (neoment-test-requests-to "/redact/%24own/")) 1))
+        (should (= (length (neoment-encrypt-test-requests)) 1))
+        (should-not neoment-encrypt-test--commands)
+        (should-not neoment-test--messages)))))
+
+(ert-deftest neoment-encrypt-attachment-commands ()
+  (neoment-encrypt-test
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id "$m" :sender "@me:s"
+                              :content '((msgtype . "m.image") (body . "a.png")
+                                         (url . "mxc://s/a"))))
+    (dolist (name '("u" "U" "e"))
+      (neoment-encrypt-test-run name)
+      (should (equal neoment-test--messages
+                     (list (concat "[Neoment] " neoment-encrypt-test-refusal))))
+      (should-not neoment-encrypt-test--asked)
+      (should-not (neoment-encrypt-test-compose-buffers))
+      (should-not (neoment-test-requests-to "/upload")))
+    (should-not neoment-encrypt-test--commands)
+    (should-not (neoment-encrypt-test-sent))))
 
 (provide 'neoment-encrypt-test)
 ;;; neoment-encrypt-test.el ends here

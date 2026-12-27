@@ -3657,16 +3657,16 @@ buffers are not, so commands writing to a room stop here."
   "Event type -> variable holding the error shown without permission.
 A type not listed uses `neoment-no-post-permission-message'.")
 
-(defun neoment-room--ensure-can-post (room-id &optional event-type text)
+(defun neoment-room--ensure-can-post (room-id &optional event-type attachment)
   "Return non-nil when the user may send EVENT-TYPE events in ROOM-ID.
 EVENT-TYPE defaults to `m.room.message'.  Otherwise show the error of
 EVENT-TYPE in `neoment-room--no-permission-messages' and return nil.  A
-room known to be encrypted is refused too, unless TEXT says that a new
-text message is sent, which `neoment-encrypt-refusal' allows; one of
-unknown encryption is checked when the event is sent."
+room known to be encrypted is refused too when `neoment-encrypt-refusal'
+does, ATTACHMENT saying that an attachment is sent; one of unknown
+encryption is checked when the event is sent."
   (let* ((type (or event-type "m.room.message"))
          (room (neoment-has-room room-id))
-         (refusal (neoment-encrypt-refusal room (not text))))
+         (refusal (neoment-encrypt-refusal room attachment)))
     (cond
      ((not (neoment-room-can-send-p room type))
       (neoment-notify--error
@@ -3683,7 +3683,7 @@ unknown encryption is checked when the event is sent."
   "Write a new message (to the thread, in a thread buffer)."
   (interactive)
   (neoment-room--ensure-room-buffer)
-  (when (neoment-room--ensure-can-post neoment--room-id nil t)
+  (when (neoment-room--ensure-can-post neoment--room-id)
     (require 'neoment-compose)
     (neoment-compose-open neoment--room-id
                           :thread-root-id neoment--thread-root-id)))
@@ -3782,7 +3782,7 @@ displayed, else only LABEL."
   (interactive)
   (neoment-room--ensure-room-buffer)
   (let ((message (neoment-room-message-at-point)))
-    (when (and message (neoment-room--ensure-can-post neoment--room-id nil t))
+    (when (and message (neoment-room--ensure-can-post neoment--room-id))
       (require 'neoment-compose)
       (neoment-compose-open neoment--room-id
                             :thread-root-id neoment--thread-root-id
@@ -3797,9 +3797,10 @@ displayed, else only LABEL."
       (cond
        ((not (equal (neoment-message-sender message) (neoment-user-id)))
         (neoment-notify--error "You can only edit your own messages"))
-       ;; Nothing can replace it in plaintext.
-       ((eq (neoment-message-encrypted message) t)
-        (neoment-notify--error "Encrypted messages cannot be edited"))
+       ((when-let* ((refusal (neoment-encrypt-edit-refusal
+                              (neoment-has-room neoment--room-id) message)))
+          (neoment-notify--error refusal)
+          t))
        ;; Compose would send the edit without the file.
        ((plist-get (neoment-message-attachment message) :encryption)
         (neoment-notify--error "Messages with encrypted attachments cannot be edited"))
@@ -3814,7 +3815,8 @@ displayed, else only LABEL."
        ;; Compose would send the question as a plain message.
        ((neoment-message-poll message)
         (neoment-notify--error "Polls cannot be edited"))
-       ((neoment-room--ensure-can-post neoment--room-id)
+       ((neoment-room--ensure-can-post neoment--room-id nil
+                                       (neoment-message-attachment message))
         (require 'neoment-compose)
         (neoment-compose-open neoment--room-id
                               :thread-root-id neoment--thread-root-id
@@ -3845,7 +3847,8 @@ Otherwise show why there is none and return nil."
   (let ((echo (neoment-room--unsent-at-point)))
     (when (and echo (neoment-room--ensure-can-post
                      neoment--room-id nil
-                     (neoment-encrypt-text-p (neoment-echo-content echo))))
+                     (neoment-encrypt-attachment-p "m.room.message"
+                                                   (neoment-echo-content echo))))
       (require 'neoment-compose)
       (neoment-compose-send-echo echo))))
 
@@ -3907,7 +3910,7 @@ finished, or at once when neither was needed."
                        (neoment-message-thread-root-id message))))
         (cond
          (root-id (neoment-room-open-thread-buffer neoment--room-id root-id))
-         ((neoment-room--ensure-can-post neoment--room-id nil t)
+         ((neoment-room--ensure-can-post neoment--room-id)
           (require 'neoment-compose)
           (neoment-compose-open neoment--room-id
                                 :thread-root-id (neoment-message-effective-id message))))))))
@@ -3919,7 +3922,8 @@ finished, or at once when neither was needed."
   (let* ((room-id neoment--room-id)
          (user (neoment-user-id))
          (own (seq-find (lambda (entry) (equal (cdr entry) user))
-                        (cdr (assoc key (neoment-message-reactions message))))))
+                        (cdr (assoc key (neoment-message-reactions message)))))
+         (refusal (neoment-encrypt-refusal (neoment-has-room room-id))))
     (cond
      ((and own (not (neoment-room-can-send-p (neoment-has-room room-id)
                                              "m.room.redaction")))
@@ -3935,10 +3939,9 @@ finished, or at once when neither was needed."
                               (neoment-room-refresh room-id)))))
      ((not (neoment-room-can-send-p (neoment-has-room room-id) "m.reaction"))
       (neoment-notify--error "You do not have permission to react in this room"))
-     ((neoment-room-encrypted-p (neoment-has-room room-id))
-      (neoment-notify--error neoment-encrypted-room-message))
+     (refusal (neoment-notify--error refusal))
      (t
-      (neoment-api-send-event
+      (neoment-encrypt-send-event
        room-id "m.reaction"
        (let ((shortcode (and (neoment-events-mxc-p key)
                              (cdr (assoc key (neoment-message-reaction-shortcodes message))))))
@@ -3958,20 +3961,20 @@ finished, or at once when neither was needed."
 (defun neoment-room--ensure-can-react (message)
   "Return non-nil when the user may toggle a reaction on MESSAGE.
 Otherwise show an error and return nil.  The user may when the room
-allows `m.reaction' and is not known to be encrypted, or when MESSAGE
-has a reaction of the user, which the user may want to remove."
+allows `m.reaction' and `neoment-encrypt-refusal' does not refuse it, or
+when MESSAGE has a reaction of the user, which the user may want to
+remove."
   (let* ((user (neoment-user-id))
          (room (neoment-has-room neoment--room-id))
-         (allowed (neoment-room-can-send-p room "m.reaction")))
-    (or (and allowed (not (neoment-room-encrypted-p room)))
+         (refusal (if (neoment-room-can-send-p room "m.reaction")
+                      (neoment-encrypt-refusal room)
+                    "You do not have permission to react in this room")))
+    (or (null refusal)
         (seq-some (lambda (entry)
                     (seq-some (lambda (pair) (equal (cdr pair) user)) (cdr entry)))
                   (neoment-message-reactions message))
         (progn
-          (neoment-notify--error
-           (if allowed
-               neoment-encrypted-room-message
-             "You do not have permission to react in this room"))
+          (neoment-notify--error refusal)
           nil))))
 
 (defun neoment-room-toggle-reaction-at-point (&optional event)
@@ -4124,14 +4127,14 @@ on the answer that was clicked."
            (poll (neoment-message-poll message))
            (tally (neoment-room--poll-tally room message))
            (own (plist-get tally :own))
+           (refusal (neoment-encrypt-refusal room))
            (answer (get-text-property (point) 'neoment-poll-answer)))
       (cond
        ((plist-get tally :closed)
         (neoment-notify--error "This poll has ended"))
        ((not (neoment-room-can-send-p room "m.poll.response"))
         (neoment-notify--error "You do not have permission to vote in this room"))
-       ((neoment-room-encrypted-p room)
-        (neoment-notify--error neoment-encrypted-room-message))
+       (refusal (neoment-notify--error refusal))
        (t
         (let ((selections (if answer
                               (neoment-room--poll-toggle poll own answer)
@@ -4164,7 +4167,7 @@ record takes the event id, unless the server copy came first, see
                                          (neoment-room--poll-local-ts message)
                                          selections t)
     (neoment-room-refresh room-id)
-    (neoment-api-send-event
+    (neoment-encrypt-send-event
      room-id "m.poll.response"
      `((m.relates_to . ((rel_type . "m.reference")
                         (event_id . ,(neoment-message-effective-id message))))
@@ -4190,7 +4193,7 @@ record takes the event id, unless the server copy came first, see
       "Only the poll's creator or a moderator can end this poll")
      ((not (neoment-room-can-send-p room "m.poll.end"))
       "You do not have permission to end polls in this room")
-     ((neoment-room-encrypted-p room) neoment-encrypted-room-message))))
+     (t (neoment-encrypt-refusal room)))))
 
 (defun neoment-room--poll-end-text (room message)
   "Return the text fallback of an end of the poll MESSAGE of ROOM.
@@ -4222,7 +4225,7 @@ Only the poll's sender or a member who may redact it can end it."
       (cond
        (refusal (neoment-notify--error refusal))
        ((y-or-n-p "End this poll? ")
-        (neoment-api-send-event
+        (neoment-encrypt-send-event
          room-id "m.poll.end"
          `((m.relates_to . ((rel_type . "m.reference")
                             (event_id . ,(neoment-message-effective-id message))))

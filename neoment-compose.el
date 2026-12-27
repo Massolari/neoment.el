@@ -28,8 +28,8 @@
 ;; as a local echo, see `neoment-echo'.  An edit has none, so its buffer
 ;; stays open until the server confirms it.
 ;;
-;; Only the text messages among the new ones are sent encrypted, by
-;; `neoment-encrypt-send-event'.  The rest is refused in an encrypted room.
+;; `neoment-encrypt-send-event' sends them encrypted in an encrypted room,
+;; where attachments are refused.
 
 ;;; Code:
 
@@ -317,7 +317,7 @@ shown as an error."
       (when (fboundp 'neoment-room-show-live)
         (neoment-room-show-live room-id)))
     (neoment-notify--message "Sending sticker...")
-    (neoment-api-send-event
+    (neoment-encrypt-send-event
      room-id "m.sticker" content
      (lambda (result)
        (if (plist-get result :error)
@@ -440,7 +440,7 @@ reports the errors, which are shown here only without it."
       (when (and attempt (not (equal content (car attempt))))
         (setcar attempt content)
         (setcdr attempt (neoment-api-txn-id)))
-      (neoment-api-send-event
+      (neoment-encrypt-send-event
        room-id "m.room.message" content
        (lambda (result)
          (if (plist-get result :error)
@@ -943,12 +943,14 @@ the message is empty and there is no attachment."
                                     "m.room.message"))
       (neoment-notify--error neoment-no-post-permission-message))
      ;; The room may have become encrypted since then, or the helper may
-     ;; have stopped.
-     ((when-let* ((refusal (neoment-encrypt-refusal
-                            (neoment-has-room neoment--room-id)
-                            (or attachment
-                                (eq (plist-get neoment-compose--relation :type)
-                                    'replace)))))
+     ;; have stopped.  After leaving and joining again, it is not known
+     ;; whether the room is encrypted.
+     ((when-let* ((room (neoment-has-room neoment--room-id))
+                  (refusal
+                   (or (neoment-encrypt-refusal room attachment)
+                       (and (eq (plist-get neoment-compose--relation :type) 'replace)
+                            (neoment-encrypt-edit-refusal
+                             room (plist-get neoment-compose--relation :message))))))
         (neoment-notify--error refusal)
         t))
      (t

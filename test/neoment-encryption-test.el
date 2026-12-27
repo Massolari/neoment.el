@@ -13,14 +13,14 @@
 (require 'neoment-media)
 
 (defconst neoment-encryption-test-refusal
-  "This room is encrypted; Neoment can only send text messages and replies in it for now")
+  "This room is encrypted; Neoment cannot send attachments in it yet")
 
 (defconst neoment-encryption-test-unknown
   "Could not check whether the room is encrypted")
 
 (defconst neoment-encryption-test-no-helper
   "This room is encrypted; sending needs the encryption helper"
-  "The refusal of a text message, since no helper is installed here.")
+  "The refusal of all but attachments, since no helper is installed here.")
 
 (defconst neoment-encryption-test-text
   "Unable to decrypt: encryption support is not installed")
@@ -538,7 +538,7 @@ refresh."
         (neoment-encryption-test-goto "$m")
         (neoment-encryption-test-press key)
         (neoment-encryption-test-should-refuse
-         (and (member key '("RET" "r" "t")) neoment-encryption-test-no-helper))))))
+         (unless (member key '("u" "U")) neoment-encryption-test-no-helper))))))
 
 (ert-deftest neoment-encryption-permission-error-first ()
   (neoment-encryption-test 'encrypted
@@ -567,15 +567,15 @@ refresh."
       ;; On the poll and on an answer.
       (neoment-encryption-test-goto "$p")
       (neoment-encryption-test-press "Q")
-      (neoment-encryption-test-should-refuse)
+      (neoment-encryption-test-should-refuse neoment-encryption-test-no-helper)
       (setq neoment-test--messages nil)
       (search-forward "Pizza")
       (neoment-encryption-test-press "RET")
-      (neoment-encryption-test-should-refuse)
+      (neoment-encryption-test-should-refuse neoment-encryption-test-no-helper)
       (setq neoment-test--messages nil)
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) (ert-fail "Asked"))))
         (neoment-room-poll-end))
-      (neoment-encryption-test-should-refuse)
+      (neoment-encryption-test-should-refuse neoment-encryption-test-no-helper)
       (should-not (plist-get (neoment-message-poll poll) :responses))
       (should-not (plist-get (neoment-message-poll poll) :ends))
       (let ((transient--original-buffer (current-buffer)))
@@ -593,7 +593,7 @@ refresh."
       (should-not (plist-get (neoment-message-poll poll) :responses))
       (should-not (neoment-encryption-test-sends))
       (should (neoment-test-message-p
-               (concat "Error sending vote: " neoment-encryption-test-refusal))))))
+               (concat "Error sending vote: " neoment-encryption-test-no-helper))))))
 
 (ert-deftest neoment-encryption-reactions ()
   (neoment-encryption-test 'encrypted
@@ -611,12 +611,12 @@ refresh."
     (search-forward "👍")
     (forward-char -1)
     (neoment-encryption-test-press "RET")
-    (neoment-encryption-test-should-refuse)
+    (neoment-encryption-test-should-refuse neoment-encryption-test-no-helper)
     ;; With an own reaction, the prompt is shown, but a new key is refused.
     (setq neoment-test--messages nil)
     (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "new")))
       (neoment-room-react-text))
-    (neoment-encryption-test-should-refuse)
+    (neoment-encryption-test-should-refuse neoment-encryption-test-no-helper)
     ;; Removing the own one from its bubble.
     (search-forward "🎉")
     (forward-char -1)
@@ -646,9 +646,7 @@ refresh."
         (neoment-room-set-encryption room 'encrypted)
         (neoment-compose-send-and-close)
         (should (equal neoment-test--messages
-                       (list (concat "[Neoment] "
-                                     (if relation neoment-encryption-test-refusal
-                                       neoment-encryption-test-no-helper)))))
+                       (list (concat "[Neoment] " neoment-encryption-test-no-helper))))
         (should-not neoment-test--requests)
         (should-not neoment-echo--list)
         (with-current-buffer compose
@@ -712,7 +710,7 @@ refresh."
     (should (equal (neoment-encryption-test-sends) '("hello")))))
 
 (ert-deftest neoment-encryption-unknown-edit ()
-  (dolist (case (list (cons neoment-encryption-test-200 neoment-encryption-test-refusal)
+  (dolist (case (list (cons neoment-encryption-test-200 neoment-encryption-test-no-helper)
                       (cons (car neoment-encryption-test-failures)
                             neoment-encryption-test-unknown)))
     (neoment-encryption-test nil

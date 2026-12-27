@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines how Neoment treats encrypted rooms: encrypted messages are decrypted and shown, or shown as placeholders that say why they are not, text messages and replies are sent encrypted, everything else is refused, and nothing is sent in plaintext to a room that is, or may be, encrypted. Also defines the optional encryption helper, the separate program that holds the device's encryption keys and encrypts and decrypts events and decrypts attachments: how it is installed from the releases of the repository, how it is started, spoken to and stopped, how its key store and the passphrase of that store are kept, how it takes part in sync, and how the device's keys are uploaded and the requests it asks for are sent to the server.
+Defines how Neoment treats encrypted rooms: encrypted messages are decrypted and shown, or shown as placeholders that say why they are not, messages, edits, stickers, reactions, poll votes and poll ends are sent encrypted, attachments are refused, and nothing is sent in plaintext to a room that is, or may be, encrypted. Also defines the optional encryption helper, the separate program that holds the device's encryption keys and encrypts and decrypts events and decrypts attachments: how it is installed from the releases of the repository, how it is started, spoken to and stopped, how its key store and the passphrase of that store are kept, how it takes part in sync, and how the device's keys are uploaded and the requests it asks for are sent to the server.
 
 ## Requirements
 
@@ -74,10 +74,14 @@ The raw event of a placeholder in an open room SHALL be kept, so that `V` shows 
 - **THEN** the event's JSON is shown with its `ciphertext`
 
 ### Requirement: No plaintext in encrypted rooms
-Neoment SHALL NOT send a room event in plaintext to a room that is encrypted. New text messages, replies, thread messages, forwarded text messages and these sent again SHALL be encrypted as in "Encrypted text messages". Edits, attachments, stickers, reactions, poll votes and poll ends SHALL be refused with `This room is encrypted; Neoment can only send text messages and replies in it for now`.
+Neoment SHALL NOT send a room event in plaintext to a room that is encrypted. Text messages, replies, thread messages, forwarded text messages, these sent again, edits, stickers, reactions, poll votes and poll ends SHALL be encrypted. Attachments, and edits of a message with one, SHALL be refused with `This room is encrypted; Neoment cannot send attachments in it yet`.
 
 #### Scenario: Each kind of event
-- **WHEN** an edit, attachment, sticker, reaction, poll vote or poll end is sent to an encrypted room
+- **WHEN** an edit, sticker, reaction, poll vote or poll end is sent to an encrypted room with a ready helper
+- **THEN** the only `/send/` request is one to `/send/m.room.encrypted/`
+
+#### Scenario: Attachment
+- **WHEN** a message or an edit with an attachment is sent to an encrypted room
 - **THEN** no `/send/` request is made and the refusal is shown, also when the helper is ready
 
 #### Scenario: Unencrypted room
@@ -93,14 +97,14 @@ When a room's encryption is unknown, its `m.room.encryption` state SHALL be fetc
 
 #### Scenario: Encrypted
 - **WHEN** the fetch answers 200
-- **THEN** a waiting text message is encrypted, or fails with the reason why it cannot be, and any other event is refused
+- **THEN** a waiting event is encrypted, or fails with the reason why it cannot be, and one with an attachment is refused
 
 #### Scenario: Two quick messages
 - **WHEN** the user sends `one` and `two` before the fetch answers `404 M_NOT_FOUND`
 - **THEN** one fetch was made, and `one` and `two` are sent once each, in that order
 
 ### Requirement: Checked again right before sending
-When a room event or an attachment upload waits for a new access token, or is sent again after its token was refused, the room SHALL be checked again right before the request is made. If the user left it, the request SHALL NOT be made. If it became encrypted, a request in plaintext SHALL NOT be made: a text message SHALL then be encrypted, and anything else refused. A refusal SHALL be reported once, as for any refused send.
+When a room event or an attachment upload waits for a new access token, or is sent again after its token was refused, the room SHALL be checked again right before the request is made. If the user left it, the request SHALL NOT be made. If it became encrypted, a request in plaintext SHALL NOT be made: the event SHALL then be encrypted, and an attachment refused. A refusal SHALL be reported once, as for any refused send.
 
 #### Scenario: Encrypted during a token refresh
 - **WHEN** a message waits for a token refresh, a sync makes its room encrypted, and the refresh then succeeds
@@ -112,7 +116,7 @@ When a room event or an attachment upload waits for a new access token, or is se
 
 #### Scenario: Reaction
 - **WHEN** a reaction waits for a token refresh and its room becomes encrypted
-- **THEN** no `/send/` request is made and the refusal is shown
+- **THEN** no request to `/send/m.reaction/` is made, and the reaction is sent encrypted when the helper is ready and fails with the reason when it is not
 
 ### Requirement: Failed encryption check refuses the send
 When that fetch fails with any other answer, a network error, `C-g` while it starts, or no answer within 60 seconds, the event SHALL NOT be sent and the reason SHALL be `Could not check whether the room is encrypted`. The next send SHALL fetch again.
@@ -937,7 +941,7 @@ A new text message, reply or thread message for an encrypted room SHALL be sent 
 - **THEN** that client shows `hello`
 
 ### Requirement: What stays readable of a sent message
-The relation of a reply or thread message SHALL be in the clear part of the encrypted event. The text, its formatting and its mentions SHALL NOT be there.
+The `m.relates_to` of an event SHALL be in the clear part of the encrypted event, as in an unencrypted room: that of a reply, thread message, edit, reaction, poll vote or poll end. The text, its formatting, its mentions, the new content of an edit, the choice of a vote and the image of a sticker SHALL NOT be there.
 
 #### Scenario: Reply
 - **WHEN** the user replies `yes @bob:s` to `$1` in an encrypted room
@@ -946,6 +950,18 @@ The relation of a reply or thread message SHALL be in the clear part of the encr
 #### Scenario: Thread reply
 - **WHEN** the user sends a message in the thread of `$root`
 - **THEN** the clear part has the `m.thread` relation to `$root` as in an unencrypted room
+
+#### Scenario: Edit
+- **WHEN** the user edits `$1` in an encrypted room
+- **THEN** the clear part has the `m.replace` relation to `$1`, and neither `m.new_content` nor a `body`
+
+#### Scenario: Reaction
+- **WHEN** the user reacts 👍 to `$1`
+- **THEN** the clear part has the `m.annotation` relation to `$1` with the key `👍`
+
+#### Scenario: Vote
+- **WHEN** the user votes in the poll `$p`
+- **THEN** the clear part has the `m.reference` relation to `$p` and no `m.selections`
 
 ### Requirement: Never plaintext instead of ciphertext
 When a message for an encrypted room cannot be encrypted, for any reason, the send SHALL fail and no request with its content SHALL be made. This covers a helper that is missing, starting, off, crashing, not answering or answering with an error or with something else than an encrypted content, a failed key request, and missing members or settings. Sending it again SHALL follow the same rules.
@@ -967,7 +983,7 @@ When a message for an encrypted room cannot be encrypted, for any reason, the se
 - **THEN** the message has failed and is not sent
 
 ### Requirement: Encryption not ready
-When the helper is not ready, the user SHALL be refused to write or send a message in an encrypted room with the reason: `This room is encrypted; sending needs the encryption helper`, with the hint of "Hints to the install command", when it is not found, `This room is encrypted and encryption is still starting` while it starts or restarts, and `This room is encrypted and encryption is off` otherwise.
+When the helper is not ready, the user SHALL be refused to write or send a message, edit, sticker, reaction, vote or poll end in an encrypted room with the reason: `This room is encrypted; sending needs the encryption helper`, with the hint of "Hints to the install command", when it is not found, `This room is encrypted and encryption is still starting` while it starts or restarts, and `This room is encrypted and encryption is off` otherwise.
 
 #### Scenario: Not installed
 - **WHEN** the helper is not installed, `neoment-crypto-program` has its default value, and the user presses `RET` in an encrypted room
@@ -976,6 +992,10 @@ When the helper is not ready, the user SHALL be refused to write or send a messa
 #### Scenario: Passphrase question open
 - **WHEN** the question about the passphrase was not answered yet and the user presses `r` in an encrypted room
 - **THEN** `This room is encrypted and encryption is still starting` is shown
+
+#### Scenario: Reaction with encryption off
+- **WHEN** encryption is off and the user presses `a` on a message without own reactions in an encrypted room
+- **THEN** `This room is encrypted and encryption is off` is shown and no emoji is asked for
 
 ### Requirement: Encrypt command
 The helper SHALL answer `encrypt`, given a room id, the user ids to share with, the encryption settings and history visibility of the room, an event type and a content, either with requests that have to be sent first or with the `m.room.encrypted` content, never with both. It SHALL give the content only when no key of the room waits to be sent. Requests of a kind that the client says it already sent for this event SHALL NOT be asked for again, except room keys.
@@ -1160,3 +1180,26 @@ When a request in plaintext is really made, and neither a sync response nor an a
 #### Scenario: Checked without sync
 - **WHEN** sync does not work and the check of the room just answered `404 M_NOT_FOUND`
 - **THEN** the message is sent
+
+### Requirement: Encrypted reactions, edits, stickers and poll events
+A reaction, edit, sticker, poll vote or poll end for an encrypted room SHALL be encrypted and sent like a text message, in the order of the messages, with its real event type and content inside the ciphertext. When that fails, for any reason, nothing SHALL be sent in plaintext and the error SHALL be shown as for a failed send in an unencrypted room.
+
+#### Scenario: Reaction
+- **WHEN** the user reacts 👍 to `$1` in an encrypted room with a ready helper
+- **THEN** one request to `/send/m.room.encrypted/<transaction id>` is made and none to `/send/m.reaction/`
+
+#### Scenario: Edit
+- **WHEN** the user edits their message `$1` to `secret` in an encrypted room
+- **THEN** an encrypted event is sent, no request holds `secret`, and `$1` shows `secret` once the event arrives through sync
+
+#### Scenario: Sticker
+- **WHEN** the user sends a sticker to an encrypted room
+- **THEN** its event is sent encrypted and other members see the sticker
+
+#### Scenario: Vote and end
+- **WHEN** the user votes in a poll and then ends it in an encrypted room
+- **THEN** an encrypted vote and then an encrypted poll end are sent
+
+#### Scenario: Helper error
+- **WHEN** the helper answers with an error, or crashes, while it encrypts a reaction, edit, sticker, vote or poll end
+- **THEN** no `/send/` request is made and an error with the reason is shown

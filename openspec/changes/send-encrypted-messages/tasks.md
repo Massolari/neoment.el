@@ -4,9 +4,9 @@ Rust is verified in GitHub Actions only (`crypto.yml`): the development machine 
 
 ## 1. Helper
 
-- [ ] 1.1 Raise the protocol to 5 in `crypto/src/protocol.rs` and `neoment-crypto.el` and the crate to 0.5.0 (`Cargo.lock` by hand). Update the fake helper, the tests and the README texts that name the version. Verify: the ERT version tests pass, and `cargo build --locked` passes in GitHub Actions.
-- [ ] 1.2 Implement `encrypt` as in design decision 3. Verify with Rust tests in GitHub Actions, using two dispatchers whose requests are answered by the test: upload, query, claim, to-device, then the content, and the second dispatcher decrypts it; the second message needs no request; unsent keys are asked for again, also after reopening the store; a device without one-time keys ends with a content; `rotation_period_msgs` 2; a removed user gives a new session; a reply keeps `m.relates_to` in the clear and nothing else of the content.
-- [ ] 1.3 Cover the errors of `encrypt`. Verify with Rust tests: content that is an array, a string or broken JSON; an invalid room id; an invalid user id is skipped; an unsupported algorithm; missing and invalid rotation values; no open store; no error text holds a value of the request.
+- [x] 1.1 Raise the protocol to 5 in `crypto/src/protocol.rs` and `neoment-crypto.el` and the crate to 0.5.0 (`Cargo.lock` by hand). Update the fake helper, the tests and the README texts that name the version. Verify: the ERT version tests pass, and `cargo build --locked` passes in GitHub Actions.
+- [x] 1.2 Implement `encrypt` as in design decision 3. Verify with Rust tests in GitHub Actions, using two dispatchers whose requests are answered by the test: upload, query, claim, to-device, then the content, and the second dispatcher decrypts it; the second message needs no request; unsent keys are asked for again, also after reopening the store; a device without one-time keys ends with a content; `rotation_period_msgs` 2; a removed user gives a new session; a reply keeps `m.relates_to` in the clear and nothing else of the content.
+- [x] 1.3 Cover the errors of `encrypt`. Verify with Rust tests: content that is an array, a string or broken JSON; an invalid room id; an invalid user id is skipped; an unsupported algorithm; missing and invalid rotation values; no open store; no error text holds a value of the request.
 
 ## 2. Plaintext check
 
@@ -33,7 +33,7 @@ Rust is verified in GitHub Actions only (`crypto.yml`): the development machine 
 
 ## 6. Integration
 
-- [ ] 6.1 Add `neoment-encrypt.el` and its test to the paths of `crypto.yml`, and an ERT test with the real helper: two sessions, the test answering their requests, a message sent by one and shown by the other. Verify that the workflow runs on the pull request and passes.
+- [x] 6.1 Add `neoment-encrypt.el` and its test to the paths of `crypto.yml`, and an ERT test with the real helper: two sessions, the test answering their requests, a message sent by one and shown by the other. Verify that the workflow runs on the pull request and passes.
 
 ## Workflow follow-up
 

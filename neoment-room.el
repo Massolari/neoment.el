@@ -3795,6 +3795,9 @@ displayed, else only LABEL."
        ;; Nothing can replace it in plaintext.
        ((eq (neoment-message-encrypted message) t)
         (neoment-notify--error "Encrypted messages cannot be edited"))
+       ;; Compose would send the edit without the file.
+       ((plist-get (neoment-message-attachment message) :encryption)
+        (neoment-notify--error "Messages with encrypted attachments cannot be edited"))
        ;; Compose cannot send a `geo_uri', so an edit would turn the
        ;; location into text.
        ((eq (plist-get (neoment-message-attachment message) :type) 'location)
@@ -4663,18 +4666,21 @@ later one, newest first, with the time of that receipt."
 (defun neoment-room--compose-attachment (attachment &optional body)
   "Return the compose attachment plist for the timeline ATTACHMENT, or nil.
 ATTACHMENT is a message attachment as built by `neoment-events'.  It
-gives nil unless its :mxc-url is an mxc URL, so a location has none.
+gives nil unless its :mxc-url is an mxc URL, so a location has none, and
+for an encrypted attachment, which cannot be sent to a room in the
+clear: nobody could open it, or with its key the server could too.
 The result has :type, :url set to that mxc URL, and :filename,
 :mimetype, :size, :width, :height, :duration and :thumbnail, each kept
 only when valid: a string filename or mimetype, a non-negative integer
 size or duration, a positive integer width or height, and a thumbnail
-only with an mxc :mxc-url, keeping its valid :width, :height and
-:mimetype.  Saved messages may hold values from before attachment info
-was validated, so other values are dropped.  When the filename is not
-a non-empty string and BODY looks like a file name for the mimetype
+only with an mxc :mxc-url and not encrypted, keeping its valid :width,
+:height and :mimetype.  Saved messages may hold values from before
+attachment info was validated, so other values are dropped.  When the
+filename is not a non-empty string and BODY looks like a file name for
+the mimetype
 \(see `neoment-room-filename-p'), BODY is the filename."
   (let ((mxc (plist-get attachment :mxc-url)))
-    (when (neoment-events-mxc-p mxc)
+    (when (and (neoment-events-mxc-p mxc) (not (plist-get attachment :encryption)))
       (let* ((valid (lambda (pred key)
                       (let ((value (plist-get attachment key)))
                         (and (funcall pred value) value))))
@@ -4697,6 +4703,7 @@ a non-empty string and BODY looks like a file name for the mimetype
               :duration (funcall valid #'natnump :duration)
               :thumbnail
               (and (neoment-events-mxc-p thumbnail-mxc)
+                   (not (plist-get thumbnail :encryption))
                    (let ((w (plist-get thumbnail :width))
                          (h (plist-get thumbnail :height))
                          (m (plist-get thumbnail :mimetype)))
@@ -4716,6 +4723,8 @@ a non-empty string and BODY looks like a file name for the mimetype
       (neoment-notify--error "Polls cannot be forwarded"))
      ((neoment-message-undecryptable message)
       (neoment-notify--error "Encrypted messages cannot be forwarded"))
+     ((plist-get (neoment-message-attachment message) :encryption)
+      (neoment-notify--error "Encrypted attachments cannot be forwarded"))
      (t
       (require 'neoment-compose)
       (neoment-rooms-pick

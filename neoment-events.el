@@ -565,20 +565,54 @@ A quote that was not decrypted is dropped too, to be fetched again."
 
 ;;;; Messages
 
+(defun neoment-events--base64 (value length alphabet)
+  "Return VALUE without its padding when it is base64, else nil.
+It must have LENGTH characters then.  ALPHABET is the part of a regexp
+for the two characters that differ between the kinds of base64."
+  (let ((case-fold-search nil))
+    (and (stringp value)
+         (string-match (format "\\`\\([A-Za-z0-9%s]\\{%d\\}\\)=\\{0,2\\}\\'" alphabet length)
+                       value)
+         (match-string 1 value))))
+
+(defun neoment-events--media-source (object url-key file-key)
+  "Return (MXC . ENCRYPTION) of the media that OBJECT describes, or nil.
+Plain media is the mxc URL under URL-KEY, and its ENCRYPTION is nil.
+Encrypted media is the object under FILE-KEY, which counts even when it
+is not usable: the URL next to it could be that of its ciphertext.  Its
+ENCRYPTION is a plist (:key K :iv IV :sha256 HASH) of base64 strings
+without padding."
+  (let ((file (neoment-json-get object file-key))
+        (url (neoment-json-get object url-key)))
+    (if (not (neoment-json--alist-p file))
+        (and (neoment-events-mxc-p url) (list url))
+      (let ((url (neoment-json-get file 'url))
+            (key (neoment-events--base64 (neoment-json-get file 'key 'k) 43 "_-"))
+            (iv (neoment-events--base64 (neoment-json-get file 'iv) 22 "+/"))
+            (hash (neoment-events--base64 (neoment-json-get file 'hashes 'sha256) 43 "+/")))
+        (and (neoment-events-mxc-p url) key iv hash
+             (equal (neoment-json-get file 'v) "v2")
+             (equal (neoment-json-get file 'key 'alg) "A256CTR")
+             (list url :key key :iv iv :sha256 hash))))))
+
 (defun neoment-events--thumbnail (content)
   "Return the thumbnail plist of CONTENT, or nil.
-Only an mxc `info.thumbnail_url' is needed, so a CONTENT whose `info' is
-not an object has no thumbnail.  `info.thumbnail_info' is optional: its
+Only a usable `info.thumbnail_file' or `info.thumbnail_url' is needed
+\(see `neoment-events--media-source'), so a CONTENT whose `info' is not
+an object has no thumbnail.  `info.thumbnail_info' is optional: its
 `w' and `h' are kept only when they are positive integers and its
 `mimetype' only when it is a string; otherwise they are nil."
-  (let ((mxc (neoment-events--get content 'info 'thumbnail_url)))
-    (when (neoment-events-mxc-p mxc)
+  (pcase-let ((`(,mxc . ,encryption)
+               (neoment-events--media-source (neoment-events--get content 'info)
+                                             'thumbnail_url 'thumbnail_file)))
+    (when mxc
       (let ((w (neoment-events--get content 'info 'thumbnail_info 'w))
             (h (neoment-events--get content 'info 'thumbnail_info 'h))
             (mimetype (neoment-events--get content 'info 'thumbnail_info 'mimetype)))
         (list :type 'image :filename "thumbnail"
               :url (neoment-events-mxc-to-url mxc)
               :mxc-url mxc
+              :encryption encryption
               :height (neoment-events--positive-int h)
               :width (neoment-events--positive-int w)
               :mimetype (and (stringp mimetype) mimetype))))))
@@ -600,14 +634,16 @@ ignored; anything else, including a non-string GEO, gives nil."
 when they are positive integers, `size' and `duration' only when they
 are non-negative integers, and `mimetype' only when it is a string; any
 other value, or an `info' that is not an object, gives nil.  A
-`filename' that is not a string gives no file name.
+`filename' that is not a string gives no file name.  The :encryption of
+an encrypted file is as in `neoment-events--media-source'.
 An image and a video keep `w', `h' and the thumbnail (see
 `neoment-events--thumbnail'), so an edit or forward can send them again."
   (if (eq type 'location)
       (list :type 'location
             :url (neoment-events--geo-url (alist-get 'geo_uri content))
             :thumbnail (neoment-events--thumbnail content))
-    (let* ((mxc (alist-get 'url content))
+    (let* ((source (neoment-events--media-source content 'url 'file))
+           (mxc (car source))
            (url (neoment-events-mxc-to-url mxc))
            (mimetype (neoment-events--string
                       (neoment-events--get content 'info 'mimetype)))
@@ -623,6 +659,7 @@ An image and a video keep `w', `h' and the thumbnail (see
                              :mimetype mimetype
                              :mxc-url (and url mxc)
                              :url url
+                             :encryption (cdr source)
                              :filename (neoment-events--string
                                         (alist-get 'filename content)))))
       (pcase type
@@ -642,12 +679,12 @@ An image and a video keep `w', `h' and the thumbnail (see
 (defun neoment-events--content-attachment (content type)
   "Return the attachment of TYPE described by CONTENT, or nil.
 A location needs a `geo_uri' of the form `geo:lat,lon'; every other TYPE
-needs an mxc `url', so an edit cannot replace a working attachment with an
-unusable one."
+needs a usable `file' or `url', so an edit cannot replace a working
+attachment with an unusable one."
   (when (and type
              (if (eq type 'location)
                  (neoment-events--geo-url (alist-get 'geo_uri content))
-               (neoment-events-mxc-p (alist-get 'url content))))
+               (neoment-events--media-source content 'url 'file)))
     (neoment-events--attachment content type)))
 
 (defun neoment-events--redacted-p (event)

@@ -42,6 +42,8 @@ Desktop notifications are captured in `sent', newest first."
               (neoment-decrypt--sent nil)
               (neoment-decrypt--status 'ready)
               (neoment-decrypt--crashes (make-hash-table :test 'equal))
+              (neoment-decrypt--files nil)
+              (neoment-decrypt--sent-file nil)
               (neoment-room-time-zone "UTC0")
               (neoment-icons neoment-plain-icons)
               (neoment-gap--in-flight nil)
@@ -1047,10 +1049,10 @@ The server answers with $e, encrypted."
   (neoment-decrypt-test
     (neoment-room-set-tracked room nil)
     (neoment-decrypt-test-add
-     room "$e" '((type . "m.room.message")
+     room "$e" `((type . "m.room.message")
                  (content . ((msgtype . "m.image") (body . "secret") (filename . "secret.png")
                              (format . "org.matrix.custom.html") (formatted_body . "<b>secret</b>")
-                             (url . "mxc://s/secret")
+                             (file . ,(neoment-test-file "mxc://s/secret"))
                              (m.mentions . ((user_ids . ("@secret:s")))))))
      :sender "@bob:s" :ts 2000)
     (neoment-decrypt-test-add
@@ -1060,7 +1062,10 @@ The server answers with $e, encrypted."
            (json (neoment-json-encode (neoment-storage--message-to-json message)))
            (loaded (neoment-storage--message-from-json (neoment-json-decode json))))
       (should (equal (neoment-message-content message) "secret edit"))
+      (should (equal (plist-get (neoment-message-attachment message) :encryption)
+                     neoment-test-encryption))
       (should-not (string-search "secret" json))
+      (should-not (string-search (plist-get neoment-test-encryption :key) json))
       (should (equal (neoment-message-id loaded) "$e"))
       (should (equal (neoment-message-sender loaded) "@bob:s"))
       (should (equal (neoment-message-timestamp loaded) 2000))
@@ -1270,6 +1275,119 @@ The server answers with $e, encrypted."
         (should-not (string-search "AwgA" text))
         (should-not (string-search "hello" text))
         (should-not (string-search line text))))))
+
+;;;; Attachments
+
+(defun neoment-decrypt-test-image (source &optional filename)
+  "Return the decrypted image \"a cat\" with the field SOURCE and FILENAME."
+  `((type . "m.room.message")
+    (content . ((msgtype . "m.image") (body . "a cat") ,source
+                ,@(and filename `((filename . ,filename)))))))
+
+(ert-deftest neoment-decrypt-attachment-like-a-plain-one ()
+  (let ((seen (mapcar
+               (lambda (source)
+                 (neoment-decrypt-test
+                   (neoment-decrypt-test-sync
+                    1 `((events . (,(neoment-decrypt-test-event "$e")))))
+                   (neoment-decrypt-test-answer
+                    "$e" (neoment-decrypt-test-image source "cat.png"))
+                   (neoment-room-render-buffer)
+                   (should sent)
+                   (list (buffer-string) sent (neoment-rooms--preview-lines room 0))))
+               `((url . "mxc://s/a") (file . ,(neoment-test-file "mxc://s/a"))))))
+    (should (string-search "Image: cat.png" (car (car seen))))
+    (should (string-search "a cat" (car (car seen))))
+    (should (equal (car seen) (cadr seen)))))
+
+(ert-deftest neoment-decrypt-edit-replaces-the-file ()
+  (neoment-decrypt-test
+    (neoment-decrypt-test-add
+     room "$e" (neoment-decrypt-test-image `(file . ,(neoment-test-file "mxc://s/a")))
+     :sender "@bob:s" :ts 2000)
+    (let ((new (alist-get 'content (neoment-decrypt-test-image
+                                    `(file . ,(neoment-test-file "mxc://s/b"))))))
+      (neoment-decrypt-test-add
+       room "$x" `((type . "m.room.message") (content . (,@new (m.new_content . ,new))))
+       :sender "@bob:s" :ts 3000 :relates (neoment-decrypt-test-relates "m.replace" "$e")))
+    (let ((attachment (neoment-message-attachment (neoment-room-get-message room "$e"))))
+      (should (equal (plist-get attachment :mxc-url) "mxc://s/b"))
+      (should (equal (plist-get attachment :encryption) neoment-test-encryption)))))
+
+(ert-deftest neoment-decrypt-attachment-not-sent-again ()
+  (neoment-decrypt-test
+    (setf (neoment-room-encryption room) 'unencrypted)
+    (let ((file `(file . ,(neoment-test-file "mxc://s/a")))
+          (picked 0))
+      (neoment-decrypt-test-add room "$e" (neoment-decrypt-test-image file) :sender "@me:s")
+      ;; Sent in the clear, with the file object.
+      (neoment-events-handle
+       room (neoment-test-event "m.room.message" :id "$c" :sender "@me:s" :ts 2000
+                                :content (alist-get 'content (neoment-decrypt-test-image file))))
+      (neoment-events-handle
+       room (neoment-test-event "m.room.message" :id "$p" :sender "@me:s" :ts 3000
+                                :content (alist-get 'content (neoment-decrypt-test-image
+                                                              '(url . "mxc://s/p")))))
+      (neoment-room-render-buffer)
+      (cl-letf (((symbol-function 'neoment-rooms-pick) (lambda (&rest _) (cl-incf picked)))
+                ((symbol-function 'neoment-compose-open)
+                 (lambda (&rest _) (ert-fail "Opened a buffer"))))
+        (pcase-dolist (`(,id ,forward ,edit)
+                       '(("$e" "Encrypted attachments cannot be forwarded"
+                          "Encrypted messages cannot be edited")
+                         ("$c" "Encrypted attachments cannot be forwarded"
+                          "Messages with encrypted attachments cannot be edited")))
+          (neoment-room--goto-message id)
+          (setq neoment-test--messages nil)
+          (neoment-room-forward)
+          (neoment-room-edit)
+          (should (equal neoment-test--messages
+                         (list (concat "[Neoment] " forward) (concat "[Neoment] " edit)))))
+        (should (zerop picked))
+        (neoment-room--goto-message "$p")
+        (neoment-room-forward)
+        (should (= picked 1)))
+      (should-not (neoment-test-requests-to "/send/")))))
+
+(ert-deftest neoment-decrypt-attachment-left-out-of-compose ()
+  (neoment-decrypt-test
+    (let ((plain `((url . "mxc://s/v")))
+          (file `((file . ,(neoment-test-file "mxc://s/v"))))
+          (info `(info . ((thumbnail_file . ,(neoment-test-file "mxc://s/t"))
+                          (thumbnail_info . ((w . 1) (h . 2)))))))
+      (cl-flet ((compose (content)
+                  (neoment-room--compose-attachment
+                   (neoment-events--content-attachment content 'video))))
+        (should-not (compose file))
+        (let* ((attachment (compose (cons info plain)))
+               (content (neoment-compose-message-content "" :attachment attachment)))
+          (should (equal (plist-get attachment :url) "mxc://s/v"))
+          (should (equal (alist-get 'url content) "mxc://s/v"))
+          (should-not (string-search "thumbnail" (format "%S" content))))))))
+
+(ert-deftest neoment-decrypt-file-does-not-wait-for-sync ()
+  (neoment-decrypt-test
+    (setf (neoment-client-crypto-batches neoment--client) '((nil . x)))
+    (let ((given nil))
+      (cl-letf (((symbol-function 'neoment-crypto-decrypt-file)
+                 (lambda (&rest args) (push args given) 1)))
+        (neoment-decrypt-file neoment-test-encryption "/s" "/t" #'ignore)
+        (neoment-decrypt-file neoment-test-encryption "/s2" "/t2" #'ignore)
+        (neoment-events-handle room (neoment-decrypt-test-event "$e"))
+        (should (equal (mapcar #'butlast given)
+                       `((,neoment-test-encryption "/s" "/t"))))
+        (should-not neoment-decrypt-test--given)))))
+
+(ert-deftest neoment-decrypt-files-survive-quit ()
+  ;; A message whose function quits does not keep the files waiting.
+  (neoment-decrypt-test
+    (cl-letf (((symbol-function 'neoment-crypto-decrypt-file) (lambda (&rest _) 1)))
+      (neoment-decrypt--ask "!r:s" (neoment-decrypt-test-event "$x")
+                            (lambda (_) (signal 'quit nil)))
+      (neoment-decrypt-file neoment-test-encryption "/s" "/t" #'ignore)
+      (condition-case nil (neoment-decrypt-test-status 'starting) (quit nil)))
+    (should-not neoment-decrypt--files)
+    (should-not neoment-decrypt--sent-file)))
 
 (provide 'neoment-decrypt-test)
 ;;; neoment-decrypt-test.el ends here

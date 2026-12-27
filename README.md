@@ -428,8 +428,20 @@ available on this homeserver`.
 With the [encryption helper](#encryption-helper), Neoment reads encrypted messages: text, stickers,
 polls, replies, threads, edits, reactions and votes are shown as in any other room. It cannot send
 encrypted messages yet, and it does not show whether the device a message comes from is verified. `V`
-shows the event as the server sent it, followed by what was decrypted. Attachments sent by other
-clients are listed, but their files are encrypted too, and Neoment cannot decrypt those yet.
+shows the event as the server sent it, followed by what was decrypted.
+
+Encrypted attachments work like others: images are shown inline, and `o`, `O` and `s` open and save
+the decrypted file, which is [kept on disk](#files). When that fails, these keys say `Error fetching
+attachment: ...`, with one of the first three texts of the table below or one of these:
+
+| Text | What to do |
+| --- | --- |
+| `The file is damaged or was changed on the server` | Try again; if it stays, ask the sender to send it again |
+| `Could not decrypt the file: ...` | The rest is the error of your system, such as a full disk |
+| `The encryption helper crashed` or `The encryption helper did not answer` | The helper starts again by itself; the file may be broken, or too large to decrypt in 30 seconds |
+
+An inline image that could not be decrypted is left out until you log in again or restart Emacs, but
+`o` tries again.
 
 A message that is not decrypted says why, with its sender, time, reply quote and thread. The room
 list then says `Encrypted message`.
@@ -464,7 +476,7 @@ stays in the timeline as not sent, for `y` or `k`. No option turns this off.
 What Matrix never encrypts still works: redacting messages, removing your reactions, pinning, room
 settings, members, read receipts, typing notices and reports. An encrypted message cannot be edited
 (`e`). It can be forwarded (`w`) once it is decrypted; in an unencrypted room it is then sent in
-plaintext.
+plaintext. A message with an encrypted attachment cannot be forwarded: save the file (`s`) and upload it.
 
 The header line of the room and thread buffers shows ` [encrypted]` after the room name, and the
 room information has an `Encryption:` line.
@@ -479,7 +491,7 @@ server. Tested with pantalaimon 0.10.5 and Synapse 1.167.1:
   that arrive live included.
 - Not decrypted: messages loaded around a permalink, thread replies loaded when a thread is opened,
   and quotes of messages that are not loaded; they show the text above. Attachments are listed, but
-  the downloaded file is still encrypted.
+  without the helper their files cannot be opened.
 - Sending is refused, as without pantalaimon, since the room is still an encrypted one.
 - Not tested: other versions and homeservers, device verification, the thread list, pinned messages
   and message search.
@@ -488,7 +500,7 @@ server. Tested with pantalaimon 0.10.5 and Synapse 1.167.1:
 
 The encryption keys are held by a small program written in Rust, in the `crypto/` directory. It
 creates and stores the keys of your session, receives and stores the keys that others send for their
-messages, and decrypts the messages. It is optional, and everything else works without
+messages, and decrypts the messages and their files. It is optional, and everything else works without
 it. To build it you need Rust 1.96 or newer and a C compiler; run this in the directory of Neoment:
 
 ```sh
@@ -502,7 +514,7 @@ Then copy `crypto/target/release/neoment-crypto` to a directory of `exec-path`, 
 (setq neoment-crypto-program "~/src/neoment.el/crypto/target/release/neoment-crypto")
 ```
 
-Build it again when Neoment says `The encryption helper speaks protocol 2, but Neoment needs 3` (or
+Build it again when Neoment says `The encryption helper speaks protocol 3, but Neoment needs 4` (or
 other numbers). Until then everything but encryption works, and your keys are kept.
 
 The helper starts together with sync and ends with `neoment-quit`, on logout or when Emacs exits. It
@@ -1156,7 +1168,9 @@ everywhere:
 - `~/.emacs.d/neoment/ui_state.json`: fold state of the room list
 - `~/.emacs.d/neoment/oauth_clients.json`: OAuth client ids (kept on logout)
 - `~/.emacs.d/neoment/cache/cache.json` and `cache/media/`: room cache and downloads
-  (without the text of encrypted messages)
+  (without the text of encrypted messages). `cache/media/` also has the files of encrypted messages
+  that were shown, opened or saved, decrypted and with mode 0600. Like other downloads they stay there
+  after logout, redaction and quit; you can delete them at any time
 - `~/.emacs.d/neoment/crypto/`: encrypted key stores of the [encryption helper](#encryption-helper),
   one directory (mode 0700) per user and session. It is deleted when you log out or deactivate the
   account, and when the server says the session no longer exists. It is kept when you quit, and when
@@ -1183,8 +1197,8 @@ everywhere:
 
 ## Not supported
 
-Neoment does not support sending to encrypted rooms, encrypted attachments and verifying sessions
-(encrypted messages can be read, see [Encrypted rooms](#encrypted-rooms)), taking part in voice and video calls (they are only shown, and `Z` opens them in a
+Neoment does not support sending messages and attachments to encrypted rooms and verifying sessions
+(encrypted messages and attachments can be read, see [Encrypted rooms](#encrypted-rooms)), taking part in voice and video calls (they are only shown, and `Z` opens them in a
 browser, see [Calls](#calls)), creating and editing polls (they can be read, voted in and
 ended, see [Polls](#polls)), or server-wide moderation (policy lists, server ACLs). Upgrading a room does not add other creators (`additional_creators` of room
 version 12) nor invite the old room's members; they follow the tombstone to the new room.

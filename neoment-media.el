@@ -20,8 +20,9 @@
 ;;; Commentary:
 
 ;; Authenticated media download (only mxc:// URLs, the token only in a
-;; header), inline images and zoom, opening and saving attachments,
-;; uploads, clipboard images and hover popups.
+;; header) and decryption of encrypted files, inline images and zoom,
+;; opening and saving attachments, uploads, clipboard images and hover
+;; popups.
 
 ;;; Code:
 
@@ -31,6 +32,7 @@
 (require 'url-parse)
 (require 'neoment-config)
 (require 'neoment-client)
+(require 'neoment-decrypt)
 (require 'neoment-http)
 (require 'neoment-events)
 (require 'neoment-notify)
@@ -51,20 +53,53 @@
 ;;;; Download
 
 (defvar neoment-media--downloads (make-hash-table :test 'equal)
-  "Callbacks waiting for each file being downloaded.")
+  "The files being downloaded or decrypted, by their final name.
+A value is (CANCEL . CALLBACKS), CANCEL being a function that ends the
+request.")
+
+(defvar neoment-media--undecryptable (make-hash-table :test 'equal)
+  "Set of the encrypted files that failed to decrypt, by `neoment-media--hash'.
+They are not requested again for inline display this session, until one
+is decrypted after all.")
+
+(defvar neoment-media--waiting-rooms nil
+  "Ids of the rooms with inline images that wait for the encryption helper.")
+
+(defun neoment-media--partial-file (path suffix)
+  "Return the unfinished file with SUFFIX of the encrypted download to PATH.
+Its name is ASCII, since the helper takes names as UTF-8 while Emacs
+uses `file-name-coding-system'.  It belongs to PATH only: one media can
+be downloaded to several files at once."
+  (expand-file-name
+   (concat (secure-hash 'sha256 (encode-coding-string (file-name-nondirectory path) 'utf-8))
+           suffix)
+   (file-name-directory path)))
+
+(defun neoment-media--delete-partial-files (path)
+  "Delete the unfinished files of the download to PATH."
+  (dolist (part (list (concat path ".part")
+                      (neoment-media--partial-file path ".part")
+                      (neoment-media--partial-file path ".plain.part")))
+    (when (file-exists-p part)
+      (ignore-errors (delete-file part)))))
 
 (defun neoment-media--forget-downloads ()
   "Forget the downloads in flight and delete their partial files.
-Run by `neoment-http-shutdown': their callbacks will never run, so the
-next request for one of these files downloads it again."
-  (maphash (lambda (path _)
-             (let ((part (concat path ".part")))
-               (when (file-exists-p part)
-                 (ignore-errors (delete-file part)))))
+Run when the session ends: their callbacks will never run, so the next
+request for one of these files downloads it again.  What is known about
+encrypted files is forgotten too."
+  (maphash (lambda (path entry)
+             ;; It would go on writing to the partial file.
+             (funcall (car entry))
+             (neoment-media--delete-partial-files path))
            neoment-media--downloads)
-  (clrhash neoment-media--downloads))
+  (clrhash neoment-media--downloads)
+  (clrhash neoment-media--undecryptable)
+  (setq neoment-media--waiting-rooms nil))
 
-(add-hook 'neoment-http-shutdown-hook #'neoment-media--forget-downloads)
+;; After `neoment-crypto-stop', so that the helper writes no file anymore.
+(add-hook 'neoment-http-shutdown-hook #'neoment-media--forget-downloads 50)
+(add-hook 'neoment-client-reset-hook #'neoment-media--forget-downloads 50)
 
 (defun neoment-media-sanitize (name)
   "Return NAME with characters unsafe in file names replaced."
@@ -88,11 +123,26 @@ well below the 255-byte limit of common filesystems.")
       (setq end (1- end)))
     (substring stem 0 end)))
 
-(defun neoment-media--file-name (mxc name)
+(defun neoment-media--hash (mxc encryption)
+  "Return the hash in the name of the file MXC.
+For an encrypted file it also stands for ENCRYPTION, so that a file
+stored for the same URL without it, or with another key, is not taken
+for this one."
+  (substring (secure-hash 'sha256
+                          (if encryption
+                              (string-join (list mxc (plist-get encryption :key)
+                                                 (plist-get encryption :iv)
+                                                 (plist-get encryption :sha256))
+                                           "\n")
+                            mxc))
+             0 neoment-media--hash-length))
+
+(defun neoment-media--file-name (mxc name &optional encryption)
   "Return the media file name for MXC requested as NAME.
 The result is \"<stem>-<hash><ext>\": NAME is sanitised, its extension
 is kept at the end when it is 1 to 15 ASCII letters or digits, the stem
-is length-capped (\"media\" when empty) and the hash comes from MXC."
+is length-capped (\"media\" when empty) and the hash comes from MXC and
+ENCRYPTION, see `neoment-media--hash'."
   (let* ((clean (neoment-media-sanitize (or name "")))
          (ext (file-name-extension clean t))
          (ext (if (and ext (string-match-p "\\`\\.[A-Za-z0-9]\\{1,15\\}\\'" ext))
@@ -101,47 +151,91 @@ is length-capped (\"media\" when empty) and the hash comes from MXC."
          (stem (neoment-media--cap-stem
                 (substring clean 0 (- (length clean) (length ext)))))
          (stem (if (string-empty-p stem) "media" stem)))
-    (concat stem "-"
-            (substring (secure-hash 'sha256 mxc) 0 neoment-media--hash-length)
-            ext)))
+    (concat stem "-" (neoment-media--hash mxc encryption) ext)))
 
-(defun neoment-media-download (mxc name callback)
+(defun neoment-media--path (mxc name encryption)
+  "Return the full name of the file of `neoment-media--file-name'.
+MXC, NAME and ENCRYPTION are as there."
+  (expand-file-name (neoment-media--file-name mxc name encryption)
+                    (neoment-storage-media-dir)))
+
+(defun neoment-media-download (mxc name callback &optional encryption)
   "Download the media MXC, requested as NAME, to the media directory.
 The file is named by `neoment-media--file-name', so it belongs to MXC
 only.  CALLBACK receives (:ok PATH) or (:error ERR).  Only mxc:// URLs
 are fetched, with the token in a header.  A file already present is
-reused and concurrent downloads of the same file are merged."
+reused and concurrent downloads of the same file are merged.
+ENCRYPTION is that of an encrypted file, as in
+`neoment-events--media-source'.  Such a file is decrypted before
+CALLBACK is called; the :code of ERR is then as in
+`neoment-decrypt-file'."
   (let ((url (and (neoment-events-mxc-p mxc) (neoment-events-mxc-to-url mxc))))
     (if (not url)
         (funcall callback (list :error (list :error "Not homeserver media")))
-      (let ((path (expand-file-name (neoment-media--file-name mxc name)
-                                    (neoment-storage-media-dir))))
+      (let* ((path (neoment-media--path mxc name encryption))
+             (entry (gethash path neoment-media--downloads)))
         (cond
          ((file-exists-p path)
           (neoment-storage--set-private-modes path #o600)
           (funcall callback (list :ok path)))
-         ((gethash path neoment-media--downloads)
-          (push callback (gethash path neoment-media--downloads)))
+         (entry
+          (push callback (cdr entry)))
+         ((and encryption (not (eq (neoment-crypto-status) 'ready)))
+          (funcall callback (list :error (neoment-decrypt-lost-error))))
          (t
-          (puthash path (list callback) neoment-media--downloads)
-          (let ((part (concat path ".part")))
-            (when (file-exists-p part) (delete-file part))
+          (setq entry (list #'ignore callback))
+          (puthash path entry neoment-media--downloads)
+          (neoment-media--delete-partial-files path)
+          (let ((part (if encryption
+                          (neoment-media--partial-file path ".part")
+                        (concat path ".part")))
+                (plain (neoment-media--partial-file path ".plain.part")))
             (neoment-api-request
              'get url :as 'file :output-file part
+             :send-function
+             (lambda (send)
+               (let ((process (funcall send)))
+                 (setcar entry (neoment-http-cancel-function process))
+                 process))
              :callback
              (lambda (result)
-               (let ((callbacks (gethash path neoment-media--downloads))
-                     (final nil))
-                 (remhash path neoment-media--downloads)
-                 (if (plist-get result :error)
-                     (progn
-                       (when (file-exists-p part) (delete-file part))
-                       (setq final (list :error (plist-get result :error))))
-                   (neoment-storage--set-private-modes part #o600)
-                   (rename-file part path t)
-                   (setq final (list :ok path)))
-                 (dolist (cb (reverse callbacks))
-                   (funcall cb final))))))))))))
+               (let ((err (plist-get result :error)))
+                 (if (or err (null encryption))
+                     (neoment-media--end-download path part err)
+                   (neoment-decrypt-file
+                    encryption part plain
+                    (lambda (err)
+                      (let ((hash (neoment-media--hash mxc encryption)))
+                        (cond
+                         ((null err) (remhash hash neoment-media--undecryptable))
+                         ((not (equal (plist-get err :code) "lost"))
+                          (puthash hash t neoment-media--undecryptable))))
+                      (neoment-media--end-download path plain err))))))))))))))
+
+(defun neoment-media--end-download (path file err)
+  "End the download to PATH and call its callbacks.
+FILE is the complete file, which gets the name PATH, unless ERR is
+non-nil.  They get an error too when that fails.  A callback that fails
+or is quit does not keep the others from running."
+  (let ((callbacks (cdr (gethash path neoment-media--downloads))))
+    (remhash path neoment-media--downloads)
+    (unless err
+      (condition-case failure
+          (progn
+            (neoment-storage--set-private-modes file #o600)
+            (rename-file file path t))
+        (error (setq err (list :error (error-message-string failure))))))
+    (neoment-media--delete-partial-files path)
+    (dolist (callback (reverse callbacks))
+      (condition-case nil
+          (neoment-http--safe-call callback (if err (list :error err) (list :ok path)))
+        (quit nil)))))
+
+(defun neoment-media--download-attachment (attachment name callback)
+  "Download ATTACHMENT, or a thumbnail, as NAME, decrypting it if needed.
+NAME and CALLBACK are as in `neoment-media-download'."
+  (neoment-media-download (plist-get attachment :mxc-url) name callback
+                          (plist-get attachment :encryption)))
 
 (defun neoment-media-image-file (mxc callback)
   "Download the image MXC to a file named after it and call CALLBACK."
@@ -428,11 +522,20 @@ Run from `text-scale-mode-hook'; cached files are drawn at once."
                (display-graphic-p (window-frame window)))
       (neoment-media--add-reaction-images (current-buffer) neoment-media--render-tick))))
 
+(defun neoment-media--skip-image-p (mxc encryption)
+  "Return non-nil when the encrypted image MXC is not to be shown inline.
+That is one that failed to decrypt with ENCRYPTION and is not stored: a
+command may have failed for an image that was shown before."
+  (and (gethash (neoment-media--hash mxc encryption) neoment-media--undecryptable)
+       (not (file-exists-p (neoment-media--path mxc "image" encryption)))))
+
 (defun neoment-media-add-images ()
   "Add the inline images of the current room buffer (GUI frames only).
 Custom reactions get their image too when `neoment-reaction-images'
 is non-nil.  Automatic link previews are scheduled in every frame, see
-`neoment-media-add-url-previews'."
+`neoment-media-add-url-previews'.  An encrypted image that failed to
+decrypt is not requested again, and one that waits for the encryption
+helper is shown once that is ready."
   (cl-incf neoment-media--render-tick)
   (neoment-media-add-url-previews)
   (neoment-media--remove-images)
@@ -450,25 +553,41 @@ is non-nil.  Automatic link previews are scheduled in every frame, see
         (while (setq pos (text-property-any pos (point-max) 'neoment-image-anchor t))
           (let* ((key (get-text-property pos 'neoment-message))
                  (message (and key room (neoment-room-get-message room key)))
-                 (mxc (and message (plist-get (neoment-media--image-attachment message)
-                                              :mxc-url))))
-            (when (neoment-events-mxc-p mxc)
-              (push (list (copy-marker pos) key mxc) pending))
+                 (image (and message (neoment-media--image-attachment message)))
+                 (mxc (plist-get image :mxc-url)))
+            (when (and (neoment-events-mxc-p mxc)
+                       (not (neoment-media--skip-image-p mxc (plist-get image :encryption))))
+              (push (list (copy-marker pos) key image) pending))
             ;; Adjacent bubble lines share one property run: go line by line.
             (setq pos (save-excursion (goto-char pos) (forward-line 1) (point)))))
-        (pcase-dolist (`(,marker ,key ,mxc) (nreverse pending))
+        (pcase-dolist (`(,marker ,key ,image) (nreverse pending))
           (condition-case err
-              (neoment-media-image-file
-               mxc (lambda (result)
-                     (if (plist-get result :ok)
-                         (neoment-media--place-image buffer tick marker
-                                                     (plist-get result :ok) key)
-                       (set-marker marker nil))))
+              (neoment-media--download-attachment
+               image "image"
+               (lambda (result)
+                 (if (plist-get result :ok)
+                     (neoment-media--place-image buffer tick marker
+                                                 (plist-get result :ok) key)
+                   (set-marker marker nil)
+                   (when (equal (plist-get (plist-get result :error) :code) "lost")
+                     (cl-pushnew (neoment-room-id room) neoment-media--waiting-rooms
+                                 :test #'equal)
+                     ;; The helper may be ready again by now.
+                     (neoment-media--show-waiting-images)))))
             (error
              (set-marker marker nil)
              (message "neoment: inline image failed: %s" (error-message-string err)))))))))
 
 (setq neoment-room-image-function #'neoment-media-add-images)
+
+(defun neoment-media--show-waiting-images ()
+  "Render the rooms whose images waited for the encryption helper again."
+  (when (eq (neoment-crypto-status) 'ready)
+    (let ((rooms neoment-media--waiting-rooms))
+      (setq neoment-media--waiting-rooms nil)
+      (mapc #'neoment-client-mark-room-changed rooms))))
+
+(add-hook 'neoment-crypto-status-functions #'neoment-media--show-waiting-images)
 
 (defun neoment-media--refresh-image (key)
   "Re-display KEY's inline image at its current size, without a render."
@@ -821,7 +940,7 @@ directory part is dropped, so the result is a bare file name."
 
 (defun neoment-media--attachment-file-name (message)
   "Return the name MESSAGE's attachment is downloaded as.
-The media file name adds a hash of the attachment's mxc:// URL."
+The media file name adds a hash, see `neoment-media--file-name'."
   (neoment-media-attachment-file-name (neoment-message-attachment message)
                                       (neoment-message-content message)))
 
@@ -831,8 +950,8 @@ OPENER is called with the downloaded path and ATTACHMENT with :origin
 \='message added.  A download error is shown and OPENER is not called."
   (let ((filename (or (plist-get attachment :filename) "attachment")))
     (neoment-notify--message (format "Fetching attachment %s..." filename))
-    (neoment-media-download
-     (plist-get attachment :mxc-url) (neoment-media--attachment-file-name message)
+    (neoment-media--download-attachment
+     attachment (neoment-media--attachment-file-name message)
      (lambda (result)
        (if (plist-get result :error)
            (neoment-notify--error
@@ -1093,8 +1212,8 @@ Video and location thumbnails are opened as attachments instead."
       (neoment-room-open-attachment))
      (t
       (let ((filename (or (plist-get attachment :filename) "image")))
-        (neoment-media-download
-         (plist-get attachment :mxc-url) (neoment-media--attachment-file-name message)
+        (neoment-media--download-attachment
+         attachment (neoment-media--attachment-file-name message)
          (lambda (result)
            (if (plist-get result :error)
                (neoment-notify--error
@@ -1142,8 +1261,8 @@ only when the user agrees, otherwise a free name is picked."
         (if (string-empty-p input)
             (neoment-notify--message "Save location not provided")
           (let ((target (neoment-media-save-target input filename)))
-            (neoment-media-download
-             (plist-get attachment :mxc-url) (neoment-media--attachment-file-name message)
+            (neoment-media--download-attachment
+             attachment (neoment-media--attachment-file-name message)
              (lambda (result)
                (if (plist-get result :error)
                    (neoment-notify--error

@@ -2556,6 +2556,174 @@ be left alone: the quote unchanged and the candidate kept."
                               :mxc-url)
                    "mxc://s/a"))))
 
+;;;; Encrypted files
+
+(defun neoment-events-test-with-file (file &optional msgtype extra)
+  "Return the attachment of a message of MSGTYPE with the `file' FILE and EXTRA."
+  (let ((room (neoment-get-room "!r:s"))
+        (id (format "$file%d" (random 1000000))))
+    (neoment-events-handle
+     room (neoment-test-event "m.room.message" :id id
+                              :content `((msgtype . ,(or msgtype "m.image")) (body . "b")
+                                         (file . ,file) ,@extra)))
+    (should (equal (neoment-message-content (neoment-room-get-message room id)) "b"))
+    (neoment-message-attachment (neoment-room-get-message room id))))
+
+(defun neoment-events-test-encrypted-as-p (attachment mxc)
+  "Return non-nil when ATTACHMENT is MXC with the encryption of the tests."
+  (and (equal (plist-get attachment :mxc-url) mxc)
+       (equal (plist-get attachment :url) (neoment-events-mxc-to-url mxc))
+       (equal (plist-get attachment :encryption) neoment-test-encryption)))
+
+(ert-deftest neoment-events-encrypted-file ()
+  (neoment-events-test
+    (let ((file (neoment-test-file "mxc://s/enc")))
+      (dolist (case '(("m.image" . image) ("m.file" . file) ("m.audio" . audio)
+                      ("m.video" . video)))
+        (let ((att (neoment-events-test-with-file
+                    file (car case) '((filename . "cat.png")
+                                      (info . ((w . 640) (h . 480) (size . 10)))))))
+          (should (neoment-events-test-encrypted-as-p att "mxc://s/enc"))
+          (should (eq (plist-get att :type) (cdr case)))
+          (should (equal (plist-get att :filename) "cat.png"))
+          (should (= (plist-get att :size) 10))
+          (when (memq (cdr case) '(image video))
+            (should (= (plist-get att :width) 640))
+            (should (= (plist-get att :height) 480)))))
+      ;; It wins over a plain URL.
+      (should (neoment-events-test-encrypted-as-p
+               (neoment-events-test-with-file file nil '((url . "mxc://s/plain")))
+               "mxc://s/enc"))
+      (neoment-events-handle
+       room (neoment-test-event "m.sticker" :id "$st" :content `((body . "s") (file . ,file))))
+      (let ((att (neoment-message-attachment (neoment-room-get-message room "$st"))))
+        (should (eq (plist-get att :type) 'image))
+        (should (neoment-events-test-encrypted-as-p att "mxc://s/enc"))))))
+
+(ert-deftest neoment-events-encrypted-file-values ()
+  (neoment-events-test
+    (cl-flet ((with (value &rest keys)
+                ;; A copy of the file object with VALUE at KEYS.
+                (let ((file (copy-tree (neoment-test-file "mxc://s/enc"))))
+                  (if (cdr keys)
+                      (setf (alist-get (cadr keys) (alist-get (car keys) file)) value)
+                    (setf (alist-get (car keys) file) value))
+                  (neoment-events-test-with-file file "m.file" '((url . "mxc://s/plain"))))))
+      ;; The padding is optional, and dropped.
+      (pcase-dolist (`(,property ,padding . ,keys)
+                     '((:key "=" key k) (:iv "==" iv) (:sha256 "=" hashes sha256)))
+        (let ((value (plist-get neoment-test-encryption property)))
+          (should (neoment-events-test-encrypted-as-p
+                   (apply #'with (concat value padding) keys) "mxc://s/enc"))
+          (dolist (bad (list (substring value 1) (concat value "A") (concat value "\n")
+                             (concat (substring value 1) "?") (concat (substring value 1) "\u212a")
+                             "" 5 nil t :false '("x") '((x . "y"))))
+            (should-not (apply #'with bad keys)))))
+      ;; Each value has its own alphabet.
+      (should-not (with (concat (make-string 42 ?A) "+") 'key 'k))
+      (should-not (with (concat (make-string 21 ?A) "-") 'iv))
+      (should-not (with (concat (make-string 42 ?A) "_") 'hashes 'sha256))
+      (dolist (bad '("v3" "v1" 2 nil))
+        (should-not (with bad 'v)))
+      (dolist (bad '("A256GCM" nil 5))
+        (should-not (with bad 'key 'alg)))
+      (dolist (bad '("x" 5 nil ("x")))
+        (should-not (with bad 'key))
+        (should-not (with bad 'hashes)))
+      (dolist (bad '("https://evil.example/x" "mxc://" nil 5))
+        (should-not (with bad 'url))))
+    ;; A value that is not an object counts as absent.
+    (dolist (file '(5 "x" nil t ("x")))
+      (let ((att (neoment-events-test-with-file file nil '((url . "mxc://s/plain")))))
+        (should (equal (plist-get att :mxc-url) "mxc://s/plain"))
+        (should-not (plist-get att :encryption))))))
+
+(ert-deftest neoment-events-encrypted-thumbnail ()
+  (neoment-events-test
+    (let ((info `((info . ((thumbnail_file . ,(neoment-test-file "mxc://s/t"))
+                           (thumbnail_url . "mxc://s/plain")
+                           (thumbnail_info . ((w . 1) (h . 2))))))))
+      (dolist (att (list (neoment-events-test-with-file
+                          (neoment-test-file "mxc://s/v") "m.video" info)
+                         ;; A plain video with an encrypted thumbnail.
+                         (neoment-events-test-with-file
+                          nil "m.video" (cons '(url . "mxc://s/v") info))
+                         (neoment-events-test-with-file
+                          nil "m.location" (cons '(geo_uri . "geo:1,2") info))))
+        (let ((thumbnail (plist-get att :thumbnail)))
+          (should (neoment-events-test-encrypted-as-p thumbnail "mxc://s/t"))
+          (should (= (plist-get thumbnail :width) 1))
+          (should (= (plist-get thumbnail :height) 2)))))
+    (should-not (plist-get (neoment-events-test-with-file
+                            (neoment-test-file "mxc://s/v") "m.video"
+                            '((info . ((thumbnail_file . ((url . "mxc://s/t")))
+                                       (thumbnail_url . "mxc://s/plain")))))
+                           :thumbnail))))
+
+(ert-deftest neoment-events-encrypted-file-in-edits ()
+  (let ((fields (lambda (mxc) `((file . ,(neoment-test-file mxc)))))
+        (image (lambda (id &rest props)
+                 (apply #'neoment-test-event "m.room.message" :id id :ts 1
+                        :content `((msgtype . "m.image") (body . "pic")
+                                   (file . ,(neoment-test-file "mxc://s/a")))
+                        props))))
+    (neoment-events-test
+      (cl-flet ((should-have (id mxc type)
+                  (let ((att (neoment-message-attachment (neoment-room-get-message room id))))
+                    (should (neoment-events-test-encrypted-as-p att mxc))
+                    (should (eq (plist-get att :type) type)))))
+        ;; Live, and an edit with an unusable file changes nothing.
+        (neoment-events-handle room (funcall image "$i"))
+        (neoment-events-handle-multiple
+         room (list (neoment-events-test-attachment-edit
+                     "$e1" "$i" "m.file" (funcall fields "mxc://s/b") 2)
+                    (neoment-events-test-attachment-edit
+                     "$e2" "$i" "m.file" '((file . ((url . "mxc://s/c"))) (url . "mxc://s/c")) 3)))
+        (should-have "$i" "mxc://s/b" 'file)
+        ;; Both redacted.
+        (neoment-events-test-redact room "$e2" 4)
+        (should-have "$i" "mxc://s/b" 'file)
+        (neoment-events-test-redact room "$e1" 5)
+        (should-have "$i" "mxc://s/a" 'image)
+        ;; Pending.
+        (neoment-events-handle-multiple
+         room (list (neoment-events-test-attachment-edit
+                     "$pe" "$p" "m.file" (funcall fields "mxc://s/b") 2)))
+        (neoment-events-handle-multiple room (list (funcall image "$p")))
+        (should-have "$p" "mxc://s/b" 'file)
+        ;; Bundled.
+        (neoment-events-handle-multiple
+         room (list (funcall image "$b" :unsigned
+                             `((m.relations
+                                . ((m.replace
+                                    . ,(neoment-events-test-attachment-edit
+                                        "$be" "$b" "m.file" (funcall fields "mxc://s/b") 2))))))))
+        (should-have "$b" "mxc://s/b" 'file)
+        ;; Quoted.
+        (neoment-events-handle
+         room (neoment-events-test-text "re" :id "$r" :ts 9 :extra
+                                        '((m.relates_to . ((m.in_reply_to . ((event_id . "$b"))))))))
+        (should (neoment-events-test-encrypted-as-p
+                 (neoment-message-attachment
+                  (neoment-message-replying-to (neoment-room-get-message room "$r")))
+                 "mxc://s/b"))))))
+
+(ert-deftest neoment-storage-encrypted-file-round-trip ()
+  (neoment-events-test
+    (neoment-events-handle
+     room (neoment-test-event
+           "m.room.message" :id "$v"
+           :content `((msgtype . "m.video") (body . "b") (filename . "v.mp4")
+                      (file . ,(neoment-test-file "mxc://s/v"))
+                      (info . ((w . 1) (h . 2) (size . 3) (duration . 4) (mimetype . "video/mp4")
+                               (thumbnail_file . ,(neoment-test-file "mxc://s/t"))
+                               (thumbnail_info . ((w . 1) (h . 2) (mimetype . "image/png"))))))))
+    (let ((loaded (neoment-room-get-message (neoment-events-test-round-trip room) "$v"))
+          (att (neoment-message-attachment (neoment-room-get-message room "$v"))))
+      (should (plist-get (plist-get att :thumbnail) :encryption))
+      (setf (plist-get (plist-get att :thumbnail) :type) "image")
+      (should (equal (neoment-message-attachment loaded) att)))))
+
 ;; Reverting to a remaining edit drops the redacted edit's attachment:
 ;; it takes that edit's own, else the original's (issue #123).
 (defun neoment-events-test-revert-attachment (room message-event e1)

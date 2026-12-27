@@ -47,7 +47,8 @@
 ;; - The members of the encrypted rooms, whose devices the helper needs;
 ;;   see `neoment-crypto-track-rooms'.
 ;; - Encrypted events, which `neoment-decrypt' gives to
-;;   `neoment-crypto-decrypt'.
+;;   `neoment-crypto-decrypt', and encrypted files, which it gives to
+;;   `neoment-crypto-decrypt-file'.
 ;;
 ;; To-device events, keys and answers with keys pass through here, so no
 ;; error text or Lisp error of this file may show data: callbacks are made
@@ -65,7 +66,7 @@
 
 (defvar auth-source-ignore-non-existing-file) ; Emacs 31
 
-(defconst neoment-crypto-protocol-version 3
+(defconst neoment-crypto-protocol-version 4
   "Version of the protocol, the same as in crypto/src/protocol.rs.")
 
 (defconst neoment-crypto--auth-host "neoment-crypto"
@@ -831,12 +832,35 @@ TEXT))) or (:error ERR) as in `neoment-crypto-request'.  Without a ready
 helper nothing happens, and CALLBACK is not called when the helper goes
 away meanwhile; see `neoment-crypto-status-functions'.  Return the id of
 the request, as in `neoment-crypto-crashed-request'."
+  (neoment-crypto--send-decryption
+   "decrypt" `((room_id . ,room-id) (event . ,event)) "decrypting a message" callback))
+
+(defun neoment-crypto-decrypt-file (encryption source target callback)
+  "Decrypt the file SOURCE into the new file TARGET.
+ENCRYPTION is as in `neoment-events--media-source'.  CALLBACK gets (:ok
+nil) or (:error ERR).  The rest is as in `neoment-crypto-decrypt'."
+  (neoment-crypto--send-decryption
+   "decrypt_attachment"
+   `((file . ((v . "v2")
+              (key . ((kty . "oct") (alg . "A256CTR") (ext . t)
+                      (key_ops . ["encrypt" "decrypt"])
+                      (k . ,(plist-get encryption :key))))
+              (iv . ,(plist-get encryption :iv))
+              (hashes . ((sha256 . ,(plist-get encryption :sha256))))))
+     (source . ,(expand-file-name source))
+     (target . ,(expand-file-name target)))
+   "decrypting a file" callback))
+
+(defun neoment-crypto--send-decryption (command args step callback)
+  "Send COMMAND with ARGS for `neoment-crypto-decrypt' or a file.
+CALLBACK and the value are as there, and STEP as in
+`neoment-crypto--callback'."
   (when-let* ((state neoment-crypto--state)
               ((neoment-crypto--ready-p state)))
     (neoment-crypto--send
-     state "decrypt" `((room_id . ,room-id) (event . ,event))
+     state command args
      (neoment-crypto--callback
-      state "decrypting a message"
+      state step
       (lambda (result)
         (unwind-protect (funcall callback result)
           (when (member (neoment-crypto--result-code result) neoment-crypto-fatal-codes)

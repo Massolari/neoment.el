@@ -12,8 +12,8 @@ while IFS= read -r line; do
     id=${id%%,*}
     case $line in
         *'"command":"hello"'*)
-            version=3
-            [ "$FAKE_MODE" = version ] && version=2
+            version=4
+            [ "$FAKE_MODE" = version ] && version=3
             printf '{"id":%s,"result":{"protocol":%s,"version":"x"}}\n' "$id" "$version" ;;
         *'"command":"generate_passphrase"'*)
             printf '{"id":%s,"result":{"passphrase":"%s"}}\n' "$id" "$passphrase" ;;
@@ -67,6 +67,22 @@ while IFS= read -r line; do
                     printf '{"id":%s,"result":{"event":"{not json"}}\n' "$id" ;;
                 *)
                     printf '{"id":%s,"result":{"event":"{\\"type\\":\\"m.room.message\\",\\"content\\":{\\"msgtype\\":\\"m.text\\",\\"body\\":\\"hi\\"}}"}}\n' "$id" ;;
+            esac ;;
+        *'"command":"decrypt_attachment"'*)
+            source=${line#*\"source\":\"}
+            source=${source%%\"*}
+            target=${line#*\"target\":\"}
+            target=${target%%\"*}
+            # The ciphertext says what happens to the file.
+            content=$(cat "$source")
+            case $content in
+                die*) printf partial > "$target"; exit 1 ;;
+                hang*) printf partial > "$target" ;;
+                error:*)
+                    printf '{"id":%s,"error":{"code":"%s","message":"no"}}\n' "$id" "${content#error:}" ;;
+                *)
+                    tr a-z A-Z < "$source" > "$target"
+                    printf '{"id":%s,"result":{}}\n' "$id" ;;
             esac ;;
         *'"command":"die"'*) exit 1 ;;
         *'"command":"echo"'*) printf '{"id":%s,"result":%s}\n' "$id" "$line" ;;

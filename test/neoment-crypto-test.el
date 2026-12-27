@@ -283,7 +283,7 @@ question of the client fails the test."
     (neoment-crypto-start)
     (neoment-crypto-test-wait (null neoment-crypto--state))
     (should (equal neoment-test--messages
-                   '("[Neoment] The encryption helper speaks protocol 2, but Neoment needs 3")))
+                   '("[Neoment] The encryption helper speaks protocol 3, but Neoment needs 4")))
     (should (equal (neoment-crypto-test-commands) '("hello")))
     (should-not (neoment-crypto-test-processes))))
 
@@ -2254,6 +2254,8 @@ its own."
              (neoment-decrypt--sent nil)
              (neoment-decrypt--status 'off)
              (neoment-decrypt--crashes (make-hash-table :test 'equal))
+             (neoment-decrypt--files nil)
+             (neoment-decrypt--sent-file nil)
              (neoment-crypto--known-status 'off))
          (neoment-crypto-test-add-entry "hunter2")
          (neoment-room-set-tracked room t)
@@ -2434,6 +2436,248 @@ its own."
         (neoment-crypto-test-wait (= (length results) 2))
         (should (equal (mapcar (lambda (r) (plist-get (plist-get r :error) :code)) results)
                        '("undecryptable" "missing_key")))))))
+
+;;;; Files
+
+(defmacro neoment-crypto-test-files (&rest body)
+  "Run BODY as in `neoment-crypto-test-decrypt', with downloads.
+\(file TEXT) decrypts a file whose ciphertext is TEXT, and adds (TEXT .
+ERR) to `ended'.  \(download ID TEXT) downloads mxc://s/ID, the encrypted
+file TEXT, and adds (ID . RESULT) to `ended'."
+  (declare (indent 0))
+  `(neoment-crypto-test-decrypt
+     (let ((ended nil)
+           (texts nil)
+           (neoment-media--downloads (make-hash-table :test 'equal))
+           (neoment-media--undecryptable (make-hash-table :test 'equal))
+           (neoment-media--waiting-rooms nil))
+       (neoment-test-with-http
+           (lambda (args)
+             (if (not (eq (plist-get args :as) 'file))
+                 'pending
+               (write-region (cdr (assoc (file-name-nondirectory (plist-get args :url)) texts))
+                             nil (plist-get args :output-file) nil 'silent)
+               '(:ok t)))
+         (cl-flet ((file (text)
+                     (let ((name (make-temp-file (expand-file-name "f" user-emacs-directory)
+                                                 nil nil text)))
+                       (neoment-decrypt-file
+                        neoment-test-encryption name (concat name ".plain")
+                        (lambda (err) (setq ended (append ended (list (cons text err))))))))
+                   (download (id text)
+                     (push (cons id text) texts)
+                     (neoment-media-download
+                      (concat "mxc://s/" id) "a.txt"
+                      (lambda (result) (setq ended (append ended (list (cons id result)))))
+                      neoment-test-encryption)))
+           (ignore #'file #'download)
+           ,@body)))))
+
+(defun neoment-crypto-test-codes (ended)
+  "Return ENDED with the codes of its errors."
+  (mapcar (lambda (pair) (cons (car pair) (plist-get (cdr pair) :code))) ended))
+
+(defun neoment-crypto-test-media (&optional regexp)
+  "Return the names of the media files that match REGEXP."
+  (directory-files (neoment-storage-media-dir) nil
+                   (or regexp directory-files-no-dot-files-regexp)))
+
+(ert-deftest neoment-crypto-files-one-at-a-time ()
+  (neoment-crypto-test-files
+    (neoment-crypto-test-start)
+    (file "one")
+    (file "two")
+    (neoment-events-handle room (neoment-crypto-test-event "$e"))
+    (neoment-crypto-test-wait (= (length ended) 2))
+    (should (equal ended '(("one") ("two"))))
+    (should (equal (text "$e") "hi"))
+    (should (equal (seq-filter (lambda (c) (string-prefix-p "decrypt" c))
+                               (neoment-crypto-test-commands))
+                   '("decrypt_attachment" "decrypt" "decrypt_attachment")))
+    (let ((args (car (neoment-crypto-test-requests "decrypt_attachment"))))
+      (should (equal (assq-delete-all 'url (neoment-test-file "mxc://s/x"))
+                     (neoment-json-decode (neoment-json-encode (alist-get 'file args)))))
+      (should (equal (with-temp-buffer
+                       (insert-file-contents (alist-get 'target args))
+                       (buffer-string))
+                     "ONE")))))
+
+(ert-deftest neoment-crypto-file-errors ()
+  (neoment-crypto-test-files
+    (neoment-crypto-test-start)
+    (let ((state neoment-crypto--state)
+          (codes '("wrong_hash" "file_error" "bad_request")))
+      (dolist (code codes) (file (concat "error:" code)))
+      (file "fine")
+      (neoment-crypto-test-wait (= (length ended) 4))
+      (should (equal (mapcar #'cdr (neoment-crypto-test-codes ended)) `(,@codes nil)))
+      (should (eq state neoment-crypto--state))
+      (should-not neoment-test--messages))))
+
+(ert-deftest neoment-crypto-file-that-ends-the-helper ()
+  (pcase-dolist (`(,how . ,text) '(("die" . "The encryption helper crashed")
+                                   ("hang" . "The encryption helper did not answer")))
+    (neoment-crypto-test-files
+      (neoment-crypto-test-start)
+      (file how)
+      (file "two")
+      (file "three")
+      (neoment-events-handle room (neoment-crypto-test-event "$e"))
+      (neoment-crypto-test-wait (= (length ended) 3))
+      (should (equal (neoment-crypto-test-codes ended)
+                     `((,how . "crashed") ("two" . "lost") ("three" . "lost"))))
+      (should (equal (plist-get (cdr (car ended)) :error) text))
+      (should (equal (plist-get (cdr (nth 1 ended)) :error)
+                     "Unable to decrypt yet: encryption is starting"))
+      ;; Not the fault of the event.
+      (should (zerop (hash-table-count neoment-decrypt--crashes)))
+      (neoment-crypto-test-wait (equal (text "$e") "hi"))
+      (neoment-crypto-test-wait (neoment-crypto-test-ready-p))
+      (file "again")
+      (neoment-crypto-test-wait (= (length ended) 4))
+      (should (equal (nth 3 ended) '("again"))))))
+
+(ert-deftest neoment-crypto-files-without-helper ()
+  (neoment-crypto-test-files
+    (neoment-crypto-test-start)
+    (file "hang")
+    (file "two")
+    (neoment-crypto-stop)
+    (file "three")
+    (should-not ended)
+    (neoment-crypto-test-wait (= (length ended) 3))
+    (should (equal (neoment-crypto-test-codes ended)
+                   '(("hang" . "lost") ("two" . "lost") ("three" . "lost"))))
+    (dolist (pair ended)
+      (should (equal (plist-get (cdr pair) :error) "Unable to decrypt: encryption is off")))
+    ;; Given up.
+    (setq ended nil)
+    (neoment-crypto-test-start)
+    (push "FAKE_MODE=crash" process-environment)
+    (file "die")
+    (file "two")
+    (neoment-crypto-test-wait (null neoment-crypto--state))
+    (neoment-crypto-test-wait (= (length ended) 2))
+    (accept-process-output nil 0.05)
+    (should (equal (neoment-crypto-test-codes ended) '(("die" . "crashed") ("two" . "lost"))))))
+
+(ert-deftest neoment-crypto-downloads-decrypted ()
+  (neoment-crypto-test-files
+    (neoment-crypto-test-start)
+    ;; The mode of the file does not depend on the umask.
+    (with-file-modes #o755
+      (download "a" "hello")
+      (neoment-crypto-test-wait ended)
+      (let ((file (plist-get (cdr (car ended)) :ok)))
+        (should (= (file-modes file) #o600))
+        (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string)) "HELLO"))
+        (should (equal (neoment-crypto-test-media) (list (file-name-nondirectory file))))))
+    (setq ended nil)
+    (dolist (text '("error:wrong_hash" "die" "hang"))
+      (neoment-crypto-test-wait (neoment-crypto-test-ready-p))
+      (download "b" text)
+      (neoment-crypto-test-wait ended)
+      (should (plist-get (cdr (car ended)) :error))
+      (should (= (length (neoment-crypto-test-media)) 1))
+      (setq ended nil))
+    (neoment-crypto-test-wait (neoment-crypto-test-ready-p))
+    (download "b" "hello")
+    (neoment-crypto-test-wait ended)
+    (should (plist-get (cdr (car ended)) :ok))))
+
+(ert-deftest neoment-crypto-image-that-crashes-the-helper ()
+  (neoment-crypto-test-files
+    (setq texts '(("a" . "one") ("b" . "die") ("c" . "three")))
+    (dolist (id '("a" "b" "c"))
+      (neoment-events-handle
+       room (neoment-test-event "m.room.message" :id (concat "$" id)
+                                :content `((msgtype . "m.image") (body . ,id)
+                                           (file . ,(neoment-test-file (concat "mxc://s/" id)))))))
+    (neoment-crypto-test-start)
+    (let ((buffer (generate-new-buffer "neoment-crypto-test"))
+          (neoment-client-room-changed-functions nil))
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                ((symbol-function 'display-images-p) (lambda (&rest _) t))
+                ((symbol-function 'window-default-font-height) (lambda (&rest _) 16))
+                ((symbol-function 'window-font-width) (lambda (&rest _) 8))
+                ((symbol-function 'image-size) (lambda (&rest _) '(16 . 16)))
+                ((symbol-function 'create-image) (lambda (file &rest _) (list 'image :file file)))
+                ((symbol-function 'neoment-room-mark-read) #'ignore))
+        (save-window-excursion
+          (unwind-protect
+              (progn
+                (neoment-room--setup-buffer buffer "!r:s")
+                (switch-to-buffer buffer)
+                (add-hook 'neoment-client-room-changed-functions
+                          (lambda (_) (with-current-buffer buffer (neoment-room-render-buffer))))
+                (neoment-room-render-buffer)
+                (neoment-crypto-test-wait (and (neoment-room--image-position "$a")
+                                               (neoment-room--image-position "$c")))
+                (dotimes (_ 5) (neoment-room-render-buffer))
+                (neoment-crypto-test-wait (neoment-crypto-test-ready-p))
+                (should-not (neoment-room--image-position "$b"))
+                ;; Given to it once, so it caused one restart.
+                (should (= (seq-count
+                            (lambda (args)
+                              (equal
+                               (alist-get 'source args)
+                               (neoment-media--partial-file
+                                (neoment-media--path "mxc://s/b" "image"
+                                                     neoment-test-encryption)
+                                ".part")))
+                            (neoment-crypto-test-requests "decrypt_attachment"))
+                           1)))
+            (kill-buffer buffer)))))))
+
+(ert-deftest neoment-crypto-session-ends-during-decryption ()
+  (dolist (end (list #'neoment-http-shutdown
+                     (lambda () (neoment-client-reset "https://hs.example"))))
+    (neoment-crypto-test-files
+      (neoment-crypto-test-start)
+      (download "a" "hang")
+      (download "b" "hello")
+      (neoment-crypto-test-wait (neoment-crypto-test-media "\\.plain\\.part\\'"))
+      (funcall end)
+      (should-not (neoment-crypto-test-media))
+      (accept-process-output nil 0.05)
+      (should-not ended)
+      (should-not neoment-test--messages)
+      ;; Another session.
+      (neoment-test-new-client)
+      (neoment-crypto-test-start)
+      (download "a" "hello")
+      (neoment-crypto-test-wait ended)
+      (should (plist-get (cdr (car ended)) :ok))
+      (should (= (length ended) 1)))))
+
+(ert-deftest neoment-crypto-real-helper-file ()
+  (neoment-crypto-test nil
+    (setq neoment-crypto-program (neoment-crypto-test-real-program))
+    (neoment-crypto-test-start)
+    (let ((source (expand-file-name "source" user-emacs-directory))
+          (target (expand-file-name "target" user-emacs-directory))
+          (ended nil)
+          (coding-system-for-write 'binary))
+      ;; The example of matrix-sdk-crypto.
+      (write-region (unibyte-string 179 154 118 127 186 127 110 33 203 33 33 134 67 100 173 46
+                                    235 27 215 172 36 26 75 47 33 160)
+                    nil source nil 'silent)
+      (cl-flet ((decrypt ()
+                  (setq ended nil)
+                  (neoment-decrypt-file neoment-test-encryption source target
+                                        (lambda (err) (push err ended)))
+                  (neoment-crypto-test-wait ended)
+                  (car ended)))
+        (should-not (decrypt))
+        (should (= (file-modes target) #o600))
+        (should (equal (with-temp-buffer (insert-file-contents target) (buffer-string))
+                       "It's a secret to everybody"))
+        (should (equal (plist-get (decrypt) :code) "file_error"))
+        (delete-file target)
+        (write-region "x" nil source t 'silent)
+        (should (equal (decrypt) '(:error "The file is damaged or was changed on the server"
+                                          :code "wrong_hash")))
+        (should-not (file-exists-p target))))))
 
 (provide 'neoment-crypto-test)
 ;;; neoment-crypto-test.el ends here

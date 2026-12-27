@@ -117,6 +117,20 @@ PROPS keys are :id, :sender, :ts, :content, :state-key, :unsigned."
       (setq event (append event `((unsigned . ,(plist-get props :unsigned))))))
     event))
 
+(defconst neoment-test-encryption
+  '(:key "Voq2nkPme_x8no5-Tjq_laDAdxE6iDbxnlQXxwFPgE4"
+    :iv "i0DovxYdJEcAAAAAAAAAAA"
+    :sha256 "ANdt819a8bZl4jKy3Z+jcqtiNICa2y0AW4BBJ/iQRAU")
+  "Encryption of the example file of matrix-sdk-crypto.")
+
+(defun neoment-test-file (mxc)
+  "Return the `file' object of MXC with `neoment-test-encryption'."
+  `((url . ,mxc) (v . "v2")
+    (key . ((kty . "oct") (alg . "A256CTR") (ext . t) (key_ops . ("encrypt" "decrypt"))
+            (k . ,(plist-get neoment-test-encryption :key))))
+    (iv . ,(plist-get neoment-test-encryption :iv))
+    (hashes . ((sha256 . ,(plist-get neoment-test-encryption :sha256))))))
+
 (declare-function neoment-compose-send "neoment-compose")
 
 (defun neoment-test-send (body &rest args)

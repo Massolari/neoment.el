@@ -90,7 +90,9 @@ It takes the same arguments as `neoment-room-picker-function'."
   'neoment-media-default-open-handler
   "Function called to open a downloaded attachment.
 It is called with the local PATH (or a URL for locations) and the
-ATTACHMENT plist, whose `:origin' says where it came from."
+ATTACHMENT plist, whose `:origin' says where it came from.  When the
+attachment is encrypted, PATH is the decrypted file and `:encryption' in
+ATTACHMENT holds its key."
   :type 'function)
 
 (defcustom neoment-open-permalinks-in-emacs t

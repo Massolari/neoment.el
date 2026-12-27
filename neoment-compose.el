@@ -57,7 +57,9 @@
 :type, :filename, :mimetype and :size are optional; an unknown or
 invalid :mimetype or :size is left out of `info'.  :width, :height,
 :duration and :thumbnail, a plist (:mxc-url :width :height :mimetype),
-are optional too; see `neoment-compose-message-content'.")
+are optional too; see `neoment-compose-message-content'.  An encrypted
+file or thumbnail is never among them, see
+`neoment-room--compose-attachment'.")
 
 (defvar-local neoment-compose--room-window nil
   "The window of the room the compose buffer belongs to.")

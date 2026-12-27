@@ -34,7 +34,7 @@
 ;; and sentinel holds its own state and does nothing when it is no longer
 ;; the current one.
 ;;
-;; Once the key store is open, four things go through the helper:
+;; Once the key store is open, five things go through the helper:
 ;;
 ;; - The encryption sections of each sync response.  They wait in the
 ;;   `crypto-batches' of the client, one is sent at a time, and it leaves
@@ -51,6 +51,9 @@
 ;; - Encrypted events, which `neoment-decrypt' gives to
 ;;   `neoment-crypto-decrypt', and encrypted files, which it gives to
 ;;   `neoment-crypto-decrypt-file'.
+;; - Events to encrypt, which `neoment-encrypt' gives to
+;;   `neoment-crypto-encrypt'.  Their keys must be sent first, so they take
+;;   turns with the rounds of key requests.
 ;;
 ;; To-device events, keys and answers with keys pass through here, so no
 ;; error text or Lisp error of this file may show data: callbacks are made
@@ -68,7 +71,7 @@
 
 (defvar auth-source-ignore-non-existing-file) ; Emacs 31
 
-(defconst neoment-crypto-protocol-version 4
+(defconst neoment-crypto-protocol-version 5
   "Version of the protocol, the same as in crypto/src/protocol.rs.")
 
 (defconst neoment-crypto--auth-host "neoment-crypto"
@@ -107,10 +110,22 @@
   warned                                ; kinds whose failure was shown
   flush-timer                           ; of the next round
   paused                                ; non-nil when only that may start it
-  checked)                              ; non-nil once the server's keys were compared
+  checked                               ; non-nil once the server's keys were compared
+  encryptions                           ; events to encrypt, oldest first
+  encrypting)                           ; the one whose turn the round is, or nil
+
+(cl-defstruct (neoment-crypto--encryption (:constructor neoment-crypto--encryption-create)
+                                          (:copier nil))
+  "An event to encrypt, see `neoment-crypto-encrypt'."
+  args callback
+  done                                  ; kinds of requests answered for it
+  (answers 0))                          ; how often the helper asked for requests
 
 (defvar neoment-crypto--state nil
   "The current `neoment-crypto--state', or nil when no helper is used.")
+
+(defvar neoment-crypto--inhibit-quit t
+  "The `inhibit-quit' of the caller of `neoment-crypto--flush-now'.")
 
 (defvar neoment-crypto--locked-store nil
   "Directory of the key store that another Emacs was last seen using.")
@@ -648,15 +663,25 @@ since its data could hold keys or messages.  Then return `failed'."
   "Return a callback of STEP that calls FUNCTION with the result.
 It does nothing unless the helper of STATE is ready.  An error in
 FUNCTION is handled as in `neoment-crypto--guard', and with IN-ROUND it
-ends the round of key requests."
+ends the round of key requests, or the event to encrypt that it was for."
   (lambda (result)
     (when (and (neoment-crypto--ready-p state)
                (eq (neoment-crypto--guard step function result) 'failed)
                in-round
                (neoment-crypto--ready-p state))
-      (setf (neoment-crypto--state-round state) nil
-            (neoment-crypto--state-rounds state) 0)
-      (neoment-crypto--schedule-flush state neoment-crypto--pause t))))
+      (let ((running (neoment-crypto--state-encrypting state)))
+        (setf (neoment-crypto--state-round state) nil
+              (neoment-crypto--state-encrypting state) nil
+              (neoment-crypto--state-rounds state) 0)
+        (neoment-crypto--schedule-flush state neoment-crypto--pause t)
+        (neoment-crypto--fail-encryptions
+         state
+         (if (neoment-crypto--state-checked state)
+             (and running (list running))
+           ;; They wait for the check in this round.
+           (neoment-crypto--state-encryptions state))
+         (concat step " failed"))
+        (neoment-crypto--flush state)))))
 
 (defconst neoment-crypto-fatal-codes '("timeout" "store_error" "not_initialized")
   "Error codes after which the helper is started again.")
@@ -948,16 +973,22 @@ With PAUSE nothing else starts one earlier."
 (defun neoment-crypto--flush (state)
   "Send the requests the helper of STATE wants to make, one after another.
 During a round, another one is started after it.  Batches that wait are
-stored first, and then this is called again."
-  (when (and (neoment-crypto--ready-p state)
-             (not (neoment-crypto--state-paused state)))
+stored first, and then this is called again.  Events to encrypt come
+before a round, except the first one, which checks the device."
+  (when (neoment-crypto--ready-p state)
     (cond
      ((neoment-crypto--state-round state)
       (setf (neoment-crypto--state-again state) t))
-     ((null (neoment-client-crypto-batches neoment--client))
+     ((neoment-client-crypto-batches neoment--client))
+     ((and (neoment-crypto--state-encryptions state)
+           (neoment-crypto--state-checked state))
+      (neoment-crypto--encrypt-next state))
+     ((or (neoment-crypto--state-encryptions state)
+          (not (neoment-crypto--state-paused state)))
       (when-let* ((timer (neoment-crypto--state-flush-timer state)))
         (cancel-timer timer)
-        (setf (neoment-crypto--state-flush-timer state) nil))
+        (setf (neoment-crypto--state-flush-timer state) nil
+              (neoment-crypto--state-paused state) nil))
       (cl-incf (neoment-crypto--state-rounds state))
       (setf (neoment-crypto--state-round state) (float-time)
             (neoment-crypto--state-again state) nil
@@ -977,7 +1008,7 @@ stored first, and then this is called again."
   "Send REQUESTS of STATE, except the kinds that are left out for a while.
 The device is checked before the first ones, whatever they are.  When
 that fails, uploads are left out as if one had failed, so the check is
-made again after their delay."
+made again after their delay, or at once for an event to encrypt."
   (let ((send (lambda ()
                 (neoment-crypto--send-requests
                  state
@@ -986,7 +1017,8 @@ made again after their delay."
                              requests)
                  nil))))
     (if (or (neoment-crypto--state-checked state)
-            (neoment-crypto--backing-off-p state "keys_upload"))
+            (and (neoment-crypto--backing-off-p state "keys_upload")
+                 (null (neoment-crypto--state-encryptions state))))
         (funcall send)
       (let ((upload (seq-find (lambda (request) (equal (alist-get 'type request) "keys_upload"))
                               requests)))
@@ -1004,7 +1036,7 @@ SUCCEEDED holds the kinds of the earlier ones of the round that succeeded."
   (if requests
       (neoment-crypto--send-request
        state (car requests)
-       (lambda (done)
+       (lambda (done &optional _reason)
          (neoment-crypto--send-requests state (cdr requests)
                                         (if done
                                             (cons (alist-get 'type (car requests)) succeeded)
@@ -1014,7 +1046,8 @@ SUCCEEDED holds the kinds of the earlier ones of the round that succeeded."
 (defun neoment-crypto--end-round (state succeeded)
   "End the round of STATE, and start another one when there may be more to send.
 SUCCEEDED holds the kinds of its requests that succeeded.  When those
-never settle, they are left out for a while."
+never settle, they are left out for a while.  Events to encrypt fail when
+the check of the device did."
   (when (and succeeded
              (>= (neoment-crypto--state-rounds state) neoment-crypto--max-rounds))
     (let ((backoff (neoment-crypto--state-backoff state)))
@@ -1026,7 +1059,12 @@ never settle, they are left out for a while."
   (when (or (null succeeded)
             (>= (neoment-crypto--state-rounds state) neoment-crypto--max-rounds))
     (setf (neoment-crypto--state-rounds state) 0))
-  (if (or succeeded (neoment-crypto--state-again state))
+  (when (and (not (neoment-crypto--state-checked state))
+             (member "keys_upload" (neoment-crypto--state-failed state)))
+    (neoment-crypto--fail-encryptions state (neoment-crypto--state-encryptions state)
+                                      "checking the encryption keys failed"))
+  (if (or succeeded (neoment-crypto--state-again state)
+          (neoment-crypto--state-encryptions state))
       (progn (setf (neoment-crypto--state-round state) nil)
              (neoment-crypto--flush state))
     (neoment-crypto--schedule-retry state)
@@ -1063,6 +1101,13 @@ the keys that were sent."
                     "\\`\\(?:M_[A-Z0-9_]+\\|[a-z0-9_]+\\(?:\\.[A-Za-z0-9_]+\\)+\\)\\'" code)
                    (concat " " code))))))
 
+(defun neoment-crypto--failure-text (kind err)
+  "Return a text for a request of KIND that failed with ERR.
+ERR is as in `neoment-crypto--request-failed'."
+  (format "%s failed: %s"
+          (nth 2 (assoc kind neoment-crypto--request-kinds))
+          (if err (neoment-crypto--error-text err) "unusable answer")))
+
 (defun neoment-crypto--request-failed (state kind err)
   "Make the rounds of STATE leave out KIND for a while, as one failed with ERR.
 ERR is an HTTP error, or nil when the helper could not read the answer.
@@ -1084,10 +1129,7 @@ A failure that will not pass is shown, once for each KIND."
     (unless (or transient (member kind (neoment-crypto--state-warned state)))
       (push kind (neoment-crypto--state-warned state))
       (neoment-notify--message
-       (format "Encryption: %s failed: %s"
-               (nth 2 (assoc kind neoment-crypto--request-kinds))
-               (if err (neoment-crypto--error-text err) "unusable answer"))
-       'warn))))
+       (concat "Encryption: " (neoment-crypto--failure-text kind err)) 'warn))))
 
 (defun neoment-crypto--api (state step method path callback &rest args)
   "Send a METHOD request to PATH with ARGS, as STEP of a round of STATE.
@@ -1102,13 +1144,14 @@ even after a token refresh."
 
 (defun neoment-crypto--send-request (state request next)
   "Send REQUEST of the helper of STATE and give the answer back to it.
-NEXT is called with non-nil when that worked and with nil when not."
+NEXT is called with t when that worked, and with nil and a text that says
+why when not."
   (let-alist request
     (let* ((kind (assoc .type neoment-crypto--request-kinds))
            (step (nth 2 kind))
            (fail (lambda (err)
                    (neoment-crypto--request-failed state .type err)
-                   (funcall next nil)))
+                   (funcall next nil (neoment-crypto--failure-text .type err))))
            (send
             (lambda ()
               (neoment-crypto--api
@@ -1126,7 +1169,7 @@ NEXT is called with non-nil when that worked and with nil when not."
       (if kind
           (funcall send)
         ;; A kind this version does not know.
-        (funcall next nil)))))
+        (funcall next nil "the encryption helper asked for an unknown request")))))
 
 (defun neoment-crypto--mark-sent (state request response next fail)
   "Give RESPONSE, the text the server answered REQUEST with, to the helper.
@@ -1211,6 +1254,146 @@ unless KEEP-KEYS is non-nil.  The waiting batches are kept."
     (neoment-crypto-delete-store (neoment-crypto--state-user-id state)
                                  (neoment-crypto--state-device-id state)))
   (neoment-crypto-start))
+
+;;;; Encryption
+
+(defconst neoment-crypto--max-answers 8
+  "How often the helper may ask for requests to encrypt one event.")
+
+(defun neoment-crypto-encrypt (args callback)
+  "Encrypt an event after the earlier ones.
+ARGS is a function that returns the arguments of the helper's `encrypt'
+as an alist without `done', or a text that says why the event may not be
+sent any more, or `wait' when it cannot tell them yet: the event then
+keeps its turn until `neoment-crypto-encrypt-continue'.  It is called
+again before each step, so that the event is encrypted for those who are
+then in the room.  A quit in it ends the event.  CALLBACK gets (:ok
+CONTENT), CONTENT being the JSON text of the encrypted content, or
+\(:error TEXT).  It is not called when the helper goes away meanwhile; see
+`neoment-crypto-status-functions'."
+  (if-let* ((state neoment-crypto--state)
+            ((neoment-crypto--ready-p state)))
+      (progn
+        (setf (neoment-crypto--state-encryptions state)
+              (append (neoment-crypto--state-encryptions state)
+                      (list (neoment-crypto--encryption-create
+                             :args args :callback callback))))
+        (neoment-crypto--flush-now state))
+    (funcall callback (list :error "no encryption helper is ready"))))
+
+(defun neoment-crypto-encrypt-continue ()
+  "Go on with the events to encrypt, after a function returned `wait'."
+  (when neoment-crypto--state
+    (neoment-crypto--flush-now neoment-crypto--state)))
+
+(defun neoment-crypto--flush-now (state)
+  "Call `neoment-crypto--flush' with STATE from a command.
+A quit between the start of a round and its request would leave a round
+that never ends, so quitting is only possible in the functions for the
+arguments of `neoment-crypto-encrypt', which may start requests.  The
+rest does not wait, except for a helper that does not read, which is
+killed when its request times out."
+  (let* ((neoment-crypto--inhibit-quit inhibit-quit)
+         (inhibit-quit t))
+    (neoment-crypto--flush state)))
+
+(defun neoment-crypto--finish-encryption (state entry result)
+  "Remove ENTRY from the events to encrypt of STATE and pass on its RESULT."
+  (setf (neoment-crypto--state-encryptions state)
+        (delq entry (neoment-crypto--state-encryptions state)))
+  (when (eq entry (neoment-crypto--state-encrypting state))
+    (setf (neoment-crypto--state-encrypting state) nil
+          (neoment-crypto--state-round state) nil))
+  (neoment-crypto--guard "sending a message"
+                         (neoment-crypto--encryption-callback entry) result))
+
+(defun neoment-crypto--fail-encryptions (state entries text)
+  "End each of ENTRIES, events to encrypt of STATE, with the error TEXT."
+  (dolist (entry (copy-sequence entries))
+    (neoment-crypto--finish-encryption state entry (list :error text))))
+
+(defun neoment-crypto--encryption-args-now (state entry)
+  "Return the arguments of ENTRY, an event to encrypt of STATE.
+When it may not be sent any more, end it and return nil.  When it has to
+wait, end only its round, so that sync responses are stored meanwhile."
+  (let ((args (condition-case nil
+                  (let ((inhibit-quit neoment-crypto--inhibit-quit))
+                    (neoment-crypto--guard "sending a message"
+                                           (neoment-crypto--encryption-args entry)))
+                (quit "the message could not be prepared (quit)"))))
+    (cond
+     ((consp args) args)
+     ((eq args 'wait)
+      ;; Requests that were not sent have to be asked for again.
+      (setf (neoment-crypto--encryption-done entry) nil
+            (neoment-crypto--state-encrypting state) nil
+            (neoment-crypto--state-round state) nil)
+      nil)
+     (t
+      (neoment-crypto--fail-encryptions
+       state (list entry) (if (stringp args) args "the message could not be read"))
+      (neoment-crypto--flush state)
+      nil))))
+
+(defun neoment-crypto--encrypt-next (state)
+  "Give the oldest event to encrypt to the helper of STATE.
+This counts as a round of key requests, since the helper may not be asked
+for the requests of one meanwhile."
+  (let ((entry (car (neoment-crypto--state-encryptions state))))
+    (setf (neoment-crypto--state-round state) (float-time)
+          (neoment-crypto--state-encrypting state) entry
+          (neoment-crypto--state-again state) nil
+          (neoment-crypto--state-failed state) nil)
+    (when-let* ((args (neoment-crypto--encryption-args-now state entry)))
+      (neoment-crypto--send
+       state "encrypt"
+       `(,@args (done . ,(vconcat (neoment-crypto--encryption-done entry))))
+       (neoment-crypto--callback
+        state "encrypting a message"
+        (lambda (result) (neoment-crypto--encrypted state entry result))
+        t)))))
+
+(defun neoment-crypto--encrypted (state entry result)
+  "Handle the RESULT of giving ENTRY, an event to encrypt, to the helper of STATE."
+  (let* ((code (neoment-crypto--result-code result))
+         (answer (plist-get result :ok))
+         (requests (neoment-json-get answer 'requests))
+         (content (neoment-json-get answer 'content))
+         (end (lambda (result)
+                (neoment-crypto--finish-encryption state entry result)
+                (neoment-crypto--flush state))))
+    (cond
+     ((member code neoment-crypto-fatal-codes)
+      (neoment-crypto--kill state))
+     ((equal code "unsupported_algorithm")
+      (funcall end (list :error "the encryption algorithm of the room is not supported")))
+     ((and (consp requests)
+           (< (neoment-crypto--encryption-answers entry) neoment-crypto--max-answers))
+      (cl-incf (neoment-crypto--encryption-answers entry))
+      (neoment-crypto--send-keys state entry requests))
+     ((and (stringp content) (null requests))
+      (funcall end (list :ok content)))
+     (t
+      (funcall end (list :error "the encryption helper could not encrypt the message"))))))
+
+(defun neoment-crypto--send-keys (state entry requests)
+  "Send REQUESTS of STATE, one after another, that ENTRY needs.
+Then ENTRY is given to the helper again, unless a sync response waits."
+  (when (neoment-crypto--encryption-args-now state entry)
+    (if requests
+        (neoment-crypto--send-request
+         state (car requests)
+         (lambda (done &optional reason)
+           (if done
+               (progn
+                 (cl-pushnew (alist-get 'type (car requests))
+                             (neoment-crypto--encryption-done entry) :test #'equal)
+                 (neoment-crypto--send-keys state entry (cdr requests)))
+             (neoment-crypto--fail-encryptions state (list entry) reason)
+             (neoment-crypto--flush state))))
+      (setf (neoment-crypto--state-encrypting state) nil
+            (neoment-crypto--state-round state) nil)
+      (neoment-crypto--flush state))))
 
 (provide 'neoment-crypto)
 ;;; neoment-crypto.el ends here

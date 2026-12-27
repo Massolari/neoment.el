@@ -267,6 +267,9 @@ Return non-nil when the room changed."
           (when (neoment-events--guard room event
                   (neoment-events-handle room event))
             (setq changed t)))))
+    ;; Someone may have left in the events that are missing.
+    (when (eq (neoment-json-get data 'timeline 'limited) t)
+      (setf (neoment-room-members-complete room) nil))
     ;; The state block is the room state at the start of the
     ;; timeline, so apply it first and let timeline state win.
     ;; Its events add no timeline messages.
@@ -479,6 +482,7 @@ The rest is dropped when the client is replaced meanwhile."
     (let ((next (alist-get 'next_batch data)))
       (when (stringp next)
         (setf (neoment-client-sync-token neoment--client) next)))
+    (setf (neoment-client-synced-at neoment--client) (float-time))
     (neoment-crypto-track-rooms
      (mapcar (lambda (pair) (neoment-sync--room-key (car pair)))
              (alist-get 'join rooms)))

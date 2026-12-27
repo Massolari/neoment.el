@@ -13,10 +13,14 @@
 (require 'neoment-media)
 
 (defconst neoment-encryption-test-refusal
-  "This room is encrypted; Neoment cannot send encrypted messages yet")
+  "This room is encrypted; Neoment can only send text messages and replies in it for now")
 
 (defconst neoment-encryption-test-unknown
   "Could not check whether the room is encrypted")
+
+(defconst neoment-encryption-test-no-helper
+  "This room is encrypted; sending needs the encryption helper"
+  "The refusal of a text message, since no helper is installed here.")
 
 (defconst neoment-encryption-test-text
   "Unable to decrypt: encryption support is not installed")
@@ -152,10 +156,11 @@ Every prompt fails the test."
   (seq-filter (lambda (b) (eq (buffer-local-value 'major-mode b) 'neoment-compose-mode))
               (buffer-list)))
 
-(defun neoment-encryption-test-should-refuse ()
-  "Check that only the refusal was shown, and nothing was sent or opened."
+(defun neoment-encryption-test-should-refuse (&optional refusal)
+  "Check that only the refusal was shown, and nothing was sent or opened.
+REFUSAL is its text, by default `neoment-encryption-test-refusal'."
   (should (equal neoment-test--messages
-                 (list (concat "[Neoment] " neoment-encryption-test-refusal))))
+                 (list (concat "[Neoment] " (or refusal neoment-encryption-test-refusal)))))
   (should-not neoment-test--requests)
   (should-not neoment-echo--list)
   (should-not (neoment-encryption-test-compose-buffers)))
@@ -301,6 +306,72 @@ Every prompt fails the test."
     (neoment-encryption-test-answer neoment-encryption-test-404)
     (should (equal (sort (neoment-encryption-test-sends) #'string<) '("first" "second")))))
 
+;; Without a recent sync response the room may be encrypted by now.
+
+(defun neoment-encryption-test-synced (ago)
+  "Make the last sync response arrive AGO seconds ago, or never when nil."
+  (setf (neoment-client-synced-at neoment--client) (and ago (- (float-time) ago))))
+
+(ert-deftest neoment-encryption-old-sync ()
+  ;; Never, long ago, or in the future of a clock that was set back.
+  (dolist (ago '(nil 70 7200 -3600))
+    (neoment-encryption-test 'unencrypted
+      (neoment-encryption-test-synced ago)
+      (neoment-api-send-event "!r:s" "m.room.message" '((body . "one")) #'ignore)
+      (neoment-api-send-event "!r:s" "m.room.message" '((body . "two")) #'ignore)
+      (should (= (length neoment-test--requests) 1))
+      (neoment-encryption-test-answer neoment-encryption-test-404)
+      (should (equal (neoment-encryption-test-sends) '("one" "two")))
+      (should (= (length (neoment-encryption-test-fetches)) 1))
+      ;; A sync response ends the checks.
+      (neoment-sync-process '((next_batch . "s")))
+      (neoment-api-send-event "!r:s" "m.room.message" '((body . "three")) #'ignore)
+      (should (= (length (neoment-encryption-test-fetches)) 1))
+      (should (= (length (neoment-encryption-test-sends)) 3)))))
+
+(ert-deftest neoment-encryption-recent-sync ()
+  (dolist (ago '(0 50))
+    (neoment-encryption-test 'unencrypted
+      (neoment-encryption-test-synced ago)
+      (neoment-api-send-event "!r:s" "m.room.message" '((body . "one")) #'ignore)
+      (should-not (neoment-encryption-test-fetches))
+      (should (equal (neoment-encryption-test-sends) '("one"))))))
+
+(ert-deftest neoment-encryption-old-sync-refused ()
+  (dolist (case (cons (cons neoment-encryption-test-200 neoment-encryption-test-refusal)
+                      (mapcar (lambda (answer) (cons answer neoment-encryption-test-unknown))
+                              neoment-encryption-test-failures)))
+    (neoment-encryption-test 'unencrypted
+      (neoment-encryption-test-synced 7200)
+      (let (result)
+        (neoment-api-send-event "!r:s" "m.room.message" '((body . "x"))
+                                (lambda (r) (setq result r)))
+        (neoment-encryption-test-answer (car case))
+        (should (equal result (list :error (cdr case))))
+        (should-not (neoment-encryption-test-sends))))))
+
+(ert-deftest neoment-encryption-old-sync-keeps-encrypted ()
+  (neoment-encryption-test 'encrypted
+    (neoment-encryption-test-synced nil)
+    (let (result)
+      (neoment-api-send-event "!r:s" "m.room.message" nil (lambda (r) (setq result r)))
+      (should (equal result (list :error neoment-encryption-test-refusal)))
+      (should (neoment-room-encrypted-p room))
+      (should-not neoment-test--requests))))
+
+(ert-deftest neoment-encryption-restored-cache ()
+  (neoment-encryption-test 'unencrypted
+    (let ((json (neoment-json-decode
+                 (neoment-json-encode (neoment-storage-cache-json)))))
+      (neoment-test-new-client)
+      (neoment-encryption-test-synced nil)
+      (neoment-storage-load-cache-json json)
+      (should (eq (neoment-room-encryption (neoment-has-room "!r:s")) 'unencrypted))
+      (neoment-api-send-event "!r:s" "m.room.message" '((body . "x")) #'ignore)
+      (should-not (neoment-encryption-test-sends))
+      (neoment-encryption-test-answer neoment-encryption-test-200)
+      (should-not (neoment-encryption-test-sends)))))
+
 ;; A request that waits for a token, or is sent again after a 401, is
 ;; checked again.
 
@@ -366,6 +437,57 @@ refresh."
         (go)
         (should (equal (neoment-encryption-test-sends) '("hi")))))))
 
+;; The computer slept while a request waited for a token.
+
+(defun neoment-encryption-test-checked (ago)
+  "Make the last answer that !r:s is unencrypted AGO seconds old."
+  (setf (neoment-room-encryption-checked-at (neoment-has-room "!r:s"))
+        (and ago (- (float-time) ago))))
+
+(ert-deftest neoment-encryption-send-old-sync-after-token-wait ()
+  (dolist (how '(stale 401))
+    (pcase-dolist (`(,synced ,checked ,sent)
+                   '((7200 nil nil) (7200 7200 nil) (nil 70 nil) (7200 -3600 nil)
+                     (7200 30 t) (30 7200 t)))
+      (neoment-encryption-test 'unencrypted
+        (let (results)
+          (neoment-encryption-test-token-wait how "/send/"
+              (neoment-api-send-event "!r:s" "m.room.message" '((body . "hi"))
+                                      (lambda (r) (push r results)))
+            (neoment-encryption-test-synced synced)
+            (neoment-encryption-test-checked checked)
+            (go)
+            (should (equal (neoment-encryption-test-sends) (and sent '("hi"))))
+            (should (equal results
+                           (and (not sent)
+                                (list (list :error neoment-encryption-test-unknown)))))))))))
+
+(ert-deftest neoment-encryption-upload-old-sync-after-token-wait ()
+  (dolist (how '(stale 401))
+    (dolist (checked '(7200 30))
+      (neoment-encryption-test 'unencrypted
+        (let ((file (expand-file-name "a.txt" user-emacs-directory)))
+          (write-region "hello" nil file nil 'silent)
+          (neoment-encryption-test-token-wait how "/upload"
+              (neoment-media--upload-and-compose file "!r:s" nil)
+            (neoment-encryption-test-synced 7200)
+            (neoment-encryption-test-checked checked)
+            (go)
+            (should (= (length (neoment-test-requests-to "/upload")) (if (= checked 30) 1 0)))
+            (should (eq (= checked 7200)
+                        (and (neoment-test-message-p neoment-encryption-test-unknown) t)))))))))
+
+(ert-deftest neoment-encryption-send-after-check-without-sync ()
+  ;; The check just made counts for the request that waits after it.
+  (neoment-encryption-test 'unencrypted
+    (neoment-encryption-test-synced nil)
+    (neoment-api-send-event "!r:s" "m.room.message" '((body . "hi")) #'ignore)
+    (neoment-encryption-test-token-wait '401 "/send/"
+        (neoment-encryption-test-answer neoment-encryption-test-404)
+      (should (equal (neoment-encryption-test-sends) '("hi")))
+      (go)
+      (should (equal (neoment-encryption-test-sends) '("hi"))))))
+
 (ert-deftest neoment-encryption-echo-refused-after-token-wait ()
   (neoment-encryption-test 'unencrypted
     (neoment-encryption-test-token-wait 'stale "/send/"
@@ -374,7 +496,7 @@ refresh."
       (go)
       (let ((echo (car neoment-echo--list)))
         (should (eq (neoment-echo-state echo) 'failed))
-        (should (equal (neoment-echo-error echo) neoment-encryption-test-refusal))))))
+        (should (equal (neoment-echo-error echo) neoment-encryption-test-no-helper))))))
 
 ;; Requests that are never encrypted.
 
@@ -415,7 +537,8 @@ refresh."
                                      "$m" "mine" :sender "@me:s"))
         (neoment-encryption-test-goto "$m")
         (neoment-encryption-test-press key)
-        (neoment-encryption-test-should-refuse)))))
+        (neoment-encryption-test-should-refuse
+         (and (member key '("RET" "r" "t")) neoment-encryption-test-no-helper))))))
 
 (ert-deftest neoment-encryption-permission-error-first ()
   (neoment-encryption-test 'encrypted
@@ -523,7 +646,9 @@ refresh."
         (neoment-room-set-encryption room 'encrypted)
         (neoment-compose-send-and-close)
         (should (equal neoment-test--messages
-                       (list (concat "[Neoment] " neoment-encryption-test-refusal))))
+                       (list (concat "[Neoment] "
+                                     (if relation neoment-encryption-test-refusal
+                                       neoment-encryption-test-no-helper)))))
         (should-not neoment-test--requests)
         (should-not neoment-echo--list)
         (with-current-buffer compose
@@ -560,14 +685,14 @@ refresh."
     (neoment-encryption-test-compose "hello")
     (neoment-encryption-test-answer neoment-encryption-test-200)
     (should-not (neoment-encryption-test-sends))
-    (should (string-search (concat "hello\nNot sent: " neoment-encryption-test-refusal ".")
+    (should (string-search (concat "hello\nNot sent: " neoment-encryption-test-no-helper ".")
                            (neoment-room-render "!r:s")))
     (let ((echo (car neoment-echo--list)))
       (neoment-encryption-test-goto (neoment-echo-txn-id echo))
       (setq neoment-test--messages nil)
       (neoment-encryption-test-press "y")
       (should (equal neoment-test--messages
-                     (list (concat "[Neoment] " neoment-encryption-test-refusal))))
+                     (list (concat "[Neoment] " neoment-encryption-test-no-helper))))
       (should (eq (neoment-echo-state echo) 'failed))
       (should (= (length neoment-test--requests) 1))
       (neoment-encryption-test-press "k")
@@ -676,6 +801,14 @@ refresh."
                    '(:ok ((content_uri . "mxc://s/up"))))
           (should (= (length (neoment-encryption-test-compose-buffers)) 1)))))))
 
+(ert-deftest neoment-encryption-upload-after-old-sync ()
+  (neoment-encryption-test 'unencrypted
+    (neoment-encryption-test-synced 7200)
+    (neoment-encryption-test-upload "u")
+    (should-not (neoment-test-requests-to "/upload"))
+    (neoment-encryption-test-answer neoment-encryption-test-200)
+    (should-not (neoment-test-requests-to "/upload"))))
+
 (ert-deftest neoment-encryption-upload-checked-after-token-wait ()
   (dolist (key '("u" "U"))
     (dolist (how '(stale 401))
@@ -737,7 +870,7 @@ refresh."
         (if encryption
             (progn
               (should-not (neoment-encryption-test-forward))
-              (neoment-encryption-test-should-refuse))
+              (neoment-encryption-test-should-refuse neoment-encryption-test-no-helper))
           (should (equal (neoment-encryption-test-forward) '("!t:s")))
           (neoment-encryption-test-answer neoment-encryption-test-200)
           (should-not (neoment-encryption-test-sends))

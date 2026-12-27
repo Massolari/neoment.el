@@ -40,6 +40,7 @@
 (require 'neoment-crypto)
 (require 'neoment-crypto-install)
 (require 'neoment-decrypt)
+(require 'neoment-encrypt)
 (require 'neoment-storage)
 (require 'neoment-echo)
 (require 'neoment-events)

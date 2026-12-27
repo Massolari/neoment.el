@@ -283,7 +283,7 @@ question of the client fails the test."
     (neoment-crypto-start)
     (neoment-crypto-test-wait (null neoment-crypto--state))
     (should (equal neoment-test--messages
-                   '("[Neoment] The encryption helper speaks protocol 3, but Neoment needs 4")))
+                   '("[Neoment] The encryption helper speaks protocol 4, but Neoment needs 5")))
     (should (equal (neoment-crypto-test-commands) '("hello")))
     (should-not (neoment-crypto-test-processes))))
 
@@ -1961,6 +1961,426 @@ helper answers to each `outgoing_requests'."
         (should-not neoment-crypto--state)
         (should-not deleted)))))
 
+;;;; Encryption
+
+(defvar neoment-crypto-test--answers nil
+  "What the helper answers to each `encrypt', oldest first.
+Then it gives a content.")
+
+(defvar neoment-crypto-test--results nil
+  "Results of `neoment-crypto-test-encrypt' as (NAME . RESULT), oldest first.")
+
+(defun neoment-crypto-test-encrypting (command args)
+  "Answer COMMAND with ARGS as `neoment-crypto-test-answer', and `encrypt'."
+  (if (equal command "encrypt")
+      (or (pop neoment-crypto-test--answers) '(:ok ((content . "{}"))))
+    (neoment-crypto-test-answer command args)))
+
+(defmacro neoment-crypto-test-encrypts (http &rest body)
+  "Run BODY as `neoment-crypto-test-steps' with HTTP, for events to encrypt."
+  (declare (indent 1))
+  `(let ((neoment-crypto-test--answers nil)
+         (neoment-crypto-test--results nil))
+     (neoment-crypto-test-steps #'neoment-crypto-test-encrypting ,http
+       ,@body)))
+
+(defun neoment-crypto-test-needs (&rest kinds)
+  "Return the answer to `encrypt' that asks for requests of KINDS."
+  `(:ok ((requests . ,(mapcar (lambda (kind)
+                                `(,@(neoment-crypto-test-request kind)
+                                  (event_type . "m.room.encrypted")))
+                              kinds)))))
+
+(defun neoment-crypto-test-encrypt (name &optional args)
+  "Encrypt an event whose arguments are ((name . NAME)), or those of ARGS."
+  (neoment-crypto-encrypt
+   (or args (lambda () `((name . ,name))))
+   (lambda (result)
+     (setq neoment-crypto-test--results
+           (append neoment-crypto-test--results (list (cons name result)))))))
+
+(defun neoment-crypto-test-encrypted ()
+  "Return the names of the events of each `encrypt', oldest first."
+  (mapcar (lambda (args) (alist-get 'name args)) (neoment-crypto-test-sent "encrypt")))
+
+(ert-deftest neoment-crypto-encrypt-order ()
+  (neoment-crypto-test-encrypts (lambda (_) 'pending)
+    (setq neoment-crypto-test--answers
+          (list (neoment-crypto-test-needs "keys_upload" "keys_query")
+                (neoment-crypto-test-needs "keys_claim")
+                (neoment-crypto-test-needs "to_device" "to_device")
+                '(:ok ((content . "{\"ciphertext\":\"C\"}")))))
+    (neoment-crypto-test-encrypt "a")
+    (dotimes (i 5)
+      (should (= (length neoment-test--requests) (1+ i)))
+      (should-not neoment-crypto-test--results)
+      ;; No round starts meanwhile.
+      (neoment-crypto-test-flush)
+      (should-not (neoment-crypto-test-sent "outgoing_requests"))
+      (neoment-crypto-test-reply '(:ok "{}")))
+    (should (equal (neoment-crypto-test-paths)
+                   '("/keys/upload" "/keys/query" "/keys/claim"
+                     "/sendToDevice/m.room.encrypted/1" "/sendToDevice/m.room.encrypted/1")))
+    (should (equal (neoment-crypto-test-sent "encrypt")
+                   '(((name . "a") (done . []))
+                     ((name . "a") (done . ["keys_query" "keys_upload"]))
+                     ((name . "a") (done . ["keys_claim" "keys_query" "keys_upload"]))
+                     ((name . "a")
+                      (done . ["to_device" "keys_claim" "keys_query" "keys_upload"])))))
+    (should (equal neoment-crypto-test--results '(("a" :ok "{\"ciphertext\":\"C\"}"))))
+    ;; The rounds go on.
+    (should (= (length (neoment-crypto-test-sent "outgoing_requests")) 1))
+    (should-not (neoment-crypto--state-round neoment-crypto--state))
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-crypto-encrypt-one-at-a-time ()
+  (neoment-crypto-test-encrypts (lambda (_) 'pending)
+    (setq neoment-crypto-test--answers (list (neoment-crypto-test-needs "keys_claim")))
+    (neoment-crypto-test-encrypt "a")
+    (neoment-crypto-test-encrypt "b")
+    (neoment-crypto-test-encrypt "c")
+    (should (equal (neoment-crypto-test-encrypted) '("a")))
+    (neoment-crypto-test-reply '(:ok "{}"))
+    (should (equal (neoment-crypto-test-encrypted) '("a" "a" "b" "c")))
+    (should (equal (mapcar #'car neoment-crypto-test--results) '("a" "b" "c")))
+    (should-not (neoment-crypto--state-encryptions neoment-crypto--state))))
+
+(ert-deftest neoment-crypto-encrypt-after-a-round ()
+  (neoment-crypto-test-encrypts (lambda (_) 'pending)
+    (setq neoment-crypto-test--outgoing
+          (list (list (neoment-crypto-test-request "keys_query"))))
+    (neoment-crypto-test-flush)
+    (neoment-crypto-test-encrypt "a")
+    (should-not (neoment-crypto-test-sent "encrypt"))
+    (neoment-crypto-test-reply '(:error (:status 502)))
+    ;; Before the next round, though the last one failed.
+    (should (equal (mapcar #'car (reverse neoment-crypto-test--sent))
+                   '("outgoing_requests" "encrypt" "outgoing_requests")))
+    (should (equal (mapcar #'car neoment-crypto-test--results) '("a")))))
+
+(ert-deftest neoment-crypto-encrypt-after-sync-responses ()
+  (let ((neoment-crypto-test--answers (list (neoment-crypto-test-needs "keys_claim")))
+        (neoment-crypto-test--results nil))
+    (neoment-crypto-test-steps
+        (lambda (command args)
+          (if (equal command "receive_sync_changes") 'pending
+            (neoment-crypto-test-encrypting command args)))
+        (lambda (_) 'pending)
+      (neoment-crypto-test-sync "s1")
+      (neoment-crypto-test-encrypt "a")
+      (should-not (neoment-crypto-test-sent "encrypt"))
+      (funcall (pop neoment-crypto-test--open) '(:ok nil))
+      (should (= (length (neoment-crypto-test-sent "encrypt")) 1))
+      ;; One that arrives between the steps.
+      (neoment-crypto-test-sync "s2")
+      (neoment-crypto-test-reply '(:ok "{}"))
+      (should (= (length (neoment-crypto-test-sent "encrypt")) 1))
+      (funcall (pop neoment-crypto-test--open) '(:ok nil))
+      (should (= (length (neoment-crypto-test-sent "encrypt")) 2))
+      (should (equal (mapcar #'car neoment-crypto-test--results) '("a"))))))
+
+(ert-deftest neoment-crypto-encrypt-after-device-check ()
+  (neoment-crypto-test-encrypts (neoment-crypto-test-check 'pending '(:ok ((device_keys . nil))))
+    (setf (neoment-crypto--state-checked neoment-crypto--state) nil)
+    (setq neoment-crypto-test--outgoing
+          (list (list (neoment-crypto-test-request "keys_upload" "1" neoment-crypto-test-upload))))
+    (neoment-crypto-test-encrypt "a")
+    (should (equal (neoment-crypto-test-paths) '("/account/whoami")))
+    (should-not (neoment-crypto-test-sent "encrypt"))
+    (neoment-crypto-test-reply '(:ok nil))
+    (should (equal (neoment-crypto-test-paths) '("/account/whoami" "/keys/query" "/keys/upload")))
+    (should (equal (mapcar #'car (reverse neoment-crypto-test--sent))
+                   '("outgoing_requests" "mark_request_as_sent" "encrypt" "outgoing_requests")))
+    (should (equal (mapcar #'car neoment-crypto-test--results) '("a")))))
+
+(ert-deftest neoment-crypto-encrypt-device-check-fails ()
+  (dolist (whoami '((:error (:status 502)) (:error (:status 403 :error "SECRET"))))
+    (neoment-crypto-test-encrypts
+        (lambda (args)
+          (if (string-suffix-p "/whoami" (plist-get args :url)) whoami 'pending))
+      (setf (neoment-crypto--state-checked neoment-crypto--state) nil)
+      ;; A failure of the last minutes does not hold it back.
+      (dotimes (i 3)
+        (neoment-crypto-test-encrypt "a")
+        (neoment-crypto-test-encrypt "b")
+        (should (= (length neoment-crypto-test--results) (* 2 (1+ i)))))
+      (should (seq-every-p
+               (lambda (result)
+                 (equal (cdr result) '(:error "checking the encryption keys failed")))
+               neoment-crypto-test--results))
+      (should-not (neoment-crypto-test-sent "encrypt"))
+      (should-not (member "/keys/query" (neoment-crypto-test-paths)))
+      (should-not (string-search "SECRET" (format "%S" neoment-test--messages))))))
+
+(ert-deftest neoment-crypto-encrypt-during-first-round ()
+  ;; The first round left out the check, since it had failed.
+  (neoment-crypto-test-encrypts
+      (lambda (args)
+        (if (string-suffix-p "/whoami" (plist-get args :url)) '(:ok nil) 'pending))
+    (setf (neoment-crypto--state-checked neoment-crypto--state) nil)
+    (puthash "keys_upload" (cons 1 (+ (float-time) 100))
+             (neoment-crypto--state-backoff neoment-crypto--state))
+    (setq neoment-crypto-test--outgoing (list (list (neoment-crypto-test-request "keys_claim"))))
+    (neoment-crypto-test-flush)
+    (neoment-crypto-test-encrypt "a")
+    (neoment-crypto-test-reply '(:error (:status 502)))
+    (should-not neoment-crypto-test--results)
+    (should (equal (neoment-crypto-test-paths) '("/keys/claim" "/account/whoami" "/keys/query")))
+    (neoment-crypto-test-reply (neoment-crypto-test-known-keys '(ed25519:D . "A")))
+    (should (equal (mapcar #'car neoment-crypto-test--results) '("a")))))
+
+(ert-deftest neoment-crypto-encrypt-ignores-delays ()
+  (neoment-crypto-test-encrypts (lambda (_) 'pending)
+    (setq neoment-crypto-test--outgoing
+          (list (list (neoment-crypto-test-request "keys_query"))))
+    (neoment-crypto-test-flush)
+    (neoment-crypto-test-reply '(:error (:status 502)))
+    (neoment-crypto-test-advance 1)
+    (setq neoment-crypto-test--answers (list (neoment-crypto-test-needs "keys_query")))
+    (neoment-crypto-test-encrypt "a")
+    (should (= (length neoment-test--requests) 2))
+    (neoment-crypto-test-reply '(:ok "{}"))
+    (should neoment-crypto-test--results)
+    (should-not (gethash "keys_query" (neoment-crypto--state-backoff neoment-crypto--state))))
+  ;; Nor does the pause after a Lisp error.
+  (neoment-crypto-test-encrypts (lambda (_) 'pending)
+    (neoment-crypto--schedule-flush neoment-crypto--state 60 t)
+    (neoment-crypto-test-encrypt "a")
+    (should neoment-crypto-test--results)
+    (should-not (neoment-crypto-test-sent "outgoing_requests"))
+    (neoment-crypto-test-advance 60)
+    (should (neoment-crypto-test-sent "outgoing_requests"))))
+
+(ert-deftest neoment-crypto-encrypt-failed-request ()
+  (pcase-dolist (`(,kind . ,step) '(("keys_upload" . "uploading the encryption keys")
+                                    ("keys_query" . "looking up the devices of users")
+                                    ("keys_claim" . "claiming keys of other devices")
+                                    ("to_device" . "sending keys to other devices")))
+    (pcase-dolist (`(,answer . ,text)
+                   '(((:error (:status 502 :errcode "M_UNKNOWN" :error "SECRET"))
+                      . "HTTP 502 M_UNKNOWN")
+                     ((:error (:status 400 :error "SECRET")) . "HTTP 400")
+                     ((:error (:error "SECRET")) . "no usable answer")
+                     ((:ok "junk") . "unusable answer")))
+      (neoment-crypto-test-encrypts (lambda (_) 'pending)
+        (setq neoment-crypto-test--answers (list (neoment-crypto-test-needs kind kind)))
+        (neoment-crypto-test-encrypt "a")
+        (neoment-crypto-test-encrypt "b")
+        (neoment-crypto-test-reply answer)
+        ;; The rest of its requests are not sent, and the next one goes on.
+        (should (= (length neoment-test--requests) 1))
+        (should (equal neoment-crypto-test--results
+                       `(("a" :error ,(concat step " failed: " text)) ("b" :ok "{}"))))
+        (should (equal (neoment-crypto-test-encrypted) '("a" "b")))
+        (should (neoment-crypto-test-sent "outgoing_requests"))
+        (should-not (string-search "SECRET" (format "%S" neoment-test--messages)))))))
+
+(ert-deftest neoment-crypto-encrypt-answers-limit ()
+  (dolist (count '(8 9))
+    (neoment-crypto-test-encrypts (lambda (_) '(:ok "{}"))
+      (setq neoment-crypto-test--answers
+            (make-list count (neoment-crypto-test-needs "keys_claim")))
+      (neoment-crypto-test-encrypt "a")
+      (neoment-crypto-test-encrypt "b")
+      (should (= (length neoment-test--requests) 8))
+      (should (equal neoment-crypto-test--results
+                     `(("a" . ,(if (= count 8) '(:ok "{}")
+                                 '(:error "the encryption helper could not encrypt the message")))
+                       ("b" :ok "{}")))))))
+
+(ert-deftest neoment-crypto-encrypt-unusable-answers ()
+  (pcase-dolist (`(,answer . ,text)
+                 '(((:error (:error "SECRET" :code "unsupported_algorithm"))
+                    . "the encryption algorithm of the room is not supported")
+                   ((:error (:error "SECRET" :code "bad_request")))
+                   ((:error (:error "SECRET")))
+                   ((:ok nil))
+                   ((:ok "SECRET"))
+                   ((:ok ((requests . nil))))
+                   ((:ok ((requests . "SECRET") (content . "{}"))))
+                   ((:ok ((content . 3))))
+                   ((:ok ((content . ((ciphertext . "C"))))))))
+    (neoment-crypto-test-encrypts (lambda (_) 'pending)
+      (setq neoment-crypto-test--answers (list answer))
+      (neoment-crypto-test-encrypt "a")
+      (neoment-crypto-test-encrypt "b")
+      (should (equal neoment-crypto-test--results
+                     `(("a" :error ,(or text
+                                        "the encryption helper could not encrypt the message"))
+                       ("b" :ok "{}"))))
+      (should-not neoment-test--messages))))
+
+(ert-deftest neoment-crypto-encrypt-unknown-request ()
+  (neoment-crypto-test-encrypts (lambda (_) 'pending)
+    (setq neoment-crypto-test--answers (list (neoment-crypto-test-needs "x")))
+    (neoment-crypto-test-encrypt "a")
+    (should (equal neoment-crypto-test--results
+                   '(("a" :error "the encryption helper asked for an unknown request"))))))
+
+(ert-deftest neoment-crypto-encrypt-fatal-answers ()
+  (dolist (code neoment-crypto-fatal-codes)
+    (neoment-crypto-test-encrypts (lambda (_) 'pending)
+      (setq neoment-crypto-test--answers (list `(:error (:error "x" :code ,code))))
+      (let ((killed 0))
+        (cl-letf (((symbol-function 'neoment-crypto--kill) (lambda (_) (cl-incf killed))))
+          (neoment-crypto-test-encrypt "a")
+          (neoment-crypto-test-encrypt "b"))
+        (should (= killed 1))
+        ;; The end of the process ends them.
+        (should-not neoment-crypto-test--results)
+        (should (equal (neoment-crypto-test-encrypted) '("a")))))))
+
+(ert-deftest neoment-crypto-encrypt-not-sent-any-more ()
+  ;; ARGS says so before the first step, a request or the next step.
+  (dotimes (steps 4)
+    (neoment-crypto-test-encrypts (lambda (_) '(:ok "{}"))
+      (let ((left steps))
+        (unless (zerop steps)
+          (setq neoment-crypto-test--answers
+                (list (neoment-crypto-test-needs "keys_claim" "to_device"))))
+        (neoment-crypto-test-encrypt
+         "a" (lambda () (if (< (cl-decf left) 0) "left" '((name . "a")))))
+        (neoment-crypto-test-encrypt "b")
+        (should (equal neoment-crypto-test--results '(("a" :error "left") ("b" :ok "{}"))))
+        (should (= (length neoment-test--requests) (max 0 (1- steps))))
+        (should (equal (neoment-crypto-test-encrypted) (if (zerop steps) '("b") '("a" "b"))))))))
+
+(ert-deftest neoment-crypto-encrypt-lisp-errors ()
+  ;; In the function for the arguments, and in the callback.
+  (neoment-crypto-test-encrypts (lambda (_) 'pending)
+    (neoment-crypto-test-encrypt "a" (lambda () (error "SECRET")))
+    (neoment-crypto-encrypt (lambda () '((name . "b"))) (lambda (_) (error "SECRET")))
+    (neoment-crypto-test-encrypt "c")
+    (should (equal neoment-crypto-test--results
+                   '(("a" :error "the message could not be read") ("c" :ok "{}"))))
+    (should (equal neoment-test--messages
+                   (make-list 2 "[Neoment] Encryption: sending a message failed (error)"))))
+  ;; In a step: only its event fails.
+  (neoment-crypto-test-encrypts (lambda (_) 'pending)
+    (setq neoment-crypto-test--answers (list '(:ok ((requests . (("SECRET")))))))
+    (cl-letf (((symbol-function 'neoment-crypto--send-request)
+               (lambda (&rest _) (error "SECRET"))))
+      (neoment-crypto-test-encrypt "a")
+      (neoment-crypto-test-encrypt "b"))
+    (should (equal neoment-crypto-test--results
+                   '(("a" :error "encrypting a message failed") ("b" :ok "{}"))))
+    (should-not (neoment-crypto--state-round neoment-crypto--state))
+    (should-not (string-search "SECRET" (format "%S" neoment-test--messages))))
+  ;; In the round with the check: every event fails, and nothing loops.
+  (neoment-crypto-test-encrypts (lambda (_) 'pending)
+    (setf (neoment-crypto--state-checked neoment-crypto--state) nil)
+    (cl-letf (((symbol-function 'neoment-crypto--check-device)
+               (lambda (&rest _) (error "SECRET"))))
+      (neoment-crypto-test-encrypt "a"))
+    (should (equal neoment-crypto-test--results '(("a" :error "reading key requests failed"))))
+    (should (= (length (neoment-crypto-test-sent "outgoing_requests")) 1))))
+
+(ert-deftest neoment-crypto-encrypt-quit ()
+  (neoment-crypto-test-encrypts (lambda (_) 'pending)
+    (neoment-crypto-test-encrypt "a" (lambda () (signal 'quit nil)))
+    (should (equal neoment-crypto-test--results
+                   '(("a" :error "the message could not be prepared (quit)"))))
+    (should-not (neoment-crypto--state-round neoment-crypto--state))
+    (should-not (neoment-crypto--state-encrypting neoment-crypto--state))
+    (neoment-crypto-test-encrypt "b")
+    (should (equal (neoment-crypto-test-encrypted) '("b")))
+    (should (equal (cadr neoment-crypto-test--results) '("b" :ok "{}")))
+    ;; The rounds of key requests go on too.
+    (should (neoment-crypto-test-sent "outgoing_requests"))))
+
+(ert-deftest neoment-crypto-encrypt-where-quit-is-possible ()
+  ;; Only in the function for the arguments, and not in a timer or filter.
+  (dolist (inhibit '(nil t))
+    (neoment-crypto-test-encrypts (lambda (_) 'pending)
+      (let ((inhibit-quit inhibit) (seen nil)
+            (send (symbol-function 'neoment-crypto--send)))
+        (cl-letf (((symbol-function 'neoment-crypto--send)
+                   (lambda (&rest args)
+                     (push (list 'send inhibit-quit) seen)
+                     (apply send args))))
+          (neoment-crypto-test-encrypt
+           "a" (lambda () (push (list 'args inhibit-quit) seen) '((name . "a")))))
+        (should (member (list 'args inhibit) seen))
+        (should (member '(send t) seen))
+        (should-not (member '(send nil) seen))
+        (should-not (member (list 'args (not inhibit)) seen))
+        (should (eq inhibit-quit inhibit))))))
+
+(ert-deftest neoment-crypto-encrypt-wait ()
+  (neoment-crypto-test-encrypts (lambda (_) 'pending)
+    (let ((ready nil))
+      (neoment-crypto-test-encrypt "a" (lambda () (if ready '((name . "a")) 'wait)))
+      (neoment-crypto-test-encrypt "b")
+      (should-not neoment-crypto-test--results)
+      ;; Sync responses are stored meanwhile.
+      (should-not (neoment-crypto--state-round neoment-crypto--state))
+      (setq ready t)
+      (neoment-crypto-encrypt-continue)
+      (should (equal neoment-crypto-test--results '(("a" :ok "{}") ("b" :ok "{}")))))))
+
+(ert-deftest neoment-crypto-encrypt-without-helper ()
+  (neoment-crypto-test-encrypts (lambda (_) 'pending)
+    (dolist (state (list nil (neoment-crypto--state-create)))
+      (setq neoment-crypto--state state
+            neoment-crypto-test--results nil)
+      (neoment-crypto-test-encrypt "a")
+      (should (equal neoment-crypto-test--results
+                     '(("a" :error "no encryption helper is ready")))))))
+
+;; With a process.
+
+(defmacro neoment-crypto-test-sending (text &rest body)
+  "Run BODY after TEXT was sent to the encrypted room !r:s with a fake helper.
+Its members and settings are known, and `echo' is its local echo."
+  (declare (indent 1))
+  `(neoment-crypto-test nil
+     (neoment-test-with-http
+         (neoment-crypto-test-check
+          '(:ok nil) (neoment-crypto-test-known-keys '(ed25519:D . "A")))
+       (neoment-crypto-test-start)
+       (let ((room (neoment-crypto-test-room "!r:s" 'encrypted "@me:s"))
+             (neoment-crypto-status-functions '(neoment-encrypt--status-changed)))
+         (setf (neoment-room-members-complete room) t
+               (neoment-room-encryption-settings room) '((algorithm . "m.megolm.v1.aes-sha2"))
+               (neoment-room-history-visibility room) "shared")
+         (neoment-compose-send "!r:s" ,text)
+         (let ((echo (car (last neoment-echo--list))))
+           (unwind-protect (progn ,@body)
+             (neoment-encrypt--clear)
+             (neoment-echo-drop-all)))))))
+
+(ert-deftest neoment-crypto-encrypt-with-process ()
+  (neoment-crypto-test-sending "héllo"
+    (neoment-crypto-test-wait (neoment-test-requests-to "/send/"))
+    (let ((args (car (neoment-crypto-test-requests "encrypt")))
+          (request (car (neoment-test-requests-to "/send/"))))
+      (should (equal (alist-get 'room_id args) "!r:s"))
+      (should (equal (alist-get 'users args) '("@me:s")))
+      (should (equal (alist-get 'settings args)
+                     '((algorithm . "m.megolm.v1.aes-sha2") (history_visibility . "shared"))))
+      (should (equal (alist-get 'event_type args) "m.room.message"))
+      (should (equal (alist-get 'body (neoment-json-decode (alist-get 'content args))) "héllo"))
+      (should (assq 'done args))
+      (should (equal (plist-get request :body) "{\"ciphertext\":\"C\"}"))
+      (should-not (plist-get request :json))
+      (should (eq (neoment-echo-state echo) 'sending)))))
+
+(ert-deftest neoment-crypto-encrypt-process-ends ()
+  (pcase-dolist (`(,text . ,end)
+                 (list (cons "die" #'ignore)
+                       (cons "hang" #'neoment-crypto-stop)
+                       (cons "hang" (lambda () (neoment-crypto-stop) (neoment-crypto-start)))
+                       ;; As after a timeout.
+                       (cons "hang" (lambda () (neoment-crypto--kill neoment-crypto--state)))
+                       (cons "error:store_error" #'ignore)))
+    (neoment-crypto-test-sending text
+      (neoment-crypto-test-wait (neoment-crypto-test-requests "encrypt"))
+      (funcall end)
+      (neoment-crypto-test-wait (eq (neoment-echo-state echo) 'failed))
+      (should (equal (neoment-echo-error echo) "the encryption helper stopped"))
+      (should-not (neoment-test-requests-to "/send/"))
+      (should-not neoment-encrypt--messages))))
+
 ;;;; Tracked users
 
 (defun neoment-crypto-test-room (id encryption &rest members)
@@ -2242,25 +2662,143 @@ The fake helper does what CIPHERTEXT says."
   (mapcar (lambda (args) (alist-get 'event_id (alist-get 'event args)))
           (neoment-crypto-test-requests "decrypt")))
 
-(defmacro neoment-crypto-test-decrypt (&rest body)
-  "Run BODY with the open encrypted room `room' (!r:s) and a fast helper.
+(defmacro neoment-crypto-test-decrypt-slowly (&rest body)
+  "Run BODY with the open encrypted room `room' (!r:s).
 \(text ID) is the text of a message.  The lists of `neoment-decrypt' are
 its own."
   (declare (indent 0))
   `(neoment-crypto-test nil
-     (neoment-crypto-test-fast
-       (let ((room (neoment-crypto-test-room "!r:s" 'encrypted))
-             (neoment-decrypt--queue nil)
-             (neoment-decrypt--sent nil)
-             (neoment-decrypt--status 'off)
-             (neoment-decrypt--crashes (make-hash-table :test 'equal))
-             (neoment-decrypt--files nil)
-             (neoment-decrypt--sent-file nil)
-             (neoment-crypto--known-status 'off))
-         (neoment-crypto-test-add-entry "hunter2")
-         (neoment-room-set-tracked room t)
-         (cl-flet ((text (id) (neoment-message-content (neoment-room-get-message room id))))
-           ,@body)))))
+     (let ((room (neoment-crypto-test-room "!r:s" 'encrypted))
+           (neoment-decrypt--queue nil)
+           (neoment-decrypt--sent nil)
+           (neoment-decrypt--status 'off)
+           (neoment-decrypt--crashes (make-hash-table :test 'equal))
+           (neoment-decrypt--files nil)
+           (neoment-decrypt--sent-file nil)
+           (neoment-crypto--known-status 'off))
+       (neoment-crypto-test-add-entry "hunter2")
+       (neoment-room-set-tracked room t)
+       (cl-flet ((text (id) (neoment-message-content (neoment-room-get-message room id))))
+         ,@body))))
+
+(defmacro neoment-crypto-test-decrypt (&rest body)
+  "Run BODY as in `neoment-crypto-test-decrypt-slowly', with a fast helper."
+  (declare (indent 0))
+  `(neoment-crypto-test-decrypt-slowly
+     (neoment-crypto-test-fast ,@body)))
+
+(ert-deftest neoment-crypto-real-helper-encrypts ()
+  ;; @me:s sends to @bob:s, whose session runs before and after.  The real
+  ;; helper needs more than the time of `neoment-crypto-test-fast' to open
+  ;; its store.
+  (neoment-crypto-test-decrypt-slowly
+    (setq neoment-crypto-program (neoment-crypto-test-real-program))
+    (write-region "machine neoment-crypto login @bob:s password hunter3\n" nil
+                  (neoment-crypto-test-netrc) t 'silent)
+    (let* ((me neoment--client)
+           (bob (neoment-client--create :homeserver "https://hs.example" :user-id "@bob:s"
+                                        :device-id "BOBDEVICE" :access-token "TOKEN"
+                                        :synced-at (float-time)))
+           (device-keys nil)            ; (USER . KEYS)
+           (one-time-keys nil)          ; (USER . KEYS)
+           (neoment-crypto-status-functions '(neoment-encrypt--status-changed
+                                              neoment-decrypt--status-changed)))
+      (cl-labels ((body (args)
+                    (neoment-json-decode
+                     (or (plist-get args :body)
+                         (neoment-json-encode (plist-get args :json)))))
+                  (switch (client)
+                    (neoment-crypto-stop)
+                    (setq neoment--client client)
+                    (neoment-crypto-test-start)
+                    (neoment-crypto-test-wait
+                     (and (neoment-crypto--state-caught-up neoment-crypto--state)
+                          (null (neoment-crypto--state-round neoment-crypto--state)))))
+                  (answer (args json)
+                    (list :ok (if (eq (plist-get args :as) 'string)
+                                  (neoment-json-encode json)
+                                (neoment-json-decode (neoment-json-encode json)))))
+                  (serve (args)
+                    (pcase (nth 6 (split-string (plist-get args :url) "/"))
+                      ("account"
+                       `(:ok ((user_id . ,(neoment-user-id))
+                              (device_id . ,(neoment-client-device-id neoment--client)))))
+                      ("sendToDevice" '(:ok "{}"))
+                      ("rooms" 'pending)
+                      ("keys"
+                       (pcase (car (last (split-string (plist-get args :url) "/")))
+                         ("upload"
+                          (let ((keys (body args)))
+                            (when (alist-get 'device_keys keys)
+                              (push (cons (neoment-user-id) (alist-get 'device_keys keys))
+                                    device-keys))
+                            (when (alist-get 'one_time_keys keys)
+                              (push (cons (neoment-user-id) (alist-get 'one_time_keys keys))
+                                    one-time-keys))
+                            (answer args
+                                    '((one_time_key_counts . ((signed_curve25519 . 50)))))))
+                         ("query"
+                          (answer
+                           args
+                           `((device_keys
+                              . ,(cl-loop
+                                  for (user) in (alist-get 'device_keys (body args))
+                                  for keys = (cdr (assoc (symbol-name user) device-keys))
+                                  collect (cons user
+                                                (and keys
+                                                     `((,(intern (alist-get 'device_id keys))
+                                                        . ,keys)))))))))
+                         ("claim"
+                          (answer
+                           args
+                           `((one_time_keys
+                              . ,(cl-loop
+                                  for (user . devices) in (alist-get 'one_time_keys (body args))
+                                  for keys = (cdr (assoc (symbol-name user) one-time-keys))
+                                  collect `(,user (,(caar devices) . (,(car keys)))))))))))
+                      (_ '(:error (:status 404))))))
+        (neoment-test-with-http #'serve
+          (switch bob)
+          (should (assoc "@bob:s" one-time-keys))
+          (switch me)
+          (neoment-crypto-test-room "!r:s" 'encrypted "@me:s" "@bob:s")
+          (setf (neoment-room-members-complete room) t
+                (neoment-room-encryption-settings room) '((algorithm . "m.megolm.v1.aes-sha2"))
+                (neoment-room-history-visibility room) "shared")
+          (neoment-compose-send "!r:s" "héllo SECRET")
+          (neoment-compose-send "!r:s" "answer SECRET" :reply-to "$1" :reply-sender "@bob:s")
+          (neoment-crypto-test-wait (= (length (neoment-test-requests-to "/send/")) 2))
+          (let ((keys (neoment-test-requests-to "/sendToDevice/"))
+                (sent (mapcar #'body (neoment-test-requests-to "/send/"))))
+            (should (= (length keys) 1))
+            (dolist (request neoment-test--requests)
+              (should-not (string-search "SECRET" (format "%s" (body request)))))
+            (should-not (alist-get 'm.relates_to (car sent)))
+            (should (equal (neoment-json-get (cadr sent) 'm.relates_to 'm.in_reply_to 'event_id)
+                           "$1"))
+            (neoment-echo-drop-all)
+            (switch bob)
+            (setq room (neoment-crypto-test-room "!r:s" 'encrypted "@me:s" "@bob:s"))
+            (neoment-room-set-tracked room t)
+            (neoment-crypto-test-sync
+             "s1"
+             `(to_device
+               . ((events
+                   . (((type . "m.room.encrypted") (sender . "@me:s")
+                       (content . ,(neoment-json-get (body (car keys)) 'messages
+                                                     '@bob:s 'BOBDEVICE)))))))
+             `(rooms
+               . ((join
+                   . ((!r:s
+                       . ((timeline
+                           . ((events
+                               . ,(cl-loop
+                                   for content in sent for id in '("$a" "$b")
+                                   collect (neoment-test-event
+                                            "m.room.encrypted" :id id :sender "@me:s"
+                                            :content content))))))))))))
+            (neoment-crypto-test-wait (equal (text "$a") "héllo SECRET"))
+            (neoment-crypto-test-wait (equal (text "$b") "answer SECRET"))))))))
 
 (ert-deftest neoment-crypto-status-changes ()
   (neoment-crypto-test nil

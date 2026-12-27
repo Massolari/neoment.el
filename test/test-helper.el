@@ -86,6 +86,7 @@ unanswered.  Requests are recorded in `neoment-test--requests'."
 
 (defun neoment-test-new-client (&optional user-id)
   "Install a fresh logged-in client for USER-ID (default @me:s).
+It counts as synced just now.
 The local echoes and encryption fetches of earlier tests are forgotten."
   (require 'neoment-client)
   (require 'neoment-echo)
@@ -95,7 +96,8 @@ The local echoes and encryption fetches of earlier tests are forgotten."
   (setq neoment--client
         (neoment-client--create :homeserver "https://hs.example"
                                 :user-id (or user-id "@me:s")
-                                :access-token "TOKEN")))
+                                :access-token "TOKEN"
+                                :synced-at (float-time))))
 
 (defun neoment-test-set-member-name (room-id user-id name &optional timestamp)
   "Set NAME as the display name of USER-ID in the joined room ROOM-ID.

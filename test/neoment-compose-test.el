@@ -1954,6 +1954,7 @@ room, !b:s.  No notice may be left at the end."
        (cl-letf (((symbol-function 'float-time)
                   (lambda (&optional time)
                     (if time (funcall float-time time) neoment-compose-test--now))))
+         (setf (neoment-client-synced-at neoment--client) neoment-compose-test--now)
          (save-window-excursion
            (unwind-protect (progn ,@body)
              (neoment-compose--typing-forget)

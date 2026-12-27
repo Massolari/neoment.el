@@ -12,8 +12,8 @@ while IFS= read -r line; do
     id=${id%%,*}
     case $line in
         *'"command":"hello"'*)
-            version=4
-            [ "$FAKE_MODE" = version ] && version=3
+            version=5
+            [ "$FAKE_MODE" = version ] && version=4
             printf '{"id":%s,"result":{"protocol":%s,"version":"x"}}\n' "$id" "$version" ;;
         *'"command":"generate_passphrase"'*)
             printf '{"id":%s,"result":{"passphrase":"%s"}}\n' "$id" "$passphrase" ;;
@@ -67,6 +67,17 @@ while IFS= read -r line; do
                     printf '{"id":%s,"result":{"event":"{not json"}}\n' "$id" ;;
                 *)
                     printf '{"id":%s,"result":{"event":"{\\"type\\":\\"m.room.message\\",\\"content\\":{\\"msgtype\\":\\"m.text\\",\\"body\\":\\"hi\\"}}"}}\n' "$id" ;;
+            esac ;;
+        *'"command":"encrypt"'*)
+            # The text of the message says what happens to it.
+            case $line in
+                *'\"body\":\"die'*) exit 1 ;;
+                *'\"body\":\"hang'*) ;;
+                *'\"body\":\"error:'*)
+                    code=${line#*\"body\\\":\\\"error:}
+                    printf '{"id":%s,"error":{"code":"%s","message":"no"}}\n' "$id" "${code%%\\*}" ;;
+                *)
+                    printf '{"id":%s,"result":{"content":"{\\"ciphertext\\":\\"C\\"}"}}\n' "$id" ;;
             esac ;;
         *'"command":"decrypt_attachment"'*)
             source=${line#*\"source\":\"}

@@ -20,7 +20,9 @@
 ;;; Commentary:
 
 ;; Runs `neoment-crypto', the program that holds the encryption keys,
-;; while a session syncs.  Its source is in the crypto/ directory.
+;; while a session syncs.  Its source is in the crypto/ directory, and
+;; `neoment-crypto-install' installs a built one.  Its version is
+;; 0.PROTOCOL.N, so that a release names the protocol it speaks.
 ;;
 ;; Emacs sends one JSON object per line, (:id :command :args), and the
 ;; helper answers each with the same id and a result or an error; see
@@ -285,7 +287,7 @@ RESTARTS is how many times in a row it was started again."
                 :user-id user-id :device-id device-id :restarts restarts)))
     (setq neoment-crypto--state state)
     (condition-case err
-        (let ((program (expand-file-name (executable-find neoment-crypto-program)))
+        (let ((program (expand-file-name (neoment-crypto-program-file)))
               (default-directory temporary-file-directory)
               (stderr (make-pipe-process
                        :name "neoment-crypto-stderr" :buffer " *neoment-crypto-stderr*"
@@ -439,8 +441,12 @@ is called with STATE.  Any other error turns encryption off."
         (neoment-crypto--when-free state #'neoment-crypto--open)
       (neoment-crypto-stop)
       (neoment-notify--error
-       (format "The encryption helper speaks protocol %s, but Neoment needs %s"
-               version neoment-crypto-protocol-version))
+       (concat (format "The encryption helper speaks protocol %s, but Neoment needs %s"
+                       version neoment-crypto-protocol-version)
+               (cond ((not (numberp version)) nil)
+                     ((> version neoment-crypto-protocol-version) ": update Neoment")
+                     ((neoment-crypto-default-program-p)
+                      ": run M-x neoment-crypto-install"))))
       (neoment-crypto--drop-batches))))
 
 (defun neoment-crypto--free-p ()

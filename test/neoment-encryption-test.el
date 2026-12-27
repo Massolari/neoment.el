@@ -1069,6 +1069,17 @@ The room of the current buffer first gets a history page and a message."
       (let ((loaded (neoment-encryption-test-with-helper (funcall load json))))
         (should (eq (neoment-message-undecryptable loaded) t))
         (should (equal (neoment-message-content loaded) "Unable to decrypt message")))
+      ;; Also when it was saved with the hint to install it.
+      (let* ((neoment-crypto-program "neoment-crypto")
+             (exec-path nil)
+             (json (neoment-storage--message-to-json
+                    (neoment-events-event-to-message
+                     "!r:s" (neoment-encryption-test-event "$hint")))))
+        (should (equal (neoment-message-content (funcall load json))
+                       (concat neoment-encryption-test-text " (M-x neoment-crypto-install)")))
+        (neoment-encryption-test-with-helper
+          (should (equal (neoment-message-content (funcall load json))
+                         "Unable to decrypt message"))))
       ;; An older cache.
       (let ((old (funcall load (assq-delete-all 'is_undecryptable (copy-sequence json)))))
         (should-not (neoment-message-undecryptable old))

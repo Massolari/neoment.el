@@ -122,7 +122,7 @@
                                neoment-profile-set-avatar neoment-profile-remove-avatar
                                neoment-set-room-display-name neoment-set-room-avatar
                                neoment-reset-room-avatar neoment-create-room
-                               neoment-search))
+                               neoment-search neoment-crypto-install))
       (should (member (symbol-name command) symbols)))))
 
 (provide 'neoment-finishing-test)

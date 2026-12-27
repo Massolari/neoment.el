@@ -1275,9 +1275,31 @@ user id -> plist (:event-id :ts :event-ts)."
   "Could not check whether the room is encrypted"
   "Error shown when a room's encryption is unknown and its fetch failed.")
 
+(declare-function neoment-storage-file "neoment-storage")
+
+(defun neoment-crypto-default-program-p ()
+  "Return non-nil when `neoment-crypto-program' has its default value."
+  (equal neoment-crypto-program "neoment-crypto"))
+
+(defun neoment-crypto-installed-file ()
+  "Return the file name `neoment-crypto-install' gives the encryption helper."
+  (neoment-storage-file (if (eq system-type 'windows-nt)
+                            "bin/neoment-crypto.exe"
+                          "bin/neoment-crypto")))
+
+(defun neoment-crypto-program-file ()
+  "Return the file name of the encryption helper to run, or nil without one."
+  (let ((installed (neoment-crypto-installed-file)))
+    (cond ((null neoment-crypto-program) nil)
+          ((and (neoment-crypto-default-program-p)
+                (file-regular-p installed)
+                (file-executable-p installed))
+           installed)
+          (t (executable-find neoment-crypto-program)))))
+
 (defun neoment-encryption-installed-p ()
   "Return non-nil when the encryption helper is found."
-  (and neoment-crypto-program (executable-find neoment-crypto-program) t))
+  (and (neoment-crypto-program-file) t))
 
 (declare-function neoment-crypto-status "neoment-crypto")
 
@@ -1287,7 +1309,9 @@ REASON is why it could not be decrypted, a code of the encryption helper
 or `unsupported', or nil when it was not tried."
   (pcase reason
     ('nil (if (not (neoment-encryption-installed-p))
-              "Unable to decrypt: encryption support is not installed"
+              (concat "Unable to decrypt: encryption support is not installed"
+                      (and (neoment-crypto-default-program-p)
+                           " (M-x neoment-crypto-install)"))
             (pcase (neoment-crypto-status)
               ('ready "Decrypting…")
               ('starting "Unable to decrypt yet: encryption is starting")

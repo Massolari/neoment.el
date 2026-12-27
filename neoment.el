@@ -38,6 +38,7 @@
 (require 'neoment-client)
 (require 'neoment-http)
 (require 'neoment-crypto)
+(require 'neoment-crypto-install)
 (require 'neoment-decrypt)
 (require 'neoment-storage)
 (require 'neoment-echo)
@@ -181,7 +182,8 @@ start again."
     ("account_page" . neoment-account-open-page)
     ("create_room" . neoment-create-room)
     ("ignore" . neoment-ignore-user)
-    ("unignore" . neoment-unignore-user))
+    ("unignore" . neoment-unignore-user)
+    ("install_encryption_helper" . neoment-crypto-install))
   "Subcommands offered by `neoment-command'.")
 
 ;;;###autoload
@@ -223,7 +225,8 @@ start again."
     ("r" "Reload configuration" neoment-reload-config)
     ("c" "Clear cache" neoment-clear-cache)
     ("I" "Ignore a user" neoment-ignore-user)
-    ("i" "Unignore a user" neoment-unignore-user)]])
+    ("i" "Unignore a user" neoment-unignore-user)
+    ("e" "Install the encryption helper" neoment-crypto-install)]])
 
 ;;;###autoload
 (defun neoment ()

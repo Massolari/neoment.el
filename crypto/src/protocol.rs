@@ -21,10 +21,14 @@
 //! `decrypt` returns the type and the content of an encrypted event, also as
 //! a string holding JSON.  An event that is not decrypted is an error whose
 //! code tells why.
+//!
+//! `decrypt_attachment` needs no open store.  Given the `file` object of an
+//! event, it decrypts the file `source` into the new file `target`.  Its
+//! errors are `wrong_hash` and `file_error`, and leave no `target`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Read, Write};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,8 +39,8 @@ use matrix_sdk_common::deserialized_responses::{
 use matrix_sdk_crypto::types::events::room::encrypted::EncryptedEvent;
 use matrix_sdk_crypto::types::requests::AnyOutgoingRequest;
 use matrix_sdk_crypto::{
-    DecryptionSettings, EncryptionSyncChanges, OlmMachine, OlmMachineBuilder,
-    RoomEventDecryptionResult, TrustRequirement,
+    AttachmentDecryptor, DecryptionSettings, EncryptionSyncChanges, MediaEncryptionInfo,
+    OlmMachine, OlmMachineBuilder, RoomEventDecryptionResult, TrustRequirement,
 };
 use matrix_sdk_sqlite::{OpenStoreError, SqliteCryptoStore};
 use matrix_sdk_store_encryption::Error as CipherError;
@@ -56,7 +60,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 /// Version of the protocol, the same as `neoment-crypto-protocol-version`.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 #[derive(Debug, Serialize)]
 pub struct Reply {
@@ -138,6 +142,13 @@ struct TrackArgs {
 struct DecryptArgs {
     room_id: ruma::OwnedRoomId,
     event: Raw<EncryptedEvent>,
+}
+
+#[derive(Deserialize)]
+struct AttachmentArgs {
+    file: MediaEncryptionInfo,
+    source: PathBuf,
+    target: PathBuf,
 }
 
 /// What is taken from a decrypted event.  Its sender and the like are known
@@ -229,6 +240,7 @@ impl Dispatcher {
             "mark_request_as_sent" => mark_request_as_sent(self.machine()?, args).await,
             "update_tracked_users" => update_tracked_users(self.machine()?, args).await,
             "decrypt" => decrypt(self.machine()?, args).await,
+            "decrypt_attachment" => decrypt_attachment(args),
             "shutdown" => Ok(json!({})),
             _ => Err(Error::new("unknown_command", "Unknown command")),
         }
@@ -520,14 +532,62 @@ async fn decrypt(machine: &OlmMachine, args: &RawValue) -> Result<Value, Error> 
     Ok(json!({ "event": json!(event).to_string() }))
 }
 
+/// This is no `store_error`, after which Emacs starts the helper again.
+fn file_error(error: io::Error) -> Error {
+    let message = format!("Could not decrypt the file: {error}");
+    Error::new("file_error", message)
+}
+
+fn decrypt_attachment(args: &RawValue) -> Result<Value, Error> {
+    let args: AttachmentArgs = parse_args(args)?;
+    let mut source = File::open(&args.source).map_err(file_error)?;
+    // The error quotes the file object.
+    let mut decryptor = AttachmentDecryptor::new(&mut source, args.file)
+        .map_err(|_| Error::bad_request())?;
+    let mut target = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&args.target)
+        .map_err(file_error)?;
+    let result = copy_decrypted(&mut decryptor, &mut target);
+    drop(target);
+    if result.is_err() {
+        // Emacs deletes it too.
+        let _ = std::fs::remove_file(&args.target);
+    }
+    result?;
+    Ok(json!({}))
+}
+
+/// Write what DECRYPTOR gives to TARGET.  Only a success at the end tells
+/// that the hash is right.
+fn copy_decrypted(decryptor: &mut impl Read, target: &mut impl Write) -> Result<(), Error> {
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        match decryptor.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(count) => target.write_all(&buffer[..count]).map_err(file_error)?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            // Only the error for the hash is not one of the system.
+            Err(error) if error.raw_os_error().is_some() => return Err(file_error(error)),
+            Err(_) => {
+                return Err(Error::new(
+                    "wrong_hash",
+                    "The file is damaged or was changed on the server",
+                ));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use matrix_sdk_crypto::EncryptionSettings;
     use matrix_sdk_crypto::olm::ExportedRoomKey;
     use matrix_sdk_crypto::types::requests::ToDeviceRequest;
     use matrix_sdk_crypto::vodozemac::megolm::{GroupSession, InboundGroupSession, SessionConfig};
+    use matrix_sdk_crypto::{AttachmentEncryptor, EncryptionSettings};
     use ruma::RoomId;
     use ruma::events::{AnyMessageLikeEventContent, AnyToDeviceEventContent};
     use ruma::to_device::DeviceIdOrAllDevices;
@@ -581,7 +641,7 @@ mod tests {
             let reply = send(&mut dispatcher, r#"{"id":1,"command":"hello","args":{}}"#).await;
             assert_eq!(
                 reply,
-                json!({"id": 1, "result": {"protocol": 3, "version": "0.3.0"}})
+                json!({"id": 1, "result": {"protocol": 4, "version": "0.4.0"}})
             );
         });
     }
@@ -651,7 +711,7 @@ mod tests {
             }
             // The next request works.
             let reply = send(&mut dispatcher, r#"{"id":6,"command":"hello","args":{}}"#).await;
-            assert_eq!(reply["result"]["protocol"], 3);
+            assert_eq!(reply["result"]["protocol"], 4);
         });
     }
 
@@ -1303,6 +1363,132 @@ mod tests {
             let reply = decrypt_event(&mut dispatcher, &json!({"type": "SECRET"})).await;
             assert_eq!(reply["error"]["code"], "undecryptable");
             assert!(!reply.to_string().contains("SECRET"), "{reply}");
+        });
+    }
+
+    /// Encrypt DATA into the file `source` of DIRECTORY.  Return the arguments
+    /// that decrypt it into the file `target`.
+    fn attachment(directory: &Path, mut data: &[u8]) -> Value {
+        let mut encryptor = AttachmentEncryptor::new(&mut data);
+        let mut encrypted = Vec::new();
+        encryptor.read_to_end(&mut encrypted).unwrap();
+        let file = encryptor.finish();
+        std::fs::write(directory.join("source"), encrypted).unwrap();
+        json!({
+            "file": file,
+            "source": directory.join("source"),
+            "target": directory.join("target"),
+        })
+    }
+
+    async fn decrypt_file(dispatcher: &mut Dispatcher, args: &Value) -> Value {
+        call(dispatcher, "decrypt_attachment", args.clone()).await
+    }
+
+    fn contents(directory: &Path, name: &str) -> Vec<u8> {
+        std::fs::read(directory.join(name)).unwrap()
+    }
+
+    #[test]
+    fn attachments() {
+        block_on(async {
+            // The key store is not open.
+            let mut dispatcher = greeted().await;
+            for size in [0, 1, 1 << 20] {
+                let directory = tempfile::tempdir().unwrap();
+                let path = directory.path();
+                let data: Vec<u8> = (0_u8..=250).cycle().take(size).collect();
+                let args = attachment(path, &data);
+                let source = contents(path, "source");
+                let mut new = Dispatcher::default();
+                let reply = decrypt_file(&mut new, &args).await;
+                assert_eq!(reply["error"]["code"], "hello_required");
+                let reply = decrypt_file(&mut dispatcher, &args).await;
+                assert_eq!(reply, json!({"id": 9, "result": {}}));
+                assert!(contents(path, "target") == data, "{size}");
+                assert!(contents(path, "source") == source, "{size}");
+            }
+        });
+    }
+
+    #[test]
+    fn damaged_attachments() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path();
+            let mut dispatcher = greeted().await;
+            let args = attachment(path, &[7; 200_000]);
+            let encrypted = contents(path, "source");
+            let mut changed = encrypted.clone();
+            changed[100_000] ^= 1;
+            for damaged in [&changed[..], &encrypted[..199_999], &encrypted[..0]] {
+                std::fs::write(path.join("source"), damaged).unwrap();
+                let reply = decrypt_file(&mut dispatcher, &args).await;
+                assert_eq!(reply["error"]["code"], "wrong_hash");
+                assert!(!path.join("target").exists());
+                assert!(contents(path, "source") == damaged);
+            }
+            std::fs::write(path.join("source"), &encrypted).unwrap();
+            let mut other = args.clone();
+            other["file"]["hashes"]["sha256"] = json!("A".repeat(43));
+            let reply = decrypt_file(&mut dispatcher, &other).await;
+            assert_eq!(reply["error"]["code"], "wrong_hash");
+            assert!(!path.join("target").exists());
+            let reply = decrypt_file(&mut dispatcher, &args).await;
+            assert_eq!(reply, json!({"id": 9, "result": {}}));
+        });
+    }
+
+    #[test]
+    fn malformed_attachments() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path();
+            let mut dispatcher = greeted().await;
+            let args = attachment(path, b"data");
+            for (pointer, value) in [
+                ("/file", json!("SECRET")),
+                ("/file/v", json!("v3")),
+                ("/file/key/alg", json!("SECRET")),
+                ("/file/key/k", json!("SECRET")),
+                ("/file/iv", json!(["SECRET"])),
+                ("/file/hashes", Value::Null),
+                ("/file/hashes", json!({})),
+                ("/source", json!(["SECRET"])),
+                ("/target", Value::Null),
+            ] {
+                let mut args = args.clone();
+                *args.pointer_mut(pointer).unwrap() = value;
+                let reply = decrypt_file(&mut dispatcher, &args).await;
+                assert_eq!(reply["error"]["code"], "bad_request", "{pointer}");
+                assert!(!reply.to_string().contains("SECRET"), "{reply}");
+                assert!(!path.join("target").exists(), "{pointer}");
+            }
+        });
+    }
+
+    #[test]
+    fn attachment_file_errors() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path();
+            let mut dispatcher = greeted().await;
+            let args = attachment(path, b"data");
+            let key = args["file"]["key"]["k"].as_str().unwrap();
+            std::fs::write(path.join("old"), "old").unwrap();
+            for (name, file) in [
+                ("source", "missing"),
+                ("target", "missing/target"),
+                ("target", "old"),
+            ] {
+                let mut args = args.clone();
+                args[name] = json!(path.join(file));
+                let reply = decrypt_file(&mut dispatcher, &args).await;
+                assert_eq!(reply["error"]["code"], "file_error", "{file}");
+                assert!(!reply.to_string().contains(key), "{reply}");
+                assert!(!path.join("target").exists(), "{file}");
+            }
+            assert_eq!(contents(path, "old"), b"old");
         });
     }
 

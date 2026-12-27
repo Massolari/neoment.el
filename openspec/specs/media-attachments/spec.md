@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Handles media safely and conveniently: authenticated downloads that never leak the access token, inline images with zoom in GUI frames, opening and saving attachments, uploading files and clipboard images.
+Handles media safely and conveniently: authenticated downloads that never leak the access token, decryption of encrypted attachments, inline images with zoom in GUI frames, opening and saving attachments, uploading files and clipboard images.
 
 ## Requirements
 

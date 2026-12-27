@@ -157,6 +157,12 @@ at the bottom); otherwise they are fully visible."
     (should (equal (neoment-media--file-name "mxc://s/img" "image")
                    (concat "image-" (funcall hash "mxc://s/img"))))
     ;; Long names are cut so the name and ".part" fit in 255 bytes.
+    (dolist (encryption (list nil neoment-test-encryption))
+      (dolist (char '(?a ?漢))
+        (let ((name (neoment-media--file-name
+                     "mxc://s/l" (concat (make-string 300 char) ".abcdefghijklmno") encryption)))
+          (should (funcall fits (concat name ".plain")))
+          (should (string-suffix-p ".abcdefghijklmno" name)))))
     (let ((name (neoment-media--file-name "mxc://s/l" (concat (make-string 300 ?a) ".png"))))
       (should (funcall fits name))
       (should (string-suffix-p ".png" name)))
@@ -1235,7 +1241,7 @@ CAPTION is the caption of the image, if any.  The reply is $r."
             (progn
               (search-forward "look")
               (neoment-media-test-gui
-                (cl-letf (((symbol-function 'neoment-media-image-file)
+                (cl-letf (((symbol-function 'neoment-media--download-attachment)
                            (lambda (&rest _) (error "Disk full"))))
                   (neoment-room-render-buffer)))
               (should (looking-at " at this"))
@@ -4594,6 +4600,422 @@ The permalinks opened in Neoment are recorded into `opened'."
             (neoment-room-open-attachment)))
         (should-not opened)
         (should (equal browsed '("https://matrix.to/#/!abc:s/$ev1")))))))
+
+;;;; Encrypted attachments
+
+(defvar neoment-media-test--status 'ready
+  "What `neoment-crypto-status' returns.")
+
+(defvar neoment-media-test--given nil
+  "The (ENCRYPTION SOURCE TARGET) given to the helper, newest first.")
+
+(defvar neoment-media-test--helper nil
+  "Function that decrypts, called with SOURCE, TARGET and the callback.")
+
+(defun neoment-media-test-decrypt (_source target callback)
+  "Create TARGET, readable by all, and call CALLBACK."
+  (with-file-modes #o644
+    (write-region "plain" nil target nil 'silent))
+  (funcall callback '(:ok nil)))
+
+(defun neoment-media-test-fail (code)
+  "Return a helper that leaves a partial file and fails with CODE."
+  (lambda (_source target callback)
+    (write-region "partial" nil target nil 'silent)
+    (funcall callback `(:error (:error ,(concat "Text of " code) :code ,code)))))
+
+(defmacro neoment-media-test-encrypted (&rest body)
+  "Run BODY as in `neoment-media-test' with a stubbed encryption helper."
+  (declare (indent 0))
+  `(neoment-media-test
+     (let ((neoment-crypto-program "sh")
+           (neoment-media-test--status 'ready)
+           (neoment-media-test--given nil)
+           (neoment-media-test--helper #'neoment-media-test-decrypt)
+           (neoment-media--undecryptable (make-hash-table :test 'equal))
+           (neoment-media--waiting-rooms nil)
+           (neoment-decrypt--files nil)
+           (neoment-decrypt--sent-file nil)
+           (neoment-decrypt--status 'ready)
+           (scroll-margin 0))
+       (cl-letf (((symbol-function 'neoment-crypto-status)
+                  (lambda () neoment-media-test--status))
+                 ((symbol-function 'neoment-crypto-decrypt-file)
+                  (lambda (encryption source target callback)
+                    (push (list encryption source target) neoment-media-test--given)
+                    (funcall neoment-media-test--helper source target callback)
+                    (length neoment-media-test--given)))
+                 ((symbol-function 'neoment--defer) #'funcall))
+         (save-window-excursion ,@body)))))
+
+(defun neoment-media-test-set-status (status)
+  "Make STATUS the one of the helper."
+  (setq neoment-media-test--status status)
+  (run-hooks 'neoment-crypto-status-functions))
+
+(defun neoment-media-test-encrypted-message (type filename &rest content)
+  "Return an encrypted message with the file FILENAME of TYPE and CONTENT."
+  (neoment-message--create
+   :id "$f" :sender "@a:s" :content "caption" :timestamp 1000 :encrypted t
+   :attachment (neoment-events--content-attachment
+                `((file . ,(neoment-test-file "mxc://s/enc")) (filename . ,filename) ,@content)
+                type)))
+
+(defun neoment-media-test-files ()
+  "Return the names of all media files."
+  (directory-files (neoment-storage-media-dir) nil directory-files-no-dot-files-regexp))
+
+(defun neoment-media-test-downloads ()
+  "Return the media ids that were requested, oldest first."
+  (mapcar (lambda (request) (file-name-nondirectory (plist-get request :url)))
+          (seq-filter (lambda (request) (eq (plist-get request :as) 'file))
+                      neoment-test--requests)))
+
+(defun neoment-media-test-contents (file)
+  "Return the contents of FILE."
+  (with-temp-buffer (insert-file-contents file) (buffer-string)))
+
+(defmacro neoment-media-test-commands (&rest body)
+  "Run BODY with the attachment commands stubbed.
+`shown' holds the files that a program or a buffer got, newest first, and
+`target' is where files are saved."
+  (declare (indent 0))
+  `(let* ((shown nil)
+          (target (expand-file-name "saved" user-emacs-directory))
+          (neoment-on-open-attachment-function (lambda (path _) (push path shown))))
+     (cl-letf (((symbol-function 'neoment-media--open-with) (lambda (path _) (push path shown)))
+               ((symbol-function 'neoment-media--show-image-buffer)
+                (lambda (path _) (push path shown)))
+               ((symbol-function 'read-file-name) (lambda (&rest _) target)))
+       ,@body)))
+
+(defconst neoment-media-test-all-commands
+  '(neoment-room-open-attachment neoment-room-open-attachment-with
+    neoment-room-image-open neoment-room-save-attachment)
+  "The commands that download an attachment.")
+
+(ert-deftest neoment-media-encrypted-commands ()
+  (dolist (command neoment-media-test-all-commands)
+    (neoment-media-test-encrypted
+      (neoment-media-test-commands
+        (let ((buffer (neoment-media-test-buffer
+                       (neoment-media-test-encrypted-message 'image "report.pdf"))))
+          (unwind-protect
+              (progn
+                (with-file-modes #o644 (funcall command))
+                (let ((files (neoment-media-test-files)))
+                  (should (= (length files) 1))
+                  (should (neoment-media-test-hashed-p (car files) "report" ".pdf"))
+                  (let ((file (expand-file-name (car files) (neoment-storage-media-dir))))
+                    (should (= (file-modes file) #o600))
+                    (should (equal (neoment-media-test-contents file) "plain"))
+                    (if (eq command 'neoment-room-save-attachment)
+                        (progn (should (equal (neoment-media-test-contents target) "plain"))
+                               (should (= (file-modes target) #o644)))
+                      (should (equal shown (list file)))
+                      (unless (eq command 'neoment-room-image-open)
+                        (should (neoment-test-message-p
+                                 "Fetching attachment report.pdf..."))))))
+                (should (equal (car (car neoment-media-test--given)) neoment-test-encryption))
+                ;; Again, without a helper.
+                (setq neoment-media-test--status 'off
+                      target (concat target "2"))
+                (funcall command)
+                (should (= (length neoment-media-test--given) 1))
+                (should (equal (neoment-media-test-downloads) '("enc"))))
+            (kill-buffer buffer)))))))
+
+(ert-deftest neoment-media-encrypted-audio ()
+  (neoment-media-test-encrypted
+    (let ((played nil)
+          (system-type 'gnu/linux)
+          (buffer (neoment-media-test-buffer
+                   (neoment-media-test-encrypted-message 'audio "a.ogg"))))
+      (unwind-protect
+          (cl-letf (((symbol-function 'executable-find) (lambda (&rest _) "/usr/bin/mpv"))
+                    ((symbol-function 'neoment-player-play) (lambda (file) (push file played))))
+            (neoment-room-open-attachment)
+            (should (equal (neoment-media-test-contents (car played)) "plain")))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-media-encrypted-errors ()
+  (dolist (command neoment-media-test-all-commands)
+    (dolist (code '("wrong_hash" "file_error" "bad_request" nil))
+      (neoment-media-test-encrypted
+        (neoment-media-test-commands
+          (let ((buffer (neoment-media-test-buffer
+                         (neoment-media-test-encrypted-message 'image "report.pdf")))
+                (answer neoment-media-test--http))
+            (unwind-protect
+                (progn
+                  (if code
+                      (setq neoment-media-test--helper (neoment-media-test-fail code))
+                    (setq neoment-media-test--http (lambda (_) '(:error (:error "Text of ")))))
+                  (funcall command)
+                  (should (neoment-test-message-p
+                           (concat "Error fetching attachment: Text of " code)))
+                  (should-not shown)
+                  (should-not (file-exists-p target))
+                  (should-not (neoment-media-test-files))
+                  ;; The command tries again.
+                  (setq neoment-media-test--helper #'neoment-media-test-decrypt
+                        neoment-media-test--http answer)
+                  (funcall command)
+                  (should (= (length (neoment-media-test-files)) 1)))
+              (kill-buffer buffer))))))))
+
+(ert-deftest neoment-media-encrypted-without-helper ()
+  (dolist (command neoment-media-test-all-commands)
+    (pcase-dolist (`(,status ,program ,text)
+                   '((off nil "Unable to decrypt: encryption support is not installed")
+                     (starting "sh" "Unable to decrypt yet: encryption is starting")
+                     (off "sh" "Unable to decrypt: encryption is off")))
+      (neoment-media-test-encrypted
+        (neoment-media-test-commands
+          (let ((neoment-crypto-program program)
+                (buffer (neoment-media-test-buffer
+                         (neoment-media-test-encrypted-message 'image "report.pdf"))))
+            (unwind-protect
+                (progn
+                  (setq neoment-media-test--status status)
+                  (funcall command)
+                  (should (neoment-test-message-p (concat "Error fetching attachment: " text)))
+                  (should-not (neoment-media-test-downloads))
+                  (should-not shown)
+                  (should-not (file-exists-p target)))
+              (kill-buffer buffer))))))))
+
+(ert-deftest neoment-media-encrypted-asked-twice ()
+  (neoment-media-test-encrypted
+    (let ((results nil) (answer nil)
+          (http neoment-media-test--http))
+      (setq neoment-media-test--http (lambda (_) 'pending)
+            neoment-media-test--helper (lambda (&rest args) (setq answer args)))
+      (cl-flet ((download ()
+                  (neoment-media-download "mxc://s/a" "a.pdf" (lambda (r) (push r results))
+                                          neoment-test-encryption)))
+        (download)
+        (download)
+        (let ((request (car neoment-test--requests)))
+          (funcall (plist-get request :callback) (funcall http request)))
+        (download)
+        (apply #'neoment-media-test-decrypt answer)
+        (should (= (length results) 3))
+        (should (= (length (seq-uniq results)) 1))
+        (should (equal (neoment-media-test-downloads) '("a")))
+        (should (= (length neoment-media-test--given) 1))))))
+
+(ert-deftest neoment-media-encrypted-same-url ()
+  (neoment-media-test-encrypted
+    (let ((files nil))
+      (dolist (encryption (list nil neoment-test-encryption
+                                (plist-put (copy-sequence neoment-test-encryption)
+                                           :key (make-string 43 ?A))
+                                (plist-put (copy-sequence neoment-test-encryption)
+                                           :iv (make-string 22 ?A))
+                                (plist-put (copy-sequence neoment-test-encryption)
+                                           :sha256 (make-string 43 ?A))))
+        (neoment-media-download "mxc://s/a" "a.pdf" (lambda (r) (push (plist-get r :ok) files))
+                                encryption))
+      (should (= (length (seq-uniq files)) 5))
+      (should (equal (mapcar #'neoment-media-test-contents (reverse files))
+                     '("data" "plain" "plain" "plain" "plain"))))))
+
+(ert-deftest neoment-media-downloads-end-with-the-session ()
+  ;; The helper must be gone before its files are deleted.
+  (dolist (hook '(neoment-http-shutdown-hook neoment-client-reset-hook))
+    (should (> (seq-position (default-value hook) #'neoment-media--forget-downloads)
+               (seq-position (default-value hook) #'neoment-crypto-stop))))
+  (dolist (encryption (list nil neoment-test-encryption))
+    (neoment-media-test-encrypted
+      (let ((results nil) (cancelled 0)
+            (http neoment-media-test--http))
+        (cl-flet ((download ()
+                    (neoment-media-download "mxc://s/a" "a.pdf" (lambda (r) (push r results))
+                                            encryption)))
+          (setq neoment-media-test--http
+                (lambda (args)
+                  (write-region "part" nil (plist-get args :output-file) nil 'silent)
+                  'pending))
+          (cl-letf (((symbol-function 'neoment-http-cancel-function)
+                     (lambda (_) (lambda () (cl-incf cancelled)))))
+            (download)
+            (should (= (length (neoment-media-test-files)) 1))
+            (neoment-client-reset "https://hs.example"))
+          (should (= cancelled 1))
+          (should-not (neoment-media-test-files))
+          (should (zerop (hash-table-count neoment-media--downloads)))
+          (neoment-test-new-client)
+          (setq neoment-media-test--http http)
+          (download)
+          (should (= (length results) 1))
+          (should (plist-get (car results) :ok)))))))
+
+;;;;; Inline images
+
+(defmacro neoment-media-test-inline (message &rest body)
+  "Run BODY in the room buffer of the encrypted MESSAGE in a GUI frame."
+  (declare (indent 1))
+  `(neoment-media-test-encrypted
+     (neoment-media-test-gui
+       (let ((buffer (neoment-media-test-buffer ,message)))
+         (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
+           (unwind-protect (progn ,@body)
+             (kill-buffer buffer)))))))
+
+(defun neoment-media-test-shown-image ()
+  "Return the file of the inline image of the message $f, or nil."
+  (when-let* ((pos (neoment-room--image-position "$f")))
+    (get-text-property pos 'neoment-image-file)))
+
+(ert-deftest neoment-media-encrypted-inline-image ()
+  (neoment-media-test-inline
+      (neoment-media-test-encrypted-message 'image "cat.png" '(info . ((w . 5) (h . 2))))
+    (should (equal (neoment-media-test-contents (neoment-media-test-shown-image)) "plain"))
+    ;; The size of the event caps the one of the window.
+    (should (= (neoment-media-test-height "$f") 2))
+    (should (> (neoment-media-test-expected-height neoment-media-image-default-height) 2))
+    ;; From the header line, the bubble line and the image line.
+    (let ((image-line (save-excursion (goto-char (neoment-room--image-position "$f"))
+                                      (line-beginning-position))))
+      (goto-char (point-min))
+      (forward-line 1)
+      (while (<= (point) image-line)
+        (should (= (neoment-media--image-fraction "$f") neoment-media-image-default-height))
+        (neoment-room-toggle-image-zoom)
+        (should (= (neoment-media--image-fraction "$f") 1.0))
+        (neoment-room-toggle-image-zoom)
+        (forward-line 1))
+      (goto-char image-line)
+      (neoment-room-image-enlarge)
+      (should (> (neoment-media--image-fraction "$f") neoment-media-image-default-height))
+      (neoment-room-image-shrink)
+      (should (= (neoment-media--image-fraction "$f") neoment-media-image-default-height))
+      (neoment-media-test-commands
+        (call-interactively (key-binding "o"))
+        (should (equal (neoment-media-test-contents (car shown)) "plain"))))
+    (neoment-room-render-buffer)
+    (should (neoment-media-test-shown-image))
+    (should (equal (neoment-media-test-downloads) '("enc" "enc")))))
+
+(ert-deftest neoment-media-encrypted-thumbnails ()
+  (let ((info `(info . ((thumbnail_file . ,(neoment-test-file "mxc://s/thumb"))))))
+    (dolist (message (list (neoment-media-test-encrypted-message 'video "v.mp4" info)
+                           (neoment-media-test-encrypted-message
+                            'location nil '(geo_uri . "geo:1,2") info)))
+      (neoment-media-test-inline message
+        (should (equal (neoment-media-test-contents (neoment-media-test-shown-image)) "plain"))
+        (should (equal (neoment-media-test-downloads) '("thumb")))
+        (should-not (neoment-test-requests-to "/thumbnail/")))))
+  (neoment-media-test-inline (neoment-media-test-encrypted-message 'video "v.mp4")
+    (should (string-search "v.mp4" (buffer-string)))
+    (should-not (neoment-media-test-shown-image))
+    (should-not (neoment-media-test-downloads))))
+
+(ert-deftest neoment-media-encrypted-inline-terminal ()
+  (neoment-media-test-encrypted
+    (let ((buffer (neoment-media-test-buffer
+                   (neoment-media-test-encrypted-message 'image "cat.png"))))
+      (should-not (neoment-media-test-downloads))
+      (neoment-media-test-set-status 'starting)
+      (should-not neoment-media--waiting-rooms)
+      (kill-buffer buffer))))
+
+(ert-deftest neoment-media-encrypted-inline-image-fails-once ()
+  (dolist (code '("wrong_hash" "crashed"))
+    (neoment-media-test-encrypted
+      (setq neoment-media-test--helper (neoment-media-test-fail code))
+      (neoment-media-test-gui
+        (let ((buffer (neoment-media-test-buffer
+                       (neoment-media-test-encrypted-message 'image "cat.png"))))
+          (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
+            (dotimes (_ 9) (neoment-room-render-buffer)))
+          (should (equal (neoment-media-test-downloads) '("enc")))
+          (should-not neoment-test--messages)
+          (should-not neoment-media--waiting-rooms)
+          (should (string-search "Image: cat.png" (buffer-string)))
+          (neoment-media-test-commands
+            (setq neoment-media-test--helper #'neoment-media-test-decrypt)
+            (goto-char (point-min))
+            (forward-line 1)
+            (neoment-room-open-attachment)
+            (should (= (length shown) 1)))
+          ;; Forgotten with the session.
+          (neoment-media--forget-downloads)
+          (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
+            (neoment-room-render-buffer))
+          (should (neoment-media-test-shown-image))
+          (kill-buffer buffer))))))
+
+(ert-deftest neoment-media-encrypted-inline-image-retries-http ()
+  ;; As a plain image does.
+  (neoment-media-test-encrypted
+    (setq neoment-media-test--http (lambda (_) '(:error (:status 404))))
+    (neoment-media-test-gui
+      (let ((buffer (neoment-media-test-buffer
+                     (neoment-media-test-encrypted-message 'image "cat.png"))))
+        (neoment-media-add-images)
+        (should (= (length (neoment-media-test-downloads)) 2))
+        (kill-buffer buffer)))))
+
+(ert-deftest neoment-media-encrypted-inline-image-waits-for-helper ()
+  (dolist (when '(before during))
+    (neoment-media-test-encrypted
+      (let* ((changed nil)
+             (neoment-client-room-changed-functions
+              (list (lambda (id)
+                      (push id changed)
+                      (neoment-room-render-buffer)))))
+        (if (eq when 'before)
+            (setq neoment-media-test--status 'starting)
+          ;; It goes away while the image is at the helper.
+          (setq neoment-media-test--helper #'ignore))
+        (neoment-media-test-gui
+          (let ((buffer (neoment-media-test-buffer
+                         (neoment-media-test-encrypted-message 'image "cat.png"))))
+            (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
+              (neoment-media-test-set-status 'starting)
+              (should-not (neoment-media-test-shown-image))
+              (should-not changed)
+              (should-not (neoment-media-test-files))
+              (should (= (length (neoment-media-test-downloads)) (if (eq when 'before) 0 1)))
+              (setq neoment-media-test--helper #'neoment-media-test-decrypt)
+              (neoment-media-test-set-status 'ready)
+              (should (equal changed '("!r:s")))
+              (should (neoment-media-test-shown-image))
+              (neoment-media-test-set-status 'ready)
+              (should (= (length changed) 1))
+              (should-not neoment-test--messages))
+            (kill-buffer buffer)))))))
+
+(ert-deftest neoment-media-encrypted-thread-and-preview ()
+  (neoment-media-test-encrypted
+    (neoment-media-test-gui
+      (let ((message (neoment-media-test-encrypted-message 'image "cat.png"))
+            (preview (neoment-room--create :id "!p:s" :name "P" :is-tracked t))
+            (thread (generate-new-buffer "neoment-media-test")))
+        (setf (neoment-message-thread-root-id message) "$root")
+        (puthash "$f" message (neoment-room-messages (neoment-get-room "!r:s")))
+        (puthash "$f" (copy-neoment-message message) (neoment-room-messages preview))
+        (setf (neoment-message-thread-root-id (neoment-room-get-message preview "$f")) nil)
+        (unwind-protect
+            (cl-letf (((symbol-function 'neoment-room-mark-read) #'ignore))
+              (neoment-room--setup-buffer thread "!r:s" "$root")
+              (switch-to-buffer thread)
+              (neoment-room-render-buffer)
+              (should (neoment-media-test-shown-image))
+              (with-temp-buffer
+                (switch-to-buffer (current-buffer))
+                (setq-local neoment-preview--room preview)
+                (insert (neoment-room-render-room preview nil t))
+                (neoment-media-add-images)
+                (should (neoment-media-test-shown-image))
+                (neoment-media-test-commands
+                  (goto-char (point-min))
+                  (forward-line 1)
+                  (neoment-room-open-attachment)
+                  (should (= (length shown) 1)))))
+          (kill-buffer thread))))))
 
 (provide 'neoment-media-test)
 ;;; neoment-media-test.el ends here

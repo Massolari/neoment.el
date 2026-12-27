@@ -1,4 +1,4 @@
-;;; neoment-decrypt.el --- Decryption of events  -*- lexical-binding: t; -*-
+;;; neoment-decrypt.el --- Decryption of events and files  -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026  Douglas M.
 
@@ -32,6 +32,9 @@
 ;;   only while the job is still the one of its event.
 ;;
 ;; `neoment-decrypt-events' is for events that are in no timeline.
+;; `neoment-decrypt-file' is for the files of messages.  They wait in a
+;; list of their own, and one is at the helper at a time, so messages go
+;; between them.
 ;;
 ;; No text of an event may be shown in a message or an error here.
 
@@ -183,6 +186,8 @@ again."
               neoment-decrypt--queue nil)
         ;; First, so that no job is left as asked for, whatever happens below.
         (neoment-decrypt--forget-asked)
+        (when (eq old 'ready)
+          (neoment-decrypt--end-files))
         (dolist (request requests)
           (neoment-decrypt--deliver request 'lost))))
     ;; The helper can be removed while encryption is off.
@@ -191,6 +196,83 @@ again."
     (neoment-decrypt--pump)))
 
 (add-hook 'neoment-crypto-status-functions #'neoment-decrypt--status-changed)
+
+;;;; Files
+
+(cl-defstruct (neoment-decrypt--file (:constructor neoment-decrypt--file-create)
+                                     (:copier nil))
+  "A file to decrypt, see `neoment-decrypt-file'."
+  encryption source target callback
+  id                          ; of the request at the helper
+  err)                        ; the error after which the helper is killed
+
+(defvar neoment-decrypt--files nil
+  "The files that are not decrypted yet, oldest first.")
+
+(defvar neoment-decrypt--sent-file nil
+  "The one of `neoment-decrypt--files' that is at the helper, or nil.")
+
+(defun neoment-decrypt-file (encryption source target callback)
+  "Decrypt the file SOURCE into the new file TARGET.
+ENCRYPTION is as in `neoment-events--media-source'.  CALLBACK is called
+once from the command loop, with nil or an error plist (:error TEXT
+:code CODE), and never after the session ended.  CODE is one of the
+helper, \"crashed\" when the helper ended or stopped answering at this
+file, or \"lost\" when it went away for another reason."
+  (let ((file (neoment-decrypt--file-create
+               :encryption encryption :source source :target target :callback callback)))
+    (if (not (eq (neoment-crypto-status) 'ready))
+        (neoment-decrypt--end-file file (neoment-decrypt-lost-error))
+      (setq neoment-decrypt--files (append neoment-decrypt--files (list file)))
+      (neoment-decrypt--send-file))))
+
+(defun neoment-decrypt-lost-error ()
+  "Return the error of a file for which no helper is ready."
+  (list :error (neoment-undecryptable-text) :code "lost"))
+
+(defun neoment-decrypt--end-file (file err)
+  "Call the callback of FILE with ERR."
+  (neoment-decrypt--call-later "storing a decrypted file"
+                               (neoment-decrypt--file-callback file) err))
+
+(defun neoment-decrypt--send-file ()
+  "Give the next file to the helper, unless it has one."
+  (when (and neoment-decrypt--files (null neoment-decrypt--sent-file))
+    (let ((file (car neoment-decrypt--files)))
+      (setq neoment-decrypt--sent-file file)
+      (setf (neoment-decrypt--file-id file)
+            (neoment-crypto-decrypt-file
+             (neoment-decrypt--file-encryption file) (neoment-decrypt--file-source file)
+             (neoment-decrypt--file-target file)
+             (lambda (result)
+               (neoment-decrypt--file-answered file (plist-get result :error))))))))
+
+(defun neoment-decrypt--file-answered (file err)
+  "End FILE with the error ERR of the helper, or nil."
+  (if (member (plist-get err :code) neoment-crypto-fatal-codes)
+      ;; The helper is killed next, which ends all requests.
+      (setf (neoment-decrypt--file-err file) err)
+    (setq neoment-decrypt--files (delq file neoment-decrypt--files)
+          neoment-decrypt--sent-file nil)
+    (neoment-decrypt--end-file file err)
+    (neoment-decrypt--send-file)))
+
+(defun neoment-decrypt--end-files ()
+  "End all files, since the helper went away."
+  (let* ((files neoment-decrypt--files)
+         (sent neoment-decrypt--sent-file)
+         (text (and sent
+                    (or (plist-get (neoment-decrypt--file-err sent) :error)
+                        (and neoment-crypto-crashed-request
+                             (eql neoment-crypto-crashed-request
+                                  (neoment-decrypt--file-id sent))
+                             "The encryption helper crashed")))))
+    (setq neoment-decrypt--files nil
+          neoment-decrypt--sent-file nil)
+    (dolist (file files)
+      (neoment-decrypt--end-file file (if (and text (eq file sent))
+                                          (list :error text :code "crashed")
+                                        (neoment-decrypt-lost-error))))))
 
 ;;;; Jobs
 
@@ -403,7 +485,9 @@ Return nil when it is not being decrypted for the first time."
 (defun neoment-decrypt--clear ()
   "Forget the requests and the waiting notifications."
   (setq neoment-decrypt--queue nil
-        neoment-decrypt--sent nil)
+        neoment-decrypt--sent nil
+        neoment-decrypt--files nil
+        neoment-decrypt--sent-file nil)
   (cl-incf neoment-decrypt--session)
   (dolist (room (neoment-decrypt--rooms))
     (pcase-dolist (`(,_ . ,job) (neoment-decrypt--jobs room))
@@ -441,7 +525,8 @@ ask something.  It is never called after the session ended."
                                          results)))
                      (if at-once
                          (funcall callback events)
-                       (neoment-decrypt--call-later callback events))))))
+                       (neoment-decrypt--call-later
+                        "showing a decrypted message" callback events))))))
          (decrypt
           (lambda (event store)
             (when (neoment-decrypt--decryptable-p event)
@@ -462,8 +547,9 @@ ask something.  It is never called after the session ended."
     (funcall done)
     (setq at-once nil)))
 
-(defun neoment-decrypt--call-later (function events)
-  "Call FUNCTION with EVENTS from the command loop, unless the session ends.
+(defun neoment-decrypt--call-later (step function arg)
+  "Call FUNCTION with ARG from the command loop, unless the session ends.
+STEP is as in `neoment-crypto--guard'.
 The filter of the helper must not wait for an answer of the user: other
 requests would time out, and quitting would lose replies."
   (let ((client neoment--client)
@@ -473,7 +559,7 @@ requests would time out, and quitting would lose replies."
        (when (and (eq client neoment--client)
                   (= session neoment-decrypt--session))
          (condition-case nil
-             (neoment-crypto--guard "showing a decrypted message" function events)
+             (neoment-crypto--guard step function arg)
            (quit nil)))))))
 
 (defun neoment-decrypt--with-edit (event edit)

@@ -510,6 +510,33 @@ The sync loop is stopped and the real token functions are used."
             (should (file-exists-p (cadr second)))
             (should-not first)))))))
 
+(ert-deftest neoment-logout-forgets-media-downloads ()
+  (let ((answer nil))
+    (neoment-url-test (lambda (_) (and answer '("200 OK" () "image")))
+      (neoment-test-with-temp-dir
+        (neoment-test-with-messages
+          (let ((neoment--client nil)
+                (neoment-http-ensure-token-function nil)
+                (neoment-media--downloads (make-hash-table :test 'equal))
+                (homeserver (format "http://127.0.0.1:%d" port))
+                (results nil))
+            (cl-flet ((download ()
+                        (neoment-test-new-client)
+                        (setf (neoment-client-homeserver neoment--client) homeserver)
+                        (neoment-media-download "mxc://s/abc" "abc.png"
+                                                (lambda (r) (push r results)))))
+              (download)
+              (neoment-url-test-wait (lambda () neoment-url-test--requests) 2)
+              (neoment-client-reset homeserver)
+              ;; The request itself ended too.
+              (should-not (neoment-http--owned-buffers))
+              (setq answer t)
+              (download)
+              (neoment-url-test-wait (lambda () results) 3)
+              (should (= (length neoment-url-test--requests) 2))
+              (should (= (length results) 1))
+              (should (file-exists-p (plist-get (car results) :ok))))))))))
+
 (ert-deftest neoment-quit-forgets-profile-and-reply-fetches ()
   (neoment-test-with-temp-dir
     (let ((neoment--client nil)

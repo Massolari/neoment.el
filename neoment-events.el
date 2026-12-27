@@ -2601,8 +2601,12 @@ IS-HISTORY and the value are as in `neoment-events-handle'."
       ("m.room.encryption"
        ;; Unlike other state, history counts too: encryption is never
        ;; turned off, so an old event is still true now.
-       (and (equal (alist-get 'state_key event) "")
-            (neoment-room-set-encryption room 'encrypted)))
+       ;; Its settings can be old, though.
+       (when (equal (alist-get 'state_key event) "")
+         (unless is-history
+           (setf (neoment-room-encryption-settings room)
+                 (neoment-encryption-settings-from-content content)))
+         (neoment-room-set-encryption room 'encrypted)))
       ("m.room.power_levels"
        (neoment-events--set-room-state
         room event is-history #'neoment-room-power-levels

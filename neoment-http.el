@@ -732,14 +732,27 @@ unencrypted."
       ('encrypted neoment-encrypted-room-message)
       (_ neoment-encryption-unknown-message))))
 
+(defconst neoment-api--synced-limit 60
+  "Seconds after a sync response in which a room counts as unencrypted.
+A long poll ends after 30 seconds, so a working sync is always recent.")
+
+(defun neoment-api--synced-p ()
+  "Return non-nil when a sync response was handled recently.
+A clock that was set back makes it unknown."
+  (when-let* ((synced (neoment-client-synced-at neoment--client)))
+    (<= 0 (- (float-time) synced) neoment-api--synced-limit)))
+
 (defun neoment-api-check-can-send (room-id callback)
   "Call CALLBACK with nil when plaintext may be sent to ROOM-ID.
 Otherwise CALLBACK gets the text of the refusal.  Only a joined room
 known to be unencrypted passes; an unknown encryption is fetched first,
-see `neoment-api-with-room-encryption'."
+see `neoment-api-with-room-encryption'.  Without a recent sync response a
+room may have been encrypted meanwhile, so that is then unknown too."
   (let ((room (neoment-has-room room-id)))
     (if (null room)
         (funcall callback (neoment-api-send-refusal room-id nil))
+      (unless (or (neoment-room-encrypted-p room) (neoment-api--synced-p))
+        (setf (neoment-room-encryption room) nil))
       (neoment-api-with-room-encryption
        room
        (lambda (_encryption)
@@ -762,9 +775,10 @@ the refusal instead of the callback of the request."
   "Send an event of TYPE with CONTENT to ROOM-ID.
 CALLBACK receives (:ok EVENT-ID) or (:error ERR).  TXN-ID is the
 transaction id, by default a new one; the server ignores a repeated one.
-Every room event is sent by this function, in plaintext: nothing is sent
-unless `neoment-api-check-can-send' allows it, and still does whenever
-the request is really sent; the refusal is then ERR."
+The event is sent in plaintext: nothing is sent unless
+`neoment-api-check-can-send' allows it, and still does whenever the
+request is really sent; the refusal is then ERR.  Only this function and
+`neoment-api-send-encrypted' send room events."
   (neoment-api-check-can-send
    room-id
    (lambda (refusal)
@@ -788,6 +802,43 @@ the request is really sent; the refusal is then ERR."
          ;; After a wait no caller is left to handle a request that
          ;; cannot start.
          (error (funcall callback (list :error (error-message-string err)))))))))
+
+(defun neoment-api--encrypted-body-p (body)
+  "Return non-nil when BODY is the JSON text of an encrypted content."
+  (and (stringp body)
+       (let ((content (ignore-errors (neoment-json-decode body))))
+         (and (neoment-json--alist-p content)
+              (stringp (alist-get 'ciphertext content))))))
+
+(defun neoment-api-send-encrypted (room room-id body callback txn-id)
+  "Send BODY, the JSON text of an encrypted content, to ROOM with ROOM-ID.
+CALLBACK and TXN-ID are as in `neoment-api-send-event'.  BODY is sent as
+it is, and only if it holds a ciphertext.  Nothing is sent once ROOM is
+no longer the joined room, not even after a token refresh."
+  (let ((left (list :error "You are not in this room")))
+    (cond
+     ((not (eq room (neoment-has-room room-id)))
+      (funcall callback left))
+     ((not (neoment-api--encrypted-body-p body))
+      (funcall callback (list :error "The message was not encrypted")))
+     (t
+      (condition-case err
+          (neoment-api-request
+           'put (neoment-api-room-path room-id "send" "m.room.encrypted" txn-id)
+           :body body
+           :timeout 60
+           :send-function (lambda (send)
+                            (if (eq room (neoment-has-room room-id))
+                                (funcall send)
+                              (neoment-http--safe-call callback left)
+                              nil))
+           :callback (lambda (result)
+                       (funcall callback
+                                (if (plist-get result :error)
+                                    result
+                                  (list :ok (alist-get 'event_id
+                                                       (plist-get result :ok)))))))
+        (error (funcall callback (list :error (error-message-string err)))))))))
 
 ;;;;; Other events
 

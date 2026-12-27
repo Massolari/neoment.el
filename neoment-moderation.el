@@ -358,10 +358,7 @@ active, is shown and cancels too."
   "Fetch the invited and banned users of ROOM-ID, then call CALLBACK.
 Only the `invite' and `ban' memberships are asked for, not the joined
 members.  The answer replaces the invited and banned users of the
-room, except users whose membership a live event changed after the
-request started: the snapshot is older than such a change and must
-not undo it.  Display names are stored at timestamp 0, without
-replacing a name set by a live event while the request was in flight.
+room, see `neoment-room-apply-members'.
 CALLBACK, when non-nil, is called once with the result, on success and
 on failure."
   (let ((started (neoment--now-ms)))
@@ -370,35 +367,9 @@ on failure."
      (lambda (result)
        (let ((room (neoment-has-room room-id)))
          (when (and room (not (plist-get result :error)))
-           (neoment-moderation--apply-members room (plist-get result :ok) started)))
+           (neoment-room-apply-members room (plist-get result :ok)
+                                       '("invite" "ban") started)))
        (when callback (funcall callback result))))))
-
-(defun neoment-moderation--apply-members (room events started)
-  "Replace the invited and banned users of ROOM with those of EVENTS.
-EVENTS are the `m.room.member' events of a snapshot requested at
-STARTED, in ms.  A user whose membership changed live since STARTED
-keeps the membership the live event gave."
-  (let ((names (neoment-room-member-names room))
-        (live (lambda (user)
-                (neoment-room-membership-changed-since-p room user started))))
-    (dolist (user (append (neoment-room-invited-list room)
-                          (neoment-room-banned-list room)))
-      (unless (funcall live user)
-        (remhash user (neoment-room-invited room))
-        (remhash user (neoment-room-banned room))))
-    (dolist (event events)
-      (let* ((user (alist-get 'state_key event))
-             (content (alist-get 'content event))
-             (content (and (consp content) content))
-             (membership (alist-get 'membership content))
-             (name (alist-get 'displayname content))
-             (old (and (stringp user) (gethash user names))))
-        (when (and (stringp user) (member membership '("invite" "ban"))
-                   (not (funcall live user)))
-          (neoment-room-set-membership room user membership)
-          (when (and (stringp name)
-                     (not (and old (> (or (cdr old) 0) started))))
-            (puthash user (cons name 0) names)))))))
 
 ;;;; Membership actions
 

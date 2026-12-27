@@ -27,6 +27,9 @@
 ;; A new message closes the buffer at once and is shown in the timeline
 ;; as a local echo, see `neoment-echo'.  An edit has none, so its buffer
 ;; stays open until the server confirms it.
+;;
+;; Only the text messages among the new ones are sent encrypted, by
+;; `neoment-encrypt-send-event'.  The rest is refused in an encrypted room.
 
 ;;; Code:
 
@@ -37,6 +40,7 @@
 (require 'neoment-faces)
 (require 'neoment-client)
 (require 'neoment-echo)
+(require 'neoment-encrypt)
 (require 'neoment-http)
 (require 'neoment-notify)
 (require 'neoment-markdown)
@@ -373,11 +377,11 @@ attempt once a later one was confirmed."
 (defun neoment-compose-send-echo (echo)
   "Send the message of ECHO, for the first time or again.
 The transaction id is always that of ECHO, so the server ignores a
-message it already has."
+message it already has.  In an encrypted room it is sent encrypted."
   (setf (neoment-echo-state echo) 'sending)
   (neoment-client-mark-room-changed (neoment-echo-room-id echo))
   (condition-case err
-      (neoment-api-send-event
+      (neoment-encrypt-send-event
        (neoment-echo-room-id echo) "m.room.message" (neoment-echo-content echo)
        (lambda (result) (neoment-compose--echo-result echo result))
        (neoment-echo-txn-id echo))
@@ -938,9 +942,15 @@ the message is empty and there is no attachment."
      ((not (neoment-room-can-send-p (neoment-has-room neoment--room-id)
                                     "m.room.message"))
       (neoment-notify--error neoment-no-post-permission-message))
-     ;; The room may have become encrypted since then, too.
-     ((neoment-room-encrypted-p (neoment-has-room neoment--room-id))
-      (neoment-notify--error neoment-encrypted-room-message))
+     ;; The room may have become encrypted since then, or the helper may
+     ;; have stopped.
+     ((when-let* ((refusal (neoment-encrypt-refusal
+                            (neoment-has-room neoment--room-id)
+                            (or attachment
+                                (eq (plist-get neoment-compose--relation :type)
+                                    'replace)))))
+        (neoment-notify--error refusal)
+        t))
      (t
       (let* ((buffer (current-buffer))
              (relation neoment-compose--relation)

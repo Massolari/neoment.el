@@ -39,6 +39,7 @@
 (require 'neoment-client)
 (require 'neoment-crypto)
 (require 'neoment-echo)
+(require 'neoment-encrypt)
 (require 'neoment-http)
 (require 'neoment-events)
 (require 'neoment-gap)
@@ -3419,7 +3420,9 @@ BUFFER, the thread buffer, is rendered once the page is stored."
                     (name (alist-get 'display_name (cdr pair)))
                     (names (neoment-room-member-names room))
                     (old (gethash user names)))
-               (puthash user t (neoment-room-members room))
+               ;; Whoever left meanwhile must not get room keys.
+               (unless (neoment-room-membership-changed-since-p room user started)
+                 (puthash user t (neoment-room-members room)))
                ;; The response is current for the room: it replaces any
                ;; name, history ones included, but not one from a live
                ;; event that arrived while the request was in flight.
@@ -3654,14 +3657,16 @@ buffers are not, so commands writing to a room stop here."
   "Event type -> variable holding the error shown without permission.
 A type not listed uses `neoment-no-post-permission-message'.")
 
-(defun neoment-room--ensure-can-post (room-id &optional event-type)
+(defun neoment-room--ensure-can-post (room-id &optional event-type text)
   "Return non-nil when the user may send EVENT-TYPE events in ROOM-ID.
 EVENT-TYPE defaults to `m.room.message'.  Otherwise show the error of
 EVENT-TYPE in `neoment-room--no-permission-messages' and return nil.  A
-room known to be encrypted is refused too; one of unknown encryption is
-checked by `neoment-api-send-event'."
-  (let ((type (or event-type "m.room.message"))
-        (room (neoment-has-room room-id)))
+room known to be encrypted is refused too, unless TEXT says that a new
+text message is sent, which `neoment-encrypt-refusal' allows; one of
+unknown encryption is checked when the event is sent."
+  (let* ((type (or event-type "m.room.message"))
+         (room (neoment-has-room room-id))
+         (refusal (neoment-encrypt-refusal room (not text))))
     (cond
      ((not (neoment-room-can-send-p room type))
       (neoment-notify--error
@@ -3669,8 +3674,8 @@ checked by `neoment-api-send-event'."
         (alist-get type neoment-room--no-permission-messages
                    'neoment-no-post-permission-message nil #'equal)))
       nil)
-     ((neoment-room-encrypted-p room)
-      (neoment-notify--error neoment-encrypted-room-message)
+     (refusal
+      (neoment-notify--error refusal)
       nil)
      (t t))))
 
@@ -3678,7 +3683,7 @@ checked by `neoment-api-send-event'."
   "Write a new message (to the thread, in a thread buffer)."
   (interactive)
   (neoment-room--ensure-room-buffer)
-  (when (neoment-room--ensure-can-post neoment--room-id)
+  (when (neoment-room--ensure-can-post neoment--room-id nil t)
     (require 'neoment-compose)
     (neoment-compose-open neoment--room-id
                           :thread-root-id neoment--thread-root-id)))
@@ -3777,7 +3782,7 @@ displayed, else only LABEL."
   (interactive)
   (neoment-room--ensure-room-buffer)
   (let ((message (neoment-room-message-at-point)))
-    (when (and message (neoment-room--ensure-can-post neoment--room-id))
+    (when (and message (neoment-room--ensure-can-post neoment--room-id nil t))
       (require 'neoment-compose)
       (neoment-compose-open neoment--room-id
                             :thread-root-id neoment--thread-root-id
@@ -3838,7 +3843,9 @@ Otherwise show why there is none and return nil."
   (interactive)
   (neoment-room--ensure-room-buffer)
   (let ((echo (neoment-room--unsent-at-point)))
-    (when (and echo (neoment-room--ensure-can-post neoment--room-id))
+    (when (and echo (neoment-room--ensure-can-post
+                     neoment--room-id nil
+                     (neoment-encrypt-text-p (neoment-echo-content echo))))
       (require 'neoment-compose)
       (neoment-compose-send-echo echo))))
 
@@ -3900,7 +3907,7 @@ finished, or at once when neither was needed."
                        (neoment-message-thread-root-id message))))
         (cond
          (root-id (neoment-room-open-thread-buffer neoment--room-id root-id))
-         ((neoment-room--ensure-can-post neoment--room-id)
+         ((neoment-room--ensure-can-post neoment--room-id nil t)
           (require 'neoment-compose)
           (neoment-compose-open neoment--room-id
                                 :thread-root-id (neoment-message-effective-id message))))))))
@@ -4734,8 +4741,10 @@ the mimetype
                            (neoment-rooms--member-rooms)))
        "Forward to room: "
        (lambda (target)
-         (if (neoment-room-encrypted-p (neoment-has-room target))
-             (neoment-notify--error neoment-encrypted-room-message)
+         (if-let* ((refusal (neoment-encrypt-refusal
+                             (neoment-has-room target)
+                             (neoment-message-attachment message))))
+             (neoment-notify--error refusal)
            ;; Resolve the filename like edit does, and forward a body
            ;; that is just the filename as no caption.
            (let* ((content (neoment-message-content message))

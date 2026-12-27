@@ -54,6 +54,8 @@ insertion order, oldest first."
   user-id access-token refresh-token expires-at
   refresh                               ; plist or nil
   sync-token
+  synced-at                             ; `float-time' of the last handled
+                                        ; sync response.  In memory only.
   ;; Encryption sections of the sync responses the helper did not store
   ;; yet, oldest first: (SINCE . ARGS), SINCE being the token the
   ;; response was requested with.  Never saved; see `neoment-crypto'.
@@ -104,6 +106,10 @@ See the `detached' slot of `neoment-room'."
   ;; last changed the user's membership.  In memory only; see
   ;; `neoment-room-note-live-membership'.
   (membership-times (make-hash-table :test 'equal))
+  ;; t once all joined and invited users were fetched in this session, or
+  ;; `fetching'; nil again when a sync response left out events.  In
+  ;; memory only; see `neoment-encrypt'.
+  members-complete
   (member-names (make-hash-table :test 'equal)) ; user -> (NAME . TS), NAME nil = cleared
   (events (make-hash-table :test 'equal))
   (pending-events (make-hash-table :test 'equal))
@@ -182,6 +188,9 @@ See the `detached' slot of `neoment-room'."
   ;; nil = unknown, `encrypted' or `unencrypted'.  Saved in the cache;
   ;; never goes back from `encrypted', see `neoment-room-set-encryption'.
   encryption
+  ;; nil = unknown, else the `m.room.encryption' settings of an encrypted
+  ;; room, see `neoment-encryption-settings-from-content'.  In memory only.
+  encryption-settings
   ;; MSC2545 room image packs: an alist (STATE-KEY . (:event-id ID
   ;; :content CONTENT)) of the `im.ponies.room_emotes' state events,
   ;; nil for none, or the symbol `unknown' for a room loaded from an
@@ -777,6 +786,18 @@ value changed."
     (setf (neoment-room-encryption room) value)
     t))
 
+(defun neoment-encryption-settings-from-content (content)
+  "Return the settings in the `m.room.encryption' CONTENT, as an alist.
+It has an `algorithm', which is empty when it is missing or invalid, and
+the valid ones of `rotation_period_ms' and `rotation_period_msgs'."
+  (let* ((content (and (consp content) content))
+         (algorithm (alist-get 'algorithm content)))
+    `((algorithm . ,(if (stringp algorithm) algorithm ""))
+      ,@(cl-loop for key in '(rotation_period_ms rotation_period_msgs)
+                 for value = (alist-get key content)
+                 when (and (natnump value) (fixnump value))
+                 collect (cons key value)))))
+
 (defun neoment-room-encrypted-p (room)
   "Return non-nil when ROOM, a joined room or nil, is known to be encrypted."
   (and room (eq (neoment-room-encryption room) 'encrypted)))
@@ -999,6 +1020,38 @@ so that a members snapshot requested earlier does not undo it; see
   "Return non-nil when a live event changed USER-ID's membership in ROOM.
 Only changes at or after TIME, in ms (`neoment--now-ms'), count."
   (>= (gethash user-id (neoment-room-membership-times room) -1) time))
+
+(defun neoment-room-apply-members (room events memberships started)
+  "Replace the users of ROOM with one of MEMBERSHIPS with those of EVENTS.
+MEMBERSHIPS is a list of \"join\", \"invite\" and \"ban\".  EVENTS are the
+`m.room.member' events of a snapshot requested at STARTED, in ms.  A user
+whose membership changed live since STARTED keeps the membership the live
+event gave.  Display names are stored at timestamp 0, without replacing a
+name set by a live event since STARTED."
+  (let ((names (neoment-room-member-names room))
+        (live (lambda (user)
+                (neoment-room-membership-changed-since-p room user started))))
+    (dolist (membership memberships)
+      (let ((users (pcase-exhaustive membership
+                     ("join" (neoment-room-members room))
+                     ("invite" (neoment-room-invited room))
+                     ("ban" (neoment-room-banned room)))))
+        (dolist (user (neoment--hash-keys users))
+          (unless (funcall live user)
+            (remhash user users)))))
+    (dolist (event events)
+      (let* ((user (alist-get 'state_key event))
+             (content (alist-get 'content event))
+             (content (and (consp content) content))
+             (membership (alist-get 'membership content))
+             (name (alist-get 'displayname content))
+             (old (and (stringp user) (gethash user names))))
+        (when (and (stringp user) (member membership memberships)
+                   (not (funcall live user)))
+          (neoment-room-set-membership room user membership)
+          (when (and (stringp name)
+                     (not (and old (> (or (cdr old) 0) started))))
+            (puthash user (cons name 0) names)))))))
 
 (defun neoment-room-membership (room user-id)
   "Return the known membership of USER-ID in ROOM, or nil.
@@ -1268,7 +1321,7 @@ user id -> plist (:event-id :ts :event-ts)."
   "Notice and error shown where the user cannot send messages.")
 
 (defconst neoment-encrypted-room-message
-  "This room is encrypted; Neoment cannot send encrypted messages yet"
+  "This room is encrypted; Neoment can only send text messages and replies in it for now"
   "Error shown where a send is refused because the room is encrypted.")
 
 (defconst neoment-encryption-unknown-message

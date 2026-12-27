@@ -172,11 +172,21 @@ enum RequestKind {
     KeysQuery,
 }
 
+/// The lock of a key store.  Closing the file is not enough to release it: a
+/// process that is just being started has a copy of each open file.
+struct StoreLock(File);
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// The open key store.  The lock is the last field, so it is released after
 /// the store is closed.
 struct Session {
     machine: OlmMachine,
-    _lock: File,
+    _lock: StoreLock,
 }
 
 #[derive(Default)]
@@ -327,6 +337,7 @@ async fn open_session(args: InitArgs) -> Result<Session, Error> {
         }
         TryLockError::Error(error) => store_error(error.to_string()),
     })?;
+    let lock = StoreLock(lock);
     let passphrase = args.passphrase.ok_or_else(wrong_passphrase)?;
     if args.replace {
         delete_database(&args.store_path).map_err(|error| store_error(error.to_string()))?;
@@ -870,6 +881,21 @@ mod tests {
             let reply = init(&mut second, directory.path(), "right").await;
             assert_eq!(reply["error"]["code"], "store_locked");
             drop(first);
+            let reply = init(&mut second, directory.path(), "right").await;
+            assert_eq!(reply, json!({"id": 2, "result": {}}));
+        });
+    }
+
+    #[test]
+    fn lock_released_with_a_copy() {
+        block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let mut first = greeted().await;
+            init(&mut first, directory.path(), "right").await;
+            let lock = &first.session.as_ref().unwrap()._lock;
+            let _copy = lock.0.try_clone().unwrap();
+            drop(first);
+            let mut second = greeted().await;
             let reply = init(&mut second, directory.path(), "right").await;
             assert_eq!(reply, json!({"id": 2, "result": {}}));
         });

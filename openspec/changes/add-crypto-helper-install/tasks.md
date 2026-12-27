@@ -4,10 +4,10 @@ Rust is verified in GitHub Actions only, as in #358 to #360: install no toolchai
 
 ## 1. Release workflow
 
-- [ ] 1.1 Add the Rust test that the crate's version starts with `0.<PROTOCOL_VERSION>.`, and `strip = true` in the release profile (design decisions 1 and 6). Verify in GitHub Actions that `cargo test --locked` passes, and that it fails in a temporary commit with another `PROTOCOL_VERSION`.
-- [ ] 1.2 Add `.github/workflows/crypto-release.yml` with the jobs `build`, `checksums` and `publish` (design decisions 6 and 7). Verify on the pull request: the five builds pass with their tests and the `hello` check, `publish` is skipped, the uploaded files are the five programs and a `SHA256SUMS` that `shasum -a 256 -c` accepts, `ldd` calls the Linux programs static, and no job but `publish` has more than `contents: read`.
+- [x] 1.1 Add the Rust test that the crate's version starts with `0.<PROTOCOL_VERSION>.`, and `strip = true` in the release profile (design decisions 1 and 6). Verify in GitHub Actions that `cargo test --locked` passes, and that it fails in a temporary commit with another `PROTOCOL_VERSION`.
+- [x] 1.2 Add `.github/workflows/crypto-release.yml` with the jobs `build`, `checksums` and `publish` (design decisions 6 and 7). Verify on the pull request: the five builds pass with their tests and the `hello` check, `publish` is skipped, the uploaded files are the five programs and a `SHA256SUMS` that `shasum -a 256 -c` accepts, `ldd` calls the Linux programs static, and no job but `publish` has more than `contents: read`.
 - [x] 1.3 Verify the checks for a tag without publishing: run the script lines of the tag check locally with a right tag, a wrong tag and one with shell characters in its name, and read `gh release create --help` against the options used. Verify that the job is skipped for `pull_request` by its `if`.
-- [ ] 1.4 Verify the README's cargo command (5.1) once in GitHub Actions, in a temporary step with `--branch fix/issue-361` instead of `--tag`: it finds the crate in the subdirectory and the program answers `hello`. Remove the step.
+- [x] 1.4 Verify the README's cargo command (5.1) once in GitHub Actions, in a temporary step with `--branch fix/issue-361` instead of `--tag`: it finds the crate in the subdirectory and the program answers `hello`. Remove the step.
 
 ## 2. Lookup and messages
 
@@ -25,16 +25,16 @@ Rust is verified in GitHub Actions only, as in #358 to #360: install no toolchai
 ## 4. Real requests
 
 - [x] 4.1 With a temporary `user-emacs-directory`, run the downloading code against a small file of a public release that has checksums, once with `plz` and once with `url.el`. Verify that redirects are followed, the SHA-256 matches, and on macOS that the file has no `com.apple.quarantine` attribute. Verify that the command itself says that there is no release yet.
-- [ ] 4.2 Run the program for this computer from the artifacts of the pull request, put in `neoment/bin/` of a temporary `user-emacs-directory`: it answers `hello` through `neoment-crypto-start` with a fake homeserver, as in the tests of the real helper.
+- [x] 4.2 Run the program for this computer from the artifacts of the pull request, put in `neoment/bin/` of a temporary `user-emacs-directory`: it answers `hello` through `neoment-crypto-start` with a fake homeserver, as in the tests of the real helper.
 
 ## 5. Documentation
 
-- [ ] 5.1 Rewrite the start of "Encryption helper" in the README and update "Installation", "Files" (`neoment/bin/`, mode, kept at logout), "Commands", "Troubleshooting" and "Development" (tests of the release, how to release, tag on `main`) as in design decision 9. Verify each command by running it as written, except those that need the first release, and each claim about the checksum against design decision 3.
+- [x] 5.1 Rewrite the start of "Encryption helper" in the README and update "Installation", "Files" (`neoment/bin/`, mode, kept at logout), "Commands", "Troubleshooting" and "Development" (tests of the release, how to release, tag on `main`) as in design decision 9. Verify each command by running it as written, except those that need the first release, and each claim about the checksum against design decision 3.
 - [x] 5.2 Update the commentary of `neoment-crypto.el` and the module comment of `neoment-crypto-install.el`, and add the install command to the Purpose of the `matrix-encryption` spec and the helper releases to that of `continuous-integration`. Verify with `openspec validate --all --strict`.
 
 ## 6. Integration checks
 
-- [ ] 6.1 Run `make compile lint test`, and verify that `test.yml`, `crypto.yml` and `crypto-release.yml` pass on the pull request and that the repository still has no release and no tag.
+- [x] 6.1 Run `make compile lint test`, and verify that `test.yml`, `crypto.yml` and `crypto-release.yml` pass on the pull request and that the repository still has no release and no tag.
 
 ## Workflow follow-up
 

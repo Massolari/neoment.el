@@ -107,6 +107,7 @@ See the `detached' slot of `neoment-room'."
   (member-names (make-hash-table :test 'equal)) ; user -> (NAME . TS), NAME nil = cleared
   (events (make-hash-table :test 'equal))
   (pending-events (make-hash-table :test 'equal))
+  undecrypted                           ; event id -> job, see `neoment-decrypt'
   (state-ids (make-hash-table :test 'equal)) ; ids seen only in state blocks
   (messages (make-hash-table :test 'equal))
   prev-batch                            ; nil, a token string, or `end'
@@ -218,8 +219,12 @@ See the `detached' slot of `neoment-room'."
   attachment                            ; plist
   is-state
   is-sticker                            ; from an `m.sticker' event
-  undecryptable                         ; from an `m.room.encrypted' event:
-                                        ; its content is a fixed text
+  undecryptable                         ; from an `m.room.encrypted' event that
+                                        ; is not decrypted: its content is a
+                                        ; fixed text
+  encrypted                             ; t from an `m.room.encrypted' event,
+                                        ; `partly' when only an edit, reaction
+                                        ; or vote it shows is from one
   msgtype                               ; msgtype string of the version shown, or nil
   thread-root-id thread-replies-count
   ;; Non-nil while the message was only loaded for a thread (an old root
@@ -1270,11 +1275,31 @@ user id -> plist (:event-id :ts :event-ts)."
   "Could not check whether the room is encrypted"
   "Error shown when a room's encryption is unknown and its fetch failed.")
 
-(defun neoment-undecryptable-text ()
-  "Return the text shown in place of an encrypted message."
-  (if (and neoment-crypto-program (executable-find neoment-crypto-program))
-      "Unable to decrypt: encryption is not supported yet"
-    "Unable to decrypt: encryption support is not installed"))
+(defun neoment-encryption-installed-p ()
+  "Return non-nil when the encryption helper is found."
+  (and neoment-crypto-program (executable-find neoment-crypto-program) t))
+
+(declare-function neoment-crypto-status "neoment-crypto")
+
+(defun neoment-undecryptable-text (&optional reason)
+  "Return the text shown in place of an encrypted message.
+REASON is why it could not be decrypted, a code of the encryption helper
+or `unsupported', or nil when it was not tried."
+  (pcase reason
+    ('nil (if (not (neoment-encryption-installed-p))
+              "Unable to decrypt: encryption support is not installed"
+            (pcase (neoment-crypto-status)
+              ('ready "Decrypting…")
+              ('starting "Unable to decrypt yet: encryption is starting")
+              (_ "Unable to decrypt: encryption is off"))))
+    ('unsupported "Unsupported encrypted event")
+    ("missing_key" "Unable to decrypt message (waiting for keys)")
+    ("withheld" "Unable to decrypt message (the sender withheld the key)")
+    ("withheld_unverified"
+     "Unable to decrypt message (the sender only sends keys to verified sessions)")
+    ("unknown_index" "Unable to decrypt message (this session got the key too late)")
+    ("mismatched_sender" "Unable to decrypt message (the key belongs to another user)")
+    (_ "Unable to decrypt message")))
 
 (defconst neoment-encrypted-message-label "Encrypted message"
   "Text naming an encrypted message in the room list and notifications.")

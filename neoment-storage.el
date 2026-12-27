@@ -303,8 +303,29 @@ an empty list, which the tally also counts as a spoiled vote."
               :ends ends
               :relations nil)))))
 
+(defun neoment-storage--without-decrypted (message)
+  "Return the version of MESSAGE that may be saved.
+Nothing that was decrypted is written to disk: a message that shows any
+of it is saved as a placeholder, unless it was redacted."
+  (if (null (neoment-message-encrypted message))
+      message
+    (let ((redacted (neoment-message-was-redacted message)))
+      (neoment-message--create
+       :id (neoment-message-effective-id message)
+       :sender (neoment-message-sender message)
+       :content (and redacted (neoment-message-content message))
+       :formatted-content (and redacted (neoment-message-formatted-content message))
+       :timestamp (neoment-message-timestamp message)
+       :age (neoment-message-age message)
+       :was-redacted redacted
+       :undecryptable (not redacted)
+       :thread-root-id (neoment-message-thread-root-id message)
+       :thread-replies-count (neoment-message-thread-replies-count message)))))
+
 (defun neoment-storage--message-to-json (message)
-  "Return MESSAGE as a JSON alist."
+  "Return MESSAGE as a JSON alist.
+See `neoment-storage--without-decrypted'."
+  (setq message (neoment-storage--without-decrypted message))
   `((id . ,(neoment-message-id message))
     (sender . ,(or (neoment-message-sender message) :null))
     (content . ,(or (neoment-message-content message) :null))
@@ -352,9 +373,10 @@ an empty list, which the tally also counts as a spoiled vote."
     (neoment-message--create
      :id (alist-get 'id data)
      :sender (alist-get 'sender data)
-     ;; The saved text may be outdated.
+     ;; Nothing decrypts it before its room is opened.
      :content (if undecryptable
-                  (neoment-undecryptable-text)
+                  (neoment-undecryptable-text
+                   (and (neoment-encryption-installed-p) "undecryptable"))
                 (alist-get 'content data))
      :formatted-content (alist-get 'formatted_content data)
      :timestamp (alist-get 'timestamp data)
@@ -377,6 +399,7 @@ an empty list, which the tally also counts as a spoiled vote."
      :is-state (neoment-storage--parse-bool (alist-get 'is_state data))
      :is-sticker (neoment-storage--parse-bool (alist-get 'is_sticker data))
      :undecryptable undecryptable
+     :encrypted undecryptable
      :msgtype (and (stringp msgtype) msgtype)
      :thread-root-id (alist-get 'thread_root_id data)
      :thread-replies-count (alist-get 'thread_replies_count data)

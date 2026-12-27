@@ -32,7 +32,7 @@
 ;; and sentinel holds its own state and does nothing when it is no longer
 ;; the current one.
 ;;
-;; Once the key store is open, three things go through the helper:
+;; Once the key store is open, four things go through the helper:
 ;;
 ;; - The encryption sections of each sync response.  They wait in the
 ;;   `crypto-batches' of the client, one is sent at a time, and it leaves
@@ -46,6 +46,8 @@
 ;;   answer back.  A kind of request that failed is left out for a while.
 ;; - The members of the encrypted rooms, whose devices the helper needs;
 ;;   see `neoment-crypto-track-rooms'.
+;; - Encrypted events, which `neoment-decrypt' gives to
+;;   `neoment-crypto-decrypt'.
 ;;
 ;; To-device events, keys and answers with keys pass through here, so no
 ;; error text or Lisp error of this file may show data: callbacks are made
@@ -63,7 +65,7 @@
 
 (defvar auth-source-ignore-non-existing-file) ; Emacs 31
 
-(defconst neoment-crypto-protocol-version 2
+(defconst neoment-crypto-protocol-version 3
   "Version of the protocol, the same as in crypto/src/protocol.rs.")
 
 (defconst neoment-crypto--auth-host "neoment-crypto"
@@ -90,6 +92,7 @@
   timer                                 ; of the next start step or restart
   ready-since                           ; nil until the key store is open
   (restarts 0)
+  killed                                ; non-nil when Emacs killed it for an answer
   storing                               ; non-nil while a batch is on its way
   caught-up                             ; non-nil once no batch was waiting
   (tracked (make-hash-table :test 'equal)) ; user ids the helper was given
@@ -112,6 +115,40 @@
 (defun neoment-crypto--current-p (state)
   "Return non-nil when STATE is the current helper."
   (eq state neoment-crypto--state))
+
+;;;; Status
+
+(defvar neoment-crypto-status-functions nil
+  "Functions called without arguments when `neoment-crypto-status' changed.
+They are also called when every waiting sync response was stored, and
+when sync started without a helper.")
+
+(defvar neoment-crypto-crashed-request nil
+  "Id of the request that made the helper crash.
+It is bound while `neoment-crypto-status-functions' are called for a
+crash, and nil when the helper worked on none or Emacs killed it.")
+
+(defvar neoment-crypto-room-keys-functions nil
+  "Functions called with a list of (ROOM-ID . SESSION-ID) after a sync.
+They are the sessions whose keys the helper stored.")
+
+(defvar neoment-crypto--known-status 'off
+  "What `neoment-crypto-status' was when its functions were last called.")
+
+(defun neoment-crypto-status ()
+  "Return `ready' when the key store is open, or `starting' or `off'.
+The helper also starts while it waits for an answer of the user."
+  (cond ((null neoment-crypto--state) 'off)
+        ((neoment-crypto--state-ready-since neoment-crypto--state) 'ready)
+        (t 'starting)))
+
+(defun neoment-crypto--status-changed (&optional always)
+  "Call `neoment-crypto-status-functions' when the status changed, or ALWAYS."
+  (let ((status (neoment-crypto-status)))
+    (when (or always (not (eq status neoment-crypto--known-status)))
+      (setq neoment-crypto--known-status status)
+      (neoment-crypto--guard "updating the encrypted messages"
+                             #'run-hooks 'neoment-crypto-status-functions))))
 
 ;;;; Key store files
 
@@ -167,7 +204,8 @@ Return nil when there is no such request, which already ended."
 
 (defun neoment-crypto--send (state command args callback &optional timeout)
   "Send COMMAND with ARGS to the helper of STATE.
-CALLBACK and TIMEOUT are as in `neoment-crypto-request'."
+CALLBACK and TIMEOUT are as in `neoment-crypto-request'.  Return the id
+of the request, or nil when it could not be sent."
   (let* ((id (cl-incf (neoment-crypto--state-last-id state)))
          (line (ignore-errors
                  (concat (neoment-http--unibyte
@@ -175,8 +213,10 @@ CALLBACK and TIMEOUT are as in `neoment-crypto-request'."
                            `((id . ,id) (command . ,command) (args . ,args))))
                          "\n"))))
     (if (null line)
-        (neoment-http--safe-call
-         callback (neoment-crypto--failure "bad_request" "The request could not be encoded"))
+        (progn
+          (neoment-http--safe-call
+           callback (neoment-crypto--failure "bad_request" "The request could not be encoded"))
+          nil)
       ;; Sending can run the filter, so the request is registered first.
       (puthash id
                (cons callback
@@ -186,7 +226,8 @@ CALLBACK and TIMEOUT are as in `neoment-crypto-request'."
                (neoment-crypto--state-pending state))
       ;; When the process is gone, its sentinel ends the request.
       (ignore-errors
-        (process-send-string (neoment-crypto--state-process state) line)))))
+        (process-send-string (neoment-crypto--state-process state) line))
+      id)))
 
 (defun neoment-crypto-request (command args callback &optional timeout)
   "Send COMMAND with the alist ARGS to the encryption helper.
@@ -263,6 +304,7 @@ RESTARTS is how many times in a row it was started again."
       (error (neoment-crypto--fail state (format "could not run the encryption helper: %s"
                                                  (error-message-string err)))))
     (when (neoment-crypto--current-p state)
+      (neoment-crypto--status-changed)
       (neoment-crypto--call state "hello" nil #'neoment-crypto--check-version))))
 
 (defun neoment-crypto--release (state &optional keep-output)
@@ -297,7 +339,8 @@ A scheduled restart is cancelled.  The keys are kept, and so are the
 waiting batches, for the next helper."
   (when-let* ((state neoment-crypto--state))
     (setq neoment-crypto--state nil)
-    (neoment-crypto--release state)))
+    (neoment-crypto--release state)
+    (neoment-crypto--status-changed)))
 
 (add-hook 'neoment-http-shutdown-hook #'neoment-crypto-stop)
 (add-hook 'neoment-client-reset-hook #'neoment-crypto-stop)
@@ -316,7 +359,11 @@ It is tried again when sync starts."
     (let ((ready-since (neoment-crypto--state-ready-since state))
           (restarts (neoment-crypto--state-restarts state))
           (status (process-exit-status (neoment-crypto--state-process state)))
-          (requests (hash-table-values (neoment-crypto--state-pending state))))
+          (requests (hash-table-values (neoment-crypto--state-pending state)))
+          ;; It handles one request after the other.
+          (crashed (and (not (neoment-crypto--state-killed state))
+                        (car (sort (hash-table-keys (neoment-crypto--state-pending state))
+                                   #'<)))))
       (neoment-crypto--release state t)
       (when (and ready-since
                  (>= (- (float-time) ready-since) neoment-crypto--stable-after))
@@ -333,7 +380,9 @@ It is tried again when sync starts."
               (run-at-time (expt 2 restarts) nil #'neoment-crypto--restart
                            state (1+ restarts)))
         (when (zerop restarts)
-          (neoment-notify--message "The encryption helper crashed, starting it again" 'warn))))
+          (neoment-notify--message "The encryption helper crashed, starting it again" 'warn))
+        (let ((neoment-crypto-crashed-request crashed))
+          (neoment-crypto--status-changed))))
       (dolist (request requests)
         (neoment-http--safe-call
          (car request) (neoment-crypto--failure "exited" "The encryption helper crashed"))))))
@@ -352,14 +401,15 @@ It is tried again when sync starts."
 Nothing happens when one is already used or the program is not
 installed; then the waiting batches are dropped."
   (when (and (neoment-logged-in-p)
-             (null neoment-crypto--state)
-             neoment-crypto-program
-             (executable-find neoment-crypto-program))
+             (null neoment-crypto--state))
     (let ((user-id (neoment-user-id)))
-      ;; It would break the format of ~/.authinfo.
-      (if (string-match-p "[\0- \x7f]" user-id)
-          (neoment-notify--error "Encryption is off: the user ID has invalid characters")
-        (neoment-crypto--launch user-id (neoment-client-device-id neoment--client) 0))))
+      (cond
+       ((not (neoment-encryption-installed-p))
+        (neoment-crypto--status-changed t))
+       ;; It would break the format of ~/.authinfo.
+       ((string-match-p "[\0- \x7f]" user-id)
+        (neoment-notify--error "Encryption is off: the user ID has invalid characters"))
+       (t (neoment-crypto--launch user-id (neoment-client-device-id neoment--client) 0)))))
   (unless neoment-crypto--state
     (neoment-crypto--drop-batches)))
 
@@ -461,7 +511,8 @@ With REPLACE, delete the keys in it first."
        (lambda (state _result)
          (setq neoment-crypto--locked-store nil)
          (setf (neoment-crypto--state-ready-since state) (float-time))
-         (neoment-crypto--send-batch state))
+         (neoment-crypto--send-batch state)
+         (neoment-crypto--status-changed))
        `(("store_locked"
           . ,(lambda (state)
                (setq neoment-crypto--locked-store directory)
@@ -600,12 +651,16 @@ ends the round of key requests."
             (neoment-crypto--state-rounds state) 0)
       (neoment-crypto--schedule-flush state neoment-crypto--pause t))))
 
+(defconst neoment-crypto-fatal-codes '("timeout" "store_error" "not_initialized")
+  "Error codes after which the helper is started again.")
+
 (defun neoment-crypto--kill (state)
   "Kill the helper of STATE, which did not answer or could not store something.
 It runs one command at a time, so later ones would fail too.  It is
 started again as after a crash."
   (when-let* ((process (and (neoment-crypto--ready-p state)
                             (neoment-crypto--state-process state))))
+    (setf (neoment-crypto--state-killed state) t)
     (delete-process process)))
 
 (defun neoment-crypto--result-code (result)
@@ -731,7 +786,8 @@ Nothing is sent while another one is on its way."
   "Handle the RESULT of giving BATCH to the helper of STATE."
   (let* ((code (neoment-crypto--result-code result))
          (rest (and (equal code "bad_request")
-                    (neoment-crypto--drop-unencodable (cdr batch)))))
+                    (neoment-crypto--drop-unencodable (cdr batch))))
+         (keys (alist-get 'room_keys (plist-get result :ok))))
     (setf (neoment-crypto--state-storing state) nil)
     (cond
      ((not (member code '(nil "bad_request")))
@@ -746,6 +802,12 @@ Nothing is sent while another one is on its way."
         (neoment-notify--message
          "The encryption helper could not read a sync response, some keys may be missing"
          'warn))
+      (when keys
+        (neoment-crypto--guard
+         "updating the encrypted messages"
+         #'run-hook-with-args 'neoment-crypto-room-keys-functions
+         (mapcar (lambda (key) (cons (alist-get 'room_id key) (alist-get 'session_id key)))
+                 keys)))
       (neoment-crypto--send-batch state)))))
 
 (defun neoment-crypto--all-stored (state)
@@ -757,7 +819,28 @@ Nothing is sent while another one is on its way."
       (setf (neoment-crypto--state-caught-up state) t)
       (neoment-crypto-track-rooms
        (hash-table-keys (neoment-client-rooms neoment--client))))
+    (neoment-crypto--status-changed t)
     (neoment-crypto--flush state)))
+
+;;;; Decryption
+
+(defun neoment-crypto-decrypt (room-id event callback)
+  "Decrypt the encrypted EVENT of ROOM-ID and call CALLBACK with the result.
+EVENT holds only what the helper needs.  The result is (:ok ((event .
+TEXT))) or (:error ERR) as in `neoment-crypto-request'.  Without a ready
+helper nothing happens, and CALLBACK is not called when the helper goes
+away meanwhile; see `neoment-crypto-status-functions'.  Return the id of
+the request, as in `neoment-crypto-crashed-request'."
+  (when-let* ((state neoment-crypto--state)
+              ((neoment-crypto--ready-p state)))
+    (neoment-crypto--send
+     state "decrypt" `((room_id . ,room-id) (event . ,event))
+     (neoment-crypto--callback
+      state "decrypting a message"
+      (lambda (result)
+        (unwind-protect (funcall callback result)
+          (when (member (neoment-crypto--result-code result) neoment-crypto-fatal-codes)
+            (neoment-crypto--kill state))))))))
 
 ;;;; Tracked users
 

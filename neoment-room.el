@@ -1201,12 +1201,15 @@ THREAD-ROOT-ID is the thread of the buffer, if any."
 (defconst neoment-room--url-preview-width 72
   "Columns a preview description is filled to before it is cut.")
 
-(defun neoment-room-url-previews-allowed-p (room)
+(defun neoment-room-url-previews-allowed-p (room &optional message)
   "Return non-nil when the links of ROOM may be previewed.
 That is when ROOM is known to be unencrypted, or when
-`neoment-url-previews-in-encrypted-rooms' is non-nil."
+`neoment-url-previews-in-encrypted-rooms' is non-nil.  When MESSAGE
+shows something encrypted, its links count as those of an encrypted
+room."
   (or neoment-url-previews-in-encrypted-rooms
-      (eq (neoment-room-encryption room) 'unencrypted)))
+      (and (eq (neoment-room-encryption room) 'unencrypted)
+           (not (and message (neoment-message-encrypted message))))))
 
 (defun neoment-room--url-preview-candidates (strings previewable)
   "Return the distinct link URLs of STRINGS that may be previewed, in order.
@@ -1259,7 +1262,7 @@ and `neoment-url-preview'."
              (not (neoment-message-is-state message))
              (not (neoment-message-was-redacted message))
              (not (neoment-echo-find (neoment-message-effective-id message)))
-             (neoment-room-url-previews-allowed-p room))
+             (neoment-room-url-previews-allowed-p room message))
     (let ((urls (seq-take (neoment-room--url-preview-candidates
                            (mapcar #'car lines)
                            #'neoment-media-url-previewable-p)
@@ -1400,11 +1403,13 @@ answer id, and, unless `neoment-room--read-only-render' is set,
     (nreverse lines)))
 
 (defun neoment-room--poll-relation-event-p (event)
-  "Return non-nil when EVENT is a poll response or end."
+  "Return non-nil when EVENT is, or may be, a poll response or end.
+What an encrypted one is shows once it is decrypted: it adds no message."
   (and (consp event)
-       (member (alist-get 'type event)
-               (append neoment-events-poll-response-types
-                       neoment-events-poll-end-types))))
+       (or (neoment-events--encrypted-relation-p event)
+           (member (alist-get 'type event)
+                   (append neoment-events-poll-response-types
+                           neoment-events-poll-end-types)))))
 
 (defun neoment-room--set-poll-relations (message state)
   "Set the relations load state of the poll MESSAGE to STATE."
@@ -3787,6 +3792,9 @@ displayed, else only LABEL."
       (cond
        ((not (equal (neoment-message-sender message) (neoment-user-id)))
         (neoment-notify--error "You can only edit your own messages"))
+       ;; Nothing can replace it in plaintext.
+       ((eq (neoment-message-encrypted message) t)
+        (neoment-notify--error "Encrypted messages cannot be edited"))
        ;; Compose cannot send a `geo_uri', so an edit would turn the
        ;; location into text.
        ((eq (plist-get (neoment-message-attachment message) :type) 'location)
@@ -3798,9 +3806,6 @@ displayed, else only LABEL."
        ;; Compose would send the question as a plain message.
        ((neoment-message-poll message)
         (neoment-notify--error "Polls cannot be edited"))
-       ;; Its text is not known, and nothing can replace it in plaintext.
-       ((neoment-message-undecryptable message)
-        (neoment-notify--error "Encrypted messages cannot be edited"))
        ((neoment-room--ensure-can-post neoment--room-id)
         (require 'neoment-compose)
         (neoment-compose-open neoment--room-id
@@ -4738,13 +4743,27 @@ a non-empty string and BODY looks like a file name for the mimetype
            (neoment-room-open target))))))))
 
 (defun neoment-room--show-event-json (id event)
-  "Show the JSON of the raw EVENT, whose id is ID, in a pop-up buffer."
-  (let ((buffer (get-buffer-create (format "*Event: %s*" id))))
+  "Show the JSON of the raw EVENT, whose id is ID, in a pop-up buffer.
+A decrypted event is shown as the server sent it, followed by what was
+decrypted."
+  (let* ((buffer (get-buffer-create (format "*Event: %s*" id)))
+         (original (neoment-events-encrypted-original event))
+         ;; The relation is not from the ciphertext.
+         (content (assq-delete-all 'm.relates_to
+                                   (copy-sequence (alist-get 'content event))))
+         (insert-json (lambda (value)
+                        (let ((start (point)))
+                          (insert (neoment-json-encode value))
+                          (json-pretty-print start (point))
+                          (goto-char (point-max))))))
     (with-current-buffer buffer
       (let ((inhibit-read-only t))
         (erase-buffer)
-        (insert (neoment-json-encode event))
-        (json-pretty-print-buffer)
+        (funcall insert-json (or original event))
+        ;; A redacted event has no content.
+        (when (and original content)
+          (insert "\n\n// Decrypted by Neoment, not part of the event on the server\n")
+          (funcall insert-json `((type . ,(alist-get 'type event)) (content . ,content))))
         (goto-char (point-min)))
       (if (fboundp 'js-json-mode) (js-json-mode) (js-mode))
       (setq neoment-room--event-buffer-p t)
@@ -5040,12 +5059,15 @@ CALLBACK gets `:unavailable'."
        :callback
        (lambda (result)
          (let ((data (plist-get result :ok)))
-           (funcall callback
-                    (if (and (consp data)
-                             (or (alist-get 'content data)
-                                 (neoment-events--redacted-p data)))
-                        (neoment-events--event-message-fields room-id data)
-                      :unavailable))))))))
+           (if (and (consp data)
+                    (or (alist-get 'content data)
+                        (neoment-events--redacted-p data)))
+               (neoment-decrypt-events
+                room-id (list data)
+                (lambda (events)
+                  (funcall callback
+                           (neoment-events--event-message-fields room-id (car events)))))
+             (funcall callback :unavailable))))))))
 
 (defun neoment-room--show-room-buffer (room-id callback &optional what)
   "Select the room buffer of ROOM-ID, opening it when needed, then call CALLBACK.
@@ -5338,25 +5360,27 @@ neither its sender nor its text: \"TIME  Thread from an ignored user\"."
                   "1 reply"
                 (format "%d replies" (if (natnump count) count 0)))))))
 
-(defun neoment-room--thread-choices (room-id roots)
+(defun neoment-room--thread-choices (room-id roots decrypted)
   "Return the completion choices of the thread ROOTS of ROOM-ID.
-ROOTS is a list of root events.  Each choice is (ROOT . LABEL), with
-\" (N)\" added to a label already taken."
+ROOTS is a list of root events, and DECRYPTED the same ones as they are
+shown.  Each choice is (ROOT . LABEL), with \" (N)\" added to a label
+already taken."
   (let ((seen (make-hash-table :test 'equal)))
-    (mapcar (lambda (root)
-              (let* ((label (neoment-room--thread-label room-id root))
-                     (count (1+ (gethash label seen 0))))
-                (puthash label count seen)
-                (cons root (if (= count 1) label (format "%s (%d)" label count)))))
-            roots)))
+    (cl-mapcar (lambda (root shown)
+                 (let* ((label (neoment-room--thread-label room-id shown))
+                        (count (1+ (gethash label seen 0))))
+                   (puthash label count seen)
+                   (cons root (if (= count 1) label (format "%s (%d)" label count)))))
+               roots decrypted)))
 
-(defun neoment-room--choose-thread (room-id include roots next)
+(defun neoment-room--choose-thread (room-id include roots decrypted next)
   "Ask for one of the thread ROOTS of ROOM-ID and open it.
-ROOTS is a list of root events, in the server's order.  NEXT, when
+ROOTS is a list of root events, in the server's order, and DECRYPTED is
+as in `neoment-room--thread-choices'.  NEXT, when
 non-nil, is the token of the next page of threads: a last entry then
 loads it, with INCLUDE as in `neoment-room--list-threads-page', and
 asks again."
-  (let* ((choices (append (neoment-room--thread-choices room-id roots)
+  (let* ((choices (append (neoment-room--thread-choices room-id roots decrypted)
                           (and next (list (cons :more neoment-room--more-threads-label)))))
          (label (completing-read "Thread: " (neoment-moderation--choice-table choices)
                                  nil t))
@@ -5396,9 +5420,13 @@ ignored."
                                            (and (listp chunk) chunk)))))
              (if (null all)
                  (neoment-notify--message "No threads in this room")
-               (neoment-room--choose-thread
-                room-id include all
-                (and (stringp token) (not (string-empty-p token)) token))))))))))
+               (neoment-decrypt-events
+                room-id all
+                (lambda (decrypted)
+                  (when (neoment-room--thread-request-room client room-id batches)
+                    (neoment-room--choose-thread
+                     room-id include all decrypted
+                     (and (stringp token) (not (string-empty-p token)) token)))))))))))))
 
 (defun neoment-room-list-threads (&optional participated)
   "Choose one of the room's threads and open it.

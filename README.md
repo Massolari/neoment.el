@@ -368,8 +368,8 @@ still shown after a restart, until the call ends or its members expire.
 `https://app.element.io/#/room/%s`, `%s` being the URL-encoded room id), so you can join or
 start a call there. It works whether or not a call is running, in room and thread buffers, from
 the room command menu (`M Z`) and on a room line of the room list. Calls in encrypted rooms are
-not shown as calls, since Neoment cannot read their events: they look like any other encrypted
-message (see [Encrypted rooms](#encrypted-rooms)). The group call marker still works there.
+not shown as calls: they are encrypted messages that say `Unsupported encrypted event` (see
+[Encrypted rooms](#encrypted-rooms)). The group call marker still works there.
 
 #### Polls
 
@@ -399,8 +399,8 @@ elsewhere on the poll reads your choice with completion (`1. Pizza`, `2. Sushi`,
 separated by commas when allowed); empty input asks to remove your vote. Your vote shows at once.
 `M M-q` ends the poll at point after a confirmation: only the poll's creator or a member who
 may redact their messages can end it. Polls cannot be edited (`e`) or forwarded (`w`).
-Redacting a vote brings back the voter's previous one. A poll sent encrypted is shown as any
-other encrypted message, its votes are not shown, and voting is refused in an encrypted room (see
+Redacting a vote brings back the voter's previous one. An encrypted poll is shown with its votes
+once it is decrypted, but voting is refused in an encrypted room (see
 [Encrypted rooms](#encrypted-rooms)).
 
 #### Link previews
@@ -415,7 +415,8 @@ copying, and keys such as `r` on it act on its message. Previews are kept in mem
 session only, never on disk, and forgotten on logout.
 
 Privacy: the homeserver fetches the page and learns which links you previewed, so automatic
-previews are off by default. In an encrypted room, or one whose encryption is not known yet
+previews are off by default. In an encrypted room, for an encrypted message in any room, or in a
+room whose encryption is not known yet
 (it is then fetched once), nothing is previewed unless
 `neoment-url-previews-in-encrypted-rooms` is `t`: `b` says `URL previews are disabled in
 encrypted rooms`, or `Could not check whether the room is encrypted` when that check failed
@@ -424,10 +425,34 @@ available on this homeserver`.
 
 #### Encrypted rooms
 
-Neoment does not support end-to-end encryption yet. An encrypted message is shown as `Unable to
-decrypt: encryption support is not installed`, or `Unable to decrypt: encryption is not supported
-yet` when the [encryption helper](#encryption-helper) is installed, with its sender, time, reply
-quote and thread; `V` shows its raw event. Encrypted edits, reactions and poll votes are not shown. The room list and desktop notifications say `Encrypted message`.
+With the [encryption helper](#encryption-helper), Neoment reads encrypted messages: text, stickers,
+polls, replies, threads, edits, reactions and votes are shown as in any other room. It cannot send
+encrypted messages yet, and it does not show whether the device a message comes from is verified. `V`
+shows the event as the server sent it, followed by what was decrypted. Attachments sent by other
+clients are listed, but their files are encrypted too, and Neoment cannot decrypt those yet.
+
+A message that is not decrypted says why, with its sender, time, reply quote and thread. The room
+list then says `Encrypted message`.
+
+| Text | What to do |
+| --- | --- |
+| `Unable to decrypt: encryption support is not installed` | Install the [helper](#encryption-helper), then run `M-x neoment-sync-start` |
+| `Unable to decrypt: encryption is off` | See the message `Encryption is off: ...` for the cause, correct it and run `M-x neoment-sync-start` |
+| `Unable to decrypt yet: encryption is starting` | Wait, or answer the question about the passphrase |
+| `Decrypting…` | Wait: it ends after 30 seconds at the latest |
+| `Unable to decrypt message (waiting for keys)` | No key arrived for this session. The message is shown when the key arrives. Messages from before this session existed stay like this: read them in the client you used then |
+| `Unable to decrypt message (the sender only sends keys to verified sessions)` | Neoment cannot verify sessions yet |
+| `Unable to decrypt message (the sender withheld the key)` | Ask the sender |
+| `Unable to decrypt message (this session got the key too late)` | It was sent before this session got the key |
+| `Unable to decrypt message (the key belongs to another user)` | Do not trust it: the event says it is from someone else than the owner of the key |
+| `Unable to decrypt message` | The event is broken, or the helper crashed twice at it |
+| `Unsupported encrypted event` | It was decrypted, but Neoment does not show this kind, such as a call |
+
+Decrypted text stays in memory. It is not written to `cache.json`, so after a restart the room list
+says `Encrypted message` until the room gets a new message or is opened. Desktop notifications do show
+it, and your system may keep them: set `neoment-desktop-notifications-enabled` to `nil` if you do not
+want that. The server cannot see who is mentioned in an encrypted message, so a room set to mentions
+only sends no notifications for them.
 
 Nothing is sent in plaintext to an encrypted room: writing, replying, editing, attachments,
 stickers, reactions, votes, ending polls, forwarding to it and sending again say `This room is
@@ -438,12 +463,13 @@ stays in the timeline as not sent, for `y` or `k`. No option turns this off.
 
 What Matrix never encrypts still works: redacting messages, removing your reactions, pinning, room
 settings, members, read receipts, typing notices and reports. An encrypted message cannot be edited
-(`e`) or forwarded (`w`).
+(`e`). It can be forwarded (`w`) once it is decrypted; in an unencrypted room it is then sent in
+plaintext.
 
 The header line of the room and thread buffers shows ` [encrypted]` after the room name, and the
 room information has an `Encryption:` line.
 
-As a stopgap for reading only, [pantalaimon](https://github.com/matrix-org/pantalaimon) is a proxy
+Another way of reading encrypted messages, without the helper, is [pantalaimon](https://github.com/matrix-org/pantalaimon), a proxy
 that decrypts messages between the homeserver and the client. It is not supported by Neoment, its
 project is archived, it needs the deprecated libolm library, and Neoment cannot verify devices
 with it. Log in with a password and the proxy's address (`http://localhost:8009` by default) as the
@@ -460,9 +486,9 @@ server. Tested with pantalaimon 0.10.5 and Synapse 1.167.1:
 
 #### Encryption helper
 
-The encryption keys are held by a small program written in Rust, in the `crypto/` directory. For now
-it creates and stores the keys of your session, and receives and stores the keys that others send for
-their messages: **no message is decrypted yet**. It is optional, and everything else works without
+The encryption keys are held by a small program written in Rust, in the `crypto/` directory. It
+creates and stores the keys of your session, receives and stores the keys that others send for their
+messages, and decrypts the messages. It is optional, and everything else works without
 it. To build it you need Rust 1.96 or newer and a C compiler; run this in the directory of Neoment:
 
 ```sh
@@ -476,7 +502,7 @@ Then copy `crypto/target/release/neoment-crypto` to a directory of `exec-path`, 
 (setq neoment-crypto-program "~/src/neoment.el/crypto/target/release/neoment-crypto")
 ```
 
-Build it again when Neoment says `The encryption helper speaks protocol 1, but Neoment needs 2` (or
+Build it again when Neoment says `The encryption helper speaks protocol 2, but Neoment needs 3` (or
 other numbers). Until then everything but encryption works, and your keys are kept.
 
 The helper starts together with sync and ends with `neoment-quit`, on logout or when Emacs exits. It
@@ -1130,6 +1156,7 @@ everywhere:
 - `~/.emacs.d/neoment/ui_state.json`: fold state of the room list
 - `~/.emacs.d/neoment/oauth_clients.json`: OAuth client ids (kept on logout)
 - `~/.emacs.d/neoment/cache/cache.json` and `cache/media/`: room cache and downloads
+  (without the text of encrypted messages)
 - `~/.emacs.d/neoment/crypto/`: encrypted key stores of the [encryption helper](#encryption-helper),
   one directory (mode 0700) per user and session. It is deleted when you log out or deactivate the
   account, and when the server says the session no longer exists. It is kept when you quit, and when
@@ -1156,8 +1183,8 @@ everywhere:
 
 ## Not supported
 
-Like the original, Neoment does not support end-to-end encryption (encrypted messages cannot be
-read, and nothing can be sent to encrypted rooms, see [Encrypted rooms](#encrypted-rooms)), taking part in voice and video calls (they are only shown, and `Z` opens them in a
+Neoment does not support sending to encrypted rooms, encrypted attachments and verifying sessions
+(encrypted messages can be read, see [Encrypted rooms](#encrypted-rooms)), taking part in voice and video calls (they are only shown, and `Z` opens them in a
 browser, see [Calls](#calls)), creating and editing polls (they can be read, voted in and
 ended, see [Polls](#polls)), or server-wide moderation (policy lists, server ACLs). Upgrading a room does not add other creators (`additional_creators` of room
 version 12) nor invite the old room's members; they follow the tombstone to the new room.

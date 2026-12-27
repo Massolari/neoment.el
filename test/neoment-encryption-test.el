@@ -1052,7 +1052,7 @@ The room of the current buffer first gets a history page and a message."
                                          (neoment-room-get-message room id)))
                            '("$a" "$b"))
                    (list neoment-encryption-test-text
-                         "Unable to decrypt: encryption is not supported yet")))))
+                         "Unable to decrypt: encryption is off")))))
 
 (ert-deftest neoment-encryption-storage ()
   (neoment-encryption-test 'encrypted
@@ -1068,14 +1068,19 @@ The room of the current buffer first gets a history page and a message."
       ;; The helper was installed after the message was saved.
       (let ((loaded (neoment-encryption-test-with-helper (funcall load json))))
         (should (eq (neoment-message-undecryptable loaded) t))
-        (should (equal (neoment-message-content loaded)
-                       "Unable to decrypt: encryption is not supported yet")))
+        (should (equal (neoment-message-content loaded) "Unable to decrypt message")))
       ;; An older cache.
       (let ((old (funcall load (assq-delete-all 'is_undecryptable (copy-sequence json)))))
         (should-not (neoment-message-undecryptable old))
         (should (equal (neoment-message-id old) "$e")))
+      ;; Decrypted text is not saved.
       (setf (neoment-message-undecryptable message) nil
             (neoment-message-content message) "hello")
+      (let ((saved (neoment-storage--message-to-json message)))
+        (should-not (string-search "hello" (neoment-json-encode saved)))
+        (should (neoment-message-undecryptable (funcall load saved))))
+      ;; A plaintext message is.
+      (setf (neoment-message-encrypted message) nil)
       (should (equal (neoment-message-content
                       (funcall load (neoment-storage--message-to-json message)))
                      "hello"))

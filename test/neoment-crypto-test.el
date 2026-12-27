@@ -283,7 +283,7 @@ question of the client fails the test."
     (neoment-crypto-start)
     (neoment-crypto-test-wait (null neoment-crypto--state))
     (should (equal neoment-test--messages
-                   '("[Neoment] The encryption helper speaks protocol 1, but Neoment needs 2")))
+                   '("[Neoment] The encryption helper speaks protocol 2, but Neoment needs 3")))
     (should (equal (neoment-crypto-test-commands) '("hello")))
     (should-not (neoment-crypto-test-processes))))
 
@@ -2227,6 +2227,213 @@ helper answers to each `outgoing_requests'."
           (should (= (length uploads) 2))
           (should (= (length neoment-test--messages) 1))
           (should (string-search "other encryption keys" (car neoment-test--messages))))))))
+
+;;;; Decryption
+
+(defun neoment-crypto-test-event (id &optional ciphertext)
+  "Return the encrypted event ID of session S with CIPHERTEXT.
+The fake helper does what CIPHERTEXT says."
+  (neoment-test-event "m.room.encrypted" :id id
+                      :content `((algorithm . "m.megolm.v1.aes-sha2") (session_id . "S")
+                                 (ciphertext . ,(or ciphertext "ok")))))
+
+(defun neoment-crypto-test-given ()
+  "Return the ids of the events the fake helper got."
+  (mapcar (lambda (args) (alist-get 'event_id (alist-get 'event args)))
+          (neoment-crypto-test-requests "decrypt")))
+
+(defmacro neoment-crypto-test-decrypt (&rest body)
+  "Run BODY with the open encrypted room `room' (!r:s) and a fast helper.
+\(text ID) is the text of a message.  The lists of `neoment-decrypt' are
+its own."
+  (declare (indent 0))
+  `(neoment-crypto-test nil
+     (neoment-crypto-test-fast
+       (let ((room (neoment-crypto-test-room "!r:s" 'encrypted))
+             (neoment-decrypt--queue nil)
+             (neoment-decrypt--sent nil)
+             (neoment-decrypt--status 'off)
+             (neoment-decrypt--crashes (make-hash-table :test 'equal))
+             (neoment-crypto--known-status 'off))
+         (neoment-crypto-test-add-entry "hunter2")
+         (neoment-room-set-tracked room t)
+         (cl-flet ((text (id) (neoment-message-content (neoment-room-get-message room id))))
+           ,@body)))))
+
+(ert-deftest neoment-crypto-status-changes ()
+  (neoment-crypto-test nil
+    (let* ((neoment-crypto--known-status 'off)
+           (seen nil)
+           (neoment-crypto-status-functions
+            (list (lambda () (push (neoment-crypto-status) seen)))))
+      (cl-flet ((seen () (prog1 (nreverse seen) (setq seen nil))))
+        (let ((neoment-crypto-program "neoment-crypto-not-installed"))
+          (neoment-crypto-start)
+          (should (equal (seen) '(off))))
+        ;; The question about the other keys is open, and answered with no.
+        (make-directory (neoment-crypto-test-store) t)
+        (write-region "hunter2" nil (expand-file-name "matrix-sdk-crypto.sqlite3"
+                                                      (neoment-crypto-test-store))
+                      nil 'silent)
+        (neoment-crypto-test-add-entry "wrong")
+        (let ((asked nil))
+          (cl-letf (((symbol-function 'yes-or-no-p)
+                     (lambda (_) (setq asked (list (neoment-crypto-status) (seen))) nil)))
+            (neoment-crypto-start)
+            (neoment-crypto-test-wait (null neoment-crypto--state)))
+          (should (equal asked '(starting (starting))))
+          (should (equal (seen) '(off))))
+        ;; The second `ready' says that every sync response was stored.
+        (neoment-crypto-test-add-entry "hunter2")
+        (neoment-crypto-test-start)
+        (should (member (seen) '((starting ready) (starting ready ready))))
+        (neoment-crypto-test-fast
+          (let ((first neoment-crypto--state))
+            (neoment-crypto-request "die" nil #'ignore)
+            (neoment-crypto-test-wait (and (not (eq first neoment-crypto--state))
+                                           (neoment-crypto-test-ready-p)))
+            (let ((all (seen)))
+              (should (equal (seq-uniq all) '(starting ready)))
+              (should (= (cl-count 'starting all) 1)))))
+        (neoment-crypto-stop)
+        (should (equal (seen) '(off)))
+        ;; Given up.
+        (let ((process-environment (cons "FAKE_MODE=crash" process-environment)))
+          (neoment-crypto-test-fast
+            (neoment-crypto-start)
+            (neoment-crypto-test-wait (null neoment-crypto--state))))
+        (should (equal (seen) '(starting off)))))))
+
+(ert-deftest neoment-crypto-names-stored-keys ()
+  (neoment-crypto-test nil
+    (let* ((keys nil)
+           (neoment-crypto-room-keys-functions (list (lambda (k) (push k keys)))))
+      (neoment-crypto-test-add-entry "hunter2")
+      (neoment-crypto-test-start)
+      (neoment-crypto-test-sync "s1")
+      (neoment-crypto-test-sync "keys")
+      (neoment-crypto-test-wait (null (neoment-crypto-test-waiting)))
+      (should (equal keys '((("!r:s" . "S"))))))))
+
+(ert-deftest neoment-crypto-decrypts-many-events ()
+  (neoment-crypto-test-decrypt
+    (neoment-crypto-test-start)
+    (let ((ids (mapcar (lambda (i) (format "$%d" i)) (number-sequence 1 50))))
+      (dolist (id ids)
+        (neoment-events-handle room (neoment-crypto-test-event id (make-string 4096 ?x))))
+      (neoment-crypto-test-wait (equal (text "$50") "hi"))
+      (should (seq-every-p (lambda (id) (equal (text id) "hi")) ids))
+      (should (equal (neoment-crypto-test-given) ids))
+      (should-not neoment-test--messages))))
+
+(ert-deftest neoment-crypto-decrypt-errors ()
+  (neoment-crypto-test-decrypt
+    (neoment-events-handle room (neoment-crypto-test-event "$key" "error:missing_key"))
+    (neoment-events-handle room (neoment-crypto-test-event "$junk" "garbage"))
+    (should (equal (text "$key") "Unable to decrypt: encryption is off"))
+    (neoment-crypto-start)
+    (should (equal (text "$key") "Unable to decrypt yet: encryption is starting"))
+    (neoment-crypto-test-wait (equal (text "$junk") "Unable to decrypt message"))
+    (should (equal (text "$key") "Unable to decrypt message (waiting for keys)"))
+    ;; Its key comes.
+    (neoment-crypto-test-sync "keys")
+    (neoment-crypto-test-wait (equal (neoment-crypto-test-given) '("$key" "$junk" "$key")))
+    (should-not neoment-test--messages)))
+
+(ert-deftest neoment-crypto-decrypts-after-sync-data ()
+  (neoment-crypto-test-decrypt
+    (neoment-crypto-test-start)
+    (neoment-crypto-test-wait (neoment-crypto--state-caught-up neoment-crypto--state))
+    (neoment-crypto-test-sync
+     "keys" `(rooms . ((join . ((!r:s . ((timeline
+                                          . ((events . (,(neoment-crypto-test-event "$e"))))))))))))
+    (should (equal (text "$e") "Decrypting…"))
+    (neoment-crypto-test-wait (equal (text "$e") "hi"))
+    (should (equal (seq-filter (lambda (c) (member c '("receive_sync_changes" "decrypt")))
+                               (neoment-crypto-test-commands))
+                   '("receive_sync_changes" "decrypt")))))
+
+(ert-deftest neoment-crypto-event-that-crashes-the-helper ()
+  (dolist (how '("die" "hang" "error:store_error"))
+    (neoment-crypto-test-decrypt
+      (neoment-crypto-test-start)
+      (neoment-events-handle room (neoment-crypto-test-event "$bad" how))
+      (dotimes (i 10)
+        (neoment-events-handle room (neoment-crypto-test-event (format "$%d" i))))
+      (neoment-crypto-test-wait (equal (text "$bad") "Unable to decrypt message"))
+      (neoment-crypto-test-wait (equal (text "$9") "hi"))
+      (should (equal (text "$0") "hi"))
+      (should (= (cl-count "$bad" (neoment-crypto-test-given) :test #'equal) 2))
+      (should (neoment-crypto-test-ready-p)))))
+
+(ert-deftest neoment-crypto-crash-of-another-command ()
+  ;; It ends each helper, while events wait for their answer.
+  (dolist (mode '("outgoing-error" "outgoing-die"))
+    (neoment-crypto-test-decrypt
+      (push (concat "FAKE_MODE=" mode) process-environment)
+      (dotimes (i 25)
+        (neoment-events-handle room (neoment-crypto-test-event (format "$%d" i)
+                                                               "error:missing_key")))
+      (neoment-crypto-start)
+      (neoment-crypto-test-wait (null neoment-crypto--state))
+      (should (> (length (neoment-crypto-test-given)) 25))
+      (should (zerop (hash-table-count neoment-decrypt--crashes))))))
+
+(ert-deftest neoment-crypto-prompt-outside-the-filter ()
+  (dolist (quit '(nil t))
+    (neoment-crypto-test-decrypt
+      (neoment-crypto-test-start)
+      (neoment-crypto-test-wait (neoment-crypto--state-caught-up neoment-crypto--state))
+      (let ((first neoment-crypto--state)
+            (calls 0)
+            (in-filter nil))
+        (neoment-decrypt-events
+         "!r:s" (list (neoment-crypto-test-event "$root"))
+         (lambda (_)
+           (cl-incf calls)
+           (setq in-filter (seq-some (lambda (frame) (eq (cadr frame) 'neoment-crypto--filter))
+                                     (backtrace-frames)))
+           (if quit
+               (signal 'quit nil)
+             ;; The question stays open for longer than the timeout.
+             (let ((end (+ (float-time) 0.6)))
+               (while (< (float-time) end) (accept-process-output nil 0.01))))))
+        (dotimes (i 8)
+          (neoment-events-handle room (neoment-crypto-test-event (format "$%d" i))))
+        (neoment-crypto-test-wait (and (= calls 1) (equal (text "$7") "hi")))
+        (should-not in-filter)
+        (should (eq neoment-crypto--state first))
+        (should (zerop (hash-table-count neoment-decrypt--crashes)))
+        (should-not neoment-test--messages)))))
+
+(ert-deftest neoment-crypto-decrypts-after-quit ()
+  (neoment-crypto-test-decrypt
+    (neoment-crypto-test-start)
+    (neoment-events-handle room (neoment-crypto-test-event "$e"))
+    (neoment-crypto-stop)
+    (should (equal (text "$e") "Unable to decrypt: encryption is off"))
+    (neoment-crypto-start)
+    (neoment-crypto-test-wait (equal (text "$e") "hi"))))
+
+(ert-deftest neoment-crypto-real-helper-decrypt ()
+  (neoment-crypto-test nil
+    (setq neoment-crypto-program (neoment-crypto-test-real-program))
+    (neoment-test-with-http (lambda (_) 'pending)
+      (neoment-crypto-test-start)
+      (let ((results nil)
+            ;; A message with the valid length and version, of an unknown session.
+            (event (neoment-crypto-test-event
+                    "$e" (string-trim-right
+                          (base64-encode-string
+                           (concat "\3\10\0\22\20" (make-string 16 1) (make-string 72 1)) t)
+                          "=+"))))
+        (setf (alist-get 'session_id (alist-get 'content event))
+              (string-trim-right (base64-encode-string (make-string 32 1) t) "=+"))
+        (dolist (event (list event '((type . "m.room.encrypted"))))
+          (neoment-crypto-decrypt "!r:s" event (lambda (r) (push r results))))
+        (neoment-crypto-test-wait (= (length results) 2))
+        (should (equal (mapcar (lambda (r) (plist-get (plist-get r :error) :code)) results)
+                       '("undecryptable" "missing_key")))))))
 
 (provide 'neoment-crypto-test)
 ;;; neoment-crypto-test.el ends here

@@ -902,7 +902,7 @@ mod tests {
             }
             // The next request works.
             let reply = send(&mut dispatcher, r#"{"id":6,"command":"hello","args":{}}"#).await;
-            assert_eq!(reply["result"]["protocol"], 5);
+            assert_eq!(reply["result"]["protocol"], PROTOCOL_VERSION);
         });
     }
 

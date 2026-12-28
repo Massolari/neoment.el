@@ -4,13 +4,13 @@ Rust is verified in GitHub Actions only (`crypto.yml`): the development machine 
 
 ## 1. Helper
 
-- [ ] 1.1 Raise the protocol to 6 in `crypto/src/protocol.rs` and `neoment-crypto.el` and the crate to 0.6.0 (`Cargo.lock` by hand). Update the fake helper, the tests and the README texts that name the version. Verify: the ERT version tests pass, `grep -rn "0\.5\.0\|protocol 5" README.md crypto test` finds nothing outdated, and `cargo build --locked` passes in GitHub Actions.
-- [ ] 1.2 Implement `encrypt_attachment` (design decision 1) and describe it in the header of `protocol.rs`. Verify with Rust tests in GitHub Actions: round trip through `decrypt_attachment` for 0 bytes, 1 byte and 1 MB; two encryptions of one file give different keys, IVs and ciphertexts; the source is unchanged; missing source, existing target and missing directory give `file_error` and leave no new file; malformed arguments give `bad_request` without repeating a value; no open key store is needed.
+- [x] 1.1 Raise the protocol to 6 in `crypto/src/protocol.rs` and `neoment-crypto.el` and the crate to 0.6.0 (`Cargo.lock` by hand). Update the fake helper, the tests and the README texts that name the version. Verify: the ERT version tests pass, `grep -rn "0\.5\.0\|protocol 5" README.md crypto test` finds nothing outdated, and `cargo build --locked` passes in GitHub Actions.
+- [x] 1.2 Implement `encrypt_attachment` (design decision 1) and describe it in the header of `protocol.rs`. Verify with Rust tests in GitHub Actions: round trip through `decrypt_attachment` for 0 bytes, 1 byte and 1 MB; two encryptions of one file give different keys, IVs and ciphertexts; the source is unchanged; missing source, existing target and missing directory give `file_error` and leave no new file; malformed arguments give `bad_request` without repeating a value; no open key store is needed.
 
 ## 2. Client side of the helper
 
 - [x] 2.1 Let the file queue of `neoment-decrypt.el` hold a function, and add `neoment-crypto-encrypt-file` and `neoment-encrypt-file` (design decision 2). Add the command to the fake helper. Verify with ERT: the existing file tests pass unchanged; one file at a time across both kinds; each file ends once after an error, crash, timeout, stop and replacement of the helper, and never after a logout; the text of a lost file.
-- [ ] 2.2 Extend the ERT test `neoment-crypto-real-helper-file`: encrypt a file, check mode 0600, turn the result into `:encryption` with `neoment-events--media-source`, and decrypt it. Verify that `crypto.yml` passes on the pull request.
+- [x] 2.2 Extend the ERT test `neoment-crypto-real-helper-file`: encrypt a file, check mode 0600, turn the result into `:encryption` with `neoment-events--media-source`, and decrypt it. Verify that `crypto.yml` passes on the pull request.
 
 ## 3. Content and pipeline
 
@@ -30,7 +30,7 @@ Rust is verified in GitHub Actions only (`crypto.yml`): the development machine 
 
 ## 6. Integration
 
-- [ ] 6.1 Run `make test`, `make compile`, `make lint` and `openspec validate --all --strict --no-interactive`. Verify that all pass and that `crypto.yml` runs and passes on the pull request.
+- [x] 6.1 Run `make test`, `make compile`, `make lint` and `openspec validate --all --strict --no-interactive`. Verify that all pass and that `crypto.yml` runs and passes on the pull request.
 
 ## Workflow follow-up
 

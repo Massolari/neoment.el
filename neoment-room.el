@@ -4735,6 +4735,9 @@ and BODY looks like a file name for the mimetype
       (neoment-notify--error "Polls cannot be forwarded"))
      ((neoment-message-undecryptable message)
       (neoment-notify--error "Encrypted messages cannot be forwarded"))
+     ;; Compose cannot send a `geo_uri', so only the text would arrive.
+     ((eq (plist-get (neoment-message-attachment message) :type) 'location)
+      (neoment-notify--error "Location messages cannot be forwarded"))
      (t
       (require 'neoment-compose)
       (neoment-rooms-pick

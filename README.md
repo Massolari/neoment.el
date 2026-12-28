@@ -1335,7 +1335,7 @@ cargo build --locked  # `make test` then also tests Neoment against this helper
 ```
 
 CI runs these with Rust 1.101.0, and the tests of `neoment-crypto.el` against the helper, only when a
-change touches `crypto/`, `neoment-crypto.el`, its test file or the workflow `crypto.yml`.
+change touches `crypto/`, the workflow `crypto.yml` or an elisp file that it lists.
 
 The workflow `crypto-release.yml` builds and tests the helper for the five platforms. On a pull request
 that touches `crypto/` or the workflow it stops after the checksums, and the files can be downloaded

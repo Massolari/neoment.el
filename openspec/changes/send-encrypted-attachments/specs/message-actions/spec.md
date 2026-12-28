@@ -103,3 +103,10 @@ When the room chosen for `w` on an encrypted attachment is not known to be encry
 #### Scenario: Forward to a room that is not encrypted
 - **WHEN** the user presses `w` on a message with an encrypted image and picks a room that is unencrypted or of unknown encryption
 - **THEN** `This file is encrypted and can only be forwarded to an encrypted room` is shown and nothing is sent
+
+### Requirement: Locations cannot be forwarded
+`w` on a location message SHALL show `Location messages cannot be forwarded`, whether the room is encrypted or not. It SHALL NOT ask for a room or send anything, since only the text would arrive, without the coordinates.
+
+#### Scenario: Forward a location
+- **WHEN** the user presses `w` on a location message
+- **THEN** `Location messages cannot be forwarded` is shown, no room is asked for and nothing is sent

@@ -28,13 +28,29 @@
 Each is (FUNCTION PROMPT EXTRA INITIAL): EXTRA is the choices of
 `read-multiple-choice' and the candidates of `completing-read-multiple'
 and `completing-read'; INITIAL is the initial input of
-`completing-read-multiple'.")
+`completing-read-multiple'.  FUNCTION is `encrypt' for the encryption
+question, asked with `completing-read'.")
+
+(defconst neoment-create-test-encryption
+  (concat "{\"type\":\"m.room.encryption\",\"state_key\":\"\","
+          "\"content\":{\"algorithm\":\"m.megolm.v1.aes-sha2\"}}")
+  "JSON of the event that makes a new room encrypted.")
+
+(defmacro neoment-create-test-each-status (&rest body)
+  "Run BODY with the helper installed, once for each `neoment-crypto-status'."
+  (declare (indent 0))
+  `(dolist (status '(ready starting off))
+     (let ((neoment-crypto-program "sh"))
+       (cl-letf (((symbol-function 'neoment-crypto-status) (lambda () status)))
+         ,@body))))
 
 (defmacro neoment-create-test-answers (answers &rest body)
   "Run BODY answering the minibuffer questions with ANSWERS.
 ANSWERS is a plist: :strings (answers of `read-string', in order),
 :choices (keys of `read-multiple-choice'), :yes (answers of
-`y-or-n-p') and :invites (raw answers of `completing-read-multiple',
+`y-or-n-p', `quit' to signal `quit'), :encrypt (answers of the
+encryption question, or `quit'; its default when there is none left),
+:invites (raw answers of `completing-read-multiple',
 split at commas, or `quit' to signal `quit') and :picks (answers of `completing-read', the
 user directory results prompt; the symbol `quit' signals `quit').
 Running out of answers fails the test.  Deferred functions run at
@@ -44,6 +60,7 @@ once."
           (strings (plist-get answers :strings))
           (choices (plist-get answers :choices))
           (yes (plist-get answers :yes))
+          (encrypt (plist-get answers :encrypt))
           (invites (plist-get answers :invites))
           (picks (plist-get answers :picks)))
      (setq neoment-create-test--prompts nil)
@@ -64,7 +81,10 @@ once."
                  ((symbol-function 'y-or-n-p)
                   (lambda (prompt)
                     (record 'y-or-n-p prompt)
-                    (if yes (eq (pop yes) 'y) (ert-fail (list "Unexpected question" prompt)))))
+                    (if (null yes)
+                        (ert-fail (list "Unexpected question" prompt))
+                      (let ((answer (pop yes)))
+                        (if (eq answer 'quit) (signal 'quit nil) (eq answer 'y))))))
                  ((symbol-function 'completing-read-multiple)
                   (lambda (prompt collection &optional _pred _req initial &rest _)
                     (record 'completing-read-multiple prompt collection initial)
@@ -75,12 +95,16 @@ once."
                             (signal 'quit nil)
                           (split-string invite "," t))))))
                  ((symbol-function 'completing-read)
-                  (lambda (prompt collection &rest _)
-                    (record 'completing-read prompt (all-completions "" collection))
-                    (if (null picks)
-                        (ert-fail (list "Unexpected results prompt" prompt))
-                      (let ((pick (pop picks)))
-                        (if (eq pick 'quit) (signal 'quit nil) pick)))))
+                  (lambda (prompt collection &optional _pred require-match _initial
+                                  _hist default &rest _)
+                    (let ((encrypt-p (string-prefix-p "Encrypt " prompt)))
+                      (record (if encrypt-p 'encrypt 'completing-read)
+                              prompt (all-completions "" collection))
+                      (when encrypt-p (should (eq require-match t)))
+                      (if (not (or encrypt-p picks))
+                          (ert-fail (list "Unexpected results prompt" prompt))
+                        (let ((pick (if encrypt-p (or (pop encrypt) default) (pop picks))))
+                          (if (eq pick 'quit) (signal 'quit nil) pick))))))
                  ((symbol-function 'neoment--defer)
                   (lambda (fn &rest args) (apply fn args))))
          ,@body))))
@@ -227,6 +251,40 @@ unanswered."
       (should (neoment-test-message-p "Failed to create DM: No room id in the answer"))
       (should-not opened))))
 
+(ert-deftest neoment-create-dm-encryption ()
+  ;; No question is asked, and the state of the helper does not matter.
+  (let ((plain "{\"invite\":[\"@bob:s\"],\"is_direct\":true,\"preset\":\"trusted_private_chat\"}"))
+    (cl-flet ((check (json)
+                (dolist (command '(neoment-join neoment-direct-message))
+                  (neoment-create-test (lambda (_) 'pending)
+                    (neoment-create-test-answers nil
+                      (funcall command "@bob:s")
+                      (should-not neoment-create-test--prompts))
+                    (should (equal (mapcar (lambda (r) (neoment-json-encode (plist-get r :json)))
+                                           neoment-test--requests)
+                                   (list json)))))))
+      (neoment-create-test-each-status
+        (check (concat (substring plain 0 -1) ",\"initial_state\":["
+                       neoment-create-test-encryption "]}")))
+      (check plain)
+      (let ((neoment-crypto-program nil))
+        (check plain)))))
+
+(ert-deftest neoment-create-dm-existing-not-encrypted ()
+  (let ((neoment-crypto-program "sh"))
+    (neoment-create-test (lambda (_) 'pending)
+      (let ((dm (neoment-get-room "!dm:s"))
+            opened)
+        (puthash "@me:s" t (neoment-room-members dm))
+        (puthash "@bob:s" t (neoment-room-members dm))
+        (cl-letf (((symbol-function 'neoment-rooms-open-room)
+                   (lambda (id &optional _) (push id opened))))
+          (neoment-join "@bob:s")
+          (neoment-direct-message "@bob:s"))
+        (should (equal opened '("!dm:s" "!dm:s")))
+        (should-not (neoment-room-encrypted-p dm))
+        (should-not neoment-test--requests)))))
+
 ;;;; Request body
 
 (defun neoment-create-test-answers-plist (&rest props)
@@ -281,7 +339,25 @@ unanswered."
     (should-not (string-search "invite" (neoment-create-test-body
                                          (neoment-create-test-answers-plist))))))
 
-(ert-deftest neoment-create-body-unencrypted ()
+(ert-deftest neoment-create-body-encrypted ()
+  (neoment-create-test (lambda (_) 'pending)
+    (let ((start "{\"name\":\"Project X\",\"preset\":\"private_chat\",\"initial_state\":[")
+          (parent (concat "{\"type\":\"m.space.parent\",\"state_key\":\"!sp:s\","
+                          "\"content\":{\"via\":[\"s\"],\"canonical\":true}},")))
+      (should (equal (neoment-create-test-body (neoment-create-test-answers-plist :encrypted t))
+                     (concat start neoment-create-test-encryption "]}")))
+      (should (equal (neoment-create-test-body
+                      (neoment-create-test-answers-plist :encrypted t) "!sp:s")
+                     (concat start parent neoment-create-test-encryption "]}")))
+      (should (equal (neoment-create-test-body
+                      (neoment-create-test-answers-plist :join 'space :encrypted t) "!sp:s" "10")
+                     (concat start parent
+                             "{\"type\":\"m.room.join_rules\",\"state_key\":\"\","
+                             "\"content\":{\"join_rule\":\"restricted\",\"allow\":"
+                             "[{\"type\":\"m.room_membership\",\"room_id\":\"!sp:s\"}]}},"
+                             neoment-create-test-encryption "],\"room_version\":\"10\"}"))))))
+
+(ert-deftest neoment-create-body-not-encrypted ()
   (neoment-create-test (lambda (_) 'pending)
     (dolist (answers (list (neoment-create-test-answers-plist)
                            (neoment-create-test-answers-plist :join 'public :alias "a" :publish t)
@@ -549,6 +625,94 @@ unanswered."
       (should (equal (mapcar #'car (nth 2 (assq 'read-multiple-choice
                                                 neoment-create-test--prompts)))
                      '(?i ?p ?s))))))
+
+;;;; Encryption question
+
+(defun neoment-create-test-run-encrypt (answers &optional join space-id)
+  "Create a room answering its encryption questions with the plist ANSWERS.
+JOIN is the key of the join choice, `?i' by default, and SPACE-ID the
+space.  Return `quit' when a question was quit, else whether the create
+request has the encryption event, as t or nil.  Without a quit, exactly
+one room is created."
+  (neoment-create-test (neoment-create-test-handler
+                        'pending (neoment-create-test-capabilities "{\"default\": \"10\"}"))
+    (let ((quit nil))
+      (neoment-create-test-answers
+          (append answers (list :strings (list "Project X" "" "my-room")
+                                :choices (list (or join ?i)) :invites (list "")))
+        (condition-case nil
+            (neoment-create--run :space-id space-id)
+          (quit (setq quit t))))
+      (if quit
+          (progn (should-not neoment-test--requests) 'quit)
+        (let ((requests (neoment-create-test-requests "/createRoom")))
+          (should (= (length requests) 1))
+          (and (string-search neoment-create-test-encryption
+                              (neoment-json-encode (plist-get (car requests) :json)))
+               t))))))
+
+(defconst neoment-create-test-encrypt-warning
+  (concat "Neoment cannot read or write in an encrypted room without the encryption helper."
+          " Create it encrypted anyway? ")
+  "Warning shown without the helper, without the hint to install it.")
+
+(ert-deftest neoment-create-encrypt-with-helper ()
+  (neoment-create-test-each-status
+    (dolist (case '((nil . t) (("yes") . t) (("no") . nil)))
+      (should (eq (neoment-create-test-run-encrypt (list :encrypt (car case))) (cdr case)))
+      (should (equal (neoment-create-test-prompts 'encrypt)
+                     '("Encrypt Project X (default yes): ")))
+      (should (equal (nth 2 (assq 'encrypt neoment-create-test--prompts)) '("yes" "no")))
+      (should-not (neoment-create-test-prompts 'y-or-n-p)))
+    ;; Asked after the join choice and before the invitees.
+    (should (equal (mapcar #'car neoment-create-test--prompts)
+                   '(read-string read-string read-multiple-choice encrypt
+                                 completing-read-multiple)))))
+
+(ert-deftest neoment-create-encrypt-without-helper ()
+  (dolist (neoment-crypto-program '("neoment-crypto-not-installed" nil))
+    (dolist (answer '(nil ("no")))
+      (should-not (neoment-create-test-run-encrypt (list :encrypt answer)))
+      (should (equal (neoment-create-test-prompts 'encrypt)
+                     '("Encrypt Project X (default no): ")))
+      (should-not (neoment-create-test-prompts 'y-or-n-p)))
+    (should (eq (neoment-create-test-run-encrypt '(:encrypt ("yes") :yes (y))) t))
+    (should (equal (neoment-create-test-prompts 'y-or-n-p)
+                   (list neoment-create-test-encrypt-warning)))
+    ;; Back to the question, which can then be answered either way.
+    (should-not (neoment-create-test-run-encrypt '(:encrypt ("yes") :yes (n))))
+    (should (equal (neoment-create-test-prompts 'encrypt)
+                   '("Encrypt Project X (default no): " "Encrypt Project X (default no): ")))
+    (should (eq (neoment-create-test-run-encrypt '(:encrypt ("yes" "yes") :yes (n y))) t))))
+
+(ert-deftest neoment-create-encrypt-install-hint ()
+  (let ((neoment-crypto-program "neoment-crypto")
+        (exec-path nil))
+    (should (eq (neoment-create-test-run-encrypt '(:encrypt ("yes") :yes (y))) t))
+    (should (equal (neoment-create-test-prompts 'y-or-n-p)
+                   (list (string-replace "helper." "helper (M-x neoment-crypto-install)."
+                                         neoment-create-test-encrypt-warning))))))
+
+(ert-deftest neoment-create-encrypt-quit ()
+  (let ((neoment-crypto-program "sh"))
+    (should (eq (neoment-create-test-run-encrypt '(:encrypt (quit))) 'quit)))
+  (should (eq (neoment-create-test-run-encrypt '(:encrypt (quit))) 'quit))
+  (should (eq (neoment-create-test-run-encrypt '(:encrypt ("yes") :yes (quit))) 'quit))
+  (should (eq (neoment-create-test-run-encrypt '(:encrypt ("yes" quit) :yes (n))) 'quit)))
+
+(ert-deftest neoment-create-encrypt-public-not-asked ()
+  (let ((neoment-crypto-program "sh"))
+    (dolist (space-id '(nil "!sp:s"))
+      (should-not (neoment-create-test-run-encrypt '(:yes (n)) ?p space-id))
+      (should-not (neoment-create-test-prompts 'encrypt)))))
+
+(ert-deftest neoment-create-encrypt-in-space ()
+  (let ((neoment-crypto-program "sh"))
+    (dolist (join '(?i ?s))
+      (should (eq (neoment-create-test-run-encrypt nil join "!sp:s") t))
+      (should (equal (neoment-create-test-prompts 'encrypt)
+                     '("Encrypt Project X (default yes): ")))
+      (should-not (neoment-create-test-run-encrypt '(:encrypt ("no")) join "!sp:s")))))
 
 ;;;; Creating
 

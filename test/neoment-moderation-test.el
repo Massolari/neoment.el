@@ -2943,6 +2943,31 @@ reads stay in `neoment-moderation-test--history-reads' after BODY."
         (should (equal (car kill-ring) "@b:s"))
         (should (neoment-test-message-p "Copied @b:s"))))))
 
+(ert-deftest neoment-moderation-info-direct-message-encryption ()
+  (neoment-moderation-test
+    (puthash "@b:s" t (neoment-room-members room))
+    (puthash "@c:s" t (neoment-room-members room))
+    (neoment-moderation-test-info-buffer
+      (neoment-moderation-test-goto "- @b:s")
+      (pcase-dolist (`(,neoment-crypto-program ,status ,state)
+                     '(("sh" ready t) ("sh" starting t) ("sh" off t)
+                       ("neoment-crypto-not-installed" off nil) (nil off nil)))
+        (setq neoment-test--requests nil)
+        (cl-letf (((symbol-function 'neoment-crypto-status) (lambda () status)))
+          (neoment-moderation-test-answering '(:choice "Open direct message")
+            (neoment-room-info-member-actions)
+            (should (equal (neoment-moderation-test-prompted 'completing-read)
+                           '("Action for @b:s: ")))))
+        (should (equal (mapcar (lambda (r) (neoment-json-encode (plist-get r :json)))
+                               (neoment-moderation-test-posts))
+                       (list (concat "{\"invite\":[\"@b:s\"],\"is_direct\":true,"
+                                     "\"preset\":\"trusted_private_chat\""
+                                     (and state
+                                          (concat ",\"initial_state\":[{\"type\":\"m.room.encryption\","
+                                                  "\"state_key\":\"\",\"content\":"
+                                                  "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}}]"))
+                                     "}"))))))))
+
 (ert-deftest neoment-moderation-info-actions-report ()
   (neoment-moderation-test
     (puthash "@b:s" t (neoment-room-members room))

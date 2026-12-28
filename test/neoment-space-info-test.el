@@ -973,12 +973,14 @@ unanswered."
 
 (defmacro neoment-space-test-create-answers (join &rest body)
   "Run BODY answering the create room questions: room dev, JOIN, nobody invited.
+The room is not encrypted.
 JOIN is the key of the join choice (`?i' or `?s')."
   (declare (indent 1))
   `(let ((strings (list "dev" "")))
      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (pop strings)))
                ((symbol-function 'read-multiple-choice)
                 (lambda (_prompt choices &rest _) (assq ,join choices)))
+               ((symbol-function 'completing-read) (lambda (&rest _) "no"))
                ((symbol-function 'completing-read-multiple) (lambda (&rest _) nil)))
        ,@body)))
 
@@ -1075,7 +1077,8 @@ CAPABILITIES the capabilities request; other requests stay unanswered."
             (funcall create args))))
     (let ((strings (list "dev" ""))
           (invites (list '("bob") '("@bob:s")))
-          (picks (list "@bob:s")))
+          ;; The encryption question, then the results.
+          (picks (list "no" "@bob:s")))
       (neoment-space-test-capture-open
         (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (pop strings)))
                   ((symbol-function 'read-multiple-choice)
@@ -3250,6 +3253,23 @@ the choices offered by each `read-multiple-choice' are in `offered'."
       (should (car (neoment-space-test-child-requests)))
       (should (neoment-test-message-p "Created space Docs in Neovim Brasil"))
       (should (neoment-space-test-space-buffer "!new:s")))))
+
+(ert-deftest neoment-space-create-never-encrypted ()
+  (let ((neoment-crypto-program "sh"))
+    (neoment-space-test-buffer (lambda (_) 'pending)
+      (dolist (case '((neoment-create-space ?i ?p) (neoment-space-create-subspace ?s ?i ?p)))
+        (dolist (visibility (cdr case))
+          (setq neoment-test--requests nil)
+          (cl-letf* ((fail (lambda (prompt &rest _) (ert-fail (list "Unexpected prompt" prompt))))
+                     ((symbol-function 'completing-read) fail)
+                     ((symbol-function 'y-or-n-p) fail))
+            (neoment-space-test-answers (append (list "Docs" "" visibility)
+                                                (and (eq visibility ?p) '("docs")))
+              (funcall (car case))))
+          (let ((requests (neoment-space-test-create-requests)))
+            (should (= (length requests) 1))
+            (should-not (string-search "m.room.encryption"
+                                       (neoment-space-test-body (car requests))))))))))
 
 (ert-deftest neoment-space-create-subspace-child-refused ()
   (neoment-space-test-cleanup

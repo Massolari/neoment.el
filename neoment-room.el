@@ -5644,14 +5644,15 @@ With FORGET (the prefix argument), forget the room too.  Otherwise
 (defun neoment--open-or-create-dm (user-id)
   "Open the direct message with USER-ID, or create one.
 An existing room with exactly the user and USER-ID is opened; otherwise
-a direct chat inviting USER-ID is created and opened."
+a direct chat inviting USER-ID is created and opened, encrypted when the
+encryption helper is installed."
   (let ((existing (neoment--existing-dm user-id)))
     (if existing
         (progn (neoment-notify--message (concat "Opening existing DM with " user-id))
                (neoment-rooms-open-room existing))
       (neoment-notify--message (format "Creating DM with %s..." user-id))
       (neoment-api-create-dm
-       user-id
+       user-id (neoment-encryption-installed-p)
        (lambda (result)
          (if (plist-get result :error)
              (neoment-notify--error
@@ -5673,7 +5674,9 @@ Show `Not a user id: USER' when USER is not one."
 TARGET is a user id, or a name or partial id searched in the user
 directory, the user picked from the results being used.  Interactively,
 read it with completion over the members of the direct chats and small
-joined rooms; any text is accepted.  A blank TARGET does nothing."
+joined rooms; any text is accepted.  A blank TARGET does nothing.
+A new direct message is encrypted when the encryption helper is
+installed; an existing one is opened as it is."
   (interactive
    (list (and (neoment-logged-in-p)
               (neoment-moderation--read-from

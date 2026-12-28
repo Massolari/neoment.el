@@ -14,7 +14,7 @@ Lets the user change which rooms they belong to: join a room by id or alias, sta
 - **THEN** `Not logged in` is shown
 
 ### Requirement: Join a direct message
-When the target starts with `@`, `neoment-join` SHALL open an existing DM if one exists: a room with exactly 2 members, the user and the target. It shows `Opening existing DM with <u>`. Otherwise it SHALL show `Creating DM with <u>...` and `POST /createRoom` with `{invite:[user], is_direct:true, preset:"trusted_private_chat"}`, then show `Created DM with <u>` and open the room.
+When the target starts with `@`, `neoment-join` SHALL open an existing DM if one exists: a room with exactly 2 members, the user and the target. It shows `Opening existing DM with <u>`. Otherwise it SHALL show `Creating DM with <u>...` and `POST /createRoom` with `{invite:[user], is_direct:true, preset:"trusted_private_chat"}`, plus the event of "Encryption of a new direct message", then show `Created DM with <u>` and open the room.
 
 #### Scenario: Existing DM
 - **WHEN** the user joins `@bob:s` and a 2-member room with the user and Bob exists
@@ -267,10 +267,10 @@ For a `knock_restricted` room, `neoment-join` SHALL try a normal join first, so 
 - **THEN** `neoment-knock` runs
 
 ### Requirement: Direct message creation shares the create room request
-Creating a direct message SHALL go through the shared create room request (see room-creation), with the same body as before. An answer without a room id SHALL show `Failed to create DM: No room id in the answer` and open nothing.
+Creating a direct message SHALL go through the shared create room request (see room-creation). An answer without a room id SHALL show `Failed to create DM: No room id in the answer` and open nothing.
 
 #### Scenario: New DM
-- **WHEN** the user joins `@bob:s`, no DM with Bob exists, and the server answers `{"room_id": "!dm:s"}`
+- **WHEN** the encryption helper is not installed, the user joins `@bob:s`, no DM with Bob exists, and the server answers `{"room_id": "!dm:s"}`
 - **THEN** `POST /_matrix/client/v3/createRoom` is sent with `{"invite":["@bob:s"],"is_direct":true,"preset":"trusted_private_chat"}`, `Created DM with @bob:s` is shown and `!dm:s` opens
 
 #### Scenario: DM answer without a room id
@@ -285,7 +285,7 @@ Creating a direct message SHALL go through the shared create room request (see r
 - **THEN** `Opening existing DM with @bob:s` is shown, that room opens and no room is created
 
 #### Scenario: Name creates a DM
-- **WHEN** the user types `carol`, picks `@carol:s` from the results, and no DM with `@carol:s` exists
+- **WHEN** the encryption helper is not installed, the user types `carol`, picks `@carol:s` from the results, and no DM with `@carol:s` exists
 - **THEN** `POST /_matrix/client/v3/createRoom` is sent with `{"invite":["@carol:s"],"is_direct":true,"preset":"trusted_private_chat"}`, as `neoment-join` sends for `@carol:s`
 
 #### Scenario: User id skips the search
@@ -313,3 +313,22 @@ Creating a direct message SHALL go through the shared create room request (see r
 #### Scenario: Menu key
 - **WHEN** the user opens the Neoment menu and presses `m`
 - **THEN** `neoment-direct-message` runs
+
+### Requirement: Encryption of a new direct message
+When the encryption helper is installed (see room-creation, "Encryption choice"), a new direct message SHALL be created encrypted, with the event of room-creation, "Encryption in the create request". Otherwise it SHALL be created unencrypted. No question SHALL be asked in either case. An existing direct message SHALL be opened as it is.
+
+#### Scenario: With the helper
+- **WHEN** the helper is installed, the user joins `@bob:s` and no DM with Bob exists
+- **THEN** the create request has `invite` `["@bob:s"]`, `is_direct` true, `preset` `trusted_private_chat` and the `m.room.encryption` event in `initial_state`, and no question is asked
+
+#### Scenario: Without the helper
+- **WHEN** the helper is not installed and the user creates a DM with `@bob:s`
+- **THEN** the create request has no `initial_state` and no question is asked
+
+#### Scenario: Encryption off or starting
+- **WHEN** the helper is installed but encryption is off or still starting, and the user creates a DM with `@bob:s`
+- **THEN** the DM is created encrypted
+
+#### Scenario: Existing unencrypted DM
+- **WHEN** the helper is installed and an unencrypted DM with `@bob:s` exists
+- **THEN** that room opens, no room is created and its encryption is not changed

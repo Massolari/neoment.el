@@ -1264,6 +1264,12 @@ data (404 M_NOT_FOUND), or (:error ERR)."
                               (list :ok nil)
                             result))))))
 
+(defconst neoment-api-encryption-event
+  '((type . "m.room.encryption")
+    (state_key . "")
+    (content . ((algorithm . "m.megolm.v1.aes-sha2"))))
+  "State event that makes a new room encrypted, for its `initial_state'.")
+
 (defun neoment-api-create-room (options callback)
   "Create a room with OPTIONS, the alist sent as the `createRoom' body.
 CALLBACK receives (:ok ROOM-ID) or (:error ERR).  An answer without a
@@ -1384,11 +1390,12 @@ the error of the first request that failed."
                          (list :ok (apply #'append (append answers nil)))))))))
        memberships))))
 
-(defun neoment-api-create-dm (user-id callback)
-  "Create a direct message room with USER-ID.
+(defun neoment-api-create-dm (user-id encrypted callback)
+  "Create a direct message room with USER-ID, encrypted when ENCRYPTED.
 CALLBACK receives (:ok ROOM-ID) or (:error ERR)."
   (neoment-api-create-room
-   `((invite . [,user-id]) (is_direct . t) (preset . "trusted_private_chat"))
+   `((invite . [,user-id]) (is_direct . t) (preset . "trusted_private_chat")
+     ,@(and encrypted `((initial_state . [,neoment-api-encryption-event]))))
    callback))
 
 (defun neoment-api-capabilities (callback)

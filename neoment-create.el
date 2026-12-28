@@ -23,7 +23,8 @@
 ;; `createRoom' body built from the answers, and the room version
 ;; chosen for rooms restricted to the members of a space.  The command
 ;; creating a room inside a space lives in neoment-space.el and runs the
-;; same flow through `neoment-create--run'.
+;; same flow through `neoment-create--run'.  Rooms that are not public can
+;; be encrypted.
 
 ;;; Code:
 
@@ -60,6 +61,26 @@ The `space' choice is offered only when SPACE-P is non-nil."
       (?p 'public)
       (?s 'space)
       (_ 'invite))))
+
+(defun neoment-create--read-encrypted (name)
+  "Ask whether to encrypt the room NAME; return non-nil to encrypt it.
+The default is yes when the encryption helper is installed.  Without
+it, yes has to be confirmed, or the question is asked again."
+  (let* ((installed (neoment-encryption-installed-p))
+         (default (if installed "yes" "no"))
+         encrypted)
+    (while (and (setq encrypted
+                      (equal (completing-read (format-prompt "Encrypt %s" default name)
+                                              '("yes" "no") nil t nil nil default)
+                             "yes"))
+                (not installed)
+                (not (y-or-n-p
+                      (concat "Neoment cannot read or write in an encrypted room"
+                              " without the encryption helper"
+                              (and (neoment-crypto-default-program-p)
+                                   " (M-x neoment-crypto-install)")
+                              ". Create it encrypted anyway? ")))))
+    encrypted))
 
 (defun neoment-create--read-alias ()
   "Ask for the localpart of the room address and return it.
@@ -135,13 +156,16 @@ way without a request."
 (defun neoment-create--read-answers (space-p callback)
   "Ask the questions of a new room, then call CALLBACK with the answers.
 The answers are a plist with :name, :topic, :join (`invite', `public'
-or `space'), :alias and :publish (public rooms only) and :invite (a
-list of user ids).  The `space' choice is offered only when SPACE-P is
+or `space'), :encrypted (nil for a public room, which is not asked
+about), :alias and :publish (public rooms only) and :invite (a list of
+user ids).  The `space' choice is offered only when SPACE-P is
 non-nil.  When no invitee needs a user directory search, CALLBACK is
 called before this function returns."
   (let* ((name (neoment-create--read-name))
          (topic (string-trim (read-string "Topic (empty to skip): ")))
          (join (neoment-create--read-join name space-p))
+         (encrypted (and (not (eq join 'public))
+                         (neoment-create--read-encrypted name)))
          (alias (and (eq join 'public) (neoment-create--read-alias)))
          (publish (and (eq join 'public)
                        (y-or-n-p (format "Publish %s in the room directory of %s? "
@@ -149,8 +173,8 @@ called before this function returns."
     (neoment-create--read-invite
      (lambda (invite)
        (funcall callback
-                (list :name name :topic topic :join join :alias alias
-                      :publish publish :invite invite))))))
+                (list :name name :topic topic :join join :encrypted encrypted
+                      :alias alias :publish publish :invite invite))))))
 
 ;;;; Request body
 
@@ -174,7 +198,9 @@ ROOM-VERSION, when a string, is sent as the room version."
                    (state_key . "")
                    (content . ((join_rule . "restricted")
                                (allow . [((type . "m.room_membership")
-                                          (room_id . ,space-id))])))))))))
+                                          (room_id . ,space-id))]))))))
+           (and (plist-get answers :encrypted)
+                (list neoment-api-encryption-event)))))
     (append
      `((name . ,(plist-get answers :name)))
      (and topic (not (string-blank-p topic))
@@ -261,7 +287,9 @@ name instead of showing the result and opening the room."
 (defun neoment-create-room ()
   "Create a room, asking its name, topic, who can join and whom to invite.
 A public room also gets an address and may be published in the room
-directory of your server.  The new room opens next to the room list."
+directory of your server.  For any other room you are asked whether to
+encrypt it, by default when the encryption helper is installed.  The new
+room opens next to the room list."
   (interactive)
   (if (not (neoment-logged-in-p))
       (neoment-notify--error "Not logged in")

@@ -49,10 +49,10 @@ The session is saved and restored the next time you run `M-x neoment`.
 | `neoment` | Log in, or toggle the room list when logged in |
 | `neoment-command` | Run a subcommand chosen with completion |
 | `neoment-menu` | Transient menu of the commands below; also `M` in the room list |
-| `neoment-join` | Join a room id or alias, or open/create a DM with a user id; offers a knock when the room requires one |
-| `neoment-direct-message` | Open the DM with a user, or create one: type a user id, or a name (or partial id such as `@carol`) that is searched in your homeserver's user directory, then pick the user from the results; also `direct_message` in `neoment-command` and "Direct message" (`m`) in `neoment-menu` |
+| `neoment-join` | Join a room id or alias, or open/create a DM with a user id (a new DM is encrypted when the [encryption helper](#encryption-helper) is installed); offers a knock when the room requires one |
+| `neoment-direct-message` | Open the DM with a user, or create one: type a user id, or a name (or partial id such as `@carol`) that is searched in your homeserver's user directory, then pick the user from the results. A new DM is encrypted when the [encryption helper](#encryption-helper) is installed; also `direct_message` in `neoment-command` and "Direct message" (`m`) in `neoment-menu` |
 | `neoment-knock` | Knock on a room id or alias with an optional reason; a member accepts by inviting you |
-| `neoment-create-room` | Create a room: name, topic, who can join (invite only or public), an address and room directory publication for a public room, and users to invite (user ids, or names that are looked up in the user directory, the pick replacing the name); all from the minibuffer. Created rooms are not encrypted; also `c r` in the room list, `create_room` in `neoment-command` and "Create a room" in `neoment-menu` |
+| `neoment-create-room` | Create a room: name, topic, who can join (invite only or public), whether to encrypt it (not asked for a public room, see [Encrypted rooms](#encrypted-rooms)), an address and room directory publication for a public room, and users to invite (user ids, or names that are looked up in the user directory, the pick replacing the name); all from the minibuffer; also `c r` in the room list, `create_room` in `neoment-command` and "Create a room" in `neoment-menu` |
 | `neoment-room-directory` | Browse and search the public room directory of your homeserver (or of another server with `S`), and join rooms from it |
 | `neoment-left-rooms` | List the rooms you left, were kicked or banned from and have not forgotten, to forget them for good or join them again; also `left_rooms` in `neoment-command` and "Left rooms" (`x`) in `neoment-menu` |
 | `neoment-create-space` | Create a private (invite only) or public space; also `C` or `c s` in the room list, `create_space` in `neoment-command` and "Create a space" in `neoment-menu` |
@@ -520,6 +520,12 @@ be forwarded (`w`); in an unencrypted room it is then sent in plaintext. An encr
 forwarded with the same key, without a new upload, and only to an encrypted room: for any other one
 Neoment says `This file is encrypted and can only be forwarded to an encrypted room`, since the server
 could open the file with the key. To send it unencrypted, save the file (`s`) and upload it in that room.
+
+When you create a room that is not public, Neoment asks whether to encrypt it; `RET` says yes when the
+helper is installed and no when it is not. A new direct message is encrypted, without a question, when
+the helper is installed; set `neoment-crypto-program` to `nil` to create unencrypted ones. Encryption
+cannot be turned off later. Public rooms and spaces are created unencrypted, and an existing direct
+message is opened as it is.
 
 The header line of the room and thread buffers shows ` [encrypted]` after the room name, and the
 room information has an `Encryption:` line.

@@ -23,6 +23,11 @@
 ;; header) and decryption of encrypted files, inline images and zoom,
 ;; opening and saving attachments, uploads, clipboard images and hover
 ;; popups.
+;;
+;; A file for a message to an encrypted room is encrypted before it is
+;; uploaded: `neoment-media-upload' tells the server its name, type and
+;; content, so it is called for a message only when the room is known to
+;; be unencrypted.
 
 ;;; Code:
 
@@ -32,7 +37,9 @@
 (require 'url-parse)
 (require 'neoment-config)
 (require 'neoment-client)
+(require 'neoment-crypto)
 (require 'neoment-decrypt)
+(require 'neoment-encrypt)
 (require 'neoment-http)
 (require 'neoment-events)
 (require 'neoment-notify)
@@ -1309,45 +1316,155 @@ SEND-FUNCTION is as in `neoment-api-request'."
                                   :mimetype mimetype
                                   :size (file-attribute-size (file-attributes file))))))))))
 
+(defun neoment-media--upload-encrypted (file callback)
+  "Upload FILE, which holds a ciphertext, and call CALLBACK with the result.
+Nothing tells the server what FILE is, unlike `neoment-media-upload'."
+  (neoment-api-request
+   'post "/_matrix/media/v3/upload"
+   :body-file file :content-type "application/octet-stream"
+   :callback callback))
+
+(defvar neoment-media--temporary-files nil
+  "The files made for uploads that did not end yet.")
+
+(defun neoment-media--delete-temporary-file (file)
+  "Delete FILE, which was made for an upload, now that this ended."
+  (setq neoment-media--temporary-files (delete file neoment-media--temporary-files))
+  (ignore-errors (delete-file file)))
+
+(defun neoment-media--delete-temporary-files ()
+  "Delete the files of all uploads, whose callbacks will never run."
+  (mapc #'neoment-media--delete-temporary-file
+        (copy-sequence neoment-media--temporary-files)))
+
+(defun neoment-media--delete-temporary-files-at-exit ()
+  "Delete the files of all uploads before Emacs exits.
+The encryption helper is stopped first, since it could still write one."
+  (when neoment-media--temporary-files
+    (condition-case nil (neoment-crypto-stop) ((error quit) nil))
+    (neoment-media--delete-temporary-files)))
+
+;; After `neoment-crypto-stop', as for the downloads.
+(add-hook 'neoment-http-shutdown-hook #'neoment-media--delete-temporary-files 50)
+(add-hook 'neoment-client-reset-hook #'neoment-media--delete-temporary-files 50)
+(add-hook 'kill-emacs-hook #'neoment-media--delete-temporary-files-at-exit)
+
+(defun neoment-media--call-or-fail (fail function)
+  "Call FUNCTION, and FAIL with a result when it signals an error or a quit."
+  (condition-case err
+      (funcall function)
+    ((error quit)
+     (funcall fail (list :error (list :error (error-message-string err)))))))
+
+(defun neoment-media--encrypt-and-upload (file room callback)
+  "Encrypt FILE and upload the ciphertext for a message to ROOM.
+CALLBACK is called with (:ok ATTACHMENT) or (:error ERR).  ATTACHMENT has
+the name, type and size of FILE.  FILE itself is never uploaded, and the
+ciphertext is deleted before CALLBACK is called."
+  (let* ((attachment (list :filename (file-name-nondirectory file)
+                           :mimetype (neoment-media-mimetype file)
+                           :size (file-attribute-size (file-attributes file))))
+         (target (make-temp-name
+                  (expand-file-name "neoment-upload-" temporary-file-directory)))
+         (end (lambda (result)
+                (neoment-media--delete-temporary-file target)
+                (funcall callback result)))
+         ;; Call FUNCTION with the value of RESULT while ROOM is joined.
+         (next (lambda (function result)
+                 (cond
+                  ((not (eq room (neoment-has-room (neoment-room-id room))))
+                   (funcall end '(:error "You are not in this room")))
+                  ((plist-get result :error) (funcall end result))
+                  (t (funcall function (plist-get result :ok))))))
+         (uploaded
+          (lambda (key answer)
+            (pcase-let ((`(,url . ,encryption)
+                         (and (neoment-json--alist-p key)
+                              (neoment-events--media-source
+                               `((file . ((url . ,(neoment-json-get answer 'content_uri))
+                                          ,@key)))
+                               'url 'file))))
+              (funcall end (if encryption
+                               (list :ok `(,@attachment :url ,url :encryption ,encryption))
+                             '(:error (:error "The encrypted file is not usable")))))))
+         (encrypted
+          (lambda (answer)
+            (neoment-media--call-or-fail
+             end
+             (lambda ()
+               (neoment-media--upload-encrypted
+                target (apply-partially
+                        next (apply-partially uploaded (neoment-json-get answer 'file)))))))))
+    (push target neoment-media--temporary-files)
+    ;; After a quit, the helper could still create the target.
+    (let ((inhibit-quit t))
+      (neoment-media--call-or-fail
+       end (lambda ()
+             (neoment-encrypt-file file target (apply-partially next encrypted)))))))
+
 (defun neoment-media--upload-and-compose (file room-id thread-root-id
                                                &optional window temporary)
   "Upload FILE and open a compose buffer for ROOM-ID with it.
-THREAD-ROOT-ID is the thread; WINDOW is the room window.  The file is
-uploaded as it is, so nothing is uploaded, and an error is shown, unless
-`neoment-api-check-can-send' allows ROOM-ID; a TEMPORARY file is then
-deleted.  The same happens when the room can no longer be sent to once
-the request is really sent, or once the file is uploaded: no compose
-buffer opens then."
-  (let ((room (neoment-has-room room-id))
-        (refuse (lambda (refusal)
-                  (when temporary (ignore-errors (delete-file file)))
-                  (neoment-notify--error refusal))))
-    (neoment-api-check-can-send
-     room-id
-     (lambda (refusal)
-       (if refusal
-           (funcall refuse refusal)
-         (neoment-media-upload
-          file
+THREAD-ROOT-ID is the thread; WINDOW is the room window.  FILE is
+uploaded as it is only when `neoment-api-check-can-send' allows ROOM-ID.
+When the room is encrypted, also when that is only known once the request
+is really sent or FILE is uploaded, the ciphertext of FILE is uploaded
+instead.  Any other refusal, or a failure, is shown as an error, and no
+compose buffer opens.  A TEMPORARY file is deleted when this ends."
+  (let* ((room (neoment-has-room room-id))
+         (ended nil)
+         (end
           (lambda (result)
-            (if (plist-get result :error)
-                (neoment-notify--error
-                 (concat "Error uploading file: "
-                         (neoment-http-error-message (plist-get result :error))))
-              (if-let* ((refusal (neoment-api-send-refusal room-id room)))
-                  (funcall refuse refusal)
-                (require 'neoment-compose)
-                (when (window-live-p window) (select-window window))
-                (neoment-compose-open room-id :thread-root-id thread-root-id
-                                      :attachment (plist-get result :ok)))))
-          nil
-          (neoment-api-send-guard room-id refuse)))))))
+            (unless ended
+              (setq ended t)
+              (when temporary (neoment-media--delete-temporary-file file))
+              (let ((err (plist-get result :error)))
+                (cond
+                 ;; A refusal.
+                 ((stringp err) (neoment-notify--error err))
+                 (err (neoment-notify--error (concat "Error uploading file: "
+                                                     (neoment-http-error-message err))))
+                 (t
+                  (require 'neoment-compose)
+                  (when (window-live-p window) (select-window window))
+                  (neoment-compose-open room-id :thread-root-id thread-root-id
+                                        :attachment (plist-get result :ok))))))))
+         (refuse
+          (lambda (refusal)
+            (let ((refusal (if (equal refusal neoment-encrypted-room-message)
+                               (neoment-encrypt-refusal room)
+                             refusal)))
+              (cond
+               (ended nil)
+               (refusal (funcall end (list :error refusal)))
+               (t (neoment-media--call-or-fail
+                   end (lambda () (neoment-media--encrypt-and-upload file room end)))))))))
+    (neoment-media--call-or-fail
+     end
+     (lambda ()
+       (neoment-api-check-can-send
+        room-id
+        (lambda (refusal)
+          (if refusal
+              (funcall refuse refusal)
+            (neoment-media--call-or-fail
+             end
+             (lambda ()
+               (neoment-media-upload
+                file
+                (lambda (result)
+                  (if-let* (((not (plist-get result :error)))
+                            (refusal (neoment-api-send-refusal room-id room)))
+                      (funcall refuse refusal)
+                    (funcall end result)))
+                nil
+                (neoment-api-send-guard room-id refuse)))))))))))
 
 (defun neoment-room-upload ()
   "Upload a file and compose a message with it."
   (interactive)
   (neoment-room--ensure-room-buffer)
-  (when (neoment-room--ensure-can-post neoment--room-id nil t)
+  (when (neoment-room--ensure-can-post neoment--room-id)
     (let ((file (expand-file-name (read-file-name "Enter file path: " nil nil t))))
       (if (not (file-regular-p file))
           (neoment-notify--error (concat "File does not exist: " file))
@@ -1431,14 +1548,17 @@ Return nil on success, or the error message."
   "Upload the clipboard image and compose a message with it."
   (interactive)
   (neoment-room--ensure-room-buffer)
-  (when (neoment-room--ensure-can-post neoment--room-id nil t)
-    (let* ((file (make-temp-file "neoment-clipboard-" nil ".png"))
-           (error-message (neoment-media-clipboard-png file)))
-      (if error-message
-          (progn (ignore-errors (delete-file file))
-                 (neoment-notify--error error-message))
-        (neoment-media--upload-and-compose file neoment--room-id neoment--thread-root-id
-                                           (selected-window) t)))))
+  (when (neoment-room--ensure-can-post neoment--room-id)
+    (let ((file (make-temp-file "neoment-clipboard-" nil ".png"))
+          (started nil))
+      (push file neoment-media--temporary-files)
+      (unwind-protect
+          (if-let* ((error-message (neoment-media-clipboard-png file)))
+              (neoment-notify--error error-message)
+            (neoment-media--upload-and-compose file neoment--room-id neoment--thread-root-id
+                                               (selected-window) t)
+            (setq started t))
+        (unless started (neoment-media--delete-temporary-file file))))))
 
 ;;;; Hover popups
 

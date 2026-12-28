@@ -19,7 +19,7 @@
   "Name of the program for the platform of the tests.")
 
 (defconst neoment-crypto-install-test-url
-  (concat "https://github.com/Massolari/neoment.el/releases/download/crypto-v0.5.0/"
+  (concat "https://github.com/Massolari/neoment.el/releases/download/crypto-v0.6.0/"
           neoment-crypto-install-test-program)
   "URL of the program.")
 
@@ -60,7 +60,7 @@
     (if answer
         (cdr answer)
       (pcase step
-        ('list (neoment-crypto-install-test-releases "crypto-v0.5.0"))
+        ('list (neoment-crypto-install-test-releases "crypto-v0.6.0"))
         ('sums (list :ok (format "%s  neoment-crypto-aarch64-apple-darwin\n%s  %s\n"
                                  (make-string 64 ?0) (secure-hash 'sha256 bytes)
                                  neoment-crypto-install-test-program)))
@@ -223,10 +223,10 @@ Sync does not run, and the question is answered with yes."
 
 (ert-deftest neoment-crypto-install-hint-version ()
   (pcase-dolist (`(,version ,own ,hint)
-                 '((4 nil ": run M-x neoment-crypto-install")
-                   (4 t "")
-                   (6 nil ": update Neoment")
-                   (6 t ": update Neoment")
+                 '((5 nil ": run M-x neoment-crypto-install")
+                   (5 t "")
+                   (7 nil ": update Neoment")
+                   (7 t ": update Neoment")
                    ("x" nil "") (nil nil "")))
     (neoment-crypto-install-test
       (let ((neoment-crypto-program (if own "/own/helper" "neoment-crypto")))
@@ -234,7 +234,7 @@ Sync does not run, and the question is answered with yes."
         (neoment-crypto--check-version neoment-crypto--state `((protocol . ,version)))
         (should-not neoment-crypto--state)
         (should (equal neoment-test--messages
-                       (list (format "[Neoment] The encryption helper speaks protocol %s, but Neoment needs 5%s"
+                       (list (format "[Neoment] The encryption helper speaks protocol %s, but Neoment needs 6%s"
                                      version hint))))))))
 
 ;;;; What to install
@@ -284,16 +284,16 @@ Sync does not run, and the question is answered with yes."
   (cl-flet ((version (&rest tags)
               (neoment-crypto-install--version
                (plist-get (apply #'neoment-crypto-install-test-releases tags) :ok))))
-    (should (equal (version "crypto-v0.6.0" "crypto-v0.5.9" "crypto-v0.5.10" "crypto-v0.5.2" "v2.0.0")
-                   "0.5.10"))
+    (should (equal (version "crypto-v0.7.0" "crypto-v0.6.9" "crypto-v0.6.10" "crypto-v0.6.2" "v2.0.0")
+                   "0.6.10"))
     (should-not (version))
-    (should-not (version "crypto-v0.6.0" "crypto-v0.50.0" "v0.5.0" "0.5.0" "crypto-v0.5"
-                         "crypto-v0.5.0-rc1" "xcrypto-v0.5.0" "crypto-v0.5.0/../x"
-                         "crypto-v0.5.0\n" "crypto-v0x5.0")))
+    (should-not (version "crypto-v0.7.0" "crypto-v0.60.0" "v0.6.0" "0.6.0" "crypto-v0.6"
+                         "crypto-v0.6.0-rc1" "xcrypto-v0.6.0" "crypto-v0.6.0/../x"
+                         "crypto-v0.6.0\n" "crypto-v0x6.0")))
   (should (equal (neoment-crypto-install--version
-                  '(((tag_name . "crypto-v0.5.1") (prerelease . t))
-                    ((tag_name . "crypto-v0.5.0") (prerelease . :false))))
-                 "0.5.0"))
+                  '(((tag_name . "crypto-v0.6.1") (prerelease . t))
+                    ((tag_name . "crypto-v0.6.0") (prerelease . :false))))
+                 "0.6.0"))
   ;; Without the expected fields.
   (dolist (releases '(nil 3 "x" (1 "x" nil) (((name . "x"))) (((tag_name . 4)))
                           ((message . "Not Found") (status . "404"))))
@@ -320,7 +320,7 @@ Sync does not run, and the question is answered with yes."
       (neoment-crypto-install-test-run))
     (should (equal (neoment-crypto-install-test-steps) '(list sums program)))
     (should (equal neoment-crypto-install-test--asked
-                   (list (format "Download the encryption helper 0.5.0 from %s? "
+                   (list (format "Download the encryption helper 0.6.0 from %s? "
                                  neoment-crypto-install-test-url))))
     (should (equal (plist-get (nth 2 neoment-test--requests) :url)
                    neoment-crypto-install-test-url))
@@ -332,7 +332,7 @@ Sync does not run, and the question is answered with yes."
       (should-not (string-search "TOKEN" (format "%S" request))))
     (should (equal neoment-test--messages
                    '("[Neoment] Looking for the encryption helper on GitHub…"
-                     "[Neoment] Encryption helper 0.5.0 installed")))
+                     "[Neoment] Encryption helper 0.6.0 installed")))
     (should (equal (neoment-crypto-install-test-files) '("neoment-crypto")))
     (should (equal (neoment-crypto-install-test-installed-content)
                    (neoment-crypto-install-test-helper-bytes)))
@@ -351,18 +351,18 @@ Sync does not run, and the question is answered with yes."
   (neoment-crypto-install-test
     (setq neoment-crypto-install-test--answers
           `((list . ,(neoment-crypto-install-test-releases
-                      "crypto-v0.6.0" "crypto-v0.5.10" "crypto-v0.5.9" "v2.0.0"))))
+                      "crypto-v0.7.0" "crypto-v0.6.10" "crypto-v0.6.9" "v2.0.0"))))
     (neoment-crypto-install-test-run)
-    (should (string-search "/crypto-v0.5.10/" (car neoment-crypto-install-test--asked)))
-    (should (neoment-test-requests-to "/crypto-v0.5.10/SHA256SUMS"))))
+    (should (string-search "/crypto-v0.6.10/" (car neoment-crypto-install-test--asked)))
+    (should (neoment-test-requests-to "/crypto-v0.6.10/SHA256SUMS"))))
 
 (ert-deftest neoment-crypto-install-no-release ()
   (neoment-crypto-install-test
     (setq neoment-crypto-install-test--answers
-          `((list . ,(neoment-crypto-install-test-releases "crypto-v0.6.0"))))
+          `((list . ,(neoment-crypto-install-test-releases "crypto-v0.7.0"))))
     (neoment-crypto-install-test-run)
     (should (neoment-crypto-install-test-failed-p
-             "there is no release for protocol 5, see \"Encryption helper\" in the README"))
+             "there is no release for protocol 6, see \"Encryption helper\" in the README"))
     (should (equal (neoment-crypto-install-test-steps) '(list)))
     (should-not neoment-crypto-install-test--asked)
     (should-not (file-exists-p (neoment-storage-dir)))))
@@ -443,7 +443,7 @@ Sync does not run, and the question is answered with yes."
           ;; It can be tried again.
           (setq neoment-crypto-install-test--answers nil)
           (neoment-crypto-install-test-run)
-          (should (neoment-test-message-p "Encryption helper 0.5.0 installed")))))))
+          (should (neoment-test-message-p "Encryption helper 0.6.0 installed")))))))
 
 (ert-deftest neoment-crypto-install-cannot-send ()
   ;; As `plz' without curl.
@@ -465,7 +465,7 @@ Sync does not run, and the question is answered with yes."
     (should-not neoment-crypto-install--current)
     ;; It can be tried again.
     (neoment-crypto-install-test-run)
-    (should (neoment-test-message-p "Encryption helper 0.5.0 installed"))))
+    (should (neoment-test-message-p "Encryption helper 0.6.0 installed"))))
 
 (ert-deftest neoment-crypto-install-cannot-write ()
   (neoment-crypto-install-test
@@ -498,7 +498,7 @@ Sync does not run, and the question is answered with yes."
     ;; The first one goes on.
     (let ((request (car (last neoment-test--requests))))
       (funcall (plist-get request :callback) (list :ok (plist-get request :output-file))))
-    (should (neoment-test-message-p "Encryption helper 0.5.0 installed"))))
+    (should (neoment-test-message-p "Encryption helper 0.6.0 installed"))))
 
 (ert-deftest neoment-crypto-install-quit-during-request ()
   (dolist (step '(list sums program))
@@ -520,7 +520,7 @@ Sync does not run, and the question is answered with yes."
         (should (equal (neoment-crypto-install-test-files) '("neoment-crypto")))
         (should (equal (seq-uniq neoment-test--messages)
                        '("[Neoment] Looking for the encryption helper on GitHub…"
-                         "[Neoment] Encryption helper 0.5.0 installed")))))))
+                         "[Neoment] Encryption helper 0.6.0 installed")))))))
 
 (ert-deftest neoment-crypto-install-quit-during-question ()
   (dolist (again '(nil t))
@@ -598,7 +598,7 @@ Sync does not run, and the question is answered with yes."
       (should (equal neoment-test--messages
                      '("[Neoment] Synchronization started"
                        "[Neoment] Looking for the encryption helper on GitHub…"
-                       "[Neoment] Encryption helper 0.5.0 installed"))))))
+                       "[Neoment] Encryption helper 0.6.0 installed"))))))
 
 (ert-deftest neoment-crypto-install-first-with-room-open ()
   (neoment-crypto-install-test
@@ -640,7 +640,7 @@ Sync does not run, and the question is answered with yes."
                                  "[Neoment] Could not install the encryption helper: " text)
                                 (string-search "Permission denied" text)))
                          neoment-test--messages))
-        (should-not (neoment-test-message-p "Encryption helper 0.5.0 installed"))
+        (should-not (neoment-test-message-p "Encryption helper 0.6.0 installed"))
         (should (equal (neoment-crypto-install-test-files) '("neoment-crypto")))
         (should (equal (neoment-crypto-install-test-installed-content) content))
         (should-not (process-live-p old))

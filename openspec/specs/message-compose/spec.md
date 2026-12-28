@@ -291,7 +291,7 @@ When the replied-to message of the reply being edited is not loaded yet, the edi
 - **THEN** the second edit's top-level `m.mentions.user_ids` is `[]` and its `m.new_content.m.mentions.user_ids` is `["@bob:s"]`
 
 ### Requirement: Attachment message
-With an attachment, `msgtype` SHALL come from the attachment type when it is `image`, `video`, `audio` or `file`, else from the mimetype (`image/*`, `video/*`, `audio/*`, else `m.file`). The content has `filename` (see Attachment filename), the mxc `url` and `info` (see Attachment info). The typed text is the caption; when blank, `body` SHALL be the filename (or `attachment`), with no `format` or `formatted_body`.
+With an attachment, `msgtype` SHALL come from the attachment type when it is `image`, `video`, `audio` or `file`, else from the mimetype (`image/*`, `video/*`, `audio/*`, else `m.file`). The content has `filename` (see Attachment filename), the mxc `url`, or for an encrypted attachment the `file` object with that URL, never both, and `info` (see Attachment info). The typed text is the caption; when blank, `body` SHALL be the filename (or `attachment`), with no `format` or `formatted_body`.
 
 #### Scenario: PDF upload
 - **WHEN** the attachment mimetype is `application/pdf`
@@ -325,8 +325,12 @@ With an attachment, `msgtype` SHALL come from the attachment type when it is `im
 - **WHEN** a message with an attachment that has no filename and a blank body is forwarded
 - **THEN** the content has `body` `attachment` and no `format` or `formatted_body`
 
+#### Scenario: Encrypted attachment
+- **WHEN** the user sends the encrypted upload of `a.png` (`mxc://s/enc`)
+- **THEN** the content has no `url`, and its `file` has `url` `mxc://s/enc`, `v` `v2`, and the `key`, `iv` and `hashes` that decrypt the uploaded file
+
 ### Requirement: Attachment info
-The `info` of an attachment message SHALL have `mimetype` only when it is a string and `size` only when it is a non-negative integer, never `null`, plus `w`, `h`, `duration`, `thumbnail_url` and `thumbnail_info` only when present. When `info` would have no keys, the content SHALL have no `info` key.
+The `info` of an attachment message SHALL have `mimetype` only when it is a string and `size` only when it is a non-negative integer, never `null`, plus `w`, `h`, `duration`, `thumbnail_url` and `thumbnail_info` only when present. An encrypted thumbnail SHALL be sent as `thumbnail_file` instead of `thumbnail_url`. For an encrypted attachment, `mimetype` and `size` SHALL be those of the original file. When `info` would have no keys, the content SHALL have no `info` key.
 
 #### Scenario: Uploaded file has only mimetype and size
 - **WHEN** the user sends a freshly uploaded attachment
@@ -348,8 +352,16 @@ The `info` of an attachment message SHALL have `mimetype` only when it is a stri
 - **WHEN** the attachment has only an mxc url, with no mimetype, size, dimensions, duration or thumbnail
 - **THEN** the content has no `info` key and the sent JSON does not contain `null`
 
+#### Scenario: Encrypted upload
+- **WHEN** the user sends the encrypted upload of a 2048-byte PNG
+- **THEN** `info` is `{mimetype:"image/png", size:2048}`
+
+#### Scenario: Encrypted thumbnail
+- **WHEN** an encrypted video with an encrypted thumbnail is sent again
+- **THEN** `info` has `thumbnail_file` with the URL and key of the thumbnail, `thumbnail_info`, and no `thumbnail_url`
+
 ### Requirement: Edit with an attachment
-An edit that carries an attachment SHALL put in `m.new_content` the caption content with the attachment's `msgtype` (as for an attachment message), `filename` (only when present), `url` and `info` built as in "Attachment info", so an unknown `mimetype` or `size` is left out rather than `null`. The outer content SHALL stay the text fallback of an edit: `msgtype` `m.text`, `body` `"* "`+caption, the top-level `m.mentions` and the `m.replace` relation, without `filename`, `url` or `info`.
+An edit that carries an attachment SHALL put in `m.new_content` the caption content with the attachment's `msgtype` (as for an attachment message), `filename` (only when present), `url` or `file`, and `info` built as in "Attachment info". The outer content SHALL stay the text fallback of an edit: `msgtype` `m.text`, `body` `"* "`+caption, the top-level `m.mentions` and the `m.replace` relation, without `filename`, `url`, `file` or `info`.
 
 #### Scenario: Edit replaces the attachment
 - **WHEN** a message is edited to the caption `new caption` with the attachment `r.pdf` (`mxc://s/f`, `application/pdf`, size 10)
@@ -370,6 +382,10 @@ An edit that carries an attachment SHALL put in `m.new_content` the caption cont
 #### Scenario: Edit keeps the optional info
 - **WHEN** a message is edited with a video attachment that has width 1280, height 720, duration 5000 and a thumbnail `mxc://s/t`
 - **THEN** `m.new_content.info` has `w` 1280, `h` 720, `duration` 5000 and `thumbnail_url` `mxc://s/t`, plus `mimetype` and `size` when the attachment has them
+
+#### Scenario: Edit with an encrypted attachment
+- **WHEN** a message is edited to the caption `new caption` with an encrypted attachment
+- **THEN** `m.new_content` has its `file` object and no `url`, and the outer content has neither
 
 ### Requirement: Edit with an attachment and a blank caption
 An edit that carries an attachment and has a blank caption SHALL use the attachment's filename (or `attachment` when it has no non-blank filename) as the caption, both as `m.new_content.body` and in the outer fallback `body` `"* "`+caption, and `m.new_content` SHALL have no `format` or `formatted_body`.
@@ -759,7 +775,7 @@ When the server confirms a new message, the client SHALL move the room's fully r
 - **THEN** the fully read marker stays on `two`
 
 ### Requirement: Send a failed message again
-Sending a failed message again SHALL send the same content, in an encrypted room encrypted again, with the same transaction id, so that a server that had received it does not create a second event, and mark it as being sent again. When the user can no longer send `m.room.message` in the room, it SHALL show `You do not have permission to post to this room` and keep the failed message. In an encrypted room it SHALL be refused as in "Send key in an encrypted room", keeping the failed message.
+Sending a failed message again SHALL send the same content, in an encrypted room encrypted again, with the same transaction id, so that a server that had received it does not create a second event, and mark it as being sent again. When the user can no longer send `m.room.message` in the room, it SHALL show `You do not have permission to post to this room` and keep the failed message. In an encrypted room it SHALL be refused as in "Send key in an encrypted room", keeping it.
 
 #### Scenario: Answer lost
 - **WHEN** a send of `hello` times out and the user sends it again
@@ -774,8 +790,12 @@ Sending a failed message again SHALL send the same content, in an encrypted room
 - **THEN** the two requests have different transaction ids
 
 #### Scenario: Room is encrypted
-- **WHEN** a message with an attachment failed because its room turned out to be encrypted and the user presses `y` on it
+- **WHEN** a message with an unencrypted attachment failed because its room turned out to be encrypted and the user presses `y` on it
 - **THEN** the refusal is shown, nothing is sent, and the message stays in the timeline as not sent
+
+#### Scenario: Encrypted attachment
+- **WHEN** sending an encrypted attachment failed and the user presses `y` on it with a ready helper
+- **THEN** the same `file` object is sent encrypted with the same transaction id, without a new upload
 
 #### Scenario: Answer lost in an encrypted room
 - **WHEN** the send of the encrypted `hello` times out and the user presses `y` on it
@@ -842,7 +862,7 @@ An edit sent to a room of unknown encryption SHALL keep its compose buffer, read
 - **THEN** the edit is sent encrypted and the compose buffer closes
 
 ### Requirement: Send key in an encrypted room
-In a room known to be encrypted, `C-c C-c` SHALL send a message or an edit without an attachment as in any other room. For an attachment, or when the helper is not ready, it SHALL show the refusal of matrix-encryption "No plaintext in encrypted rooms" or "Encryption not ready", send nothing, show no local echo, and keep the buffer open and editable with its text, reply or edited message, thread and attachment.
+In a room known to be encrypted, `C-c C-c` SHALL send a message or an edit, also with an encrypted attachment, as in any other room. For an attachment that is not encrypted, or when the helper is not ready, it SHALL show the refusal of matrix-encryption "No plaintext in encrypted rooms" or "Encryption not ready", send nothing, show no local echo, and keep the buffer open and editable with its text, reply or edited message, thread and attachment.
 
 #### Scenario: Room encrypted while composing
 - **WHEN** the user wrote `hello` in a compose buffer for a new message, the room then became encrypted, the helper is ready, and they press `C-c C-c`
@@ -857,12 +877,16 @@ In a room known to be encrypted, `C-c C-c` SHALL send a message or an edit witho
 - **THEN** the reason is shown, nothing is sent in plaintext, and the compose buffer is editable with its text, for sending it again
 
 #### Scenario: Attachment in a room encrypted while composing
-- **WHEN** the user wrote `hello` in a compose buffer with an attachment, the room then became encrypted, and they press `C-c C-c`
-- **THEN** `This room is encrypted; Neoment cannot send attachments in it yet` is shown, nothing is sent, no local echo is shown, and the compose buffer stays open and editable containing `hello`
+- **WHEN** the user wrote `hello` in a compose buffer with an attachment that was uploaded unencrypted, the room then became encrypted, and they press `C-c C-c`
+- **THEN** `This room is encrypted, but the file of this message is not` is shown, nothing is sent, no local echo is shown, and the compose buffer stays open and editable containing `hello`
 
 #### Scenario: Helper stopped while composing
 - **WHEN** encryption is turned off while the user writes `hello` in an encrypted room, and they press `C-c C-c`
 - **THEN** `This room is encrypted and encryption is off` is shown and the buffer stays open with `hello`
+
+#### Scenario: Encrypted attachment
+- **WHEN** the user presses `C-c C-c` in a compose buffer with an encrypted attachment and the caption `look`
+- **THEN** the buffer closes, the attachment with its caption is shown in the timeline as being sent, and it is sent encrypted
 
 ### Requirement: Local echo in an encrypted room
 The local echo of a message for an encrypted room SHALL be shown as being sent from the send key until the server confirmed the encrypted event. When any step before that fails, it SHALL become a failed message with the reason, for sending it again or discarding it with the cursor on it.

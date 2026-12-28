@@ -3657,16 +3657,16 @@ buffers are not, so commands writing to a room stop here."
   "Event type -> variable holding the error shown without permission.
 A type not listed uses `neoment-no-post-permission-message'.")
 
-(defun neoment-room--ensure-can-post (room-id &optional event-type attachment)
+(defun neoment-room--ensure-can-post (room-id &optional event-type plain-file)
   "Return non-nil when the user may send EVENT-TYPE events in ROOM-ID.
 EVENT-TYPE defaults to `m.room.message'.  Otherwise show the error of
 EVENT-TYPE in `neoment-room--no-permission-messages' and return nil.  A
 room known to be encrypted is refused too when `neoment-encrypt-refusal'
-does, ATTACHMENT saying that an attachment is sent; one of unknown
-encryption is checked when the event is sent."
+does, PLAIN-FILE saying that a file that is not encrypted is sent; one
+of unknown encryption is checked when the event is sent."
   (let* ((type (or event-type "m.room.message"))
          (room (neoment-has-room room-id))
-         (refusal (neoment-encrypt-refusal room attachment)))
+         (refusal (neoment-encrypt-refusal room plain-file)))
     (cond
      ((not (neoment-room-can-send-p room type))
       (neoment-notify--error
@@ -3792,7 +3792,10 @@ displayed, else only LABEL."
   "Edit the message under the cursor, which must be the user's own."
   (interactive)
   (neoment-room--ensure-room-buffer)
-  (let ((message (neoment-room-message-at-point)))
+  (let* ((message (neoment-room-message-at-point))
+         (attachment (and message (neoment-room--compose-attachment
+                                   (neoment-message-attachment message)
+                                   (neoment-message-content message)))))
     (when message
       (cond
        ((not (equal (neoment-message-sender message) (neoment-user-id)))
@@ -3801,9 +3804,6 @@ displayed, else only LABEL."
                               (neoment-has-room neoment--room-id) message)))
           (neoment-notify--error refusal)
           t))
-       ;; Compose would send the edit without the file.
-       ((plist-get (neoment-message-attachment message) :encryption)
-        (neoment-notify--error "Messages with encrypted attachments cannot be edited"))
        ;; Compose cannot send a `geo_uri', so an edit would turn the
        ;; location into text.
        ((eq (plist-get (neoment-message-attachment message) :type) 'location)
@@ -3816,14 +3816,12 @@ displayed, else only LABEL."
        ((neoment-message-poll message)
         (neoment-notify--error "Polls cannot be edited"))
        ((neoment-room--ensure-can-post neoment--room-id nil
-                                       (neoment-message-attachment message))
+                                       (neoment-encrypt-plain-attachment-p attachment))
         (require 'neoment-compose)
         (neoment-compose-open neoment--room-id
                               :thread-root-id neoment--thread-root-id
                               :relation (list :type 'replace :message message)
-                              :attachment (neoment-room--compose-attachment
-                                           (neoment-message-attachment message)
-                                           (neoment-message-content message))))))))
+                              :attachment attachment))))))
 
 (declare-function neoment-compose-send-echo "neoment-compose")
 
@@ -3847,7 +3845,7 @@ Otherwise show why there is none and return nil."
   (let ((echo (neoment-room--unsent-at-point)))
     (when (and echo (neoment-room--ensure-can-post
                      neoment--room-id nil
-                     (neoment-encrypt-attachment-p "m.room.message"
+                     (neoment-encrypt-plain-file-p "m.room.message"
                                                    (neoment-echo-content echo))))
       (require 'neoment-compose)
       (neoment-compose-send-echo echo))))
@@ -4676,51 +4674,55 @@ later one, newest first, with the time of that receipt."
 (defun neoment-room--compose-attachment (attachment &optional body)
   "Return the compose attachment plist for the timeline ATTACHMENT, or nil.
 ATTACHMENT is a message attachment as built by `neoment-events'.  It
-gives nil unless its :mxc-url is an mxc URL, so a location has none, and
-for an encrypted attachment, which cannot be sent to a room in the
-clear: nobody could open it, or with its key the server could too.
-The result has :type, :url set to that mxc URL, and :filename,
-:mimetype, :size, :width, :height, :duration and :thumbnail, each kept
-only when valid: a string filename or mimetype, a non-negative integer
-size or duration, a positive integer width or height, and a thumbnail
-only with an mxc :mxc-url and not encrypted, keeping its valid :width,
-:height and :mimetype.  Saved messages may hold values from before
-attachment info was validated, so other values are dropped.  When the
-filename is not a non-empty string and BODY looks like a file name for
-the mimetype
+gives nil unless its :mxc-url is an mxc URL, so a location has none.
+The result has :type, :url set to that mxc URL, the :encryption of an
+encrypted attachment, and :filename, :mimetype, :size, :width, :height,
+:duration and :thumbnail, each kept only when valid: a string filename
+or mimetype, a non-negative integer size or duration, a positive integer
+width or height, and a thumbnail only with an mxc :mxc-url, keeping its
+valid :width, :height and :mimetype.  The thumbnail must also be
+encrypted like its file: its key may not be next to a plain file, nor an
+unencrypted preview be sent as a part of an encrypted one.  Saved
+messages may hold values from before attachment info was validated, so
+other values are dropped.  When the filename is not a non-empty string
+and BODY looks like a file name for the mimetype
 \(see `neoment-room-filename-p'), BODY is the filename."
   (let ((mxc (plist-get attachment :mxc-url)))
-    (when (and (neoment-events-mxc-p mxc) (not (plist-get attachment :encryption)))
+    (when (neoment-events-mxc-p mxc)
       (let* ((valid (lambda (pred key)
                       (let ((value (plist-get attachment key)))
                         (and (funcall pred value) value))))
              (positive (lambda (n) (and (integerp n) (> n 0))))
              (filename (funcall valid #'stringp :filename))
              (mimetype (funcall valid #'stringp :mimetype))
+             (encryption (plist-get attachment :encryption))
              (thumbnail (plist-get attachment :thumbnail))
              (thumbnail-mxc (and (listp thumbnail)
                                  (plist-get thumbnail :mxc-url))))
         (when (and (or (null filename) (string-empty-p filename))
                    (neoment-room-filename-p mimetype body))
           (setq filename body))
-        (list :type (plist-get attachment :type)
-              :url mxc
-              :filename filename
-              :mimetype mimetype
-              :size (funcall valid #'natnump :size)
-              :width (funcall valid positive :width)
-              :height (funcall valid positive :height)
-              :duration (funcall valid #'natnump :duration)
-              :thumbnail
-              (and (neoment-events-mxc-p thumbnail-mxc)
-                   (not (plist-get thumbnail :encryption))
-                   (let ((w (plist-get thumbnail :width))
-                         (h (plist-get thumbnail :height))
-                         (m (plist-get thumbnail :mimetype)))
-                     (list :mxc-url thumbnail-mxc
-                           :width (and (funcall positive w) w)
-                           :height (and (funcall positive h) h)
-                           :mimetype (and (stringp m) m)))))))))
+        `( :type ,(plist-get attachment :type)
+           :url ,mxc
+           :filename ,filename
+           :mimetype ,mimetype
+           :size ,(funcall valid #'natnump :size)
+           :width ,(funcall valid positive :width)
+           :height ,(funcall valid positive :height)
+           :duration ,(funcall valid #'natnump :duration)
+           :thumbnail
+           ,(and (neoment-events-mxc-p thumbnail-mxc)
+                 (eq (null encryption) (null (plist-get thumbnail :encryption)))
+                 (let ((w (plist-get thumbnail :width))
+                       (h (plist-get thumbnail :height))
+                       (m (plist-get thumbnail :mimetype)))
+                   `( :mxc-url ,thumbnail-mxc
+                      :width ,(and (funcall positive w) w)
+                      :height ,(and (funcall positive h) h)
+                      :mimetype ,(and (stringp m) m)
+                      ,@(and encryption
+                             (list :encryption (plist-get thumbnail :encryption))))))
+           ,@(and encryption (list :encryption encryption)))))))
 
 (defun neoment-room-forward ()
   "Forward the message under the cursor to another room."
@@ -4733,8 +4735,9 @@ the mimetype
       (neoment-notify--error "Polls cannot be forwarded"))
      ((neoment-message-undecryptable message)
       (neoment-notify--error "Encrypted messages cannot be forwarded"))
-     ((plist-get (neoment-message-attachment message) :encryption)
-      (neoment-notify--error "Encrypted attachments cannot be forwarded"))
+     ;; Compose cannot send a `geo_uri', so only the text would arrive.
+     ((eq (plist-get (neoment-message-attachment message) :type) 'location)
+      (neoment-notify--error "Location messages cannot be forwarded"))
      (t
       (require 'neoment-compose)
       (neoment-rooms-pick
@@ -4744,24 +4747,28 @@ the mimetype
                            (neoment-rooms--member-rooms)))
        "Forward to room: "
        (lambda (target)
-         (if-let* ((refusal (neoment-encrypt-refusal
-                             (neoment-has-room target)
-                             (neoment-message-attachment message))))
-             (neoment-notify--error refusal)
-           ;; Resolve the filename like edit does, and forward a body
-           ;; that is just the filename as no caption.
-           (let* ((content (neoment-message-content message))
-                  (attachment (neoment-room--compose-attachment
-                               (neoment-message-attachment message) content))
-                  (filename (plist-get attachment :filename)))
+         ;; Resolve the filename like edit does, and forward a body
+         ;; that is just the filename as no caption.
+         (let* ((room (neoment-has-room target))
+                (content (neoment-message-content message))
+                (attachment (neoment-room--compose-attachment
+                             (neoment-message-attachment message) content))
+                (filename (plist-get attachment :filename)))
+           (if-let* ((refusal
+                      (if (and (plist-get attachment :encryption)
+                               (not (neoment-room-encrypted-p room)))
+                          "This file is encrypted and can only be forwarded to an encrypted room"
+                        (neoment-encrypt-refusal
+                         room (neoment-encrypt-plain-attachment-p attachment)))))
+               (neoment-notify--error refusal)
              (neoment-compose-send
               target (if (and (stringp filename) (equal filename content))
                          ""
                        (neoment-room--body-text message))
-              :attachment attachment))
-           (neoment-notify--message
-            (format "Message forwarded to %s" (neoment-room-display-name target)))
-           (neoment-room-open target))))))))
+              :attachment attachment)
+             (neoment-notify--message
+              (format "Message forwarded to %s" (neoment-room-display-name target)))
+             (neoment-room-open target)))))))))
 
 (defun neoment-room--show-event-json (id event)
   "Show the JSON of the raw EVENT, whose id is ID, in a pop-up buffer.

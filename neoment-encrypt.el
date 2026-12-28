@@ -26,8 +26,8 @@
 ;;
 ;; An event for an encrypted room goes through these steps:
 ;;
-;; - The refusal of `neoment-encrypt-refusal': attachments are not sent for
-;;   now, and the rest only with a ready helper.
+;; - The refusal of `neoment-encrypt-refusal': a message whose file is not
+;;   encrypted is not sent, and the rest only with a ready helper.
 ;; - The facts of the room, which are fetched when they are not known: its
 ;;   members, who get the key, its encryption settings and its history
 ;;   visibility.  They are fetched again when sync did not work lately.
@@ -37,6 +37,10 @@
 ;; `neoment-encrypt--messages' has every event before the last step, so
 ;; that it ends when the helper goes away.
 ;;
+;; A message with the key of an encrypted file takes these steps in every
+;; room, so in one that is not encrypted it ends at the second one.
+;; `neoment-encrypt-file' makes such a file.
+;;
 ;; No text of an event may be shown in a message or an error here.
 
 ;;; Code:
@@ -44,24 +48,38 @@
 (require 'cl-lib)
 (require 'neoment-client)
 (require 'neoment-crypto)
+(require 'neoment-decrypt)
 (require 'neoment-http)
 
 ;;;; What can be sent
 
-(defun neoment-encrypt-attachment-p (type content)
-  "Return non-nil when an event of TYPE with CONTENT has an attachment.
-An edit has one when its new content has.  A sticker is none: its image
-is already public on the server."
+(defun neoment-encrypt--parts (type content)
+  "Return the contents that can have a file in an event of TYPE with CONTENT.
+That is CONTENT and, for an edit, its new content.  A sticker has none:
+its image is already public on the server."
   (and (equal type "m.room.message")
-       (seq-some (lambda (part) (or (assq 'url part) (assq 'file part)))
-                 (list content (alist-get 'm.new_content content)))))
+       (list content (alist-get 'm.new_content content))))
 
-(defun neoment-encrypt-refusal (room &optional attachment)
+(defun neoment-encrypt-plain-file-p (type content)
+  "Return non-nil when an event of TYPE with CONTENT has an unencrypted file."
+  (seq-some (lambda (part) (assq 'url part)) (neoment-encrypt--parts type content)))
+
+(defun neoment-encrypt--file-key-p (type content)
+  "Return non-nil when an event of TYPE with CONTENT holds the key of a file."
+  (seq-some (lambda (part)
+              (or (assq 'file part) (assq 'thumbnail_file (alist-get 'info part))))
+            (neoment-encrypt--parts type content)))
+
+(defun neoment-encrypt-plain-attachment-p (attachment)
+  "Return non-nil when ATTACHMENT is the plist of an unencrypted file."
+  (and attachment (not (plist-get attachment :encryption))))
+
+(defun neoment-encrypt-refusal (room &optional plain-file)
   "Return why an event cannot be sent to ROOM because it is encrypted.
 Return nil when it can be, or when ROOM is not known to be encrypted.
-ATTACHMENT is non-nil when it has an attachment."
+PLAIN-FILE is non-nil when it has a file that is not encrypted."
   (when (neoment-room-encrypted-p room)
-    (if attachment
+    (if plain-file
         neoment-encrypted-room-message
       (pcase (neoment-crypto-status)
         ('ready nil)
@@ -76,9 +94,11 @@ ATTACHMENT is non-nil when it has an attachment."
   "Return why MESSAGE cannot be edited in ROOM because it was encrypted.
 Return nil when it can be.  The text of a placeholder is not known.  The
 edit of another encrypted message could be sent in plaintext when ROOM
-is not known to be encrypted."
+is not known to be encrypted, and that of an encrypted attachment could
+not be sent."
   (when (or (neoment-message-undecryptable message)
-            (and (neoment-message-encrypted message)
+            (and (or (neoment-message-encrypted message)
+                     (plist-get (neoment-message-attachment message) :encryption))
                  (not (neoment-room-encrypted-p room))))
     "Encrypted messages cannot be edited"))
 
@@ -111,12 +131,15 @@ Return nil when it already ended."
 
 (defun neoment-encrypt-send-event (room-id type content callback &optional txn-id)
   "Send an event of TYPE with CONTENT to ROOM-ID, encrypted when it must be.
-CALLBACK and TXN-ID are as in `neoment-api-send-event'.  An
-attachment cannot be sent to an encrypted room."
+CALLBACK and TXN-ID are as in `neoment-api-send-event'.  A file that is
+not encrypted cannot be sent to an encrypted room, and the key of one
+that is cannot be sent to any other room, as it would open the file for
+the server."
   (let* ((txn-id (or txn-id (neoment-api-txn-id)))
          (encrypt (lambda ()
                     (neoment-encrypt--start room-id type content callback txn-id))))
-    (if (neoment-room-encrypted-p (neoment-has-room room-id))
+    (if (or (neoment-room-encrypted-p (neoment-has-room room-id))
+            (neoment-encrypt--file-key-p type content))
         (funcall encrypt)
       (neoment-api-send-event
        room-id type content
@@ -128,7 +151,7 @@ attachment cannot be sent to an encrypted room."
        txn-id))))
 
 (defun neoment-encrypt--start (room-id type content callback txn-id)
-  "Encrypt and send an event to the encrypted room ROOM-ID.
+  "Encrypt and send an event to ROOM-ID, never in plaintext.
 TYPE, CONTENT, CALLBACK and TXN-ID are as in `neoment-encrypt-send-event'."
   (let* ((room (neoment-has-room room-id))
          (text (ignore-errors (neoment-json-encode content)))
@@ -140,7 +163,7 @@ TYPE, CONTENT, CALLBACK and TXN-ID are as in `neoment-encrypt-send-event'."
          (refusal (if (null room)
                       "You are not in this room"
                     (neoment-encrypt-refusal
-                     room (neoment-encrypt-attachment-p type content)))))
+                     room (neoment-encrypt-plain-file-p type content)))))
     (setq neoment-encrypt--messages (append neoment-encrypt--messages (list message)))
     (cond
      (refusal (neoment-encrypt--fail message refusal))
@@ -212,6 +235,17 @@ busy room could else hold it back forever."
                      (history_visibility . ,visibility)))
         (event_type . ,(neoment-encrypt--message-type message))
         (content . ,(neoment-encrypt--message-content message)))))))
+
+;;;; Files
+
+(defun neoment-encrypt-file (source target callback)
+  "Encrypt the file SOURCE into the new file TARGET.
+CALLBACK is called once from the command loop with a result as in
+`neoment-crypto-encrypt-file', and never after the session ended."
+  (neoment-decrypt-add-file
+   (lambda (answer) (neoment-crypto-encrypt-file source target answer))
+   callback
+   (lambda () "the encryption helper stopped")))
 
 ;;;; Facts of the room
 

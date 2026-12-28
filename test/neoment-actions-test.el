@@ -848,6 +848,20 @@ Return the sent content."
       (should-not opened))
     (should (neoment-test-message-p "Location messages cannot be edited"))))
 
+(ert-deftest neoment-actions-forward-location ()
+  (neoment-actions-test
+    (neoment-actions-test-own-event
+     "$l" '((msgtype . "m.location") (body . "here") (geo_uri . "geo:1,2")))
+    (neoment-actions-test-goto-id "$l")
+    (setq neoment-test--requests nil)
+    (let (picked)
+      (cl-letf (((symbol-function 'neoment-rooms-pick)
+                 (lambda (&rest args) (push args picked))))
+        (neoment-room-forward))
+      (should-not picked))
+    (should-not neoment-test--requests)
+    (should (neoment-test-message-p "Location messages cannot be forwarded"))))
+
 (defun neoment-actions-test-sticker (id sender)
   "Handle the sticker ID from SENDER and render."
   (neoment-events-handle

@@ -49,8 +49,8 @@
 ;; - The members of the encrypted rooms, whose devices the helper needs;
 ;;   see `neoment-crypto-track-rooms'.
 ;; - Encrypted events, which `neoment-decrypt' gives to
-;;   `neoment-crypto-decrypt', and encrypted files, which it gives to
-;;   `neoment-crypto-decrypt-file'.
+;;   `neoment-crypto-decrypt', and files, which it gives to
+;;   `neoment-crypto-decrypt-file' and `neoment-crypto-encrypt-file'.
 ;; - Events to encrypt, which `neoment-encrypt' gives to
 ;;   `neoment-crypto-encrypt'.  Their keys must be sent first, so they take
 ;;   turns with the rounds of key requests.
@@ -71,7 +71,7 @@
 
 (defvar auth-source-ignore-non-existing-file) ; Emacs 31
 
-(defconst neoment-crypto-protocol-version 5
+(defconst neoment-crypto-protocol-version 6
   "Version of the protocol, the same as in crypto/src/protocol.rs.")
 
 (defconst neoment-crypto--auth-host "neoment-crypto"
@@ -863,27 +863,45 @@ TEXT))) or (:error ERR) as in `neoment-crypto-request'.  Without a ready
 helper nothing happens, and CALLBACK is not called when the helper goes
 away meanwhile; see `neoment-crypto-status-functions'.  Return the id of
 the request, as in `neoment-crypto-crashed-request'."
-  (neoment-crypto--send-decryption
+  (neoment-crypto--send-or-kill
    "decrypt" `((room_id . ,room-id) (event . ,event)) "decrypting a message" callback))
+
+(defun neoment-crypto-file-object (encryption mxc)
+  "Return the `file' object of the file MXC with ENCRYPTION.
+ENCRYPTION is as in `neoment-events--media-source'.  A nil MXC, for the
+helper, gives an object without `url'."
+  `(,@(and mxc `((url . ,mxc)))
+    (v . "v2")
+    (key . ((kty . "oct") (alg . "A256CTR") (ext . t)
+            (key_ops . ["encrypt" "decrypt"])
+            (k . ,(plist-get encryption :key))))
+    (iv . ,(plist-get encryption :iv))
+    (hashes . ((sha256 . ,(plist-get encryption :sha256))))))
 
 (defun neoment-crypto-decrypt-file (encryption source target callback)
   "Decrypt the file SOURCE into the new file TARGET.
 ENCRYPTION is as in `neoment-events--media-source'.  CALLBACK gets (:ok
 nil) or (:error ERR).  The rest is as in `neoment-crypto-decrypt'."
-  (neoment-crypto--send-decryption
+  (neoment-crypto--send-or-kill
    "decrypt_attachment"
-   `((file . ((v . "v2")
-              (key . ((kty . "oct") (alg . "A256CTR") (ext . t)
-                      (key_ops . ["encrypt" "decrypt"])
-                      (k . ,(plist-get encryption :key))))
-              (iv . ,(plist-get encryption :iv))
-              (hashes . ((sha256 . ,(plist-get encryption :sha256))))))
+   `((file . ,(neoment-crypto-file-object encryption nil))
      (source . ,(expand-file-name source))
      (target . ,(expand-file-name target)))
    "decrypting a file" callback))
 
-(defun neoment-crypto--send-decryption (command args step callback)
+(defun neoment-crypto-encrypt-file (source target callback)
+  "Encrypt the file SOURCE into the new file TARGET.
+CALLBACK gets (:ok ((file . FILE))), FILE being the `file' object without
+`url', or (:error ERR).  The rest is as in `neoment-crypto-decrypt'."
+  (neoment-crypto--send-or-kill
+   "encrypt_attachment"
+   `((source . ,(expand-file-name source))
+     (target . ,(expand-file-name target)))
+   "encrypting a file" callback))
+
+(defun neoment-crypto--send-or-kill (command args step callback)
   "Send COMMAND with ARGS for `neoment-crypto-decrypt' or a file.
+The helper is killed when it cannot go on after the answer.
 CALLBACK and the value are as there, and STEP as in
 `neoment-crypto--callback'."
   (when-let* ((state neoment-crypto--state)

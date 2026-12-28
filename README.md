@@ -445,6 +445,14 @@ of joining. Someone who left does not get the keys of later messages. The first 
 take a moment, since Neoment asks for its members and their devices. It asks for the members again
 after it may have missed that someone left, such as when the connection was down or the computer slept.
 
+A file or clipboard image that you upload (`u`, `U`) is encrypted on your computer first. The server
+gets only the encrypted file, without its name and type; its size and the time are visible. The name,
+the caption and the key are in the encrypted message. An upload that you never send leaves an encrypted
+file on the server that nobody can open. The files that Neoment makes for an upload are deleted when it
+ends. When a file cannot be encrypted, nothing is uploaded and `Error uploading file: ...` is shown, with
+`Could not encrypt the file: ...` and the error of your system, `the encryption helper stopped`, or one
+of the two texts at the end of the next table.
+
 Encrypted attachments work like others: images are shown inline, and `o`, `O` and `s` open and save
 the decrypted file, which is [kept on disk](#files). When that fails, these keys say `Error fetching
 attachment: ...`, with one of the first three texts of the table below or one of these:
@@ -453,7 +461,7 @@ attachment: ...`, with one of the first three texts of the table below or one of
 | --- | --- |
 | `The file is damaged or was changed on the server` | Try again; if it stays, ask the sender to send it again |
 | `Could not decrypt the file: ...` | The rest is the error of your system, such as a full disk |
-| `The encryption helper crashed` or `The encryption helper did not answer` | The helper starts again by itself; the file may be broken, or too large to decrypt in 30 seconds |
+| `The encryption helper crashed` or `The encryption helper did not answer` | The helper starts again by itself; the file may be broken, or too large to decrypt or encrypt in 30 seconds |
 
 An inline image that could not be decrypted is left out until you log in again or restart Emacs, but
 `o` tries again.
@@ -482,11 +490,13 @@ it, and your system may keep them: set `neoment-desktop-notifications-enabled` t
 want that. The server cannot see who is mentioned in an encrypted message, so a room set to mentions
 only sends no notifications for them.
 
-Nothing is sent in plaintext to an encrypted room. Uploading or forwarding an attachment, and editing
-the caption of one, say `This room is encrypted; Neoment cannot send attachments in it yet`. When it
-is not known whether a room is encrypted, or when the last sync response is older than a minute,
-Neoment asks the server before it sends or uploads anything, and sends nothing when that fails
-(`Could not check whether the room is encrypted`). No option turns this off.
+Nothing is sent in plaintext to an encrypted room. A message whose file is not encrypted is refused
+with `This room is encrypted, but the file of this message is not`: forwarding a file from an
+unencrypted room, editing the caption of a file from before the room was encrypted, and sending a file
+that was uploaded just before that. Save the file (`s`) and upload it instead. When it is not known
+whether a room is encrypted, or when the last sync response is older than a minute, Neoment asks the
+server before it sends or uploads anything, and sends nothing when that fails (`Could not check whether
+the room is encrypted`). No option turns this off.
 
 What cannot be encrypted is not sent. The keys for sending say so at once when the helper is not
 ready; otherwise a new message stays in the timeline as `Not sent: ...`, for `y` or `k`, an edit stays
@@ -505,9 +515,11 @@ open for `C-c C-c`, and for the others an error is shown: use the key again.
 
 What Matrix never encrypts still works: redacting messages, removing your reactions, pinning, room
 settings, members, read receipts, typing notices and reports. Your own encrypted message can be edited
-(`e`) once it is decrypted, unless it has an attachment. A decrypted message can be forwarded (`w`);
-in an unencrypted room it is then sent in plaintext. A message with an encrypted attachment cannot be
-forwarded: save the file (`s`) and upload it.
+(`e`) once it is decrypted, and so can the caption of your encrypted attachment. A decrypted message can
+be forwarded (`w`); in an unencrypted room it is then sent in plaintext. An encrypted attachment is
+forwarded with the same key, without a new upload, and only to an encrypted room: for any other one
+Neoment says `This file is encrypted and can only be forwarded to an encrypted room`, since the server
+could open the file with the key. To send it unencrypted, save the file (`s`) and upload it in that room.
 
 The header line of the room and thread buffers shows ` [encrypted]` after the room name, and the
 room information has an `Encryption:` line.
@@ -531,8 +543,8 @@ server. Tested with pantalaimon 0.10.5 and Synapse 1.167.1:
 
 The encryption keys are held by a small program written in Rust, in the `crypto/` directory. It
 creates and stores the keys of your session, receives and stores the keys that others send for their
-messages, decrypts the messages and their files, and encrypts what you write. It is optional, and everything else works without
-it.
+messages, decrypts the messages and their files, and encrypts what you write and upload. It is optional, and
+everything else works without it.
 
 Install it with `M-x neoment-crypto-install`. The command asks GitHub for the newest
 [release](https://github.com/Massolari/neoment.el/releases) that your version of Neoment can use,
@@ -544,7 +556,7 @@ There are programs for Linux (x86_64 and aarch64, any distribution), macOS (Inte
 and Windows (x86_64). The one for your Emacs is chosen.
 
 To update the helper, run the command again. This is needed when Neoment says `The encryption helper
-speaks protocol 4, but Neoment needs 5: run M-x neoment-crypto-install` (or other numbers). Until then
+speaks protocol 5, but Neoment needs 6: run M-x neoment-crypto-install` (or other numbers). Until then
 everything but encryption works, and your keys are kept. When the message ends with `update Neoment`,
 the helper is newer than Neoment.
 
@@ -571,13 +583,13 @@ Rename the program to "neoment-crypto" and put it in a directory of `exec-path`,
 ```
 
 Then run `M-x neoment-sync-start`. The version of the helper is `0.<protocol>.<n>`, and this Neoment
-needs protocol 5, so take a version that starts with `0.5.`.
+needs protocol 6, so take a version that starts with `0.6.`.
 
 - **A release, by hand**: download the program and the checksums. On Linux x86_64:
 
   ```sh
-  curl -fLO https://github.com/Massolari/neoment.el/releases/download/crypto-v0.5.0/neoment-crypto-x86_64-unknown-linux-musl
-  curl -fLO https://github.com/Massolari/neoment.el/releases/download/crypto-v0.5.0/SHA256SUMS
+  curl -fLO https://github.com/Massolari/neoment.el/releases/download/crypto-v0.6.0/neoment-crypto-x86_64-unknown-linux-musl
+  curl -fLO https://github.com/Massolari/neoment.el/releases/download/crypto-v0.6.0/SHA256SUMS
   sha256sum --ignore-missing -c SHA256SUMS
   chmod +x neoment-crypto-x86_64-unknown-linux-musl
   ```
@@ -587,7 +599,7 @@ needs protocol 5, so take a version that starts with `0.5.`.
 - **With cargo**, which needs Rust 1.96 or newer and a C compiler:
 
   ```sh
-  cargo install --locked --git https://github.com/Massolari/neoment.el --tag crypto-v0.5.0 neoment-crypto
+  cargo install --locked --git https://github.com/Massolari/neoment.el --tag crypto-v0.6.0 neoment-crypto
   ```
 
   It goes to `~/.cargo/bin`, which has to be in `exec-path`. It often is not when Emacs was started from
@@ -1293,9 +1305,7 @@ everywhere:
 
 ## Not supported
 
-Neoment does not support verifying sessions, sending attachments to encrypted rooms (they can be
-opened, and everything else can be sent, see
-[Encrypted rooms](#encrypted-rooms)), taking part in voice and video calls (they are only shown, and `Z` opens them in a
+Neoment does not support verifying sessions, taking part in voice and video calls (they are only shown, and `Z` opens them in a
 browser, see [Calls](#calls)), creating and editing polls (they can be read, voted in and
 ended, see [Polls](#polls)), or server-wide moderation (policy lists, server ACLs). Upgrading a room does not add other creators (`additional_creators` of room
 version 12) nor invite the old room's members; they follow the tombstone to the new room.
@@ -1325,7 +1335,7 @@ cargo build --locked  # `make test` then also tests Neoment against this helper
 ```
 
 CI runs these with Rust 1.101.0, and the tests of `neoment-crypto.el` against the helper, only when a
-change touches `crypto/`, `neoment-crypto.el`, its test file or the workflow `crypto.yml`.
+change touches `crypto/`, the workflow `crypto.yml` or an elisp file that it lists.
 
 The workflow `crypto-release.yml` builds and tests the helper for the five platforms. On a pull request
 that touches `crypto/` or the workflow it stops after the checksums, and the files can be downloaded
@@ -1339,8 +1349,8 @@ from the run. To release the helper:
 
    ```sh
    git fetch origin
-   git tag crypto-v0.5.0 origin/main
-   git push origin crypto-v0.5.0
+   git tag crypto-v0.6.0 origin/main
+   git push origin crypto-v0.6.0
    ```
 
 When a build fails or the tag is not the version, nothing is published. Release at once after a change

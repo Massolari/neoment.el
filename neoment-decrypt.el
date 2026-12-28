@@ -33,8 +33,8 @@
 ;;
 ;; `neoment-decrypt-events' is for events that are in no timeline.
 ;; `neoment-decrypt-file' is for the files of messages.  They wait in a
-;; list of their own, and one is at the helper at a time, so messages go
-;; between them.
+;; list of their own, with those of `neoment-encrypt-file', and one is at
+;; the helper at a time, so messages go between them.
 ;;
 ;; No text of an event may be shown in a message or an error here.
 
@@ -201,13 +201,13 @@ again."
 
 (cl-defstruct (neoment-decrypt--file (:constructor neoment-decrypt--file-create)
                                      (:copier nil))
-  "A file to decrypt, see `neoment-decrypt-file'."
-  encryption source target callback
+  "A file to decrypt or encrypt, see `neoment-decrypt-add-file'."
+  start callback lost
   id                          ; of the request at the helper
   err)                        ; the error after which the helper is killed
 
 (defvar neoment-decrypt--files nil
-  "The files that are not decrypted yet, oldest first.")
+  "The files that wait for the helper or are at it, oldest first.")
 
 (defvar neoment-decrypt--sent-file nil
   "The one of `neoment-decrypt--files' that is at the helper, or nil.")
@@ -219,10 +219,21 @@ once from the command loop, with nil or an error plist (:error TEXT
 :code CODE), and never after the session ended.  CODE is one of the
 helper, \"crashed\" when the helper ended or stopped answering at this
 file, or \"lost\" when it went away for another reason."
-  (let ((file (neoment-decrypt--file-create
-               :encryption encryption :source source :target target :callback callback)))
+  (neoment-decrypt-add-file
+   (lambda (answer) (neoment-crypto-decrypt-file encryption source target answer))
+   (lambda (result) (funcall callback (plist-get result :error)))
+   #'neoment-undecryptable-text))
+
+(defun neoment-decrypt-add-file (start callback lost)
+  "Call START once the helper has no other file.
+START gets a function for the result of the helper, and returns the id of
+its request.  CALLBACK is called once from the command loop with that
+result, and never after the session ended.  Its :error is as in
+`neoment-decrypt-file'; LOST is a function that returns the text of one
+with the code \"lost\"."
+  (let ((file (neoment-decrypt--file-create :start start :callback callback :lost lost)))
     (if (not (eq (neoment-crypto-status) 'ready))
-        (neoment-decrypt--end-file file (neoment-decrypt-lost-error))
+        (neoment-decrypt--lose-file file)
       (setq neoment-decrypt--files (append neoment-decrypt--files (list file)))
       (neoment-decrypt--send-file))))
 
@@ -230,10 +241,16 @@ file, or \"lost\" when it went away for another reason."
   "Return the error of a file for which no helper is ready."
   (list :error (neoment-undecryptable-text) :code "lost"))
 
-(defun neoment-decrypt--end-file (file err)
-  "Call the callback of FILE with ERR."
-  (neoment-decrypt--call-later "storing a decrypted file"
-                               (neoment-decrypt--file-callback file) err))
+(defun neoment-decrypt--end-file (file result)
+  "Call the callback of FILE with RESULT."
+  (neoment-decrypt--call-later "handling a file"
+                               (neoment-decrypt--file-callback file) result))
+
+(defun neoment-decrypt--lose-file (file)
+  "End FILE, for which no helper is ready."
+  (neoment-decrypt--end-file
+   file (list :error (list :error (funcall (neoment-decrypt--file-lost file))
+                           :code "lost"))))
 
 (defun neoment-decrypt--send-file ()
   "Give the next file to the helper, unless it has one."
@@ -241,21 +258,19 @@ file, or \"lost\" when it went away for another reason."
     (let ((file (car neoment-decrypt--files)))
       (setq neoment-decrypt--sent-file file)
       (setf (neoment-decrypt--file-id file)
-            (neoment-crypto-decrypt-file
-             (neoment-decrypt--file-encryption file) (neoment-decrypt--file-source file)
-             (neoment-decrypt--file-target file)
-             (lambda (result)
-               (neoment-decrypt--file-answered file (plist-get result :error))))))))
+            (funcall (neoment-decrypt--file-start file)
+                     (lambda (result) (neoment-decrypt--file-answered file result)))))))
 
-(defun neoment-decrypt--file-answered (file err)
-  "End FILE with the error ERR of the helper, or nil."
-  (if (member (plist-get err :code) neoment-crypto-fatal-codes)
-      ;; The helper is killed next, which ends all requests.
-      (setf (neoment-decrypt--file-err file) err)
-    (setq neoment-decrypt--files (delq file neoment-decrypt--files)
-          neoment-decrypt--sent-file nil)
-    (neoment-decrypt--end-file file err)
-    (neoment-decrypt--send-file)))
+(defun neoment-decrypt--file-answered (file result)
+  "End FILE with the RESULT of the helper."
+  (let ((err (plist-get result :error)))
+    (if (member (plist-get err :code) neoment-crypto-fatal-codes)
+        ;; The helper is killed next, which ends all requests.
+        (setf (neoment-decrypt--file-err file) err)
+      (setq neoment-decrypt--files (delq file neoment-decrypt--files)
+            neoment-decrypt--sent-file nil)
+      (neoment-decrypt--end-file file result)
+      (neoment-decrypt--send-file))))
 
 (defun neoment-decrypt--end-files ()
   "End all files, since the helper went away."
@@ -270,9 +285,10 @@ file, or \"lost\" when it went away for another reason."
     (setq neoment-decrypt--files nil
           neoment-decrypt--sent-file nil)
     (dolist (file files)
-      (neoment-decrypt--end-file file (if (and text (eq file sent))
-                                          (list :error text :code "crashed")
-                                        (neoment-decrypt-lost-error))))))
+      (if (and text (eq file sent))
+          (neoment-decrypt--end-file
+           file (list :error (list :error text :code "crashed")))
+        (neoment-decrypt--lose-file file)))))
 
 ;;;; Jobs
 

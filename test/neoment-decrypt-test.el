@@ -1359,55 +1359,30 @@ The server answers with $e, encrypted."
       (should (equal (plist-get attachment :mxc-url) "mxc://s/b"))
       (should (equal (plist-get attachment :encryption) neoment-test-encryption)))))
 
-(ert-deftest neoment-decrypt-attachment-not-sent-again ()
+(ert-deftest neoment-decrypt-attachment-sent-again ()
+  ;; The content that `e' and `w' send for one received.
   (neoment-decrypt-test
-    (let ((file `(file . ,(neoment-test-file "mxc://s/a")))
-          (picked 0))
-      (neoment-decrypt-test-add room "$e" (neoment-decrypt-test-image file) :sender "@me:s")
-      ;; Sent in the clear, with the file object.
-      (neoment-events-handle
-       room (neoment-test-event "m.room.message" :id "$c" :sender "@me:s" :ts 2000
-                                :content (alist-get 'content (neoment-decrypt-test-image file))))
-      (neoment-events-handle
-       room (neoment-test-event "m.room.message" :id "$p" :sender "@me:s" :ts 3000
-                                :content (alist-get 'content (neoment-decrypt-test-image
-                                                              '(url . "mxc://s/p")))))
-      (neoment-room-render-buffer)
-      (cl-letf (((symbol-function 'neoment-rooms-pick) (lambda (&rest _) (cl-incf picked)))
-                ((symbol-function 'neoment-compose-open)
-                 (lambda (&rest _) (ert-fail "Opened a buffer"))))
-        (pcase-dolist (`(,id ,forward ,edit)
-                       '(("$e" "Encrypted attachments cannot be forwarded"
-                          "Messages with encrypted attachments cannot be edited")
-                         ("$c" "Encrypted attachments cannot be forwarded"
-                          "Messages with encrypted attachments cannot be edited")))
-          (neoment-room--goto-message id)
-          (setq neoment-test--messages nil)
-          (neoment-room-forward)
-          (neoment-room-edit)
-          (should (equal neoment-test--messages
-                         (list (concat "[Neoment] " forward) (concat "[Neoment] " edit)))))
-        (should (zerop picked))
-        (neoment-room--goto-message "$p")
-        (neoment-room-forward)
-        (should (= picked 1)))
-      (should-not (neoment-test-requests-to "/send/")))))
-
-(ert-deftest neoment-decrypt-attachment-left-out-of-compose ()
-  (neoment-decrypt-test
-    (let ((plain `((url . "mxc://s/v")))
-          (file `((file . ,(neoment-test-file "mxc://s/v"))))
-          (info `(info . ((thumbnail_file . ,(neoment-test-file "mxc://s/t"))
-                          (thumbnail_info . ((w . 1) (h . 2)))))))
-      (cl-flet ((compose (content)
-                  (neoment-room--compose-attachment
-                   (neoment-events--content-attachment content 'video))))
-        (should-not (compose file))
-        (let* ((attachment (compose (cons info plain)))
-               (content (neoment-compose-message-content "" :attachment attachment)))
-          (should (equal (plist-get attachment :url) "mxc://s/v"))
-          (should (equal (alist-get 'url content) "mxc://s/v"))
-          (should-not (string-search "thumbnail" (format "%S" content))))))))
+    (let ((plain '(url . "mxc://s/v"))
+          (file `(file . ,(neoment-test-file "mxc://s/v")))
+          (thumbnail '(thumbnail_url . "mxc://s/t"))
+          (thumbnail-file `(thumbnail_file . ,(neoment-test-file "mxc://s/t")))
+          (sizes '(thumbnail_info . ((w . 1) (h . 2)))))
+      (pcase-dolist (`(,source ,preview ,kept)
+                     `((,plain ,thumbnail t) (,plain ,thumbnail-file nil)
+                       (,file ,thumbnail nil) (,file ,thumbnail-file t)))
+        (let* ((received `((msgtype . "m.video") (body . "a caption") (filename . "v.mp4")
+                           ,source (info . ((duration . 5) ,preview ,sizes))))
+               (attachment (neoment-events--content-attachment received 'video))
+               (compose (neoment-room--compose-attachment attachment))
+               (content (neoment-json-decode
+                         (neoment-json-encode
+                          (neoment-compose-message-content "a caption" :attachment compose)))))
+          (dolist (key '(url file))
+            (should (equal (assq key content) (assq key received))))
+          (should (equal (alist-get 'info content)
+                         `((duration . 5) ,@(and kept (list preview sizes)))))
+          (when kept
+            (should (equal (neoment-events--content-attachment content 'video) attachment))))))))
 
 (ert-deftest neoment-decrypt-file-does-not-wait-for-sync ()
   (neoment-decrypt-test

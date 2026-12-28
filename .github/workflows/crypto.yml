@@ -8,6 +8,7 @@ on:
       - 'neoment-crypto.el'
       - 'neoment-decrypt.el'
       - 'neoment-encrypt.el'
+      - 'neoment-events.el'
       - 'neoment-sync.el'
       - 'neoment-client.el'
       - 'neoment-compose.el'
